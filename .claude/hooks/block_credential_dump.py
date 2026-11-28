@@ -2006,9 +2006,10 @@ def _heredoc_message_substitution(line, inner):
 
 def _without_text_heredocs(command):
     """글자로만 쓰이는 heredoc 본문을 뺀 명령 — 걷을 수 없으면 원문 그대로다(막는 쪽).
-    걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 닫는 줄이 있고, 치환 안이면 닫는 줄 바로
-    다음이 `)` 이며 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(따옴표 · 괄호 · 줄 잇기 `\\` — 연산자가 코드 자리), 명령의
-    나머지 단계가 모두 글자만 다룰 때만이다. 연산자 줄에 `<<` 가 둘 이상이거나 연산자 앞에 `${` 가 있으면 걷지 않는다.
+    걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 구분자 낱말이 거기서 끝나고, 닫는 줄이 있고,
+    치환 안이면 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(따옴표 · 괄호 · 줄 잇기 `\\` — 연산자가 코드 자리), 명령의
+    나머지에 관용구 밖 치환이 없고 단계가 모두 글자만 다룰 때만이다. 연산자 줄에 `<<` 가 둘 이상이거나 연산자 앞에 `${` 가
+    있으면 걷지 않는다.
     The command without heredoc bodies that are only kept as text; the original whenever any condition is unsure."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
@@ -2049,8 +2050,10 @@ def _without_text_heredocs(command):
         i = end + 1
         if inner is not None:
             if not closing:
-                if i >= len(lines) or not lines[i].lstrip().startswith(")"):
-                    return command  # 치환 안에 다른 명령이 더 있다 / more commands inside the substitution
+                if i >= len(lines):
+                    return command
+                # 닫는 줄 다음 줄이 치환을 닫는다 — 그 앞의 다른 명령(`bash x)"`)은 치환 몸에 붙어 «관용구 밖 치환» 으로 막힌다
+                # the next line closes the substitution; any command before `)` lands in its body and is refused
                 closing = lines[i].lstrip()
                 i += 1
             if not _heredoc_message_substitution(line, inner):
