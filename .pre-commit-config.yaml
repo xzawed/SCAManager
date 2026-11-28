@@ -88,6 +88,17 @@ repos:
           자리표시자(${…} · {…} · <…> · ***)는 통과 — 리포의 예시 줄이 커밋마다 막히지 않게.
           docs/ 는 제외하지 않는다(문서에 실제 주소가 들어가는 것도 막는다). 시험 = tests/unit/scripts/test_precommit_db_url_pattern.py.
 
+      # 내 홈 경로(계정 이름) — 게시 전 검사가 공개 쓰기에서 막는 꼴을 커밋 쪽에서도 막는다(원장 #1940 M03 P2-17).
+      # 이름은 실행할 때 읽는다(리포에 적지 않는다) · 시험 = tests/unit/scripts/test_check_home_path_name.py.
+      # The committer's own home path (account name), read at run time; the publish scan already blocks it in posts.
+      - id: check-home-path-name
+        name: "🏠 내 홈 경로(계정 이름) 커밋 차단"
+        language: python
+        entry: python scripts/check_home_path_name.py
+        pass_filenames: false
+        stages: [pre-commit]
+        description: staged 추가 줄에 지금 커밋하는 사람의 홈 경로(C:\Users\<이름> · /home/<이름>)가 있으면 차단 — 자리 이름(me · x)은 통과.
+
       # Layer 1-D: docs/repo 정합 가드 (stdlib 스크립트 — 회고 WF-2/3/5, 2026-06-23)
       # Layer 1-D: docs/repo integrity guards (stdlib scripts — retro WF-2/3/5)
       # 모두 repo 내부만 읽고(또는 부재 시 skip) pass_filenames:false 로 스크립트가 자체 스캔.

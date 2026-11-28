@@ -89,8 +89,8 @@ gh pr list --state merged --limit 100 --json number,baseRefName \
 | 39 | retro-process | 처방은 이 창 안에서 이미 발명됐는데 38분 뒤 PR 이 다시 손 목록을 만들었다 — 교훈이 한 PR 도 전파되지 않았다 | `tests/unit/ui/test_focus_indicator.py` |
 | 40 | ci-guard/threshold-dri | e2e 통과 하한 100 이 baseline 200 에서 파생되지 않아 «절반이 skip 돼도 초록» — 이 창에서 분해능 82.6%→50% 로 붕괴 | `.github/workflows/ci.yml` |
 | 41 | test-guard/vacuous-ass | 하한 가드의 유일한 단언이 부분문자열이라 `--e2e-min-passed=0`(게이트 완전 비활성)이 초록으로 통과한다 | `tests/unit/scripts/test_e2e_scope_guard.py` |
-| 42 | process/memory | «다음 시작점» 3건이 전부 죽은 좌표 — 하나는 삭제된 파일을 가리킨다 | `C:\Users\dirtc\.claude\projects\d--Source-SCAManager\memory\MEMORY.md` |
-| 43 | process/memory | 메모리→리포 문서 포인터 27건 중 22건(81%)이 dangling — 메모리의 지배 전략이 무너졌다 | `C:\Users\dirtc\.claude\projects\d--Source-SCAManager\memory\project-retro-2026-07-26.md` |
+| 42 | process/memory | «다음 시작점» 3건이 전부 죽은 좌표 — 하나는 삭제된 파일을 가리킨다 | `~\.claude\projects\d--Source-SCAManager\memory\MEMORY.md` |
+| 43 | process/memory | 메모리→리포 문서 포인터 27건 중 22건(81%)이 dangling — 메모리의 지배 전략이 무너졌다 | `~\.claude\projects\d--Source-SCAManager\memory\project-retro-2026-07-26.md` |
 | 44 | process/protocol | 회고 프로토콜이 «다음 회고»의 앵커만 fail-closed 로 지키고 «다음 세션»의 앵커는 지키지 않는다 | `D:\Source\SCAManager\.claude\skills\retrospective\SKILL.md` |
 
 ## P2 (80건)
@@ -176,7 +176,7 @@ gh pr list --state merged --limit 100 --json number,baseRefName \
 | 77 | security | #1060 NULL-owner IDOR P0 의 불변식이 docs 에 전혀 없고, 커버리지는 손 열거다 | `docs/workflow/security.md` |
 | 78 | security | 브리프의 #1598 위협모델 전제 반증 — 유출·전달·퇴사자 버튼은 이미 두 겹으로 막혀 있다 | `src/webhook/providers/telegram.py` |
 | 79 | process/guards | «dangling 0» 을 표방한 정리 PR(#1387)이 메모리 쪽 dangling 8건을 만들었다 — 가드가 그 방향을 못 본다 | `D:\Source\SCAManager\scripts\check_memory_refs.py` |
-| 80 | process/memory | 메모리 본문이 머신 절대경로를 인용한다 | `C:\Users\dirtc\.claude\projects\d--Source-SCAManager\memory\project-retro-2026-07-26.md` |
+| 80 | process/memory | 메모리 본문이 머신 절대경로를 인용한다 | `~\.claude\projects\d--Source-SCAManager\memory\project-retro-2026-07-26.md` |
 
 ## 오탐 (다음 회고가 다시 판정하지 않도록)
 
