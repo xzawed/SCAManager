@@ -105,6 +105,7 @@ def test_a_korean_file_name_in_a_real_repo_is_measured(staged_repo):
     _git(repo, "add", "보고서.md")
     proc = _run(repo, env)
     assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "   보고서.md:1" in proc.stdout.splitlines(), proc.stdout  # 8진수 이스케이프가 아니라 실제 이름으로 알린다
 
 
 def _git(repo, *args):
@@ -149,6 +150,7 @@ def test_diff_prefix_settings_do_not_hide_the_files(staged_repo, setting):
     _git(repo, "add", "notes.md")
     proc = _run(repo, env)
     assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "   notes.md:1" in proc.stdout.splitlines(), proc.stdout  # 안내의 자리는 실제 경로다(`i/notes.md` 아님)
 
 
 def test_an_unreadable_staged_diff_fails_closed(staged_repo, tmp_path):
