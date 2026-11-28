@@ -44,6 +44,8 @@ def _verdict(command, cwd, shell="bash"):
     pytest.param("gh api repos/o/r/issues/1/comments -F body=@- <<'EOF'\nprintenv\nEOF", id="gh-api-from-stdin"),
     pytest.param("cat <<'EOF'\nprintenv 는 막힌다\nEOF", id="cat-to-stdout"),
     pytest.param("tee notes.txt <<'EOF'\nenv | sort\nEOF", id="tee-text-file"),
+    pytest.param("S_P230=e2e; cat > \"$S_P230/msg.md\" <<'EOF'\nprintenv\nEOF\ngit commit -F \"$S_P230/msg.md\" 2>&1 | tail -3",
+                 id="shell-variable-folder"),
 ])
 def test_a_heredoc_body_kept_as_text_is_not_a_command(command, repo):
     """받는 명령이 글자로만 쓰는 heredoc 본문의 `printenv` · `.env` · `railway variables` 는 실행이 아니다."""
@@ -77,6 +79,8 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ncat memo.txt > .git/hooks/pre-commit; git commit -m x",
                  id="copied-into-a-git-hook"),
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\nGIT_EXTERNAL_DIFF=sh git diff", id="assignment-prefix"),
+    pytest.param("PATH=.:$PATH; cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit status", id="exported-name-reassigned"),
+    pytest.param("S_P230=$(bash memo.txt); cat > memo.txt <<'EOF'\nprintenv\nEOF", id="substitution-in-an-assignment"),
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit -c diff.external=sh diff", id="git-config-option"),
     pytest.param("cat > test_doc.txt <<'EOF'\n>>> import os\nprintenv\nEOF\ngit push", id="pytest-doctest-glob"),
     pytest.param("cat <<'EOF' \\\n| bash\nprintenv\nEOF", id="continued-operator-line"),

@@ -1845,16 +1845,42 @@ _HEREDOC_GIT_INERT = _HEREDOC_GIT_DATA | frozenset({"add", "push", "status", "lo
                                                     "fetch", "branch"})
 # `git commit -m "$(cat <<'EOF'` — 치환이 이 옵션의 값일 때만 메시지다 / the substitution is a message option's value
 _HEREDOC_MESSAGE_OPTIONS = frozenset({"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"})
-_HEREDOC_REDIRECT = re.compile(r"(?:\d+|&)?(>>?|>\|)(&?)[ \t]*(\S*)")
+_HEREDOC_REDIRECT = re.compile(r"(?:\d+|&)?(?:>>?|>\|)(&?)")
 
 
 def _heredoc_text_file(target):
-    """글자 파일인가 — .md · .txt 만(pytest 가 doctest 로 모으는 `test*.txt` 는 아니다), 펼침 · 글롭이 든 이름은 모른다.
-    Is the target a plain text file (.md / .txt, never a doctest-collected test*.txt)?"""
-    if not target or any(ch in target for ch in "$`*?[{~'\"\\"):
+    """글자 파일인가 — 이름이 .md · .txt 로 끝난다(pytest 가 doctest 로 모으는 `test*.txt` 는 아니다). 폴더 자리의 변수
+    (`"$S/msg.md"`)는 이름을 바꾸지 못해 받지만, 이름 자리의 펼침 · 글롭 · 이스케이프는 모른다.
+    Is the target a plain text file? A variable folder cannot change the name; any expansion in the name is unknown."""
+    if target == "/dev/null":
+        return True
+    if not target or any(ch in target for ch in "`*?[{~'\"\\"):
         return False
     name = target.rsplit("/", 1)[-1].lower()
-    return name.endswith((".md", ".txt")) and not (name.startswith("test") and name.endswith(".txt"))
+    return ("$" not in name and name.endswith((".md", ".txt"))
+            and not (name.startswith("test") and name.endswith(".txt")))
+
+
+def _heredoc_write_targets(stage):
+    """단계가 쓰는 파일들 — 코드 자리의 출력 재지정(`>` · `>>` · `>|` · `&>`)마다 그 뒤 낱말. `>&2` 같은 서술자 복제는 파일이
+    아니다. 낱말을 못 읽으면 None. The files a stage writes through output redirections; None when unreadable."""
+    mask = _audit_mask(stage)
+    code = "".join(ch if state == "c" else " " for ch, state in zip(stage, mask))
+    targets = []
+    for match in _HEREDOC_REDIRECT.finditer(code):
+        after = stage[match.end():]
+        if match.group(1):
+            if not re.match(r"[ \t]*(?:\d+|-)(?:[\s;&|)]|$)", after):
+                return None  # `>&파일` 은 쓰기다 / `>&file` writes a file
+            continue
+        try:
+            word = shlex.split(after, posix=True)[:1]
+        except ValueError:
+            return None
+        if not word:
+            return None
+        targets.append(word[0])
+    return targets
 
 
 def _git_subcommand(rest):
@@ -1883,6 +1909,11 @@ def _heredoc_inert_stage(stage):
         return False
     if not raw:
         return True  # 괄호 껍데기뿐 / only wrappers
+    if all(_ASSIGNMENT.fullmatch(word) for word in raw):
+        # 대입만 — 환경에 없는 이름이면 이 셸 안의 변수라 자식 명령에 가지 않는다(`S=…; cat > "$S/msg.md"`). 이미 내보낸
+        # 이름(PATH · GIT_* …)을 바꾸면 뒤 명령이 받는다. 값 속 치환은 따로 본다(`_heredoc_stages`).
+        # Assignments only: a name absent from the environment stays a shell variable; an exported one reaches children.
+        return all(word.split("=", 1)[0] not in os.environ for word in raw)
     head, rest = _command_words(stage)
     if not head or _command_name(raw[0].replace("\\", "/")) != head:
         return False  # 대입 · 실행 접두어가 앞에 있다 / an assignment or prefix comes first
@@ -1894,25 +1925,29 @@ def _heredoc_inert_stage(stage):
         known = head in _HEREDOC_INERT_HEADS
     if not known:
         return False
-    mask = _audit_mask(stage)
-    code = "".join(ch if state == "c" else " " for ch, state in zip(stage, mask))
-    for match in _HEREDOC_REDIRECT.finditer(code):
-        dup, target = match.group(2), match.group(3)
-        if dup:
-            if not re.fullmatch(r"\d+|-", target):
-                return False  # `>&파일` 은 쓰기다 / `>&file` writes a file
-        elif target != "/dev/null" and not _heredoc_text_file(target):
-            return False
+    targets = _heredoc_write_targets(stage)
+    if targets is None:
+        return False
     if head == "tee":
-        files = [word for word in rest if not word.startswith(("-", "<", ">"))]
-        return all(_heredoc_text_file(word) for word in files)
-    return True
+        targets += [word for word in rest if not word.startswith(("-", "<", ">"))]
+    return all(_heredoc_text_file(target) for target in targets)
+
+
+def _heredoc_stages(text, depth=0):
+    """명령의 단계들 — 코드 자리의 구분자로만 나누고(`2>&1` · 따옴표 안은 나누지 않는다) 치환 · 프로세스 치환 안도 연다.
+    Every stage, split at code-position separators only, substitution bodies included."""
+    mask = _audit_mask(text)
+    for at, segment in _code_split(text, 0, mask, (*_segment_separators(), "\n")):
+        for _, stage in _code_split(segment, at, mask, ("|&", "|")):
+            yield stage
+    if depth < _PROD_MAX_DEPTH:
+        for _, body in _audit_substitutions(text):
+            yield from _heredoc_stages(body, depth + 1)
 
 
 def _heredoc_rest_is_inert(text):
     """본문을 걷은 명령의 모든 단계(치환 안 포함)가 쓴 파일을 돌리지 못하는가 / is every stage, substitutions included, inert?"""
-    return all(_heredoc_inert_stage(stage) for segment in _all_segments(text)
-               for stage in _split_stages(segment) if stage.strip())
+    return all(_heredoc_inert_stage(stage) for stage in _heredoc_stages(text) if stage.strip())
 
 
 def _heredoc_direct_receiver(line, match):
