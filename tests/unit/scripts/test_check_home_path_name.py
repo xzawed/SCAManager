@@ -34,6 +34,8 @@ def test_own_names_come_from_the_home_folder_and_the_login_variables():
     assert {name.lower() for name in names} == {"zq9tester", "other9"}
     assert _MOD.own_names({"USER": "runner"}, home=Path("/home/runner")) == []
     assert _MOD.own_names({}, home=Path("C:/Users/runneradmin")) == []
+    # 한 글자 이름은 재지 않는다 — `C:\Users\a\…` 같은 자리 경로까지 걸린다 / one-letter names would catch placeholders
+    assert _MOD.own_names({"USERNAME": "a"}, home=Path("C:/Users/b")) == []
 
 
 def _diff(*added, removed=()):
@@ -109,6 +111,16 @@ def test_the_hook_blocks_a_staged_home_path_and_names_the_place(staged_repo):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "report.md:1" in proc.stdout
     assert _FAKE not in proc.stdout, "막는 안내가 이름을 다시 찍었다"
+
+
+def test_an_unreadable_staged_diff_fails_closed(staged_repo, tmp_path):
+    """🔴 staged diff 를 못 읽으면(리포가 아닌 곳) 재지 못한 것이라 막는다(exit 1) — 통과로 넘기지 않는다."""
+    _, env = staged_repo
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+    env = dict(env, GIT_CEILING_DIRECTORIES=str(tmp_path))
+    proc = _run(outside, env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
 def test_the_hook_passes_placeholder_paths(staged_repo):
