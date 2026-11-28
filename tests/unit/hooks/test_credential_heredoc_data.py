@@ -93,6 +93,16 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit fetch .", id="git-subcommand-outside-the-list"),
     pytest.param("git push --upload-pack=$(\ncat <<'EOF'\nprintenv\nEOF\n)", id="multiline-substitution-option"),
     pytest.param("x=$(\ncat <<'EOF'\nprintenv\nEOF\n)\n$x", id="multiline-substitution-then-run"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit commit -m \"$(cat <<'X'\nmsg\nX\nbash memo.txt)\"",
+                 id="command-glued-after-the-substitution-delimiter"),
+    pytest.param("git commit \"$(cat <<'EOF'\nprintenv\nEOF\n)\"", id="substitution-as-a-bare-argument"),
+    pytest.param("git commit -m $(cat <<'EOF'\nprintenv\nEOF\n)", id="unquoted-substitution-splits"),
+    pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF\necho y\"", id="multiline-quote-balanced-later"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit push ext::sh", id="transport-helper"),
+    pytest.param("cat > \"$N.txt\" <<'EOF'\n>>> printenv\nEOF\ngit push", id="expansion-in-the-file-name"),
+    pytest.param("cat <<'EOF' >&run.sh\nprintenv\nEOF", id="redirect-both-streams-into-a-file"),
+    pytest.param("tee run.sh <<'EOF'\nprintenv\nEOF", id="tee-into-a-script"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\necho \"$(bash memo.txt)\"", id="substitution-runs-the-file"),
     pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
@@ -107,8 +117,24 @@ def test_a_heredoc_body_that_can_run_is_still_judged(command, repo):
 
 
 def test_powershell_never_drops_a_body(repo):
-    """🔴 PowerShell 은 heredoc 이 없고 here-string 은 이 판정 밖이다 — 걷지 않는다."""
+    """🔴 PowerShell 은 heredoc 이 없고(줄마다 명령이다) here-string 은 이 판정 밖이다 — 걷지 않는다."""
+    assert _verdict("git commit -F - <<'EOF'\nprintenv\nEOF", repo, shell="powershell") is not None
     assert _verdict("@'\nprintenv\n'@ | git commit -F -", repo, shell="powershell") is not None
+
+
+def test_a_configuration_looking_name_is_not_a_shell_variable(repo, monkeypatch):
+    """🔴 대문자 여러 글자 이름(EDITOR · GIT_* …)의 대입은 환경에 없어도 셸 변수로 받지 않는다 — 프로필이 내보냈을 수 있다."""
+    monkeypatch.delenv("EDITOR", raising=False)
+    assert _verdict("EDITOR=sh; git commit -F - <<'EOF'\nprintenv\nEOF", repo) is not None
+    assert _verdict("EDITOR=sh; git commit -F - <<'EOF'\nhello\nEOF", repo) is None
+
+
+def test_an_exported_name_is_not_a_shell_variable(repo, monkeypatch):
+    """🔴 환경에 있는 이름의 대입은 자식 명령이 받는다 — 한 글자 이름이라도 걷지 않는다."""
+    monkeypatch.setenv("S", "x")
+    assert _verdict("S=e2e; cat > \"$S/msg.md\" <<'EOF'\nprintenv\nEOF", repo) is not None
+    monkeypatch.delenv("S")
+    assert _verdict("S=e2e; cat > \"$S/msg.md\" <<'EOF'\nprintenv\nEOF", repo) is None
 
 
 # witness-corpus: heredoc 을 받아 본문을 코드로 돌리는 명령 — 글자 받는 명령 목록에 넣지 않았다(넣으면 구멍)

@@ -1982,11 +1982,10 @@ def _heredoc_line_closes(line, operator=None):
     return mask[-1] == "c" and depth == 0 and (operator is None or mask[operator] == "c")
 
 
-def _heredoc_message_substitution(line, match, inner):
-    """`git commit -m "$(cat <<'EOF'` — 치환 안은 cat 하나이고, 치환은 git commit/tag/notes · gh 의 메시지 옵션 값이다.
-    Is this the message idiom: a lone cat inside a substitution that is a git/gh message option's value?"""
-    if line[inner:match.start()].strip() != "cat" or line[match.end():].strip():
-        return False
+def _heredoc_message_substitution(line, inner):
+    """`git commit -m "$(cat <<'EOF'` — 치환은 큰따옴표 안의 한 낱말이고 git commit/tag/notes · gh 의 메시지 옵션 값이다. 그 밖의
+    자리(맨 인자 · 다른 옵션)라면 본문이 옵션 · 경로로 읽힐 수 있다(`git diff "$(…)"` 의 `--output=…`). 치환 안의 명령은 나머지
+    검사가 본다. Is the substitution one double-quoted word that is a git/gh message option's value?"""
     outer = line[:inner - 2]
     if not outer.endswith('"'):
         return False
@@ -2000,9 +1999,9 @@ def _heredoc_message_substitution(line, match, inner):
 
 def _without_text_heredocs(command):
     """글자로만 쓰이는 heredoc 본문을 뺀 명령 — 걷을 수 없으면 원문 그대로다(막는 쪽).
-    걷는 것은 Bash 에서, 줄마다 heredoc 이 하나이고, 구분자를 따옴표로 쌌으며(본문에서 아무것도 펼쳐지지 않는다), 연산자 줄을
-    잇지 않고(`\\`), 닫는 줄이 있으며, 치환 안이면 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며, 명령의 나머지 단계가 모두
-    글자만 다룰 때만이다.
+    걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 연산자 줄을 잇지 않으며(`\\`), 닫는 줄이
+    있고, 치환 안이면 닫는 줄 바로 다음이 `)` 이며 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(연산자가 코드 자리), 명령의
+    나머지 단계가 모두 글자만 다룰 때만이다. 한 줄의 둘째 heredoc 본문은 걷지 않고 명령으로 판정한다(막는 쪽).
     The command without heredoc bodies that are only kept as text; the original whenever any condition is unsure."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
@@ -2020,8 +2019,8 @@ def _without_text_heredocs(command):
         match, inner = found
         literal = bool(match.group(1)) or match.group(2).startswith("\\")
         trailing = len(line) - len(line.rstrip("\\"))
-        if len(_AUDIT_HEREDOC.findall(line)) != 1 or not literal or trailing % 2:
-            return command
+        if not literal or trailing % 2:
+            return command  # 본문이 펼쳐지거나 연산자 줄이 이어진다 / the body expands or the line continues
         delimiter = match.group(2).lstrip("\\")
         end, closing = None, ""
         for j in range(i, len(lines)):
@@ -2040,7 +2039,7 @@ def _without_text_heredocs(command):
                     return command  # 치환 안에 다른 명령이 더 있다 / more commands inside the substitution
                 closing = lines[i].lstrip()
                 i += 1
-            if not _heredoc_message_substitution(line, match, inner):
+            if not _heredoc_message_substitution(line, inner):
                 return command
         if not _heredoc_line_closes(line + closing, match.start()):
             return command
