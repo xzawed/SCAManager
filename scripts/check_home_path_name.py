@@ -43,8 +43,13 @@ def home_path_pattern(names: list[str]) -> re.Pattern:
     이스케이프된 역빗금 포함. 이름 뒤는 경로 끝이어야 한다(`이름2` 는 다른 사람).
     Home paths of these names, URL-encoded too; the name must end the path segment."""
     names_re = "|".join(re.escape(name) for name in names)
-    sep = r"(?:[\\/]|%5c|%2f)+"
-    return re.compile(rf"(?i){sep}(?:users|home){sep}(?:{names_re})(?![A-Za-z0-9_.-])")
+    name = rf"(?i:{names_re})(?![A-Za-z0-9_.-])"
+    # 드라이브 문자 뒤의 `Users` 만 대소문자를 무시한다 — 드라이브 없는 `/users/` 는 웹 경로다(`/api/users/me` · GitHub 의
+    # `/users/<계정>` — Cursor #1952). Git Bash · WSL · macOS 의 홈은 대문자 `Users`, Linux 는 `home`.
+    # Case-insensitive `Users` only after a drive letter; without one, `/users/` is a web route (Cursor #1952).
+    drive = rf"\b[A-Za-z]:(?:[\\/]|%5[cC]|%2[fF])+(?i:users)(?:[\\/]|%5[cC]|%2[fF])+{name}"
+    posix = rf"(?:/|%2[fF])+(?:Users|home)(?:/|%2[fF])+{name}"
+    return re.compile(rf"{drive}|{posix}")
 
 
 def _header_path(text: str) -> str | None:

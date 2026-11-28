@@ -55,6 +55,7 @@ def _diff(*added, removed=()):
     pytest.param(f"file:///C:%5CUsers%5C{_FAKE}%5Cx", id="url-encoded-backslash"),
     pytest.param(f"%2Fhome%2F{_FAKE}%2Frepo", id="url-encoded-slash"),
     pytest.param(f"/mnt/c/Users/{_FAKE}/repo", id="wsl"),
+    pytest.param(f"c:\\users\\{_FAKE}\\x", id="lowercase-users-after-a-drive"),
 ])
 def test_my_home_path_in_an_added_line_is_found(text):
     """추가 줄의 내 홈 경로는 꼴 · 대소문자 · Git Bash · 이스케이프와 관계없이 잡는다."""
@@ -64,7 +65,10 @@ def test_my_home_path_in_an_added_line_is_found(text):
 
 # witness-corpus: 내 이름이 아닌 홈 경로 — 시험의 자리 이름 · 내 이름을 앞에 둔 다른 이름 · CI 러너
 _NOT_MY_HOME = ["C:\\Users\\me\\AppData", "C:/Users/x/work", f"C:\\Users\\{_FAKE}2\\AppData",
-                f"/home/{_FAKE}-old/repo", "C:\\Users\\runneradmin\\work", "/home/runner/work"]
+                f"/home/{_FAKE}-old/repo", "C:\\Users\\runneradmin\\work", "/home/runner/work",
+                # Cursor #1952 — 드라이브 없는 소문자 `/users/` 는 웹 경로다 / a drive-less lowercase /users/ is a web route
+                f"https://api.github.com/users/{_FAKE}", f"https://github.com/users/{_FAKE}/projects/1",
+                f"GET /api/users/{_FAKE}"]
 
 
 @pytest.mark.parametrize("text", _NOT_MY_HOME)
