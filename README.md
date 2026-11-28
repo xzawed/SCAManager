@@ -76,8 +76,8 @@ a repository; the rest stays off until you switch it on.
 | **Approve / request changes** | Acts on GitHub for you, based on the score. | **Off** |
 | **Squash-merge** | Merges the pull request once the score is high enough. | **Off** |
 
-Analysis and scoring always run. Every other row is configured per repository, on that
-repository's **⚙️ Settings** page.
+Analysis and scoring always run, and so does the Telegram summary. The other rows are configured
+per repository, on that repository's **⚙️ Settings** page.
 
 Two things happen once, when you add a repository, regardless of those settings: a **webhook is
 installed** on it, and — for **private** repositories only — a small `.scamanager/` directory
@@ -86,8 +86,9 @@ not get that commit.
 
 ## Try it without touching GitHub
 
-Before wiring anything up, you can run the same analysis over your working tree from the command
-line. It reads local files and never calls GitHub:
+Before wiring anything up — once you have cloned the repository and run `make install` (see
+[Install and run](#install-and-run)) — you can run the same analysis over your working tree from
+the command line. It reads local files and never calls GitHub:
 
 ```bash
 cp .env.example .env                   # then fill SESSION_SECRET — see below
@@ -142,7 +143,8 @@ read `.venv-semgrep/bin` as `.venv-semgrep\Scripts`.
 
 `.env.example` ships with working example values for most settings, but **`SESSION_SECRET` is
 deliberately empty and the app will not start until you fill it** — in every environment, not just
-production. Fill that, point `DATABASE_URL` at a real database, and it boots.
+production. Fill that and point `DATABASE_URL` at a real database, and it boots — the other
+required values (Telegram) already have working examples.
 
 | Variable | Why |
 |---|---|
@@ -198,8 +200,8 @@ review can be told apart from one that did.
 If the AI call genuinely failed — an API error, or a response that could not be parsed — the
 analysis is kept but no score is stored.
 
-The static half works the same way. Every deployment is meant to install 16 analyzers under a
-fixed contract. If one of them is missing and it applies to a file in the current change, that
+The static half works the same way. 16 analyzers make up a fixed contract, and the Docker image
+installs all of them. If one of them is missing and it applies to a file in the current change, that
 analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. A run that
 could not analyze what it was given should not be able to score well.
 
@@ -209,8 +211,8 @@ could not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **25** of those also have a static
-analyzer behind them. There are **24 registered analyzers**; **16** ship in every deployment as the
-contract described above, and the rest run when their binary happens to be on `PATH`.
+analyzer behind them. There are **24 registered analyzers**; **16** of them are the contract
+described above, and the rest run when their binary happens to be on `PATH`.
 
 The Docker image installs the whole contract. A local `make install` provides only part of it, so
 on such a machine a change in a language whose required analyzer is missing is marked incomplete —
