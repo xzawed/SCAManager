@@ -7,7 +7,6 @@ README 이미지는 git 에 들어가 렌더링된다 — 시드가 낡으면 �
 """
 import importlib
 import json
-import pkgutil
 import sys
 from pathlib import Path
 
@@ -27,10 +26,11 @@ _BREAKDOWN_MAX = {"code_quality": 25, "security": 20, "commit_message": 15, "ai_
 @pytest.fixture
 def db_path(tmp_path):
     from src.database import Base
-    import src.models as models
 
-    for _, name, _ in pkgutil.iter_modules(models.__path__):
-        importlib.import_module(f"src.models.{name}")
+    # 모델 모듈을 하나씩 import 해야 표가 등록된다(`src/models/__init__.py` 는 비어 있다)
+    # each model module must be imported for its table to register (the package __init__ is empty)
+    for module in sorted((_ROOT / "src" / "models").glob("[!_]*.py")):
+        importlib.import_module(f"src.models.{module.stem}")
     path = tmp_path / "readme.db"
     engine = create_engine(f"sqlite:///{path}")
     Base.metadata.create_all(engine)
@@ -78,6 +78,16 @@ def test_the_seed_invents_no_usage_or_cost(db_path):
     tables = {row[0] for row in _rows(db_path, "SELECT name FROM sqlite_master WHERE type='table'")}
     for table in tables & {"claude_usage", "ai_usage", "usage_records", "insight_cache"}:
         assert _rows(db_path, f"SELECT COUNT(*) FROM {table}")[0][0] == 0, table
+
+
+def test_the_entry_point_seeds_a_given_file_and_rejects_a_missing_one(db_path, capsys):
+    """진입점 — 파일 하나를 받아 시드하고 대표 id 를 찍는다. 인자가 없으면 사용법과 종료 코드 2."""
+    assert readme_seed.main([]) == 2
+    assert "usage" in capsys.readouterr().out
+    assert readme_seed.main([db_path]) == 0
+    printed = capsys.readouterr().out
+    assert "'en'" in printed and "'ko'" in printed, printed
+    assert _rows(db_path, "SELECT COUNT(*) FROM analyses")[0][0] > 0
 
 
 def test_seeding_twice_keeps_one_history(db_path):

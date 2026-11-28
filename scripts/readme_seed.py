@@ -11,7 +11,8 @@ Seed for the README screenshots: seven days of analyses and one featured analysi
 - 대표 분석은 상세 화면이 그리는 키(AI 요약 · 제안 · 항목 피드백 · 파일 피드백 · 정적 이슈)를 채운 데모 글이다 — 캡션이
   «시드한 데모» 라고 적는다.
 
-사용 / Usage: `scripts/capture_readme_hero.py` 가 부른다(직접 부를 일은 없다).
+사용 / Usage: `scripts/capture_readme_hero.py` 가 부른다. 스키마가 선 SQLite 파일에 손으로 다시 넣어 볼 때는
+`py -3 scripts/readme_seed.py <sqlite 파일>` — 대표 분석 id 를 찍는다.
 """
 from __future__ import annotations
 
@@ -165,3 +166,27 @@ def seed(db_path: str) -> dict[str, int]:
         conn.commit()
     engine.dispose()
     return featured
+
+
+def _make_stdout_safe() -> None:
+    """Windows cp949 stdout 에서 한글 출력이 죽지 않게 UTF-8 로 다시 연다(관용구 — `scripts/check_dual_import.py`).
+    Reopen stdout as UTF-8 so Korean output does not crash a cp949 console."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # 캡처된 stream 등 reconfigure 미지원 — 무시 / stream without reconfigure
+
+
+def main(argv: list[str] | None = None) -> int:
+    """스키마가 선 SQLite 파일에 시드를 넣고 {로케일: 대표 분석 id} 를 찍는다 / seed a schema-ready SQLite file."""
+    _make_stdout_safe()
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print("사용 / usage: py -3 scripts/readme_seed.py <sqlite 파일>")
+        return 2
+    print(seed(args[0]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
