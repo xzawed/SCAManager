@@ -641,12 +641,16 @@ def _record(assigned: dict[str, str | None], match: re.Match[str], *, keeps: boo
     assigned[match.group("name")] = value[0] if value else None
 
 
-def _count_value(value: str, expanded: bool) -> dict[str, int]:
-    """게시될 값의 꼴 — 글자 그대로면 홈 경로만 더 센다(나머지 꼴은 명령 글자에서 이미 쟀다). 변수를 풀어 달라졌으면 모든 꼴을
-    다시 잰다 — 조각마다는 꼴이 아니어도 이은 값은 꼴일 수 있다(그때 개수는 겹쳐 셀 수 있다 · 막는 판정은 같다).
-    A literal value adds home paths only; an expanded value is re-counted for every kind (joined pieces may form a shape).
-    """
-    return count_kinds(value) if expanded else count_kinds(value, only=("local-home-path",))
+def _count_value(value: str, measured: str) -> dict[str, int]:
+    """게시될 값의 꼴 — 값이 이미 잰 명령 글자(`measured`)에 **한 낱말로** 그대로 있으면(앞이 공백 · 따옴표 · `=`, 뒤가
+    공백 · 따옴표) 홈 경로만 더 센다 — 나머지 꼴은 거기서 쟀다. 아니면 모든 꼴로 다시 잰다: 따옴표 · 이스케이프를 벗기거나
+    변수를 풀면 조각이 이어져 명령 글자에는 없던 꼴이 생기고(`ghp_AB\\CD…` · `ghp_AB'CD'…` · `"ghp_AB""CD…"`), 붙여 쓴
+    짧은 플래그(`-b<값>`)는 앞 글자 때문에 꼴의 경계가 사라진다 — bash 는 이은 값을 게시한다(원장 #1940 M03 P1-15 실측).
+    예전에는 «변수를 풀었는가» 만 보아 이런 값을 글자 그대로로 여겨 홈 경로만 셌다.
+    A value standing verbatim as one word in the measured command text adds home paths only; any other value is
+    re-counted for every kind (joined pieces, or a short flag glued to it, hide the shape from the command text)."""
+    seen = not value or re.search(r"(?<![^\s\"'=])" + re.escape(value) + r"(?![^\s\"'])", measured)
+    return count_kinds(value, only=("local-home-path",)) if seen else count_kinds(value)
 
 
 def _join_continuations(text: str) -> str:
@@ -790,7 +794,7 @@ def _measure_stdin(rest: str, before: str, assigned: dict[str, str | None], path
         if value is None:
             unread.append("(here-string 본문을 못 잰다)")
         else:
-            _add(counts, _count_value(*value))
+            _add(counts, _count_value(value[0], rest))
         return
     if kind == "dup" or not word or not _SIMPLE_WORD.fullmatch(word):
         unread.append("(stdin 이 다른 fd 에서 오거나 파일 이름을 못 풀었다)")
@@ -888,7 +892,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
             if expanded is None:
                 unread.append("(인라인 본문의 변수를 같은 명령 안의 대입으로 풀지 못했다)")
                 continue
-            _add(counts, _count_value(expanded, expanded=expanded != text))
+            _add(counts, _count_value(expanded, rest))
         if "-" in paths:
             _measure_stdin(rest, before, assigned, path_assigned, base, counts, unread, rewritten_note, shell)
         for raw in paths:
