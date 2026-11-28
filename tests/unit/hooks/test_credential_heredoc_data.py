@@ -111,6 +111,7 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat <<'A' <<'B'\na-body\nA\ncat <<'X'\nB\nprintenv\nX", id="fake-operator-in-the-second-body"),
     # bash 실측 — `${x:-<<'A'}` 는 연산자가 아니다, 다음 줄이 돈다 / measured: no heredoc inside `${…}`
     pytest.param("echo ${x:-<<'A'}\nprintenv\nA", id="operator-text-inside-a-parameter-expansion"),
+    pytest.param("echo ${x:-<<'A' }\nprintenv\nA", id="operator-text-then-space-inside-an-expansion"),
     # bash 실측 — 구분자 낱말 `'EO'F` 는 EOF 다: EOF 뒤 줄이 돈다 / measured: the delimiter is the whole word
     pytest.param("cat <<'EO'F\nbody\nEOF\nprintenv\nEO", id="delimiter-word-goes-on"),
     # bash 실측 — 글자 명령 이름을 함수로 덮어 본문을 sh 에 넘긴다 / measured: a function shadows an inert name
