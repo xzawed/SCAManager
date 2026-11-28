@@ -44,8 +44,10 @@ def _verdict(command, cwd, shell="bash"):
     pytest.param("gh api repos/o/r/issues/1/comments -F body=@- <<'EOF'\nprintenv\nEOF", id="gh-api-from-stdin"),
     pytest.param("cat <<'EOF'\nprintenv 는 막힌다\nEOF", id="cat-to-stdout"),
     pytest.param("tee notes.txt <<'EOF'\nenv | sort\nEOF", id="tee-text-file"),
-    pytest.param("S_P230=e2e; cat > \"$S_P230/msg.md\" <<'EOF'\nprintenv\nEOF\ngit commit -F \"$S_P230/msg.md\" 2>&1 | tail -3",
+    pytest.param("S_p230=e2e; cat > \"$S_p230/msg.md\" <<'EOF'\nprintenv\nEOF\ngit commit -F \"$S_p230/msg.md\" 2>&1 | tail -3",
                  id="shell-variable-folder"),
+    pytest.param("cat <<'EOF' | wc -l\nprintenv\nEOF", id="piped-into-a-counter"),
+    pytest.param("git add -A && git commit -F - <<'EOF'\nprintenv\nEOF\ngit push -u origin fix/x", id="commit-then-push"),
 ])
 def test_a_heredoc_body_kept_as_text_is_not_a_command(command, repo):
     """받는 명령이 글자로만 쓰는 heredoc 본문의 `printenv` · `.env` · `railway variables` 는 실행이 아니다."""
@@ -68,7 +70,6 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
 
 @pytest.mark.parametrize("command", [
     pytest.param("cat <<'EOF' | bash\nprintenv\nEOF", id="piped-into-a-shell"),
-    pytest.param("cat <<'EOF' | wc -l\nprintenv\nEOF", id="piped-anywhere"),
     pytest.param("cat <<EOF\n$(printenv)\nEOF", id="unquoted-delimiter-expands"),
     pytest.param("eval \"$(cat <<'EOF'\nprintenv\nEOF\n)\"", id="substitution-fed-to-eval"),
     pytest.param("$(cat <<'EOF'\nprintenv\nEOF\n)", id="substitution-in-command-position"),
@@ -84,6 +85,14 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit -c diff.external=sh diff", id="git-config-option"),
     pytest.param("cat > test_doc.txt <<'EOF'\n>>> import os\nprintenv\nEOF\ngit push", id="pytest-doctest-glob"),
     pytest.param("cat <<'EOF' \\\n| bash\nprintenv\nEOF", id="continued-operator-line"),
+    pytest.param("cat <<'EOF' \\\n| bash\nprintenv\nEOF\ngit status", id="continued-operator-line-then-more"),
+    pytest.param("EDITOR=sh; git commit -F - <<'EOF'\nprintenv\nEOF", id="configuration-variable-assigned"),
+    pytest.param("git commit -e -F - <<'EOF'\nprintenv\nEOF", id="editor-option"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit push --receive-pack=./memo.txt ../other",
+                 id="program-taking-git-option"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit fetch .", id="git-subcommand-outside-the-list"),
+    pytest.param("git push --upload-pack=$(\ncat <<'EOF'\nprintenv\nEOF\n)", id="multiline-substitution-option"),
+    pytest.param("x=$(\ncat <<'EOF'\nprintenv\nEOF\n)\n$x", id="multiline-substitution-then-run"),
     pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),

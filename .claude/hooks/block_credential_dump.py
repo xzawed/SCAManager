@@ -1832,20 +1832,30 @@ def _decide_segment(segment, marked=None):
 
 
 # ── 글자로만 쓰이는 heredoc 본문은 명령이 아니다 (원장 #1940 M06 P2-30) ──────────────────────────────────────────────
-# 운영 판정(`_prod_without_heredoc_data`)처럼 본문을 걷되 허용 목록으로만 — 받는 명령 · 쓰는 파일 · 명령의 나머지가 모두
-# 글자만 다룰 때다. 하나라도 모르면 원문 그대로(본문 줄까지 명령으로) 판정한다.
-# Drop a heredoc body only when an allowlist holds for its receiver, the files written and the rest of the command.
-_HEREDOC_DATA_HEADS = frozenset({"cat", "tee"})
-_HEREDOC_GIT_DATA = frozenset({"commit", "tag", "notes"})
-_HEREDOC_GH_DATA = frozenset({"pr", "issue", "api", "release"})
-# 명령의 나머지에 와도 쓴 파일을 돌리지 못하는 명령 / commands that cannot run a file written by the same command
+# 운영 판정(`_prod_without_heredoc_data`)처럼 본문을 걷되 허용 목록으로만 — 명령의 나머지(본문 밖)의 모든 단계가 글자만 다루는
+# 명령이고, 쓰는 파일이 글자 파일뿐일 때다. 하나라도 모르면 원문 그대로(본문 줄까지 명령으로) 판정한다.
+# Drop a heredoc body only when every stage of the rest of the command is an allowlisted text-only command.
 _HEREDOC_INERT_HEADS = frozenset({"cat", "tee", "echo", "printf", "cd", "ls", "head", "tail", "wc", "grep", "mkdir",
                                   "pwd", "true", "false", "sleep"})
-_HEREDOC_GIT_INERT = _HEREDOC_GIT_DATA | frozenset({"add", "push", "status", "log", "diff", "show", "rev-parse",
-                                                    "fetch", "branch"})
+# 본문을 메시지로 받는 git · gh 하위 명령 — `git commit -m "$(cat <<'EOF'` 의 바깥 명령도 이것이어야 한다
+# git and gh subcommands that take the body as a message
+_HEREDOC_GIT_MESSAGE = frozenset({"commit", "tag", "notes"})
+_HEREDOC_GH_DATA = frozenset({"pr", "issue", "api", "release"})
+_HEREDOC_GIT_INERT = _HEREDOC_GIT_MESSAGE | frozenset({"add", "push", "status", "log", "diff", "show", "rev-parse"})
+# 이 git 단계들에서 받는 옵션 — 프로그램 · 파일을 받는 옵션(`--receive-pack` · `--exec` · `--output` · `-e`)은 목록 밖이다
+# options accepted on those git stages; program- or file-taking options stay outside
+_HEREDOC_GIT_OPTIONS = frozenset({"-q", "--quiet", "-A", "-a", "--all", "-u", "--set-upstream", "-F", "--file", "-m",
+                                  "--message", "-s", "--signoff", "--no-verify", "--amend", "--no-edit", "--oneline",
+                                  "--short", "--stat", "--name-only", "--name-status", "--cached", "--staged",
+                                  "--porcelain", "-v", "--verbose", "--tags", "--dry-run", "-n"})
+_HEREDOC_GIT_VALUE_OPTIONS = frozenset({"-F", "--file", "-m", "--message", "-C"})
+_HEREDOC_GIT_FORMAT = re.compile(r"--(?:format|pretty)=[^\s]*|-\d+")
 # `git commit -m "$(cat <<'EOF'` — 치환이 이 옵션의 값일 때만 메시지다 / the substitution is a message option's value
 _HEREDOC_MESSAGE_OPTIONS = frozenset({"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"})
 _HEREDOC_REDIRECT = re.compile(r"(?:\d+|&)?(?:>>?|>\|)(&?)")
+# 셸 변수로 받는 대입 이름 — 환경 설정 변수(PATH · EDITOR · GIT_* …)는 관례상 대문자 여러 글자다
+# assignment names taken as shell variables; configuration variables are conventionally multi-letter upper case
+_HEREDOC_SHELL_VARIABLE = re.compile(r"[A-Z]|[A-Za-z_][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*")
 
 
 def _heredoc_text_file(target):
@@ -1883,11 +1893,12 @@ def _heredoc_write_targets(stage):
     return targets
 
 
-def _git_subcommand(rest):
-    """git 의 하위 명령 — `-C 폴더` · `-q` 만 건너뛴다. 설정을 바꾸는 `-c` 등 다른 앞 옵션이면 None(외부 diff · pager 가 돈다).
-    The git subcommand past `-C dir` / `-q`; None behind any other leading option (`-c` can run a program)."""
-    k = 0
-    while k < len(rest):
+def _git_inert(rest):
+    """git 단계가 글자만 다루는가 — 하위 명령이 목록 안이고, 옵션이 모두 받는 옵션이며(값을 받는 옵션의 값은 건너뛴다), 낱말에
+    전송 도우미(`ext::`)가 없다. 앞 옵션은 `-C 폴더` · `-q` 만이다(`-c` 는 외부 diff · pager 를 바꾼다).
+    Is this git stage text-only: a listed subcommand, accepted options only, no transport helper?"""
+    k, sub = 0, None
+    while k < len(rest) and sub is None:
         if rest[k] == "-C":
             k += 2
         elif rest[k] in ("-q", "--no-pager"):
@@ -1895,14 +1906,26 @@ def _git_subcommand(rest):
         elif rest[k].startswith("-"):
             return None
         else:
-            return rest[k]
-    return None
+            sub, k = rest[k], k + 1
+    if sub not in _HEREDOC_GIT_INERT:
+        return None
+    while k < len(rest):
+        word = rest[k]
+        if "::" in word:
+            return None
+        if word in _HEREDOC_GIT_VALUE_OPTIONS:
+            k += 2
+            continue
+        if word.startswith("-") and word not in _HEREDOC_GIT_OPTIONS and not _HEREDOC_GIT_FORMAT.fullmatch(word):
+            return None
+        k += 1
+    return sub
 
 
 def _heredoc_inert_stage(stage):
-    """명령의 나머지 한 단계가 쓴 파일을 돌리지 못하는가 — 접두어 · 대입 없이(`GIT_EXTERNAL_DIFF=sh git diff`) 글자만 다루는
-    명령이고, 쓰는 곳은 글자 파일 · /dev/null · 파일 서술자뿐이다.
-    Can this stage not run a file the command wrote? No prefix or assignment, an inert head, text-only writes."""
+    """명령의 나머지 한 단계가 본문 · 쓴 파일을 돌리지 못하는가 — 접두어 · 대입 없이(`GIT_EXTERNAL_DIFF=sh git diff`) 글자만
+    다루는 명령이고, 쓰는 곳은 글자 파일 · /dev/null · 파일 서술자뿐이다. 대입만 있는 단계는 셸 변수 이름일 때만이다.
+    Can this stage not run the body or a written file? An inert head, no prefix, text-only writes."""
     try:
         raw = [word for word in (token.strip("(){}") for token in shlex.split(stage, posix=True)) if word]
     except ValueError:
@@ -1910,15 +1933,15 @@ def _heredoc_inert_stage(stage):
     if not raw:
         return True  # 괄호 껍데기뿐 / only wrappers
     if all(_ASSIGNMENT.fullmatch(word) for word in raw):
-        # 대입만 — 환경에 없는 이름이면 이 셸 안의 변수라 자식 명령에 가지 않는다(`S=…; cat > "$S/msg.md"`). 이미 내보낸
-        # 이름(PATH · GIT_* …)을 바꾸면 뒤 명령이 받는다. 값 속 치환은 따로 본다(`_heredoc_stages`).
-        # Assignments only: a name absent from the environment stays a shell variable; an exported one reaches children.
-        return all(word.split("=", 1)[0] not in os.environ for word in raw)
+        # 대입만 — 환경에 없는 셸 변수 이름이면 자식 명령에 가지 않는다(`S=…; cat > "$S/msg.md"`). 값 속 치환은 따로 본다.
+        # Assignments only: a shell-variable name absent from the environment never reaches a child process.
+        names = [word.split("=", 1)[0] for word in raw]
+        return all(_HEREDOC_SHELL_VARIABLE.fullmatch(name) and name not in os.environ for name in names)
     head, rest = _command_words(stage)
     if not head or _command_name(raw[0].replace("\\", "/")) != head:
         return False  # 대입 · 실행 접두어가 앞에 있다 / an assignment or prefix comes first
     if head == "git":
-        known = _git_subcommand(rest) in _HEREDOC_GIT_INERT
+        known = _git_inert(rest) is not None
     elif head == "gh":
         known = bool(rest) and rest[0] in _HEREDOC_GH_DATA
     else:
@@ -1945,24 +1968,18 @@ def _heredoc_stages(text, depth=0):
             yield from _heredoc_stages(body, depth + 1)
 
 
-def _heredoc_rest_is_inert(text):
-    """본문을 걷은 명령의 모든 단계(치환 안 포함)가 쓴 파일을 돌리지 못하는가 / is every stage, substitutions included, inert?"""
-    return all(_heredoc_inert_stage(stage) for stage in _heredoc_stages(text) if stage.strip())
-
-
-def _heredoc_direct_receiver(line, match):
-    """`받는명령 … <<'EOF'` 의 받는 명령이 글자만 쓰는가 — 연산자 앞뒤가 한 단계(파이프 없음)이고 cat · tee · git commit/tag/notes ·
-    gh pr/issue/api/release 다. Does the receiver only keep the body as text (one stage, a data command)?"""
-    before = (_split_segments(line[:match.start()]) or [""])[-1]
-    after = (_split_segments(line[match.end():]) or [""])[0]
-    if len(_split_stages(before)) != 1 or len(_split_stages(after)) != 1:
-        return False  # 파이프로 받거나 넘긴다 / piped in or out
-    head, rest = _command_words(before + " " + after)
-    if head == "git":
-        return _git_subcommand(rest) in _HEREDOC_GIT_DATA
-    if head == "gh":
-        return bool(rest) and rest[0] in _HEREDOC_GH_DATA
-    return head in _HEREDOC_DATA_HEADS
+def _heredoc_line_closes(line, operator=None):
+    """줄 하나가 제 안에서 닫히는가 — 따옴표 · 괄호가 줄 끝에서 모두 닫히고, 연산자(있으면)가 코드 자리다. 줄을 넘는 따옴표 ·
+    치환(`echo "x` · `x=$(`) 안에서는 heredoc 을 확신할 수 없다.
+    Does the line close on its own (quotes and parentheses), with the operator at a code position?"""
+    mask = _audit_mask(line + "\n")
+    depth = 0
+    for ch, state in zip(line, mask):
+        if state == "c" and ch in "()":
+            depth += 1 if ch == "(" else -1
+            if depth < 0:
+                return False
+    return mask[-1] == "c" and depth == 0 and (operator is None or mask[operator] == "c")
 
 
 def _heredoc_message_substitution(line, match, inner):
@@ -1977,25 +1994,27 @@ def _heredoc_message_substitution(line, match, inner):
     if not rest or rest[-1] not in _HEREDOC_MESSAGE_OPTIONS:
         return False
     if head == "git":
-        return _git_subcommand(rest) in _HEREDOC_GIT_DATA
+        return _git_inert(rest) in _HEREDOC_GIT_MESSAGE
     return head == "gh" and rest[0] in _HEREDOC_GH_DATA
 
 
 def _without_text_heredocs(command):
     """글자로만 쓰이는 heredoc 본문을 뺀 명령 — 걷을 수 없으면 원문 그대로다(막는 쪽).
     걷는 것은 Bash 에서, 줄마다 heredoc 이 하나이고, 구분자를 따옴표로 쌌으며(본문에서 아무것도 펼쳐지지 않는다), 연산자 줄을
-    잇지 않고(`\\`), 닫는 줄이 있으며, 받는 명령이 글자만 쓰고, 연산자가 실제로 코드 자리에 있고(여러 줄 따옴표 안이 아니다),
-    명령의 나머지가 쓴 파일을 돌리지 못할 때만이다.
+    잇지 않고(`\\`), 닫는 줄이 있으며, 치환 안이면 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며, 명령의 나머지 단계가 모두
+    글자만 다룰 때만이다.
     The command without heredoc bodies that are only kept as text; the original whenever any condition is unsure."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
     lines = command.split("\n")
-    kept, operators, i = [], [], 0
+    kept, i = [], 0
     while i < len(lines):
         line = lines[i]
         i += 1
         found = _audit_find_heredoc(line)
         if not found:
+            if not _heredoc_line_closes(line):
+                return command
             kept.append(line)
             continue
         match, inner = found
@@ -2015,10 +2034,7 @@ def _without_text_heredocs(command):
         if end is None:
             return command  # 닫는 줄이 없다 / never closed
         i = end + 1
-        if inner is None:
-            if not _heredoc_direct_receiver(line, match):
-                return command
-        else:
+        if inner is not None:
             if not closing:
                 if i >= len(lines) or not lines[i].lstrip().startswith(")"):
                     return command  # 치환 안에 다른 명령이 더 있다 / more commands inside the substitution
@@ -2026,13 +2042,16 @@ def _without_text_heredocs(command):
                 i += 1
             if not _heredoc_message_substitution(line, match, inner):
                 return command
-        operators.append(sum(len(each) + 1 for each in kept) + match.start())
+        if not _heredoc_line_closes(line + closing, match.start()):
+            return command
         kept.append(line + closing)
     text = "\n".join(kept)
-    mask = _audit_mask(text + "\n")
-    if mask[-1] != "c" or any(mask[at] != "c" for at in operators):
-        return command  # 따옴표가 줄을 넘어 이어진다 — 연산자가 글자 안일 수 있다 / quotes span lines
     return text if _heredoc_rest_is_inert(text) else command
+
+
+def _heredoc_rest_is_inert(text):
+    """본문을 걷은 명령의 모든 단계(치환 안 포함)가 본문 · 쓴 파일을 돌리지 못하는가 / is every stage inert?"""
+    return all(_heredoc_inert_stage(stage) for stage in _heredoc_stages(text) if stage.strip())
 
 
 def decide(command):
