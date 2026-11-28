@@ -1940,6 +1940,11 @@ def _heredoc_inert_stage(stage):
     head, rest = _command_words(stage)
     if not head or _command_name(raw[0].replace("\\", "/")) != head:
         return False  # 대입 · 실행 접두어가 앞에 있다 / an assignment or prefix comes first
+    mask = _audit_mask(stage)
+    if re.search(r"\(\s*\)", "".join(ch if state == "c" else " " for ch, state in zip(stage, mask))):
+        # 함수 정의 — `cat() { sh; }; cat <<'A'` 는 글자 명령 이름으로 본문을 sh 에 넘긴다(bash 실측)
+        # a function definition can shadow an inert name (measured: `cat() { sh; }` runs the body)
+        return False
     if head == "git":
         known = _git_inert(rest) is not None
     elif head == "gh":
@@ -2017,10 +2022,14 @@ def _without_text_heredocs(command):
             kept.append(line)
             continue
         match, inner = found
-        if len(_AUDIT_HEREDOC.findall(line)) != 1 or "${" in line[:match.start()]:
+        after = line[match.end():match.end() + 1]
+        if (len(_AUDIT_HEREDOC.findall(line)) != 1 or "${" in line[:match.start()]
+                or (after and not after.isspace() and after not in ";&|<>()")):
             # 둘째 연산자의 본문 속 가짜 연산자가 실제 명령 줄을 삼키고(`cat <<'A' <<'B'` 뒤 `cat <<'X'`), 찾기는 `${…}` 를
-            # 몰라 펼침 속 글자를 연산자로 읽는다(`echo ${x:-<<'A'}` — bash 는 다음 줄을 돌린다). 본문 경계를 확신할 수 없다.
-            # A second operator, or one that may sit inside `${…}`: the body boundary is unsure (both measured in bash).
+            # 몰라 펼침 속 글자를 연산자로 읽으며(`echo ${x:-<<'A'}`), 구분자 낱말이 더 이어지면 bash 의 구분자는 따옴표를 뗀
+            # 낱말 전체다(`<<'EO'F` 는 EOF — 찾기는 EO 로 읽어 EOF 뒤의 명령 줄을 걷었다). 셋 다 bash 로 실측했다.
+            # A second operator, one that may sit inside `${…}`, or a delimiter word that goes on: the body boundary is
+            # unsure (all three measured in bash).
             return command
         if not (match.group(1) or match.group(2).startswith("\\")):
             return command  # 따옴표 없는 구분자 — 본문의 치환 · 변수가 펼쳐진다 / an unquoted delimiter expands the body

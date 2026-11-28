@@ -111,6 +111,11 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat <<'A' <<'B'\na-body\nA\ncat <<'X'\nB\nprintenv\nX", id="fake-operator-in-the-second-body"),
     # bash 실측 — `${x:-<<'A'}` 는 연산자가 아니다, 다음 줄이 돈다 / measured: no heredoc inside `${…}`
     pytest.param("echo ${x:-<<'A'}\nprintenv\nA", id="operator-text-inside-a-parameter-expansion"),
+    # bash 실측 — 구분자 낱말 `'EO'F` 는 EOF 다: EOF 뒤 줄이 돈다 / measured: the delimiter is the whole word
+    pytest.param("cat <<'EO'F\nbody\nEOF\nprintenv\nEO", id="delimiter-word-goes-on"),
+    # bash 실측 — 글자 명령 이름을 함수로 덮어 본문을 sh 에 넘긴다 / measured: a function shadows an inert name
+    pytest.param("cat() { sh; }; cat <<'A'\nprintenv\nA", id="function-shadows-an-inert-name"),
+    pytest.param("git() {\n  sh\n}\ngit commit -F - <<'A'\nprintenv\nA", id="multiline-function-shadows-git"),
 ])
 def test_a_heredoc_body_that_can_run_is_still_judged(command, repo):
     """🔴 본문이 셸 · 실행기로 가거나, 쓴 파일을 같은 명령이 돌릴 수 있거나, 경계를 확신할 수 없으면 본문 줄까지 판정한다.
