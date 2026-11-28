@@ -107,6 +107,10 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
     pytest.param("cat <<'A' && bash <<'B'\nx\nA\nprintenv\nB", id="second-heredoc-on-the-line"),
+    # bash 실측 — 둘째 본문 속 가짜 연산자가 B 뒤의 실제 명령 줄을 삼킨다 / measured: a fake operator swallows a real line
+    pytest.param("cat <<'A' <<'B'\na-body\nA\ncat <<'X'\nB\nprintenv\nX", id="fake-operator-in-the-second-body"),
+    # bash 실측 — `${x:-<<'A'}` 는 연산자가 아니다, 다음 줄이 돈다 / measured: no heredoc inside `${…}`
+    pytest.param("echo ${x:-<<'A'}\nprintenv\nA", id="operator-text-inside-a-parameter-expansion"),
 ])
 def test_a_heredoc_body_that_can_run_is_still_judged(command, repo):
     """🔴 본문이 셸 · 실행기로 가거나, 쓴 파일을 같은 명령이 돌릴 수 있거나, 경계를 확신할 수 없으면 본문 줄까지 판정한다.

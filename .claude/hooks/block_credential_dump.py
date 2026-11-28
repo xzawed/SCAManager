@@ -2001,7 +2001,7 @@ def _without_text_heredocs(command):
     """글자로만 쓰이는 heredoc 본문을 뺀 명령 — 걷을 수 없으면 원문 그대로다(막는 쪽).
     걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 닫는 줄이 있고, 치환 안이면 닫는 줄 바로
     다음이 `)` 이며 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(따옴표 · 괄호 · 줄 잇기 `\\` — 연산자가 코드 자리), 명령의
-    나머지 단계가 모두 글자만 다룰 때만이다. 한 줄의 둘째 heredoc 본문은 걷지 않고 명령으로 판정한다(막는 쪽).
+    나머지 단계가 모두 글자만 다룰 때만이다. 연산자 줄에 `<<` 가 둘 이상이거나 연산자 앞에 `${` 가 있으면 걷지 않는다.
     The command without heredoc bodies that are only kept as text; the original whenever any condition is unsure."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
@@ -2017,6 +2017,11 @@ def _without_text_heredocs(command):
             kept.append(line)
             continue
         match, inner = found
+        if len(_AUDIT_HEREDOC.findall(line)) != 1 or "${" in line[:match.start()]:
+            # 둘째 연산자의 본문 속 가짜 연산자가 실제 명령 줄을 삼키고(`cat <<'A' <<'B'` 뒤 `cat <<'X'`), 찾기는 `${…}` 를
+            # 몰라 펼침 속 글자를 연산자로 읽는다(`echo ${x:-<<'A'}` — bash 는 다음 줄을 돌린다). 본문 경계를 확신할 수 없다.
+            # A second operator, or one that may sit inside `${…}`: the body boundary is unsure (both measured in bash).
+            return command
         if not (match.group(1) or match.group(2).startswith("\\")):
             return command  # 따옴표 없는 구분자 — 본문의 치환 · 변수가 펼쳐진다 / an unquoted delimiter expands the body
         delimiter = match.group(2).lstrip("\\")
