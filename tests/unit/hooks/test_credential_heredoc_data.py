@@ -120,6 +120,9 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("gh pr create --editor <<'EOF'\nprintenv\nEOF", id="gh-editor"),
     pytest.param("gh issue create -e <<'EOF'\nprintenv\nEOF", id="gh-editor-short"),
     pytest.param("gh pr comment 1 --web <<'EOF'\nprintenv\nEOF", id="gh-web"),
+    # 치환이 맨 인자면 본문이 옵션(`--editor`)으로 읽힐 수 있다 — 메시지 옵션의 값일 때만 걷는다
+    # a substitution as a bare argument could smuggle an option; only a message option's value is taken
+    pytest.param("gh pr comment 1 \"$(cat <<'EOF'\nprintenv\nEOF\n)\"", id="gh-substitution-as-a-bare-argument"),
     pytest.param("tee .git/config <<'EOF'\n[alias]\ncommit = !printenv\nEOF\ngit commit -m x", id="body-as-a-git-alias"),
     pytest.param("tee .git/config <<'EOF'\n[core]\nfsmonitor = printenv\nEOF\ngit status", id="body-as-a-git-fsmonitor"),
     # Grok 70759f1f 반례 — 쓰기 대상이 글자로는 .md 로 끝나지만 펼치면 .git/config / the target only looks like .md
