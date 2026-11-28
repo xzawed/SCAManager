@@ -103,6 +103,9 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat <<'EOF' >&run.sh\nprintenv\nEOF", id="redirect-both-streams-into-a-file"),
     pytest.param("tee run.sh <<'EOF'\nprintenv\nEOF", id="tee-into-a-script"),
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\necho \"$(bash memo.txt)\"", id="substitution-runs-the-file"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\nls \"$(cat memo.txt)\"", id="written-text-becomes-an-argument"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\necho `cat memo.txt`", id="backtick-substitution"),
+    pytest.param("printf -v PATH '%s' x; cat > memo.txt <<'EOF'\nprintenv\nEOF", id="printf-assigns-a-variable"),
     pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
@@ -124,6 +127,12 @@ def test_a_heredoc_body_that_can_run_is_still_judged(command, repo):
     The same command with a harmless body word passes, so the denial really comes from the judged body."""
     assert _verdict(command, repo) is not None, command
     assert _verdict(command.replace("printenv", "hello"), repo) is None, command
+
+
+def test_a_path_written_into_the_body_is_not_read_through_a_substitution(repo):
+    """🔴 본문에 적은 경로를 같은 명령의 치환이 인자로 넘기면 그 파일을 읽는다(`cat "$(cat memo.txt)"` → `.env`) — 걷지 않는다.
+    걷기 전에는 본문 줄 `.env` 가 판정되어 막혔다. A path written into the body would be read through a substitution."""
+    assert _verdict("cat > memo.txt <<'EOF'\n.env\nEOF\ncat \"$(cat memo.txt)\"", repo) is not None
 
 
 def test_powershell_never_drops_a_body(repo):

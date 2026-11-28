@@ -1950,7 +1950,8 @@ def _heredoc_inert_stage(stage):
     elif head == "gh":
         known = bool(rest) and rest[0] in _HEREDOC_GH_DATA
     else:
-        known = head in _HEREDOC_INERT_HEADS
+        # `printf -v 이름` 은 대입이다(`printf -v PATH …` 는 내보낸 변수를 바꾼다) / printf -v assigns a variable
+        known = head in _HEREDOC_INERT_HEADS and not (head == "printf" and any(w.startswith("-v") for w in rest))
     if not known:
         return False
     targets = _heredoc_write_targets(stage)
@@ -1961,16 +1962,17 @@ def _heredoc_inert_stage(stage):
     return all(_heredoc_text_file(target) for target in targets)
 
 
-def _heredoc_stages(text, depth=0):
-    """명령의 단계들 — 코드 자리의 구분자로만 나누고(`2>&1` · 따옴표 안은 나누지 않는다) 치환 · 프로세스 치환 안도 연다.
-    Every stage, split at code-position separators only, substitution bodies included."""
+def _heredoc_stages(text):
+    """명령의 단계들 — 코드 자리의 구분자로만 나눈다(`2>&1` · 따옴표 안은 나누지 않는다).
+    Every stage, split at code-position separators only."""
     mask = _audit_mask(text)
     for at, segment in _code_split(text, 0, mask, (*_segment_separators(), "\n")):
         for _, stage in _code_split(segment, at, mask, ("|&", "|")):
             yield stage
-    if depth < _PROD_MAX_DEPTH:
-        for _, body in _audit_substitutions(text):
-            yield from _heredoc_stages(body, depth + 1)
+
+
+# 남은 명령에 허용하는 치환 — 메시지 관용구의 `$(cat <<'EOF')` 뿐이다 / the only substitution left: the message idiom
+_HEREDOC_LONE_CAT = re.compile(r"\s*cat\s+<<-?\s*(['\"]?)[^\s'\"<>|&;()`]+\1\s*")
 
 
 def _heredoc_line_closes(line, operator=None):
@@ -2061,7 +2063,11 @@ def _without_text_heredocs(command):
 
 
 def _heredoc_rest_is_inert(text):
-    """본문을 걷은 명령의 모든 단계(치환 안 포함)가 본문 · 쓴 파일을 돌리지 못하는가 / is every stage inert?"""
+    """본문을 걷은 명령이 본문 · 쓴 파일을 돌리지 못하는가 — 치환은 메시지 관용구의 것뿐이고(쓴 파일 내용이 인자 · 명령으로
+    가지 않는다 — `cat "$(cat memo.txt)"` 는 본문에 적은 경로를 읽는다), 모든 단계가 글자만 다루는 명령이다.
+    Can the rest not run the body or a written file? No substitution but the idiom's, and every stage inert."""
+    if any(not _HEREDOC_LONE_CAT.fullmatch(body) for _, body in _audit_substitutions(text)):
+        return False
     return all(_heredoc_inert_stage(stage) for stage in _heredoc_stages(text) if stage.strip())
 
 
