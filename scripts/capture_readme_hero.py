@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""README 히어로 스크린샷 재생성 — 현재 코드에서 로케일별로 1장씩.
+"""README 스크린샷 재생성 — 현재 코드에서 로케일마다 대시보드 · 분석 상세 1장씩.
 
-Regenerate the README hero screenshot from the current code, one per locale.
+Regenerate the README screenshots from the current code: the dashboard and one analysis, per locale.
 
 ## 왜 이 스크립트가 필요한가
 
@@ -15,10 +15,10 @@ UI 를 바꾼 사람이 한 줄로 다시 찍을 수 있게 한다.
 
 ## 무엇을 그리나
 
-빈 대시보드는 히어로로 쓸 수 없다(모든 KPI 가 0, 빈 상태 일러스트). 그래서 7일치
-분석 이력을 **시드**한다 — 그 사실은 README 캡션에 명시돼 있어야 한다.
-비용 카드는 `$0.0000` 으로 남는다: 시드는 `analyses` 만 만들고 실제 API 호출 기록이
-없기 때문이다. **비용을 지어내지 않는다.**
+빈 대시보드는 히어로로 쓸 수 없다(모든 KPI 가 0, 빈 상태 일러스트). 그래서 7일치 분석 이력과
+로케일마다 «대표 분석» 하나를 **시드**한다(`scripts/readme_seed.py`) — 그 사실은 README 캡션에
+명시돼 있어야 한다. 비용 카드는 `$0.0000` 으로 남는다: 시드는 `analyses` 만 만들고 실제 API 호출
+기록이 없기 때문이다. **비용을 지어내지 않는다.**
 
 사용법 / Usage:
     py -3 scripts/capture_readme_hero.py            # en + ko 둘 다
@@ -33,7 +33,8 @@ UI 를 바꾼 사람이 한 줄로 다시 찍을 수 있게 한다.
 from __future__ import annotations
 
 import argparse
-import json
+import os
+import secrets
 import sys
 import tempfile
 import time
@@ -49,16 +50,14 @@ from e2e.conftest import BASE_URL as BASE  # noqa: E402
 
 OUT_DIR = ROOT / "docs" / "readme"
 
-# 대시보드가 비어 보이지 않을 만큼의 7일치 이력. 점수는 A~C 에 걸치게 둔다.
-_SCORES = [92, 88, 74, 81, 95, 68, 86, 90, 79, 84, 91, 77, 89, 83, 93]
-_MSGS = [
-    "feat: add score trend card",
-    "fix: webhook retry backoff",
-    "refactor: extract gate engine",
-    "test: cover merge queue",
-    "docs: update runbook",
-]
-_CAPTION_FILE = {"en": "dashboard.png", "ko": "dashboard.ko.png"}
+# 로케일마다 찍는 화면 — (파일 이름 앞부분, 경로). 분석 상세는 그 로케일의 대표 분석이다.
+# Screens per locale: (file stem, path); the analysis is that locale's featured one.
+# 담을 카드가 None 이면 첫 화면을, 아니면 그 선택자의 앞 세 카드(항목 점수 · AI 요약 · 제안)를 이어 담는다.
+# With a card selector, capture the first three matching cards (breakdown, AI summary, suggestions) together.
+_SCREENS = (("dashboard", "/dashboard", None),
+            ("analysis", "/repos/owner/demo/analyses/{analysis_id}", ".ad-breakdown, .ad-breakdown ~ .card.reveal"))
+_CARDS_IN_CLIP = 3
+_LOCALES = ("en", "ko")
 # README 는 GitHub 의 밝은/어두운 크롬 양쪽에서 읽혀야 해 다크로 고정한다.
 # Fixed to dark: the README is read against both GitHub chromes.
 THEME = "dark"
@@ -77,6 +76,13 @@ def _start_server(db_path: str):
 
     from e2e.conftest import _setup_e2e_db, _start_uvicorn  # noqa: PLC0415
 
+    # 🔴 `_setup_e2e_db` 가 `src.database` 를 import 하며 설정을 짓는다 — 그 전에 자리표시 값을 넣는다.
+    #    `.env` 가 없는 워크트리에서도 돌고, 있는 체크아웃에서도 `.env` 의 DB · 자격증명을 읽지 않는다
+    #    (환경 변수가 `.env` 보다 앞선다). 세션 비밀은 실행마다 새로 만든다 — 소스에 비밀 꼴을 두지
+    #    않는다. 나머지 설정은 `_start_uvicorn` 이 E2E 값으로 다시 못박고 `src.*` 를 새로 읽는다.
+    # Settings are built on the first src import: give it placeholders first so no .env value is read.
+    os.environ.update({"DATABASE_URL": f"sqlite:///{db_path}", "TELEGRAM_BOT_TOKEN": "readme-capture",
+                       "TELEGRAM_CHAT_ID": "0", "SESSION_SECRET": secrets.token_hex(32)})
     _setup_e2e_db(db_path)
     server, thread = _start_uvicorn(db_path)
 
@@ -101,53 +107,40 @@ def _start_server(db_path: str):
     raise RuntimeError("서버가 뜨지 않았다")
 
 
-def _seed(db_path: str) -> None:
-    """대시보드가 비어 보이지 않을 만큼의 7일치 이력.
-
-    🔴 `analyses` 만 만든다. 비용 카드는 `$0.0000` 으로 남는데, 그것이 사실이다 —
-    시드는 실제 API 호출을 하지 않았다. 화면을 채우려고 비용을 지어내지 않는다.
-    Seeds analyses only; the cost card stays $0.0000 because no API call happened.
-    """
-    from sqlalchemy import create_engine, text  # noqa: PLC0415
-
-    eng = create_engine(f"sqlite:///{db_path}")
-    with eng.connect() as c:
-        c.execute(text(
-            "INSERT OR IGNORE INTO users (id, github_id, github_login, github_access_token,"
-            " email, display_name, created_at) VALUES"
-            " (1,'hero','demo','tok','demo@example.com','demo',datetime('now'))"))
-        c.execute(text(
-            "INSERT OR IGNORE INTO repositories (user_id, full_name, created_at)"
-            " VALUES (1,'owner/demo',datetime('now'))"))
-        c.execute(text("UPDATE repositories SET user_id=1 WHERE full_name='owner/demo'"))
-        rid = c.execute(text(
-            "SELECT id FROM repositories WHERE full_name='owner/demo'")).scalar()
-        for i, score in enumerate(_SCORES):
-            c.execute(text(
-                "INSERT OR IGNORE INTO analyses (repo_id, commit_sha, commit_message, score,"
-                " grade, result, author_login, pr_number, created_at)"
-                " VALUES (:rid,:sha,:msg,:sc,:g,:res,'demo',:pr,datetime('now',:off))"
-            ), {
-                "rid": rid, "sha": f"demo{i:036d}", "sc": score,
-                "g": "A" if score >= 90 else "B" if score >= 75 else "C",
-                "msg": _MSGS[i % len(_MSGS)],
-                "res": json.dumps({
-                    "summary": "Static analysis and AI review completed.",
-                    "breakdown": {"code_quality": 23, "security": 20},
-                    "ai_review_status": "success",
-                }),
-                "pr": 100 + i,
-                "off": f"-{(len(_SCORES) - i) * 11} hours",
-            })
-        c.commit()
-    eng.dispose()
+def _file_name(stem: str, locale: str) -> str:
+    """`dashboard.png` · `dashboard.ko.png` — 영어가 README.md 의 기본 이미지다 / English is README.md's default."""
+    return f"{stem}.png" if locale == "en" else f"{stem}.{locale}.png"
 
 
-def _capture(locale: str) -> Path:
+def _reveal_cards(page, selector: str, count: int) -> dict:
+    """앞 `count` 장 카드를 차례로 화면에 들여 나타나게 하고, 다 나타났는지 스스로 잰 뒤 그 카드들을 감싸는 영역(문서
+    좌표)을 돌려준다. 화면 아래 카드는 `.reveal { opacity: 0 }` 이라 스크롤로 들어올 때 `visible` 이 붙어야 보인다
+    (`src/templates/base.html`) — 그대로 전체 페이지를 찍으면 빈 카드가 찍힌다(실측). 영역은 애니메이션이 끝난
+    뒤에 잰다(움직이는 중의 위치는 끝 위치가 아니다). 못 재면 시간 초과로 멈춘다 — 빈 이미지를 남기지 않는다.
+    Reveal the first `count` cards, self-check that they are opaque and settled, then return their union box."""
+    for index in range(count):
+        page.locator(selector).nth(index).scroll_into_view_if_needed()
+    page.wait_for_function(
+        """([sel, n]) => [...document.querySelectorAll(sel)].slice(0, n).length === n
+               && [...document.querySelectorAll(sel)].slice(0, n).every(el => el.classList.contains('visible')
+                   && getComputedStyle(el).opacity === '1'
+                   && el.getAnimations().every(a => a.playState === 'finished'))""",
+        arg=[selector, count], timeout=10_000)
+    return page.evaluate(
+        """([sel, n]) => {
+               const r = [...document.querySelectorAll(sel)].slice(0, n).map(el => el.getBoundingClientRect());
+               const top = Math.min(...r.map(b => b.top)) + scrollY, bottom = Math.max(...r.map(b => b.bottom)) + scrollY;
+               const left = Math.min(...r.map(b => b.left)) + scrollX, right = Math.max(...r.map(b => b.right)) + scrollX;
+               return {x: left - 24, y: top - 12, width: right - left + 48, height: bottom - top + 24};
+           }""",
+        [selector, count])
+
+
+def _capture(locale: str, analysis_id: int) -> list[Path]:
     from playwright.sync_api import sync_playwright  # noqa: PLC0415
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUT_DIR / _CAPTION_FILE[locale]
+    saved = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1400, "height": 980}, base_url=BASE)
@@ -161,12 +154,18 @@ def _capture(locale: str) -> Path:
         # The app reads `sca-theme`; the original `theme` write was a silent no-op that only
         # looked correct because dark is the default.
         page.evaluate(f"localStorage.setItem('sca-theme','{THEME}')")
-        page.reload(wait_until="networkidle")
-        page.wait_for_timeout(2000)
-        page.screenshot(path=str(out))
+        for stem, path, cards in _SCREENS:
+            out = OUT_DIR / _file_name(stem, locale)
+            page.goto(f"{BASE}{path.format(analysis_id=analysis_id)}", wait_until="networkidle")
+            page.wait_for_timeout(2000)
+            if cards is None:
+                page.screenshot(path=str(out))
+            else:
+                page.screenshot(path=str(out), full_page=True, clip=_reveal_cards(page, cards, _CARDS_IN_CLIP))
+            _shrink(out)
+            saved.append(out)
         browser.close()
-    _shrink(out)
-    return out
+    return saved
 
 
 def _shrink(path: Path) -> None:
@@ -191,10 +190,10 @@ def main() -> int:
         pass  # 캡처된 stream 등 reconfigure 미지원 — 무시 / stream without reconfigure
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--locale", choices=sorted(_CAPTION_FILE), action="append",
+    ap.add_argument("--locale", choices=_LOCALES, action="append",
                     help="반복 지정 가능. 생략하면 전부.")
     args = ap.parse_args()
-    locales = args.locale or sorted(_CAPTION_FILE)
+    locales = args.locale or list(_LOCALES)
 
     # 🔴 Windows 는 서버 스레드가 SQLite 파일을 잡고 있어 정리에 실패한다 — 캡처를
     #    끝낸 뒤의 뒷정리 실패가 산출물을 버리게 하면 안 된다.
@@ -202,11 +201,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         db_path = str(Path(tmp) / "hero.db")
         server, _thread = _start_server(db_path)
-        _seed(db_path)
+        from readme_seed import seed  # noqa: PLC0415 — scripts/ 의 형제 모듈 / a sibling in scripts/
+
+        featured = seed(db_path)
         try:
             for loc in locales:
                 print(f"[{loc}] 캡처 중…")
-                print(f"  저장: {_capture(loc).relative_to(ROOT).as_posix()}")
+                for out in _capture(loc, featured[loc]):
+                    print(f"  저장: {out.relative_to(ROOT).as_posix()}")
         finally:
             server.should_exit = True
             time.sleep(0.5)
