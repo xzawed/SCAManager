@@ -1999,8 +1999,8 @@ def _heredoc_message_substitution(line, inner):
 
 def _without_text_heredocs(command):
     """글자로만 쓰이는 heredoc 본문을 뺀 명령 — 걷을 수 없으면 원문 그대로다(막는 쪽).
-    걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 연산자 줄을 잇지 않으며(`\\`), 닫는 줄이
-    있고, 치환 안이면 닫는 줄 바로 다음이 `)` 이며 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(연산자가 코드 자리), 명령의
+    걷는 것은 Bash 에서, 구분자를 따옴표로 쌌고(본문에서 아무것도 펼쳐지지 않는다), 닫는 줄이 있고, 치환 안이면 닫는 줄 바로
+    다음이 `)` 이며 메시지 옵션 값이고, 남은 줄마다 제 안에서 닫히며(따옴표 · 괄호 · 줄 잇기 `\\` — 연산자가 코드 자리), 명령의
     나머지 단계가 모두 글자만 다룰 때만이다. 한 줄의 둘째 heredoc 본문은 걷지 않고 명령으로 판정한다(막는 쪽).
     The command without heredoc bodies that are only kept as text; the original whenever any condition is unsure."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
@@ -2017,10 +2017,8 @@ def _without_text_heredocs(command):
             kept.append(line)
             continue
         match, inner = found
-        literal = bool(match.group(1)) or match.group(2).startswith("\\")
-        trailing = len(line) - len(line.rstrip("\\"))
-        if not literal or trailing % 2:
-            return command  # 본문이 펼쳐지거나 연산자 줄이 이어진다 / the body expands or the line continues
+        if not (match.group(1) or match.group(2).startswith("\\")):
+            return command  # 따옴표 없는 구분자 — 본문의 치환 · 변수가 펼쳐진다 / an unquoted delimiter expands the body
         delimiter = match.group(2).lstrip("\\")
         end, closing = None, ""
         for j in range(i, len(lines)):
