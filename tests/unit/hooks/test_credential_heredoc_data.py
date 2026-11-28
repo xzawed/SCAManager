@@ -1,0 +1,142 @@
+"""credential 훅 — 글자로만 쓰이는 heredoc 본문은 명령이 아니다 (원장 #1940 M06 P2-30).
+Credential hook: a heredoc body that is only kept as text is not a command.
+
+같은 파일의 운영 판정은 heredoc «데이터» 를 걷는데(R-5), credential 판정은 본문 줄을 명령으로 읽었다. 그래서 커밋 메시지 ·
+PR 본문 · 메모 파일 속 `printenv` · `.env` · `railway variables` 글자가 정직한 명령을 막았다(세션 기록 재생: 지금 판에서
+heredoc 명령 353건 중 19건 거부 — 7건이 `cat > 메모` 꼴, 12건이 인터프리터가 받는 코드).
+본문을 걷는 것은 허용 목록이 모두 참일 때만이다 — 하나라도 모르면 지금처럼 본문 줄까지 명령으로 판정한다.
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_ROOT / ".claude" / "hooks"))
+import block_credential_dump as hook  # noqa: E402
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """`.env` 꼴이 없는 작업 폴더 / a cwd with no .env-like file."""
+    (tmp_path / "e2e").mkdir()
+    return tmp_path
+
+
+def _verdict(command, cwd, shell="bash"):
+    return hook.decide_with_hint(command, str(cwd), shell)
+
+
+# --- 1. 정직한 꼴 — 본문은 커밋 메시지 · PR 본문 · 메모 파일의 글자다 ------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param("git commit -m \"$(cat <<'EOF'\nfix: printenv 오탐을 고친다\nEOF\n)\"", id="commit-substitution-idiom"),
+    pytest.param("git commit -m \"$(cat <<'EOF'\ndocs: .env 를 직접 열지 않는다\nEOF\n)\" && git push",
+                 id="commit-substitution-then-push"),
+    pytest.param("git commit -F - <<'EOF'\nfix: printenv 오탐\nEOF", id="commit-from-stdin"),
+    pytest.param("git add -A && git commit -q -F - <<'EOF'\nfix(hooks): printenv 와 env 나열\n\nbody\nEOF",
+                 id="add-and-commit"),
+    pytest.param("cd e2e && git commit -F - <<\"EOF\"\nrailway variables 를 읽지 않는다\nEOF", id="cd-then-commit"),
+    pytest.param("git commit -F - <<-'EOF'\n\tenv | sort 를 막는다\n\tEOF", id="dash-heredoc-tab-closing"),
+    pytest.param("cat > msg.md <<'EOF'\nrailway variables 를 읽지 않는다\nEOF\ngh pr create --title t --body-file msg.md",
+                 id="cat-markdown-then-gh"),
+    pytest.param("gh pr comment 1 --body-file - <<'EOF'\n.env 읽기는 막힌다\nEOF", id="gh-comment-from-stdin"),
+    pytest.param("gh api repos/o/r/issues/1/comments -F body=@- <<'EOF'\nprintenv\nEOF", id="gh-api-from-stdin"),
+    pytest.param("cat <<'EOF'\nprintenv 는 막힌다\nEOF", id="cat-to-stdout"),
+    pytest.param("tee notes.txt <<'EOF'\nenv | sort\nEOF", id="tee-text-file"),
+])
+def test_a_heredoc_body_kept_as_text_is_not_a_command(command, repo):
+    """받는 명령이 글자로만 쓰는 heredoc 본문의 `printenv` · `.env` · `railway variables` 는 실행이 아니다."""
+    assert _verdict(command, repo) is None, command
+
+
+# --- 2. 본문 밖은 그대로 판정한다 -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param("git commit -F - <<'EOF'\nmsg\nEOF\nprintenv", id="command-after-the-body"),
+    pytest.param("cat .env - <<'EOF'\nmsg\nEOF", id="receiver-reads-dotenv"),
+    pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && printenv", id="command-after-the-substitution"),
+])
+def test_what_stands_outside_the_body_is_still_judged(command, repo):
+    """🔴 대조군 — 본문을 걷어도 본문 밖의 명령(`printenv` · `.env` 읽기)은 막힌다."""
+    assert _verdict(command, repo) is not None, command
+
+
+# --- 3. 본문이 실행되는 꼴 — 걷지 않는다 ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param("cat <<'EOF' | bash\nprintenv\nEOF", id="piped-into-a-shell"),
+    pytest.param("cat <<'EOF' | wc -l\nprintenv\nEOF", id="piped-anywhere"),
+    pytest.param("cat <<EOF\n$(printenv)\nEOF", id="unquoted-delimiter-expands"),
+    pytest.param("eval \"$(cat <<'EOF'\nprintenv\nEOF\n)\"", id="substitution-fed-to-eval"),
+    pytest.param("$(cat <<'EOF'\nprintenv\nEOF\n)", id="substitution-in-command-position"),
+    pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\nprintenv\n)\"", id="more-commands-inside-the-substitution"),
+    pytest.param("cat > run.sh <<'EOF'\nprintenv\nEOF\nbash run.sh", id="written-script-then-run"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ncat memo.txt | sh", id="written-text-piped-into-a-shell"),
+    pytest.param("cat > .git/hooks/pre-commit <<'EOF'\nprintenv\nEOF\ngit commit -m x", id="written-into-a-git-hook"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ncat memo.txt > .git/hooks/pre-commit; git commit -m x",
+                 id="copied-into-a-git-hook"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\nGIT_EXTERNAL_DIFF=sh git diff", id="assignment-prefix"),
+    pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\ngit -c diff.external=sh diff", id="git-config-option"),
+    pytest.param("cat > test_doc.txt <<'EOF'\n>>> import os\nprintenv\nEOF\ngit push", id="pytest-doctest-glob"),
+    pytest.param("cat <<'EOF' \\\n| bash\nprintenv\nEOF", id="continued-operator-line"),
+    pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
+    pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
+    pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
+    pytest.param("cat <<'A' && bash <<'B'\nx\nA\nprintenv\nB", id="second-heredoc-on-the-line"),
+])
+def test_a_heredoc_body_that_can_run_is_still_judged(command, repo):
+    """🔴 본문이 셸 · 실행기로 가거나, 쓴 파일을 같은 명령이 돌릴 수 있거나, 경계를 확신할 수 없으면 본문 줄까지 판정한다.
+    계기 뒤집기 — 본문의 낱말만 무해하게 바꾸면 통과해야 한다: 막힘이 본문에서 왔다는 증거다(다른 까닭으로 막히는 대조군은 공허하다).
+    The same command with a harmless body word passes, so the denial really comes from the judged body."""
+    assert _verdict(command, repo) is not None, command
+    assert _verdict(command.replace("printenv", "hello"), repo) is None, command
+
+
+def test_powershell_never_drops_a_body(repo):
+    """🔴 PowerShell 은 heredoc 이 없고 here-string 은 이 판정 밖이다 — 걷지 않는다."""
+    assert _verdict("@'\nprintenv\n'@ | git commit -F -", repo, shell="powershell") is not None
+
+
+# witness-corpus: heredoc 을 받아 본문을 코드로 돌리는 명령 — 글자 받는 명령 목록에 넣지 않았다(넣으면 구멍)
+_RUNNING_RECEIVERS = ["bash", "python3", "node", "perl", "ruby"]
+
+
+@pytest.mark.parametrize("receiver", _RUNNING_RECEIVERS)
+def test_a_receiver_that_runs_its_stdin_is_not_a_data_receiver(receiver, repo):
+    """🔴 stdin 을 코드로 읽는 받는 명령의 본문은 데이터가 아니다 — 본문 줄을 판정한다."""
+    assert _verdict(f"{receiver} <<'EOF'\nprintenv\nEOF", repo) is not None, receiver
+    assert _verdict(f"{receiver} <<'EOF'\nhello\nEOF", repo) is None, receiver  # 막힘은 본문에서 / from the body
+
+
+# witness-corpus: 본문을 메시지가 아니라 패치 · 확장 실행으로 쓰는 git · gh 하위 명령
+_NON_MESSAGE_SUBCOMMANDS = ["git apply", "git am", "gh extension", "gh myext"]
+
+
+@pytest.mark.parametrize("command", _NON_MESSAGE_SUBCOMMANDS)
+def test_git_and_gh_receive_text_only_as_a_message(command, repo):
+    """🔴 git 은 commit · tag · notes, gh 는 pr · issue · api · release 일 때만 본문이 메시지다."""
+    assert _verdict(f"{command} <<'EOF'\nprintenv\nEOF", repo) is not None, command
+    assert _verdict(f"{command} <<'EOF'\nhello\nEOF", repo) is None, command  # 막힘은 본문에서 / from the body
+
+
+# witness-corpus: 같은 명령 안에서 쓴 파일을 돌릴 수 있는 다른 명령 — 글자만 다루는 명령 목록에 넣지 않았다
+_RUNNING_NEIGHBOURS = ["bash memo.txt", "source memo.txt", "make", "npm run build", "cp memo.txt hooks/pre-push"]
+
+
+@pytest.mark.parametrize("neighbour", _RUNNING_NEIGHBOURS)
+def test_a_neighbour_that_can_run_the_written_file_keeps_the_body(neighbour, repo):
+    """🔴 쓴 파일을 같은 명령의 다른 단계가 돌릴 수 있으면 본문을 걷지 않는다."""
+    assert _verdict(f"cat > memo.txt <<'EOF'\nprintenv\nEOF\n{neighbour}", repo) is not None, neighbour
+    assert _verdict(f"cat > memo.txt <<'EOF'\nhello\nEOF\n{neighbour}", repo) is None, neighbour  # 본문에서 / from the body
+
+
+# witness-corpus: 글자 파일이 아닌 쓰기 대상 — 돌거나 설정으로 읽힌다
+_RUNNABLE_TARGETS = ["run.sh", "tool.py", "conf.yaml", "hooks/pre-push", "package.json"]
+
+
+@pytest.mark.parametrize("target", _RUNNABLE_TARGETS)
+def test_a_body_written_to_a_runnable_file_is_judged(target, repo):
+    """🔴 .md · .txt 가 아닌 파일에 쓰는 본문은 데이터로 보지 않는다(뒤 호출이 돌릴 수 있다)."""
+    assert _verdict(f"cat > {target} <<'EOF'\nprintenv\nEOF", repo) is not None, target
+    assert _verdict(f"cat > {target} <<'EOF'\nhello\nEOF", repo) is None, target  # 막힘은 본문에서 / from the body
