@@ -106,6 +106,10 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\nls \"$(cat memo.txt)\"", id="written-text-becomes-an-argument"),
     pytest.param("cat > memo.txt <<'EOF'\nprintenv\nEOF\necho `cat memo.txt`", id="backtick-substitution"),
     pytest.param("printf -v PATH '%s' x; cat > memo.txt <<'EOF'\nprintenv\nEOF", id="printf-assigns-a-variable"),
+    # Grok 9cd1a70b 반례 — 본문을 git 설정으로 써서 alias · fsmonitor 로 돌린다: tee 의 파일 인자도 글자 파일만이라 막힌다
+    # Grok's counterexamples: the body written as git config; tee's file operands are text files only, so they stay judged
+    pytest.param("tee .git/config <<'EOF'\n[alias]\ncommit = !printenv\nEOF\ngit commit -m x", id="body-as-a-git-alias"),
+    pytest.param("tee .git/config <<'EOF'\n[core]\nfsmonitor = printenv\nEOF\ngit status", id="body-as-a-git-fsmonitor"),
     pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
@@ -133,6 +137,8 @@ def test_a_path_written_into_the_body_is_not_read_through_a_substitution(repo):
     """🔴 본문에 적은 경로를 같은 명령의 치환이 인자로 넘기면 그 파일을 읽는다(`cat "$(cat memo.txt)"` → `.env`) — 걷지 않는다.
     걷기 전에는 본문 줄 `.env` 가 판정되어 막혔다. A path written into the body would be read through a substitution."""
     assert _verdict("cat > memo.txt <<'EOF'\n.env\nEOF\ncat \"$(cat memo.txt)\"", repo) is not None
+    # Grok 9cd1a70b 셋째 반례 — git alias 로 `cat .env` 를 돌린다 / the alias variant reading .env
+    assert _verdict("tee .git/config <<'EOF'\n[alias]\ncommit = !cat .env\nEOF\ngit commit -m x", repo) is not None
 
 
 def test_powershell_never_drops_a_body(repo):
