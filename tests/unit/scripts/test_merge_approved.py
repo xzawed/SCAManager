@@ -31,7 +31,7 @@ def _approval_body(head=_HEAD, approval=_APPROVAL):
     return "\n".join(["**사용자 승인**", f"- head: `{head}`", f"- 발화: «{approval}»"])
 
 
-def _record(body, *, kind="comment", ident=1917, author="dirtc",
+def _record(body, *, kind="comment", ident=1917, author="owner",
             when="2026-11-27T01:02:03Z", url=_COMMENT_URL, state="APPROVED"):
     """decide 가 읽는 기록 — gather 가 gh 응답에서 만드는 꼴."""
     rec = {"id": ident, "body": body, "author": author, "html_url": url}
@@ -43,12 +43,12 @@ def _record(body, *, kind="comment", ident=1917, author="dirtc",
     return rec
 
 
-def _raw_comment(body, *, ident=1917, author="dirtc", created_at="2026-11-27T01:02:03Z", url=_COMMENT_URL):
+def _raw_comment(body, *, ident=1917, author="owner", created_at="2026-11-27T01:02:03Z", url=_COMMENT_URL):
     """gh 이슈 댓글 원형 / a raw issue-comment payload."""
     return {"id": ident, "body": body, "user": {"login": author}, "created_at": created_at, "html_url": url}
 
 
-def _raw_review(body, *, ident=1918, author="dirtc", submitted_at="2026-11-27T02:03:04Z",
+def _raw_review(body, *, ident=1918, author="owner", submitted_at="2026-11-27T02:03:04Z",
                 url=_REVIEW_URL, state="APPROVED"):
     """gh 리뷰 원형 / a raw pull-request review payload."""
     return {"id": ident, "body": body, "user": {"login": author}, "state": state,
