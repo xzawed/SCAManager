@@ -1849,6 +1849,10 @@ _HEREDOC_GIT_OPTIONS = frozenset({"-q", "--quiet", "-A", "-a", "--all", "-u", "-
                                   "--short", "--stat", "--name-only", "--name-status", "--cached", "--staged",
                                   "--porcelain", "-v", "--verbose", "--tags", "--dry-run", "-n"})
 _HEREDOC_GIT_VALUE_OPTIONS = frozenset({"-F", "--file", "-m", "--message", "-C"})
+# commit · tag · notes 가 편집기를 띄우지 않게 하는 옵션 / options that keep commit, tag and notes off the editor
+_HEREDOC_GIT_MESSAGE_FLAGS = frozenset({"-F", "--file", "-m", "--message", "--no-edit"})
+# gh 가 편집기 · 브라우저를 띄우는 옵션 — 편집기는 stdin(본문)을 받는다 / gh options that launch an editor or browser
+_HEREDOC_GH_LAUNCHERS = frozenset({"-e", "--editor", "-w", "--web"})
 _HEREDOC_GIT_FORMAT = re.compile(r"--(?:format|pretty)=[^\s]*|-\d+")
 # `git commit -m "$(cat <<'EOF'` — 치환이 이 옵션의 값일 때만 메시지다 / the substitution is a message option's value
 _HEREDOC_MESSAGE_OPTIONS = frozenset({"-m", "--message", "-b", "--body", "-t", "--title", "-n", "--notes"})
@@ -1909,16 +1913,22 @@ def _git_inert(rest):
             sub, k = rest[k], k + 1
     if sub not in _HEREDOC_GIT_INERT:
         return None
+    has_message = False
     while k < len(rest):
         word = rest[k]
         if "::" in word:
             return None
+        has_message = has_message or word in _HEREDOC_GIT_MESSAGE_FLAGS
         if word in _HEREDOC_GIT_VALUE_OPTIONS:
             k += 2
             continue
         if word.startswith("-") and word not in _HEREDOC_GIT_OPTIONS and not _HEREDOC_GIT_FORMAT.fullmatch(word):
             return None
         k += 1
+    if sub in _HEREDOC_GIT_MESSAGE and not has_message:
+        # 메시지 옵션이 없으면 git 이 편집기를 띄우고, 편집기는 stdin(본문)을 받는다(Cursor #1951)
+        # without a message option git opens the editor, which inherits stdin (the body)
+        return None
     return sub
 
 
@@ -1938,8 +1948,10 @@ def _heredoc_inert_stage(stage):
         names = [word.split("=", 1)[0] for word in raw]
         return all(_HEREDOC_SHELL_VARIABLE.fullmatch(name) and name not in os.environ for name in names)
     head, rest = _command_words(stage)
-    if not head or _command_name(raw[0].replace("\\", "/")) != head:
-        return False  # 대입 · 실행 접두어가 앞에 있다 / an assignment or prefix comes first
+    if not head or raw[0] != head:
+        # 대입 · 실행 접두어가 앞에 있거나, 경로가 붙은 이름이다(`./cat` · `tools/git` 은 작업 폴더의 다른 실행 파일일 수 있다 —
+        # Cursor #1951) / a prefix or assignment comes first, or the name carries a path (maybe another program)
+        return False
     mask = _audit_mask(stage)
     if re.search(r"\(\s*\)", "".join(ch if state == "c" else " " for ch, state in zip(stage, mask))):
         # 함수 정의 — `cat() { sh; }; cat <<'A'` 는 글자 명령 이름으로 본문을 sh 에 넘긴다(bash 실측)
@@ -1948,7 +1960,8 @@ def _heredoc_inert_stage(stage):
     if head == "git":
         known = _git_inert(rest) is not None
     elif head == "gh":
-        known = bool(rest) and rest[0] in _HEREDOC_GH_DATA
+        known = (bool(rest) and rest[0] in _HEREDOC_GH_DATA
+                 and not any(w.split("=", 1)[0] in _HEREDOC_GH_LAUNCHERS for w in rest))
     else:
         # `printf -v 이름` 은 대입이다(`printf -v PATH …` 는 내보낸 변수를 바꾼다) / printf -v assigns a variable
         known = head in _HEREDOC_INERT_HEADS and not (head == "printf" and any(w.startswith("-v") for w in rest))

@@ -109,6 +109,17 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     pytest.param("printf -v PATH '%s' x; cat > memo.txt <<'EOF'\nprintenv\nEOF", id="printf-assigns-a-variable"),
     # Grok 9cd1a70b 반례 — 본문을 git 설정으로 써서 alias · fsmonitor 로 돌린다: tee 의 파일 인자도 글자 파일만이라 막힌다
     # Grok's counterexamples: the body written as git config; tee's file operands are text files only, so they stay judged
+    # Cursor #1951 — 경로가 붙은 글자 명령 이름은 작업 폴더의 다른 실행 파일일 수 있다 / a path-qualified name may be another program
+    pytest.param("./cat <<'EOF'\nprintenv\nEOF", id="path-qualified-inert-name"),
+    pytest.param("tools/git commit -F - <<'EOF'\nprintenv\nEOF", id="path-qualified-git"),
+    # Cursor #1951 — 메시지 옵션이 없으면 git 이 편집기를 띄우고 편집기가 stdin 의 본문을 받는다 / git would open the editor
+    pytest.param("git commit <<'EOF'\nprintenv\nEOF", id="commit-without-a-message-option"),
+    pytest.param("git notes edit <<'EOF'\nprintenv\nEOF", id="notes-edit-opens-the-editor"),
+    pytest.param("cat <<'EOF' | git tag -a v9\nprintenv\nEOF", id="annotated-tag-opens-the-editor"),
+    # Cursor #1951 — gh 의 편집기 · 브라우저 옵션 / gh's editor and browser options
+    pytest.param("gh pr create --editor <<'EOF'\nprintenv\nEOF", id="gh-editor"),
+    pytest.param("gh issue create -e <<'EOF'\nprintenv\nEOF", id="gh-editor-short"),
+    pytest.param("gh pr comment 1 --web <<'EOF'\nprintenv\nEOF", id="gh-web"),
     pytest.param("tee .git/config <<'EOF'\n[alias]\ncommit = !printenv\nEOF\ngit commit -m x", id="body-as-a-git-alias"),
     pytest.param("tee .git/config <<'EOF'\n[core]\nfsmonitor = printenv\nEOF\ngit status", id="body-as-a-git-fsmonitor"),
     # Grok 70759f1f 반례 — 쓰기 대상이 글자로는 .md 로 끝나지만 펼치면 .git/config / the target only looks like .md
