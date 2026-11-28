@@ -47,6 +47,7 @@ def _verdict(command, cwd, shell="bash"):
     pytest.param("S_p230=e2e; cat > \"$S_p230/msg.md\" <<'EOF'\nprintenv\nEOF\ngit commit -F \"$S_p230/msg.md\" 2>&1 | tail -3",
                  id="shell-variable-folder"),
     pytest.param("cat <<'EOF' | wc -l\nprintenv\nEOF", id="piped-into-a-counter"),
+    pytest.param("x=e2e; cat > $x/msg.md <<'EOF'\nprintenv\nEOF", id="one-letter-shell-variable-folder"),
     pytest.param("git add -A && git commit -F - <<'EOF'\nprintenv\nEOF\ngit push -u origin fix/x", id="commit-then-push"),
 ])
 def test_a_heredoc_body_kept_as_text_is_not_a_command(command, repo):
@@ -110,6 +111,11 @@ def test_what_stands_outside_the_body_is_still_judged(command, repo):
     # Grok's counterexamples: the body written as git config; tee's file operands are text files only, so they stay judged
     pytest.param("tee .git/config <<'EOF'\n[alias]\ncommit = !printenv\nEOF\ngit commit -m x", id="body-as-a-git-alias"),
     pytest.param("tee .git/config <<'EOF'\n[core]\nfsmonitor = printenv\nEOF\ngit status", id="body-as-a-git-fsmonitor"),
+    # Grok 70759f1f 반례 — 쓰기 대상이 글자로는 .md 로 끝나지만 펼치면 .git/config / the target only looks like .md
+    pytest.param("x=.git/config\ncat <<'EOF' >${x:-a.md}\n[core]\nfsmonitor = printenv\nEOF\ngit status",
+                 id="expansion-that-only-looks-like-markdown"),
+    pytest.param("x=.git/config\ntee ${x:-a.md} <<'EOF'\n[diff]\nexternal = printenv\nEOF\ngit diff",
+                 id="tee-expansion-that-only-looks-like-markdown"),
     pytest.param("echo \"x\ncat <<'EOF'\n\" ; printenv\nEOF", id="operator-inside-a-multiline-quote"),
     pytest.param("git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\"\nprintenv", id="closed-by-delimiter-paren"),
     pytest.param("git commit -F - <<'EOF'\nprintenv", id="never-closed"),
@@ -139,6 +145,15 @@ def test_a_path_written_into_the_body_is_not_read_through_a_substitution(repo):
     assert _verdict("cat > memo.txt <<'EOF'\n.env\nEOF\ncat \"$(cat memo.txt)\"", repo) is not None
     # Grok 9cd1a70b 셋째 반례 — git alias 로 `cat .env` 를 돌린다 / the alias variant reading .env
     assert _verdict("tee .git/config <<'EOF'\n[alias]\ncommit = !cat .env\nEOF\ngit commit -m x", repo) is not None
+
+
+def test_a_quoted_git_alias_body_is_not_dropped():
+    """🔴 Grok 70759f1f 첫 반례 — 본문을 git 설정으로 써서 따옴표 친 alias 값(`"!cat .env"`)으로 돌리는 꼴은 main 의 원문 판정도
+    못 본다(따옴표 안 글자는 명령이 아니다 — 이 PR 밖의 기존 틈). 이 PR 은 그 본문을 걷지 않는다 — 판정이 main 과 같다.
+    The quoted-alias variant is a pre-existing gap of the line judge; this change must not drop that body."""
+    hook._CONTEXT.update(shell="bash")
+    command = "x=.git/config\ncat <<'EOF' >${x:-a.md}\n[alias]\nstatus = \"!cat .env\"\nEOF\ngit status"
+    assert hook._without_text_heredocs(command) == command
 
 
 def test_powershell_never_drops_a_body(repo):

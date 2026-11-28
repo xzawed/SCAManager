@@ -1855,7 +1855,7 @@ _HEREDOC_MESSAGE_OPTIONS = frozenset({"-m", "--message", "-b", "--body", "-t", "
 _HEREDOC_REDIRECT = re.compile(r"(?:\d+|&)?(?:>>?|>\|)(&?)")
 # 셸 변수로 받는 대입 이름 — 환경 설정 변수(PATH · EDITOR · GIT_* …)는 관례상 대문자 여러 글자다
 # assignment names taken as shell variables; configuration variables are conventionally multi-letter upper case
-_HEREDOC_SHELL_VARIABLE = re.compile(r"[A-Z]|[A-Za-z_][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*")
+_HEREDOC_SHELL_VARIABLE = re.compile(r"[A-Z]|(?=[A-Za-z0-9_]*[a-z])[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _heredoc_text_file(target):
