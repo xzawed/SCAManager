@@ -39,23 +39,39 @@ def own_names(environ=None, home: Path | None = None) -> list[str]:
 
 
 def home_path_pattern(names: list[str]) -> re.Pattern:
-    """`C:\\Users\\이름` · `C:/Users/이름` · `/c/Users/이름` · `/home/이름`(대소문자 무시 · 이스케이프된 역빗금 포함) — 이름 뒤는
-    경로 끝이어야 한다(`이름2` 는 다른 사람). Home paths of these names; the name must end the path segment."""
+    """`C:\\Users\\이름` · `C:/Users/이름` · `/c/Users/이름` · `/home/이름` · URL 인코딩(`%5C` · `%2F`) — 대소문자 무시 ·
+    이스케이프된 역빗금 포함. 이름 뒤는 경로 끝이어야 한다(`이름2` 는 다른 사람).
+    Home paths of these names, URL-encoded too; the name must end the path segment."""
     names_re = "|".join(re.escape(name) for name in names)
-    return re.compile(rf"(?i)[\\/]+(?:users|home)[\\/]+(?:{names_re})(?![A-Za-z0-9_.-])")
+    sep = r"(?:[\\/]|%5c|%2f)+"
+    return re.compile(rf"(?i){sep}(?:users|home){sep}(?:{names_re})(?![A-Za-z0-9_.-])")
+
+
+def _header_path(text: str) -> str | None:
+    """`+++ ` 뒤의 경로 — 지운 파일(/dev/null)은 None, 따옴표 · `b/` 접두사는 벗긴다(표시용).
+    The path after `+++ `: None for /dev/null; quotes and the b/ prefix are stripped for display."""
+    if text == "/dev/null":
+        return None
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        text = text[1:-1]
+    return text[2:] if text.startswith("b/") else text
 
 
 def offending_lines(diff_text: str, pattern: re.Pattern) -> list[tuple[str, int]]:
-    """`git diff --cached -U0` 의 추가 줄 중 꼴이 든 것의 (파일, 새 줄 번호) — 지우는 줄은 보지 않는다.
-    (file, new line number) of every added line that carries the pattern; removed lines are ignored."""
-    hits, path, line_no = [], None, 0
+    """`git diff --cached -U0` 의 추가 줄 중 꼴이 든 것의 (파일, 새 줄 번호) — 지우는 줄은 보지 않는다. `+++ ` 는 파일 머리
+    구간(`diff --git` 뒤 첫 `@@` 전)에서만 머리로 읽는다 — 내용 줄 `++ …` 이 `+++ …` 로 보여도 머리가 아니다.
+    (file, new line number) of every added line that carries the pattern; `+++ ` is a header only inside the header."""
+    hits, path, line_no, in_header = [], None, 0, False
     for raw in diff_text.splitlines():
-        if raw.startswith("+++ "):
-            path = raw[6:] if raw.startswith("+++ b/") else None
+        if raw.startswith("diff --git "):
+            in_header, path = True, None
+        elif in_header and raw.startswith("+++ "):
+            path = _header_path(raw[4:])
         elif raw.startswith("@@"):
+            in_header = False
             match = _HUNK.match(raw)
             line_no = int(match.group(1)) if match else 0
-        elif raw.startswith("+") and path is not None:
+        elif not in_header and raw.startswith("+") and path is not None:
             if pattern.search(raw[1:]):
                 hits.append((path, line_no))
             line_no += 1
@@ -76,7 +92,10 @@ def main() -> int:
     if not names:
         print("ℹ️ 홈 이름을 읽지 못했다(CI 러너 · 빈 값) — 잴 이름이 없어 재지 않았다")
         return 0
-    diff = subprocess.run(["git", "diff", "--cached", "-U0", "--no-color", "--no-ext-diff"], capture_output=True,
+    # 접두사 · 경로 인용을 고정한다 — diff.noprefix · diff.mnemonicPrefix · core.quotePath 설정이 머리 꼴을 바꾼다(Grok 2ef1a41e)
+    # pin prefixes and path quoting: user config would change the header shape
+    diff = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color",
+                           "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"], capture_output=True,
                           text=True, encoding="utf-8", errors="replace", check=False)
     if diff.returncode != 0:
         print(f"🔴 staged diff 를 읽지 못했다(exit {diff.returncode}) — 재지 못해 막는다")

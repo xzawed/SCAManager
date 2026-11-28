@@ -52,6 +52,9 @@ def _diff(*added, removed=()):
     pytest.param(f"/home/{_FAKE}/repo", id="posix-home"),
     pytest.param(f'"C:\\\\Users\\\\{_FAKE}\\\\venv\\\\python.exe"', id="escaped-in-code"),
     pytest.param(f"see C:\\Users\\{_FAKE}", id="name-at-the-end"),
+    pytest.param(f"file:///C:%5CUsers%5C{_FAKE}%5Cx", id="url-encoded-backslash"),
+    pytest.param(f"%2Fhome%2F{_FAKE}%2Frepo", id="url-encoded-slash"),
+    pytest.param(f"/mnt/c/Users/{_FAKE}/repo", id="wsl"),
 ])
 def test_my_home_path_in_an_added_line_is_found(text):
     """추가 줄의 내 홈 경로는 꼴 · 대소문자 · Git Bash · 이스케이프와 관계없이 잡는다."""
@@ -78,6 +81,30 @@ def test_only_added_lines_count_and_line_numbers_follow_hunks():
             "diff --git a/b.txt b/b.txt\n--- /dev/null\n+++ b/b.txt\n"
             f"@@ -0,0 +1,1 @@\n+/home/{_FAKE}/x\n")
     assert _MOD.offending_lines(diff, _MOD.home_path_pattern([_FAKE])) == [("a.md", 11), ("b.txt", 1)]
+
+
+def test_a_content_line_that_looks_like_a_header_does_not_hide_the_rest():
+    """🔴 추가 줄의 내용이 `++ ` 로 시작해도(diff 에서 `+++ …`) 파일 머리로 읽지 않는다 — 읽으면 그 파일의 나머지를 놓친다."""
+    diff = ("diff --git a/n.md b/n.md\n--- a/n.md\n+++ b/n.md\n@@ -0,0 +1,2 @@\n"
+            f"+++ looks like a header\n+C:\\Users\\{_FAKE}\\x\n")
+    assert _MOD.offending_lines(diff, _MOD.home_path_pattern([_FAKE])) == [("n.md", 2)]
+
+
+def test_a_quoted_header_path_is_still_read():
+    """🔴 git 이 따옴표로 감싼 경로(비ASCII · 특수 문자 — `"b/\\355\\225\\234.md"`)의 파일도 잰다."""
+    diff = ('diff --git "a/\\355\\225\\234.md" "b/\\355\\225\\234.md"\n--- /dev/null\n'
+            '+++ "b/\\355\\225\\234.md"\n@@ -0,0 +1,1 @@\n'
+            f"+C:\\Users\\{_FAKE}\\x\n")
+    assert _MOD.offending_lines(diff, _MOD.home_path_pattern([_FAKE])) == [("\\355\\225\\234.md", 1)]
+
+
+def test_a_korean_file_name_in_a_real_repo_is_measured(staged_repo):
+    """배선된 대로 — 한글 이름 파일에 든 내 홈 경로도 막는다(core.quotePath 기본값에서)."""
+    repo, env = staged_repo
+    (repo / "보고서.md").write_bytes(f"C:\\Users\\{_FAKE}\\x\n".encode("utf-8"))
+    _git(repo, "add", "보고서.md")
+    proc = _run(repo, env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
 def _git(repo, *args):
@@ -111,6 +138,17 @@ def test_the_hook_blocks_a_staged_home_path_and_names_the_place(staged_repo):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "report.md:1" in proc.stdout
     assert _FAKE not in proc.stdout, "막는 안내가 이름을 다시 찍었다"
+
+
+@pytest.mark.parametrize("setting", [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")])
+def test_diff_prefix_settings_do_not_hide_the_files(staged_repo, setting):
+    """🔴 diff 접두사 설정(`+++ file` · `+++ i/file`)이어도 막는다 — 스크립트가 접두사를 고정한다(Grok 2ef1a41e)."""
+    repo, env = staged_repo
+    _git(repo, "config", *setting)
+    (repo / "notes.md").write_bytes(f"C:/Users/{_FAKE}/x\n".encode("utf-8"))
+    _git(repo, "add", "notes.md")
+    proc = _run(repo, env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
 def test_an_unreadable_staged_diff_fails_closed(staged_repo, tmp_path):
