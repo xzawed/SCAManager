@@ -161,7 +161,7 @@ _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
-_BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input)(?![\w-])"
+_BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input|--template|--recover)(?![\w-])"
                              r"|(?<![\w-])(?:-F|--field)(?:\s+|=)?[\"']?[^\s\"'=]*=@")
 # gh 를 변수 · 명령 치환으로 부르는 꼴 — 경로를 찾아 쓰거나(`$(which gh)` · `$(command -v gh)` · `(Get-Command gh)`) 변수에
 # 담는다(`G=gh` · `G=/usr/bin/gh`). 그 호출의 인자는 낱말로 못 가린다.
@@ -208,6 +208,34 @@ _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
 # stdin 을 가리키는 경로 — 파일로 열면 검사기 자신의 stdin(빈 글)을 읽어 통과시킨다(리눅스 CI 실측 · Grok 395c0b1a).
 # stdin 으로 보고 알려진 출처(`< f` · heredoc · here-string)에서 잰다. / Paths naming stdin are measured as stdin.
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# release upload · create 에서 값을 다음 낱말로 받는 플래그 — 그 값은 첨부 파일이 아니다(원장 #1940 M03).
+# Release flags whose value is the next word; that value is not an asset.
+_RELEASE_VALUE_FLAGS = ("-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "--discussion-category",
+                        "--notes-start-tag", "-R", "--repo")
+# pr · issue create 가 로컬 파일을 읽어 게시할 글로 쓰는 플래그 — 본문의 시작 글(`-T/--template`) · 실패한 실행의 입력
+# (`--recover`). 저장소 템플릿 이름만 주면 못 읽는 경로라 못 잰 것이다(보수적).
+# pr/issue create flags that read a local file into the published text; a bare template name is unread (conservative).
+_CREATE_FILE_FLAGS = ("-T", "--template", "--recover")
+# 재지정 낱말 — 위치 인자(gist · release 파일)가 아니다: fd 번호 · `{변수}` 뒤 `<` · `>` · `&` 로 시작하는 연산자. 대상이
+# 붙어 있지 않으면 다음 낱말이 대상이다. / A redirection word (optional fd or `{var}`, then an operator) is not a positional file.
+_REDIRECT_WORD = re.compile(r"(?:\{\w+\})?\d*[<>&][<>&|]*(?P<target>.*)", re.S)
+# F 를 품은 묶은 짧은 플래그(`-dF 파일` · `-dF파일`) — pflag 는 F 앞 글자를 불 플래그로, F 를 값 플래그로 읽는다.
+# A clustered shorthand holding F: pflag reads the letters before F as booleans and F as a value flag.
+_SHORT_CLUSTER_WITH_F = re.compile(r"-(?P<booleans>[A-Za-z]+?)F(?P<rest>.*)", re.S)
+
+
+def _unclustered(words: list[str]) -> list[str]:
+    """F 를 품은 묶은 짧은 플래그를 pflag 처럼 나눈다 — `-dF x` → `-d` `-F` `x`, `-dFx` → `-d` `-Fx`. 앞 글자가 실은 값
+    플래그였다면(`-tFoo`) 본문 파일을 하나 더 재는 쪽으로 틀린다(못 읽으면 못 잰 것). `--` 뒤는 나누지 않는다.
+    Split clustered shorthands holding F the way pflag does; erring toward measuring one more file."""
+    out: list[str] = []
+    for index, word in enumerate(words):
+        if word == "--":
+            return out + words[index:]
+        cluster = _SHORT_CLUSTER_WITH_F.fullmatch(word)
+        out += ([f"-{letter}" for letter in cluster.group("booleans")] + ["-F" + cluster.group("rest")]
+                if cluster else [word])
+    return out
 
 
 def _unquote(word: str) -> str:
@@ -243,15 +271,37 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
     """한 gh 호출 → (본문 파일 경로들 — `-` 는 stdin, 게시될 인라인 글들). 값이 빠진 플래그는 None 이다(못 잰 것).
     (body paths, '-' = stdin; inline texts); None marks a flag whose value is missing."""
     group, action = (words + ["", ""])[:2]
+    words = _unclustered(words)
     paths: list[str | None] = []
     texts: list[str | None] = []
     skip_next = False
+    end_of_options = False  # `--` 뒤는 `-` 로 시작해도 위치 인자다 / after `--` every word is positional
+    positional = 0  # release 의 위치 인자 수 — 첫째는 태그 / release positionals; the first is the tag
     for i, word in enumerate(words):
         if skip_next:
             skip_next = False
             continue
-        flag, value = _flag_value(words, i)
-        if group == "api":
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect:
+            skip_next = not redirect.group("target")  # `< f` — 대상은 다음 낱말 / the target is the next word
+            continue
+        if word == "--" and not end_of_options:
+            end_of_options = True
+            continue
+        flag, value = (None, "") if end_of_options else _flag_value(words, i)
+        if group == "release" and action in ("upload", "create"):
+            # 태그 뒤 위치 인자는 첨부 파일이다 — `파일#표시 이름` 꼴은 `#` 앞이 파일이다(원장 #1940 M03)
+            # positionals after the tag are assets; `file#label` names the file before `#`
+            if flag in _BODY_FILE_FLAGS:
+                paths.append(value)
+            elif flag in _TEXT_FLAGS:
+                texts.append(value)
+            elif flag is None and i >= 2:
+                positional += 1
+                if positional > 1:
+                    paths.append(word.split("#", 1)[0])
+            skip_next = _takes_separate_value(word, flag, _RELEASE_VALUE_FLAGS)
+        elif group == "api":
             if flag in _API_FIELD_FLAGS and value is None:
                 texts.append(None)
             elif flag in _API_FIELD_FLAGS and "=" in value:
@@ -269,10 +319,12 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             paths.append(value)
         elif group == "gist" and action == "edit" and flag in _GIST_TEXT_FLAGS:
             texts.append(value)
-        elif flag in _BODY_FILE_FLAGS:
+        elif flag in _BODY_FILE_FLAGS or (group in ("pr", "issue") and action == "create" and flag in _CREATE_FILE_FLAGS):
             paths.append(value)
         elif flag in _TEXT_FLAGS:
             texts.append(value)
+    if group == "gist" and action == "create" and not paths:
+        paths.append("-")  # 파일 인자 없는 gist 는 stdin 을 게시한다 / a file-less gist publishes stdin
     return ["-" if p in _STDIN_PATHS else p for p in paths if p != ""], texts
 
 

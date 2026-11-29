@@ -1,0 +1,138 @@
+"""게시 전 검사 — release 첨부 파일과 파일 인자 없는 gist(stdin)를 잰다 (원장 #1940 M03 «알아본 호출의 파일 측정 빈틈» — 상세는 작성자 메모).
+Publish scan: release asset files and a file-less gist (which reads stdin) are measured.
+
+알아본 gh 호출이 위치 인자로 받는 파일 중 gist 파일만 쟀다. `gh release upload <태그> <파일>…` · `gh release create <태그>
+<파일>…` 의 첨부 파일은 재지 않았고, 파일 인자 없는 `gh gist create` 가 stdin 을 게시한다는 것도 몰랐다. 이제 release 의
+태그 뒤 위치 인자(`파일#표시 이름` 꼴 포함)를 본문 파일처럼 재고, 파일 인자 없는 gist 는 stdin 으로 재 — 파이프처럼 출처를
+모르는 stdin 은 못 잰 것이다.
+"""
+import pytest
+
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook
+
+
+@pytest.fixture
+def work(tmp_path):
+    (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    (tmp_path / "-dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    (tmp_path / "-clean.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "-cF.md").write_text("clean body\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("command", [
+    # 묶은 짧은 플래그 — pflag 는 F 앞 글자를 불 플래그로, F 를 본문 파일 플래그로 읽는다 / clustered shorthand flags
+    pytest.param("gh pr create -dF dirty.md -t x", id="draft-and-body-file"),
+    pytest.param("gh pr create -t x -dFdirty.md", id="draft-and-glued-body-file"),
+    pytest.param("gh issue comment 1 -eF dirty.md", id="editor-and-body-file"),
+    pytest.param("gh release create v9 -dF dirty.md", id="draft-and-notes-file"),
+    # `--` 뒤는 `-` 로 시작해도 위치 인자다 / after `--` a leading dash is still a positional
+    pytest.param("gh release upload v9 -- -dirty.md", id="asset-after-end-of-options"),
+    pytest.param("gh gist create -- -dirty.md", id="gist-file-after-end-of-options"),
+])
+def test_a_body_file_behind_a_cluster_or_end_of_options_is_measured(command, work, monkeypatch, capsys):
+    """🔴 묶은 짧은 플래그 · `--` 뒤 파일 이름의 본문 파일도 잰다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create -t x --template dirty.md", id="pr-template-file"),
+    pytest.param("gh pr create -t x -T dirty.md", id="pr-template-short-flag"),
+    pytest.param("gh issue create -t x --template dirty.md", id="issue-template-file"),
+    pytest.param("gh pr create --recover dirty.md", id="pr-recover-file"),
+])
+def test_a_create_flag_that_reads_a_file_is_measured(command, work, monkeypatch, capsys):
+    """🔴 pr · issue create 가 파일을 읽어 게시할 글로 쓰는 플래그(템플릿 · 복구)도 잰다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 파일을 읽어 게시하는 다른 create 플래그(템플릿 · 복구 목록 밖) — 본문 파일 규칙이 맡는지 잰다
+_OTHER_CREATE_FILE_FLAGS = ["--body-file", "-F"]
+
+
+@pytest.mark.parametrize("flag", _OTHER_CREATE_FILE_FLAGS)
+def test_other_create_file_flags_are_measured_by_the_body_file_rule(flag, work, monkeypatch, capsys):
+    """🔴 목록 밖의 파일 플래그(본문 파일)는 본문 파일 규칙이 잰다."""
+    assert _denied(_hook(monkeypatch, capsys, f"gh issue create -t x {flag} dirty.md", work))
+
+
+@pytest.mark.parametrize("flag", ["--template", "--recover"])
+def test_a_template_or_recover_flag_outside_the_call_is_unread(flag, work, monkeypatch, capsys):
+    """🔴 알아본 호출 밖(함수가 `"$@"` 로 넘겨받는 인자)의 템플릿 · 복구 플래그도 호출 밖 본문 파일 플래그로 막는다."""
+    command = f'f() {{ gh api user "$@"; }}; f {flag} dirty.md'
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create -t x --template clean.md", id="clean-template-file"),
+    pytest.param("gh repo create demo --template owner/base --public", id="repo-template-is-not-a-file"),
+])
+def test_clean_templates_and_other_template_flags_pass(command, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 템플릿 파일과 pr · issue 밖의 `--template`(저장소 템플릿)은 그대로다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create -dF clean.md -t x", id="clean-body-file-behind-a-cluster"),
+    pytest.param("gh release upload v9 -- -clean.md", id="clean-asset-after-end-of-options"),
+    pytest.param("gh pr create -t x -dFclean.md", id="clean-glued-body-file-behind-a-cluster"),
+    # `--` 뒤의 F 품은 이름은 플래그 묶음이 아니라 파일이다 / after `--` a name holding F is a file, not a cluster
+    pytest.param("gh release upload v9 -- -cF.md", id="cluster-like-name-after-end-of-options"),
+])
+def test_clean_files_behind_a_cluster_or_end_of_options_pass(command, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 파일이면 통과한다(묶음을 풀어도 오탐이 아니다)."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh release upload v9 dirty.md", id="upload-an-asset"),
+    pytest.param("gh release upload v9 clean.md dirty.md --clobber", id="upload-a-second-asset"),
+    pytest.param("gh release upload v9 'dirty.md#Release notes'", id="asset-with-a-display-label"),
+    pytest.param("gh release create v9 dirty.md --notes x", id="create-with-an-asset"),
+    pytest.param("gh release create v9 --notes x dirty.md", id="asset-after-a-value-flag"),
+    pytest.param("gh release create v9 -t Title -n x dirty.md", id="asset-after-short-value-flags"),
+    pytest.param("cat dirty.md | gh gist create", id="gist-reads-piped-stdin"),
+    pytest.param("gh gist create < dirty.md", id="gist-reads-redirected-stdin"),
+    pytest.param("gh gist create -d note < dirty.md", id="gist-with-a-description-reads-stdin"),
+])
+def test_a_secret_in_an_asset_or_stdin_gist_is_not_passed(command, work, monkeypatch, capsys):
+    """🔴 release 첨부 파일 · stdin 을 게시하는 gist 의 비밀값은 막힌다(재거나 못 잰 것으로)."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 값을 받지 않는 release 불 플래그 — 뒤 낱말을 값으로 삼키면 첨부 파일을 놓친다
+_RELEASE_BOOLEAN_FLAGS = ["--draft", "--clobber", "--prerelease"]
+
+
+@pytest.mark.parametrize("boolean_flag", _RELEASE_BOOLEAN_FLAGS)
+def test_a_boolean_flag_does_not_swallow_the_next_asset(boolean_flag, work, monkeypatch, capsys):
+    """🔴 불 플래그 뒤의 낱말은 값이 아니라 첨부 파일이다 — 그 파일을 잰다."""
+    action = "upload" if boolean_flag == "--clobber" else "create"
+    command = f"gh release {action} v9 {boolean_flag} dirty.md"
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh gist create clean.md 2>/dev/null", id="glued-redirection-after-a-file"),
+    pytest.param("gh gist create clean.md {err}>/dev/null", id="named-fd-redirection"),
+    pytest.param("gh gist create - < clean.md", id="explicit-stdin-from-a-redirect"),
+    pytest.param("gh gist create clean.md > out.md", id="output-target-is-not-a-file-to-publish"),
+    pytest.param("gh release upload v9 'clean.md#Release notes'", id="display-label-names-the-file-before-it"),
+])
+def test_redirections_are_not_positional_files(command, work, monkeypatch, capsys):
+    """대조군 — 재지정 낱말과 그 대상은 gist 파일이 아니다(전에는 `<` 를 파일로 읽어 막았다)."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh release upload v9 clean.md", id="clean-asset"),
+    pytest.param("gh release create v9 --notes x", id="create-without-assets"),
+    pytest.param("gh release create v9 clean.md --notes x --target main", id="clean-asset-with-flags"),
+    pytest.param("gh gist create clean.md", id="gist-with-a-clean-file"),
+    pytest.param("gh gist create < clean.md", id="gist-with-clean-stdin"),
+    pytest.param("gh release view v9", id="read-only"),
+])
+def test_clean_assets_and_gists_are_unchanged(command, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 첨부 파일 · stdin 과 읽기는 통과한다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
