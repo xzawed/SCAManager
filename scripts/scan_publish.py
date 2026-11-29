@@ -158,9 +158,11 @@ _GH_START = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+")
 # «GH Actions» 같은 글자를 호출로 읽지 않게.
 # Any gh word anywhere, case-insensitive (Windows runs `GH`); only its absence means no gh call.
 _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
-# 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`).
+# 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
+# · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
-_BODY_FILE_FLAG = re.compile(r"(?<![\w-])--body-file(?![\w-])")
+_BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input)(?![\w-])"
+                             r"|(?<![\w-])(?:-F|--field)(?:\s+|=)?[\"']?[^\s\"'=]*=@")
 # gh 를 변수 · 명령 치환으로 부르는 꼴 — 경로를 찾아 쓰거나(`$(which gh)` · `$(command -v gh)` · `(Get-Command gh)`) 변수에
 # 담는다(`G=gh` · `G=/usr/bin/gh`). 그 호출의 인자는 낱말로 못 가린다.
 # gh reached through a lookup substitution or a variable; its arguments cannot be told apart.
@@ -786,6 +788,47 @@ def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= pos < end for start, end in spans)
 
 
+# 호출처럼 보이는 gh — 대소문자를 가리지 않는 호출 시작(맨이름 · 경로 · 따옴표로 감싼 이름 · 역빗금)과, 따옴표를 열자마자
+# 오는 gh(`bash -c "gh …"` · `cmd /c "gh …"` · `Invoke-Expression "gh …"` · `$'gh' …`). 호출 판정(`_GH_START`)은 대소문자를
+# 가리고 따옴표 바로 뒤를 호출 자리로 보지 않아(제목 속 «GH Actions» 를 호출로 읽지 않으려고), 이런 gh 의 본문 파일
+# (`-F k=@f` · `--input f`)은 명령 글자만 쟀다(원장 #1940 M03).
+# Call-like gh words the case-sensitive call start does not recognise: other letter cases, and gh right after a quote.
+_GH_START_ANY_CASE = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+", re.I)
+# 낱말로 선 gh — 대소문자 · 앞의 따옴표 · 뒤 글자를 가리지 않는다(`"gh …` · `$'gh'` · `&("gh")` · `xargs gh` · `-FilePath gh` ·
+# `gh^`). 경로의 한 마디(`~/.config/gh` — 경로로 부른 gh 는 위 꼴이 잡는다) · 대입 · 플래그 값(`=gh` — 대입은
+# `_GH_INDIRECT` 가 맡는다) · 파일 이름(`gh.md`)은 뺀다. / A standalone gh word, excluding path parts, `=gh` and file names.
+_GH_BARE_WORD = re.compile(r"(?<![\w.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
+# 하위 명령 자리의 평범한 낱말 · 하위 명령 없이 쓰는 최상위 플래그 — 그 밖(따옴표 글 하나 · 다른 플래그 · 백틱 · 변수)이면
+# 실제 인자가 다른 꼴로 넘어간다(`Start-Process gh '…'` · `-ArgumentList` · PowerShell 줄 이음).
+# A plain subcommand word (or a top-level flag); anything else means the real arguments travel another way.
+_PLAIN_SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*|--version|--help|-h")
+# gh 뒤에 인자를 덧붙이는 실행기 — 같은 단순 명령에서 gh 앞에 있으면 보이는 인자가 전부가 아니다(`xargs -a 파일 gh …`).
+# `find -exec … {}` 는 덧붙일 자리 `{}` 가 보이는 인자라 «못 읽는 본문 파일» 로 이미 막힌다.
+# Runners that append arguments after gh; `find -exec … {}` is already unread through its `{}` placeholder.
+_ARGUMENT_APPENDER = re.compile(r"(?:^|[\s;&|(])(?:xargs|parallel)(?=\s)")
+
+
+def _appended_gh_call(stripped: str, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
+    """알아본 gh 호출 앞(같은 단순 명령)에 인자를 덧붙이는 실행기가 있는가 / Does a runner append arguments to a gh call?"""
+    masked = _mask_quoted(stripped)
+    for start, _end, _rest, _words in segments:
+        breaks = list(_SIMPLE_COMMAND_BREAK.finditer(masked, 0, start))
+        command_start = breaks[-1].end() if breaks else 0
+        if _ARGUMENT_APPENDER.search(masked, command_start, start):
+            return True
+    return False
+
+
+def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, list[str] | None]],
+                          text_spans: list[tuple[int, int]]) -> bool:
+    """알아본 gh 호출 밖이고 따옴표 «글자» 자리 밖에 호출처럼 보이는 gh 가 있는가 — 있으면 그 호출이 무엇을 게시하는지
+    못 잰다. gh 호출 안의 제목 · 본문(`--title "GH"`)과 글자 명령의 따옴표 인자는 호출 자리가 아니다.
+    Is there a call-like gh outside every recognised call and every quoted text span?"""
+    starts = [m.start() for m in _GH_START_ANY_CASE.finditer(stripped)]
+    starts += [m.start() for m in _GH_BARE_WORD.finditer(stripped)]
+    return any(not _inside_a_call(at, segments) and not _in_spans(at, text_spans) for at in starts)
+
+
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
     """`pos` 가 알아본 gh 호출(호출 낱말 · 그 인자) 안인가 / Is `pos` inside a recognised gh call?"""
     return any(start <= pos < end for start, end, _rest, _words in segments)
@@ -992,6 +1035,15 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     # quoted text spans: gh words and body-file flags inside them are not calls
     text_spans = _quoted_text_spans(stripped, shell)
     segments = _gh_segments(stripped, shell, text_spans)
+    if _unrecognised_gh_call(stripped, segments, text_spans):
+        unread.append("(알아보지 못한 꼴로 부른 gh — 대소문자를 바꾸거나 따옴표 안 글로 넘겨 본문을 못 잰다 · gh 를 바로 부른다)")
+    # 읽기 전용 지름길보다 먼저 — 보이는 인자로는 읽기여도 다른 길(`… | xargs gh api …`)로 온 본문 파일 플래그가 게시로 바꾼다
+    # before the read-only shortcut: a file flag arriving another way turns a visible read into a publish
+    if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
+           for flag in _BODY_FILE_FLAG.finditer(stripped)):
+        unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
+    if _appended_gh_call(stripped, segments):
+        unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
@@ -999,9 +1051,6 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh 가 없다 — 게시가 아니다(P2-12)
         # Only read-only gh calls and no gh word outside them: nothing is published.
         return counts, unread
-    if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
-           for flag in _BODY_FILE_FLAG.finditer(stripped)):
-        unread.append("(알아보지 못한 자리의 --body-file — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
         if heredoc.group("quote"):
@@ -1021,6 +1070,10 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     for seg_start, _seg_end, rest, words in segments:
         if words is None:
             unread.append("(gh 명령을 낱말로 나누지 못했다)")
+            continue
+        if words and not _PLAIN_SUBCOMMAND.fullmatch(words[0]):
+            # 하위 명령 자리가 평범한 낱말이 아니다 — 실제 인자는 다른 꼴로 넘어간다 / the subcommand slot is not a plain word
+            unread.append("(gh 의 하위 명령 자리가 평범한 낱말이 아니다 — 인자를 못 잰다 · gh 를 바로 부른다)")
             continue
         before = stripped[:seg_start]
         assigned = _assignments(before)  # 게시될 글 — 사이 명령에서 잊는다 / published text: forgets on commands

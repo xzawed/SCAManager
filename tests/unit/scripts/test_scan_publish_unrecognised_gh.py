@@ -1,0 +1,159 @@
+"""게시 전 검사 — 알아보지 못한 꼴로 부른 gh 를 못 잰 것으로 막는다 (원장 #1940 M03 «따옴표 안 · 대문자 gh» — 상세는 작성자 메모).
+Publish scan: a call-like gh the call start does not recognise is unread, not silently passed.
+
+호출 판정은 대소문자를 가리고 따옴표 바로 뒤를 호출 자리로 보지 않는다 — 제목 속 «GH Actions» 를 호출로 읽지 않으려고.
+그 탓에 대소문자를 바꾸거나(Windows · PowerShell 은 그 이름으로도 gh 를 돌린다) 따옴표 안 글로 셸 · 실행기에 넘긴 gh 는
+호출로도, 못 잰 것으로도 잡히지 않았다. 이제 호출처럼 보이는 gh 가 알아본 호출 밖이고 따옴표 «글자» 자리 밖이면 막는다 —
+gh 호출 안의 제목 · 본문과 글자 명령(echo · git commit 메시지 등)의 따옴표 인자는 그대로다.
+
+판정식 두 목록(verify.md 「판정식을 쓸 때」 4):
+- claimed — 알아본 호출 · 글자 자리 밖의 호출처럼 보이는 gh(대소문자 변형 · 따옴표로 감싼 이름 · 경로 · `.EXE` · 역빗금 ·
+  따옴표를 열자마자 오는 gh · `$'gh'`).
+- cheap — 소문자 `gh` 뒤에 공백이 오는 자리만 잡는 정규식(지금의 호출 판정과 같은 눈).
+- claimed\\cheap(잡혀야): `GH api …` · `bash -c "gh api …"` · `$'gh' api …` — 소문자이거나 공백 뒤가 아니다.
+- cheap\\claimed(무시돼야): gh 호출 안 제목 `--title "fix GH Actions cache"` · git 메시지 `-m "fix: GH Actions …"`.
+"""
+import pytest
+
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook
+
+
+@pytest.fixture
+def work(tmp_path):
+    (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    (tmp_path / "dirty.json").write_text('{"body": "' + _PLANTED["github-token"] + '"}\n', encoding="utf-8")
+    return tmp_path
+
+
+_API = "api repos/o/r/issues/1/comments"
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("command", [
+    pytest.param(f"GH {_API} -F body=@dirty.md", id="upper-field-file"),
+    pytest.param(f"GH {_API} --input dirty.json", id="upper-input-file"),
+    pytest.param(f"Gh {_API} -F body=@dirty.md", id="mixed-case"),
+    pytest.param(f'"GH" {_API} -F body=@dirty.md', id="quoted-command-name"),
+    pytest.param(f"Gh.EXE {_API} -F body=@dirty.md", id="exe-suffix"),
+    pytest.param(f"/usr/bin/GH {_API} --input dirty.json", id="path"),
+    pytest.param(f"true && GH {_API} -F body=@dirty.md", id="after-a-separator"),
+    pytest.param(f'cmd /c "gh {_API} -F body=@dirty.md"', id="cmd-runs-quoted-text"),
+    pytest.param(f'cmd /c "gh.exe {_API} --input dirty.json"', id="cmd-runs-quoted-exe"),
+])
+def test_an_unrecognised_gh_call_is_not_passed(command, tool, work, monkeypatch, capsys):
+    """🔴 알아보지 못한 꼴의 gh 게시는 본문 파일을 못 재 통과하던 꼴이다 — 이제 못 잰 것으로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f"X=1 GH {_API} -F body=@dirty.md", id="assignment-prefix"),
+    pytest.param(f"\\GH {_API} -F body=@dirty.md", id="backslash"),
+    pytest.param(f'("GH" {_API} -F body=@dirty.md)', id="quoted-name-in-a-subshell"),
+    pytest.param(f"$'gh' {_API} -F body=@dirty.md", id="ansi-c-quoted-name"),
+    pytest.param(f'bash -c "gh {_API} -F body=@dirty.md"', id="shell-runs-quoted-text"),
+    pytest.param(f"sh -c 'GH {_API} --input dirty.json'", id="shell-runs-upper-text"),
+    pytest.param(f'bash -c "cd x && GH {_API} -F body=@dirty.md"', id="upper-in-the-middle-of-shell-text"),
+])
+def test_bash_only_unrecognised_forms_are_not_passed(command, work, monkeypatch, capsys):
+    """🔴 bash 꼴(대입 앞붙임 · 역빗금 · 서브셸 · ANSI-C 따옴표 · 셸에 넘긴 글)."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f'Invoke-Expression "GH {_API} -F body=@dirty.md"', id="invoke-expression-upper"),
+    pytest.param(f'iex "gh {_API} -F body=@dirty.md"', id="iex-lowercase"),
+    pytest.param(f"& 'GH' {_API} -F body=@dirty.md", id="call-operator"),
+    # 괄호로 감싼 이름 — 닫는 따옴표 뒤가 공백이 아니라 `)` 다 / a parenthesised name: `)` follows the quote
+    pytest.param(f'&("gh") {_API} -F body=@dirty.md', id="call-operator-on-a-parenthesised-string"),
+    pytest.param(f"&('GH') {_API} --input dirty.json", id="call-operator-on-a-parenthesised-upper-string"),
+])
+def test_powershell_unrecognised_forms_are_not_passed(command, work, monkeypatch, capsys):
+    """🔴 PowerShell 꼴(Invoke-Expression · 호출 연산자)."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool="PowerShell")), command
+
+
+@pytest.mark.parametrize("command", [
+    # cheap\claimed — gh 호출 안의 제목 · 본문 글자는 호출 자리가 아니다 / text inside a recognised call
+    pytest.param('gh pr create --title "fix GH Actions cache" --body-file clean.md', id="title-mentions-GH"),
+    pytest.param('gh pr create --title "GH" --body-file clean.md', id="title-is-GH"),
+    pytest.param('gh issue comment 1 --body "the GH api docs"', id="inline-body-mentions-GH"),
+    pytest.param(f"gh {_API} -F body=@clean.md", id="lowercase-clean-file"),
+    # 글자 명령의 따옴표 인자 / quoted arguments of text-only commands
+    pytest.param('git commit -m "fix: GH Actions 캐시를 고친다"', id="commit-message-mentions-GH"),
+    pytest.param('echo "GH api is the REST client"', id="echo-starts-with-GH"),
+    pytest.param("ls ~/.config/gh | head -3", id="gh-as-a-path-component"),
+])
+def test_text_that_mentions_GH_and_recognised_calls_are_unchanged(command, work, monkeypatch, capsys):
+    """대조군 — 알아본 호출 안의 «GH» 글자 · 글자 명령의 따옴표 인자 · 깨끗한 소문자 게시는 지금처럼 통과한다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize(("command", "tool"), [
+    # A — 낱말로 선 gh(뒤가 공백이 아니다) / a standalone gh word with no space after it
+    pytest.param("echo pr comment 1 --body hi | xargs gh", "Bash", id="xargs-supplies-every-argument"),
+    pytest.param(f"cmd /c gh^ {_API} -F body=@dirty.md", "Bash", id="cmd-caret-after-the-name"),
+    pytest.param("Start-Process -ArgumentList api,user,-F,body=@dirty.md -FilePath gh", "PowerShell",
+                 id="start-process-names-gh-last"),
+    # 경로로 부른 대소문자 변형 — 본문 파일 플래그 없이(그 규칙이 대신 막지 않게) / a path-qualified case variant, no file flag
+    pytest.param("/usr/bin/GH pr comment 1 --body hi", "Bash", id="path-qualified-upper-without-a-file"),
+    pytest.param(".\\GH.exe pr comment 1 --body hi", "PowerShell", id="relative-upper-exe-without-a-file"),
+    # B — 알아본 호출 밖의 본문 파일 플래그: PowerShell 줄 이음 뒤 줄은 호출 밖이다(보이는 호출은 읽기) / flags past a
+    # PowerShell line continuation lie outside the recognised (read-only looking) call
+    pytest.param(f"gh {_API} `\n-F body=@dirty.md", "PowerShell", id="field-file-after-a-continuation"),
+    pytest.param(f"gh {_API} `\n--input dirty.json", "PowerShell", id="input-file-after-a-continuation"),
+    pytest.param("gh release create v9 `\n--notes-file dirty.md", "PowerShell", id="notes-file-after-a-continuation"),
+    # D — gh 뒤에 인자를 덧붙이는 실행기(보이는 인자로는 읽기여도) / runners that append arguments after gh
+    pytest.param(f"xargs -a args.txt gh {_API}", "Bash", id="xargs-reads-arguments-from-a-file"),
+    pytest.param(f"printf '%s\\n' -F body=@dirty.md | xargs gh {_API}", "Bash", id="field-file-through-xargs"),
+    pytest.param("ls *.md | xargs gh gist create", "Bash", id="xargs-appends-positional-files"),
+    pytest.param("ls *.md | parallel gh gist create", "Bash", id="parallel-appends-files"),
+    # `find -exec … {}` — 덧붙일 자리 `{}` 를 못 읽는 본문 파일로 막는다 / unread through its `{}` placeholder
+    pytest.param("find . -name '*.md' -exec gh gist create {} +", "Bash", id="find-exec-appends-files"),
+    # C — 하위 명령 자리가 평범한 낱말이 아니다 / the subcommand slot is not a plain word
+    pytest.param(f"Start-Process gh '{_API} -F body=@dirty.md'", "PowerShell", id="start-process-quoted-arguments"),
+    pytest.param(f"Start-Process -FilePath gh -ArgumentList '{_API} -F body=@dirty.md'", "PowerShell",
+                 id="start-process-argument-list"),
+    pytest.param(f"gh `\n{_API} -F body=@dirty.md", "PowerShell", id="powershell-line-continuation"),
+])
+def test_arguments_that_reach_gh_another_way_are_not_passed(command, tool, work, monkeypatch, capsys):
+    """🔴 인자가 다른 길로 gh 에 닿는 꼴(xargs · Start-Process · cmd 의 `^` · PowerShell 줄 이음)."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+@pytest.mark.parametrize(("command", "tool"), [
+    # 교차 검토가 «통과한다» 고 짚었으나 실측으로 이미 막히는 꼴 — 회귀 입력으로 고정한다
+    # cross-review counterexamples measured as already denied; pinned as regressions
+    pytest.param("gh gist create `\n./dirty.md", "PowerShell", id="gist-file-after-a-continuation"),
+    pytest.param("bash -c 'gh gist create \"$1\"' _ ./dirty.md", "Bash", id="positional-parameter-of-a-shell"),
+    pytest.param('gh gist create "${extra[@]}"', "Bash", id="array-expansion"),
+    pytest.param("gh gist create $(cat args)", "Bash", id="substitution-builds-the-arguments"),
+    pytest.param("Invoke-Command -ScriptBlock { gh gist create $args } -ArgumentList './dirty.md'", "PowerShell",
+                 id="script-block-argument-list"),
+    pytest.param("gh issue create --title t --body-file=/dev/stdin < dirty.md", "Bash", id="dev-stdin-body-file"),
+])
+def test_arguments_from_outside_the_visible_call_are_already_unread(command, tool, work, monkeypatch, capsys):
+    """🔴 인자가 보이는 호출 밖에서 오는 꼴(위치 매개변수 · 배열 · 치환 · 스크립트 블록 · /dev/stdin)은 막힌다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh --version", id="top-level-flag"),
+    pytest.param("gh --help", id="top-level-help"),
+    pytest.param("gh -h", id="top-level-short-help"),
+    pytest.param("cat gh.md", id="a-file-named-gh"),
+    # 경로의 한 마디 — 뒤가 공백이 아니라 경로 호출로도 안 잡힌다 / a path part not followed by a space
+    pytest.param("ls docs/gh/", id="gh-as-a-directory-in-a-path"),
+    pytest.param("git log --oneline --grep=gh -1", id="gh-as-a-flag-value"),
+    # 다른 단순 명령의 xargs — gh 앞이 아니다 / xargs in another simple command, not in front of gh
+    pytest.param("ls | xargs echo; gh pr view 1", id="xargs-in-another-command"),
+    pytest.param("gh pr list --search 'xargs parallel'", id="runner-names-inside-a-gh-argument"),
+])
+def test_gh_words_that_are_not_calls_are_unchanged(command, work, monkeypatch, capsys):
+    """대조군 — 최상위 플래그 · gh 라는 파일 이름 · 플래그 값의 gh 는 호출이 아니다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+def test_a_lowercase_call_with_a_dirty_file_is_still_counted(work, monkeypatch, capsys):
+    """대조군 — 소문자 gh 는 지금처럼 본문 파일까지 잰다(못 잰 것이 아니라 꼴로 막힌다)."""
+    assert _denied(_hook(monkeypatch, capsys, f"gh {_API} -F body=@dirty.md", work))
