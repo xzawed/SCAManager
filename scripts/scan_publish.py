@@ -222,9 +222,65 @@ _REDIRECT_WORD = re.compile(r"(?:\{\w+\})?\d*[<>&][<>&|]*(?P<target>.*)", re.S)
 # 파일을 받는 짧은 플래그(F — 본문 파일 · T — 템플릿)를 품은 묶음(`-dF 파일` · `-dT파일`) — pflag 는 그 앞 글자를 불
 # 플래그로, F · T 를 값 플래그로 읽는다(Cursor #1957). / A clustered shorthand holding a file-taking F or T.
 _SHORT_CLUSTER_WITH_FILE_FLAG = re.compile(r"-(?P<booleans>[A-Za-z]+?)(?P<flag>[FT])(?P<rest>.*)", re.S)
-# 위치 매개변수의 펼침 — bash `"$@"` · `$*` · `$1` · `${2}`, PowerShell `@args` · `$args`. 함수 · 스크립트가 넘겨받은 인자다.
-# Positional-parameter expansions: arguments a function or script received.
-_POSITIONAL_EXPANSION = re.compile(r"\$(?:[@*\d]|\{(?:[@*]|\d+)\})|[$@]args\b")
+# 넘겨받은 인자 — bash 의 위치 매개변수(`$1` · `$@` · `$*` · `${…}` 의 모든 연산자 꼴 · `${!…}` 간접)와 앞 명령의 마지막
+# 인자(`$_`), PowerShell 의 자동 변수(`$args` · `@args` · `$input` · `$_` · `$PSItem` — 대소문자 무관 · 범위 접두사 · 중괄호).
+# 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 값이라 무엇이 게시되는지 못 잰다(Cursor #1957). 인자 수 · 길이(`$#` ·
+# `${#}` · `${#1}`) · 프로세스 번호(`$$`)는 값을 넘기지 않는다.
+# Forwarded arguments: bash positional parameters in every spelling plus `$_`; PowerShell's argument automatic variables.
+_BASH_FORWARDED = re.compile(r"\$(?:[0-9@*]|_(?!\w)|\{(?:!|[0-9@*]|_(?!\w)))")
+_POWERSHELL_FORWARDED = re.compile(
+    r"[$@]\{?(?:(?:global|local|script|private|using):)?(?:args|input|psitem|_)(?!\w)", re.I)
+
+
+def _forwards_parameters(text: str, shell: str) -> bool:
+    """`text` 가 넘겨받은 인자를 펼치는가 — 작은따옴표 · 이스케이프 안은 글자다. `shell` 이 "heredoc" 이면 따옴표 없는
+    heredoc 본문이다(따옴표도 글자 · 백슬래시만 이스케이프). bash 의 `$'…'` 는 작은따옴표로 읽는다 — 그 안의 `\\'` 처럼 둘이
+    갈리는 꼴은 낱말 나누기(shlex)가 먼저 실패해 못 잰 것이 된다.
+    Does `text` expand forwarded arguments outside single quotes and escapes? "heredoc" means an unquoted heredoc body."""
+    pattern = _POWERSHELL_FORWARDED if shell == "powershell" else _BASH_FORWARDED
+    escape = "`" if shell == "powershell" else "\\"
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == escape:
+            i += 2  # 다음 글자는 글자 그대로 / the next character is literal
+            continue
+        elif shell != "powershell" and text.startswith("$$", i):
+            i += 2  # 프로세스 번호 — 뒤 글자(`$$1`)는 글자다 / the PID; what follows is literal
+            continue
+        elif pattern.match(text, i):
+            return True
+        elif shell == "heredoc":
+            pass  # 따옴표도 글자다 / quotes are literal
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+def _repo_flags_after_action(words: list[str] | None) -> list[str] | None:
+    """무리 낱말과 동작 사이의 저장소 플래그(`-R o/r` · `-Ro/r` · `--repo o/r` · `--repo=o/r`)를 동작 뒤로 옮긴다 — 무리 명령의
+    상속 플래그라 gh 는 그 자리에서도 받는다(`gh release -R o/r upload …` 실측). 옮기지 않으면 플래그를 동작으로 읽는다.
+    Move the repo flag between the group and the action after the action, so the action is read where gh reads it."""
+    if not words or len(words) < 2:
+        return words
+    moved: list[str] = []
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word in ("-R", "--repo"):
+            moved += words[i:i + 2]
+            i += 2
+        elif word.startswith(("-R", "--repo=")):
+            moved.append(word)
+            i += 1
+        else:
+            break
+    return [words[0], *words[i:i + 1], *moved, *words[i + 1:]] if moved else words
 
 
 def _unclustered(words: list[str]) -> list[str]:
@@ -683,7 +739,7 @@ def _gh_segments(stripped: str, shell: str,
             end = _substitution_end(tail, shell)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
-        segments.append((seg.start(), seg.end() + len(rest), rest, _split(rest, shell)))
+        segments.append((seg.start(), seg.end() + len(rest), rest, _repo_flags_after_action(_split(rest, shell))))
     return segments
 
 
@@ -1103,12 +1159,12 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
-    if any(words and any(_POSITIONAL_EXPANSION.fullmatch(word) for word in words)
-           for _start, _end, _rest, words in segments):
-        # 함수 · 스크립트가 넘겨받은 인자를 gh 에 그대로 넘긴다 — 보이지 않는 인자다(읽기 지름길보다 먼저 · Cursor #1957).
-        # 낱말 하나 전체가 펼침일 때만이다 — 글 속의 `$5`(가격)는 인자 하나를 통째로 넘기지 않는다.
-        # a whole word that forwards a function's or script's arguments is not visible
-        unread.append("(gh 의 인자를 위치 매개변수로 넘겨받는다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
+    if any(_forwards_parameters(rest, shell) for _start, _end, rest, _words in segments):
+        # 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 인자를 gh 호출 안에서 펼친다 — 보이지 않는 인자 · 글이다(읽기 지름길보다
+        # 먼저 · Cursor #1957). 큰따옴표 안 `$5` 도 bash 가 펼친다 — 작은따옴표 · 이스케이프 안만 글자다.
+        # forwarded arguments expanded inside the call are not visible; only single quotes and escapes keep them literal
+        unread.append("(gh 호출 안에서 넘겨받은 인자(위치 매개변수 · `$_` · `$args`)를 펼친다 — 무엇이 게시되는지 못 잰다 · "
+                      "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
     if _GH_INDIRECT.search(stripped):
@@ -1128,7 +1184,10 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         body = re.sub(r"\\([\\\n])", lambda m: "" if m.group(1) == "\n" else "\\\\", body)
         earlier = _assignments(_join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"),
                                                                 command[:heredoc.start()])))
-        value = None if ("$(" in body or "`" in body) else _expand_text(body, earlier)
+        # 넘겨받은 인자(`$1` · `$@` · `$_`)는 대입으로 풀 수 없다 — 글자로 두면 펼친 값을 놓친다(Cursor #1957)
+        # forwarded arguments cannot be resolved from assignments
+        value = (None if ("$(" in body or "`" in body or _forwards_parameters(body, "heredoc"))
+                 else _expand_text(body, earlier))
         if value is None:
             unread.append("(따옴표 없는 heredoc 본문이 펼쳐진다 — 펼친 값을 못 잰다)")
             continue

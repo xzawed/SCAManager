@@ -94,13 +94,72 @@ def test_clustered_templates_and_forwarded_arguments_are_not_passed(command, too
     assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
 
 
-# witness-corpus: 위치 매개변수처럼 보이지만 넘겨받은 인자가 아닌 특수 매개변수 — 인자 수 · 프로세스 번호
-_NOT_FORWARDED_ARGUMENTS = ["$#", "$$"]
+@pytest.mark.parametrize(("command", "tool"), [
+    # 무리 낱말과 동작 사이의 저장소 플래그 — 무리의 상속 플래그라 gh 가 받는다(`gh release -R o/r upload --help` 실측)
+    # the repo flag between the group and the action: an inherited flag gh accepts there
+    pytest.param("gh release -R o/r upload v9 dirty.md", "Bash", id="repo-before-release-upload"),
+    pytest.param("gh release --repo=o/r upload v9 dirty.md", "Bash", id="repo-equals-before-release-upload"),
+    pytest.param("gh release -Ro/r create v9 dirty.md --notes x", "Bash", id="glued-repo-before-release-create"),
+    pytest.param("gh pr -R o/r create -t x -T dirty.md", "Bash", id="repo-before-pr-create-template"),
+    pytest.param("gh issue --repo o/r create -t x --template dirty.md", "Bash", id="repo-before-issue-create-template"),
+    # 넘겨받은 인자의 연산자 꼴 · `set --` 뒤 글 속의 위치 매개변수 · 앞 명령의 마지막 인자(`$_`) · PowerShell 의 대소문자 ·
+    # 파이프라인 입력 — 실측으로 통과하던 꼴 / forwarded arguments in every spelling that passed when measured
+    pytest.param('f() { gh release upload "${@:1}"; }; f v9 dirty.md', "Bash", id="sliced-all-parameters"),
+    pytest.param("f() { gh release upload ${*:1}; }; f v9 dirty.md", "Bash", id="sliced-star-parameters"),
+    pytest.param('f() { gh release upload "${!#}"; }; f "v9 dirty.md"', "Bash", id="indirect-last-parameter"),
+    pytest.param('set -- "$(cat dirty.md)"; gh pr comment 1 --body "x $1"', "Bash", id="set-then-parameter-in-text"),
+    pytest.param('set -- "$(cat dirty.md)"; gh pr comment 1 --body-file - <<EOF\n$1\nEOF', "Bash",
+                 id="set-then-parameter-in-unquoted-heredoc"),
+    pytest.param('ls "v9 dirty.md" 2>/dev/null; gh release upload $_', "Bash", id="previous-last-argument"),
+    pytest.param("function f { gh release @ARGS }; f upload v9 dirty.md", "PowerShell", id="powershell-args-any-case"),
+    pytest.param("function f { gh release $input }; 'upload', 'v9', 'dirty.md' | f", "PowerShell",
+                 id="powershell-pipeline-input"),
+    # 갈래마다 그것만 잡는 꼴 — 별표 · 큰따옴표 안 작은따옴표 · heredoc 안 작은따옴표 · PowerShell 중괄호 · 범위 접두사 ·
+    # 파이프라인 현재 값 / one shape per branch of the scan
+    pytest.param("f() { gh release upload $*; }; f v9 dirty.md", "Bash", id="star-parameters"),
+    pytest.param('ls "v9 dirty.md" 2>/dev/null; gh release upload ${_}', "Bash", id="braced-previous-last-argument"),
+    pytest.param('set -- x; gh pr comment 1 --body "it\'s $1"', "Bash", id="apostrophe-inside-double-quotes"),
+    pytest.param("set -- x; gh pr comment 1 --body-file - <<EOF\n'$1'\nEOF", "Bash", id="quotes-are-literal-in-a-heredoc"),
+    pytest.param("function f { gh release ${args} }; f upload v9 dirty.md", "PowerShell", id="powershell-braced-args"),
+    pytest.param("function f { gh release $local:args }; f upload v9 dirty.md", "PowerShell",
+                 id="powershell-scoped-args"),
+    pytest.param(",('upload', 'v9', 'dirty.md') | ForEach-Object { gh release $_ }", "PowerShell",
+                 id="powershell-current-pipeline-item"),
+    pytest.param(",('upload', 'v9', 'dirty.md') | ForEach-Object { gh release $PSItem }", "PowerShell",
+                 id="powershell-psitem"),
+])
+def test_repo_flags_before_the_action_and_forwarded_parameters_are_not_passed(command, tool, work, monkeypatch, capsys):
+    """🔴 동작 앞 저장소 플래그 뒤의 파일과, 어떤 꼴로든 넘겨받은 인자를 펼치는 gh 호출은 막힌다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+@pytest.mark.parametrize(("command", "tool"), [
+    pytest.param("gh release -R o/r upload v9 clean.md", "Bash", id="repo-before-the-action-with-a-clean-asset"),
+    pytest.param("gh pr -R o/r view 1", "Bash", id="repo-before-a-read-only-action"),
+    # 작은따옴표 · 이스케이프 · 따옴표 친 heredoc 안의 위치 매개변수는 글자다 / literal parameters
+    pytest.param("gh pr comment 1 --body 'x $1'", "Bash", id="single-quoted-parameter-is-literal"),
+    pytest.param('gh pr comment 1 --body "x \\$1"', "Bash", id="escaped-parameter-is-literal"),
+    pytest.param("gh pr comment 1 --body-file - <<'EOF'\n$1\nEOF", "Bash", id="quoted-heredoc-parameter-is-literal"),
+    pytest.param("gh pr comment 1 --body-file - <<EOF\n\\$1\nEOF", "Bash", id="escaped-heredoc-parameter-is-literal"),
+    # `_` 로 시작하는 이름 · args 로 시작하는 이름은 넘겨받은 인자가 아니다 / names that only start like one
+    pytest.param('_x=1; gh pr comment 1 --body "$_x"', "Bash", id="a-name-starting-with-underscore"),
+    pytest.param("gh pr view $argsList", "PowerShell", id="a-name-starting-with-args"),
+    pytest.param("gh pr list --search '$args'", "PowerShell", id="powershell-single-quoted-args-is-literal"),
+    pytest.param('gh pr list --search "`$args"', "PowerShell", id="powershell-backtick-escaped-args-is-literal"),
+])
+def test_clean_repo_flags_and_literal_parameters_pass(command, tool, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 첨부 · 읽기 호출의 동작 앞 저장소 플래그와, 펼쳐지지 않는 위치 매개변수 글자는 그대로다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+# witness-corpus: 위치 매개변수처럼 보이지만 넘겨받은 인자가 아닌 특수 매개변수 — 인자 수 · 프로세스 번호(뒤 글자 포함) ·
+# 중괄호 인자 수 · 첫 인자의 길이
+_NOT_FORWARDED_ARGUMENTS = ["$#", "$$", "$$1", "${#}", "${#1}"]
 
 
 @pytest.mark.parametrize("special", _NOT_FORWARDED_ARGUMENTS)
 def test_special_parameters_are_not_forwarded_arguments(special, work, monkeypatch, capsys):
-    """대조군 — 인자 수 · 프로세스 번호는 넘겨받은 인자가 아니다. 낱말 하나 전체로 둬 낱말 전체 일치 규칙에 닿게 한다."""
+    """대조군 — 인자 수 · 프로세스 번호는 넘겨받은 인자가 아니다(읽기 호출 — 넘겨받은 인자 규칙은 읽기 지름길보다 먼저 돈다)."""
     command = f'gh pr list --search "{special}"'
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
