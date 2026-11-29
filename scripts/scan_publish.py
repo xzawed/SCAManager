@@ -922,6 +922,10 @@ _GH_START_ANY_CASE = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+", re.I
 # 낱말로 선 gh — 대소문자 · 앞의 따옴표 · 뒤 글자를 가리지 않는다(`"gh …` · `$'gh'` · `&("gh")` · `xargs gh` · `-FilePath gh` ·
 # `gh^`). 경로의 한 마디(`~/.config/gh` — 경로로 부른 gh 는 위 꼴이 잡는다) · 대입 · 플래그 값(`=gh` — 대입은
 # `_GH_INDIRECT` 가 맡는다) · 파일 이름(`gh.md`)은 뺀다. / A standalone gh word, excluding path parts, `=gh` and file names.
+# 뒤 글자로 예외를 두지 않는다 — 따옴표 글자(정규식) 속 «gh\|» 같은 오탐은 받아들인다(명령을 나누거나 Grep 도구를 쓴다).
+# 뒤 글자로 좁힐 때마다 gh 를 인자와 함께 실행하는 꼴이 열렸다 — 재지정 · 빈 따옴표 잇기 · 중괄호 확장 · 펼침, 풀리면
+# `gh.exe` · `gh pr` 가 되는 이스케이프, ANSI-C 등에서 공백으로 풀리는 이스케이프, 글자를 잘라 붙여 실행하는 꼴(#1958 실측).
+# No follower-based exception: every narrowing opened a way to run gh with arguments, so the rare false positive stays.
 _GH_BARE_WORD = re.compile(r"(?<![\w.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
 # 하위 명령 자리의 평범한 낱말 · 하위 명령 없이 쓰는 최상위 플래그 — 그 밖(따옴표 글 하나 · 다른 플래그 · 백틱 · 변수)이면
 # 실제 인자가 다른 꼴로 넘어간다(`Start-Process gh '…'` · `-ArgumentList` · PowerShell 줄 이음).

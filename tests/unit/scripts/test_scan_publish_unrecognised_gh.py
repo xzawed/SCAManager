@@ -214,6 +214,56 @@ def test_a_flag_in_the_subcommand_slot_is_unread(flag, work, monkeypatch, capsys
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+def test_the_escaped_pipe_false_positive_is_accepted(work, monkeypatch, capsys):
+    """결정 고정 — 알아본 호출과 섞인 명령의 따옴표 정규식 속 «gh\\|» 는 막힌다(받아들인 오탐 · #1958).
+    뒤 글자 예외는 좁힐 때마다 gh 를 실행하는 꼴을 열었다 — 이 시험이 붉어지면 예외를 다시 넣은 것이다. 위의 거부 시험과
+    `_OTHER_ESCAPES_AFTER_GH` 가 그때 열리던 꼴이다."""
+    command = 'gh pr view 1 --json body > out.md; grep -nE "부른 gh\\| 낱말" out.md'
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: gh 뒤의 백슬래시 이스케이프 — ANSI-C · printf %b · echo -e 에서 공백으로 풀려 gh 를 인자와 함께 실행한다(뒤 글자 예외가 열던 꼴)
+_OTHER_ESCAPES_AFTER_GH = ["\\x20", "\\t", "\\040", "\\u0020"]
+
+
+@pytest.mark.parametrize("escape", _OTHER_ESCAPES_AFTER_GH)
+@pytest.mark.parametrize("runner", ["eval $'gh{escape}gist create dirty.md'", "printf '%b' 'gh{escape}gist create dirty.md' | bash"])
+def test_escapes_that_unescape_into_a_blank_are_denied(escape, runner, work, monkeypatch, capsys):
+    """🔴 공백으로 풀리는 이스케이프 뒤의 gh 는 막힌다 — 알아본 호출과 섞인 명령에서도 gh 를 실행한다(Cursor #1958)."""
+    command = "gh pr view 1 > out.md; " + runner.format(escape=escape)
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+_BODY = '--body "$(cat dirty.md)"'
+
+
+@pytest.mark.parametrize(("command", "tool"), [
+    # 본문 파일 플래그 없이 규칙 A 만 걸리는 꼴 — 뒤가 문장 부호여도 gh 를 인자와 함께 실행한다(main 실측 · 좁히면 퇴행)
+    # rule A alone: a punctuation follower that still runs gh with its arguments
+    pytest.param("cmd /c gh^ pr comment 1 --body hi", "Bash", id="caret-after-the-name"),
+    pytest.param("$'gh' pr comment 1 --body hi", "Bash", id="ansi-c-quoted-name"),
+    pytest.param('&("gh") pr comment 1 --body hi', "PowerShell", id="parenthesised-quoted-name"),
+    pytest.param(f"gh>out.txt pr comment 1 {_BODY}", "Bash", id="redirect-glued-after-the-name"),
+    pytest.param(f"gh<in.txt pr comment 1 {_BODY}", "Bash", id="input-redirect-glued-after-the-name"),
+    pytest.param(f"gh&>out.txt pr comment 1 {_BODY}", "Bash", id="both-streams-redirect-glued"),
+    pytest.param(f"gh'' pr comment 1 {_BODY}", "Bash", id="empty-single-quotes-glued"),
+    pytest.param(f'gh"" pr comment 1 {_BODY}', "Bash", id="empty-double-quotes-glued"),
+    pytest.param(f'"gh"\'\' pr comment 1 {_BODY}', "Bash", id="quoted-name-then-empty-quotes"),
+    pytest.param(f"{{gh,}} pr comment 1 {_BODY}", "Bash", id="brace-expansion-yields-gh"),
+    pytest.param(f"gh$EMPTY pr comment 1 {_BODY}", "Bash", id="empty-variable-glued"),
+    pytest.param(f"gh${{EMPTY}} pr comment 1 {_BODY}", "Bash", id="empty-braced-variable-glued"),
+    pytest.param(f"gh$'' pr comment 1 {_BODY}", "Bash", id="empty-ansi-c-string-glued"),
+    # 백슬래시 뒤가 `|` · 낱말 글자가 아니면 풀린 뒤 gh 를 실행한다(실측 · Grok 47ed6b4b) / escapes that unescape into gh
+    pytest.param(f"gh\\.exe pr comment 1 {_BODY}", "Bash", id="escaped-dot-becomes-gh-exe"),
+    pytest.param(f"eval gh\\ pr comment 1 {_BODY}", "Bash", id="escaped-space-reparsed-by-eval"),
+    pytest.param(f"eval gh\\>out.txt pr comment 1 {_BODY}", "Bash", id="escaped-redirect-reparsed-by-eval"),
+    pytest.param("bash -c 'gh\\.exe pr comment 1 --body hi'", "Bash", id="escaped-dot-inside-a-nested-shell"),
+])
+def test_rule_a_alone_denies_call_like_gh_words(command, tool, work, monkeypatch, capsys):
+    """🔴 gh 를 실행하는 낱말로 선 gh — 끝 · 공백 · `^` · 따옴표 · 재지정 · 빈 문자열 잇기 · 중괄호 확장 · 펼침 — 는 막힌다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
 def test_a_lowercase_call_with_a_dirty_file_is_still_counted(work, monkeypatch, capsys):
     """대조군 — 소문자 gh 는 지금처럼 본문 파일까지 잰다(못 잰 것이 아니라 꼴로 막힌다)."""
     assert _denied(_hook(monkeypatch, capsys, f"gh {_API} -F body=@dirty.md", work))
