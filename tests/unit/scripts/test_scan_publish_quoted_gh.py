@@ -95,6 +95,28 @@ def test_quoted_text_that_can_run_or_a_real_call_is_still_judged(command, work, 
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+# witness-corpus: 허락 목록 밖의 명령 머리 · git 하위 명령 — 따옴표 글자를 실행 · 대입 · 파일 쓰기로 넘길 수 있어 면제가 꺼져야 한다
+_OUTSIDE_THE_ALLOWLIST = ["bash", "eval", "test", "xargs", "tee", "push", "show", "notes", "merge", "fetch"]
+
+
+@pytest.mark.parametrize("word", _OUTSIDE_THE_ALLOWLIST)
+def test_a_command_outside_the_allowlist_disables_the_exemption(word, work, monkeypatch, capsys):
+    """🔴 목록 밖 명령이 하나라도 있으면 면제가 꺼진다 — 머리(`bash x`)든 git 하위 명령(`git push x`)이든."""
+    for command in (f'{word} x; git commit -m "docs: {_PAYLOAD}"', f'git {word} x; git commit -m "docs: {_PAYLOAD}"'):
+        assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 따옴표처럼 보이지만 bash 가 따옴표로 읽지 않는 글자 쌍 — 그 안의 gh 낱말은 글자 자리가 아니다
+_NOT_QUOTES = ["«»", "“”"]
+
+
+@pytest.mark.parametrize("pair", _NOT_QUOTES)
+def test_quote_lookalikes_do_not_make_a_text_span(pair, work, monkeypatch, capsys):
+    """🔴 bash 의 따옴표는 `'` · `"` 뿐이다 — 닮은 글자 안의 gh 낱말은 지금처럼 호출로 잰다."""
+    command = f"echo {pair[0]}{_PAYLOAD}{pair[1]}"
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 def test_powershell_quoted_text_is_unchanged(work, monkeypatch, capsys):
     """🔴 PowerShell 은 따옴표 규칙이 달라 이 면제를 쓰지 않는다 — 지금 판정 그대로(막힘)."""
     command = f'git commit -m "{_PAYLOAD}"'
