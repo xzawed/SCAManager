@@ -770,7 +770,9 @@ def _quoted_text_spans(stripped: str, shell: str) -> list[tuple[int, int]]:
         if words:
             head = words[0]
             sub = _git_text_subcommand(words) if head == "git" else None
-            if not (head in _TEXT_ONLY_HEADS or sub) or (head == "printf" and len(words) > 1 and words[1].startswith("-")):
+            # printf 의 옵션(-v)은 재지정 뒤에도 산다 — bash 는 재지정을 인자로 세지 않는다(Cursor #1955 · 실측). 그래서 머리 뒤
+            # 어느 낱말이든 `-` 로 시작하면 면제하지 않는다. / printf options survive after a redirection: check every word
+            if not (head in _TEXT_ONLY_HEADS or sub) or (head == "printf" and any(w.startswith("-") for w in words[1:])):
                 return []
             letters = _GIT_TEXT_OPTIONS[sub][1] if sub in _GIT_MESSAGE_COMMANDS else None
             for at, to in _quote_spans(command):

@@ -63,6 +63,9 @@ def test_a_gh_word_in_quoted_text_is_not_a_call(command, work, monkeypatch, caps
     # 실측 — 배열 첨자는 산술로 평가돼 값 속 치환을 돌린다 / measured: subscripts evaluate a substitution in a value
     pytest.param(f"echo 'a[$''({_PAYLOAD})]' >/dev/null; echo \"${{b[$_]}}\"", id="subscript-of-the-last-argument"),
     pytest.param(f"printf -v x '%s' 'a[$''({_PAYLOAD})]'; printf -v 'b[x]' y", id="printf-v-evaluates-a-subscript"),
+    # 실측(Cursor #1955) — 재지정 뒤의 -v 도 산다 / measured: -v after a redirection still assigns
+    pytest.param(f"printf > /dev/null -v 'a[$({_PAYLOAD})]' x", id="printf-v-after-a-redirection"),
+    pytest.param(f"printf 2>/dev/null -v 'a[$({_PAYLOAD})]' x", id="printf-v-after-a-glued-redirection"),
     # 실측 — 편집기가 메시지 파일을 돌린다(-e · -c core.editor · GIT_EDITOR) / measured: the editor runs the message
     pytest.param(f"git -c core.editor=bash commit --allow-empty -e -m '{_PAYLOAD}'", id="editor-runs-the-message"),
     pytest.param(f"git commit -e -m '{_PAYLOAD}'", id="edit-flag-with-the-configured-editor"),
