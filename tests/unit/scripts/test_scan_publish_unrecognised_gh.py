@@ -214,16 +214,23 @@ def test_a_flag_in_the_subcommand_slot_is_unread(flag, work, monkeypatch, capsys
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
-# witness-corpus: 따옴표 글자(정규식) 속 gh 뒤의 백슬래시 + `|` · 낱말 글자 — 풀려도 gh 가 되지 못한다(머지 직후 실측한 오탐)
-_ESCAPE_AFTER_GH = ["\\|", "\\b", "\\w"]
-
-
-@pytest.mark.parametrize("escape", _ESCAPE_AFTER_GH)
-def test_a_gh_word_followed_by_a_backslash_escape_in_a_mixed_command_passes(escape, work, monkeypatch, capsys):
-    """대조군(규칙 A 오탐) — 알아본 호출과 섞인 명령에서 따옴표 글자 속 «gh» 뒤가 백슬래시 이스케이프면 호출이 아니다.
+def test_a_gh_word_followed_by_an_escaped_pipe_in_a_mixed_command_passes(work, monkeypatch, capsys):
+    """대조군(규칙 A 오탐) — 알아본 호출과 섞인 명령에서 따옴표 글자(정규식) 속 «gh\\|» 는 호출이 아니다(머지 직후 실측).
     글자 명령의 따옴표 면제는 gh 호출이 섞이면 꺼지므로, 이 자리는 규칙 A 가 스스로 가려야 한다."""
-    command = f'gh pr view 1 --json body > out.md; grep -nE "부른 gh{escape} 낱말" out.md'
+    command = 'gh pr view 1 --json body > out.md; grep -nE "부른 gh\\| 낱말" out.md'
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: `\|` 밖의 백슬래시 이스케이프 — ANSI-C · printf %b · echo -e 에서 공백으로 풀려 gh 를 인자와 함께 실행한다
+_OTHER_ESCAPES_AFTER_GH = ["\\x20", "\\t", "\\040", "\\u0020"]
+
+
+@pytest.mark.parametrize("escape", _OTHER_ESCAPES_AFTER_GH)
+@pytest.mark.parametrize("runner", ["eval $'gh{escape}gist create dirty.md'", "printf '%b' 'gh{escape}gist create dirty.md' | bash"])
+def test_escapes_that_unescape_into_a_blank_are_denied(escape, runner, work, monkeypatch, capsys):
+    """🔴 `\\|` 밖의 이스케이프는 예외가 아니다 — 알아본 호출과 섞인 명령에서도 공백으로 풀려 gh 를 실행한다(Cursor #1958)."""
+    command = "gh pr view 1 > out.md; " + runner.format(escape=escape)
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
 _BODY = '--body "$(cat dirty.md)"'
