@@ -219,21 +219,24 @@ _CREATE_FILE_FLAGS = ("-T", "--template", "--recover")
 # 재지정 낱말 — 위치 인자(gist · release 파일)가 아니다: fd 번호 · `{변수}` 뒤 `<` · `>` · `&` 로 시작하는 연산자. 대상이
 # 붙어 있지 않으면 다음 낱말이 대상이다. / A redirection word (optional fd or `{var}`, then an operator) is not a positional file.
 _REDIRECT_WORD = re.compile(r"(?:\{\w+\})?\d*[<>&][<>&|]*(?P<target>.*)", re.S)
-# F 를 품은 묶은 짧은 플래그(`-dF 파일` · `-dF파일`) — pflag 는 F 앞 글자를 불 플래그로, F 를 값 플래그로 읽는다.
-# A clustered shorthand holding F: pflag reads the letters before F as booleans and F as a value flag.
-_SHORT_CLUSTER_WITH_F = re.compile(r"-(?P<booleans>[A-Za-z]+?)F(?P<rest>.*)", re.S)
+# 파일을 받는 짧은 플래그(F — 본문 파일 · T — 템플릿)를 품은 묶음(`-dF 파일` · `-dT파일`) — pflag 는 그 앞 글자를 불
+# 플래그로, F · T 를 값 플래그로 읽는다(Cursor #1957). / A clustered shorthand holding a file-taking F or T.
+_SHORT_CLUSTER_WITH_FILE_FLAG = re.compile(r"-(?P<booleans>[A-Za-z]+?)(?P<flag>[FT])(?P<rest>.*)", re.S)
+# 위치 매개변수의 펼침 — bash `"$@"` · `$*` · `$1` · `${2}`, PowerShell `@args` · `$args`. 함수 · 스크립트가 넘겨받은 인자다.
+# Positional-parameter expansions: arguments a function or script received.
+_POSITIONAL_EXPANSION = re.compile(r"\$(?:[@*\d]|\{(?:[@*]|\d+)\})|[$@]args\b")
 
 
 def _unclustered(words: list[str]) -> list[str]:
-    """F 를 품은 묶은 짧은 플래그를 pflag 처럼 나눈다 — `-dF x` → `-d` `-F` `x`, `-dFx` → `-d` `-Fx`. 앞 글자가 실은 값
-    플래그였다면(`-tFoo`) 본문 파일을 하나 더 재는 쪽으로 틀린다(못 읽으면 못 잰 것). `--` 뒤는 나누지 않는다.
-    Split clustered shorthands holding F the way pflag does; erring toward measuring one more file."""
+    """파일을 받는 F · T 를 품은 묶은 짧은 플래그를 pflag 처럼 나눈다 — `-dF x` → `-d` `-F` `x`, `-dTx` → `-d` `-Tx`. 앞 글자가
+    실은 값 플래그였다면(`-tFoo`) 본문 파일을 하나 더 재는 쪽으로 틀린다(못 읽으면 못 잰 것). `--` 뒤는 나누지 않는다.
+    Split clustered shorthands holding a file-taking F or T the way pflag does; erring toward measuring one more file."""
     out: list[str] = []
     for index, word in enumerate(words):
         if word == "--":
             return out + words[index:]
-        cluster = _SHORT_CLUSTER_WITH_F.fullmatch(word)
-        out += ([f"-{letter}" for letter in cluster.group("booleans")] + ["-F" + cluster.group("rest")]
+        cluster = _SHORT_CLUSTER_WITH_FILE_FLAG.fullmatch(word)
+        out += ([f"-{letter}" for letter in cluster.group("booleans")] + [f"-{cluster.group('flag')}{cluster.group('rest')}"]
                 if cluster else [word])
     return out
 
@@ -1100,6 +1103,12 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
+    if any(words and any(_POSITIONAL_EXPANSION.fullmatch(word) for word in words)
+           for _start, _end, _rest, words in segments):
+        # 함수 · 스크립트가 넘겨받은 인자를 gh 에 그대로 넘긴다 — 보이지 않는 인자다(읽기 지름길보다 먼저 · Cursor #1957).
+        # 낱말 하나 전체가 펼침일 때만이다 — 글 속의 `$5`(가격)는 인자 하나를 통째로 넘기지 않는다.
+        # a whole word that forwards a function's or script's arguments is not visible
+        unread.append("(gh 의 인자를 위치 매개변수로 넘겨받는다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
     if _GH_INDIRECT.search(stripped):

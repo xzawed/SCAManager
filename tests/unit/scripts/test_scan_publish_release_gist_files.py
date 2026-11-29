@@ -73,6 +73,42 @@ def test_clean_templates_and_other_template_flags_pass(command, work, monkeypatc
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+@pytest.mark.parametrize(("command", "tool"), [
+    # 묶은 짧은 플래그의 T(템플릿) — Cursor #1957 · 실측 / a clustered T (template)
+    pytest.param("gh pr create -t x -dT dirty.md", "Bash", id="draft-and-template"),
+    pytest.param("gh pr create -t x -dTdirty.md", "Bash", id="draft-and-glued-template"),
+    pytest.param("gh issue create -t x -eT dirty.md", "Bash", id="editor-and-template"),
+    # 함수 · 스크립트가 넘겨받은 인자(위치 매개변수) — Cursor #1957 · 실측 / arguments forwarded by a function
+    pytest.param('f() { gh release upload "$@"; }; f v9 dirty.md', "Bash", id="function-forwards-release-assets"),
+    pytest.param('f() { gh release create "$@"; }; f v9 dirty.md --notes x', "Bash", id="function-forwards-release-create"),
+    pytest.param('f() { gh pr create -t x "$1"; }; f --body-file=dirty.md', "Bash", id="function-forwards-one-argument"),
+    pytest.param("function f { gh release upload @args }; f v9 dirty.md", "PowerShell", id="powershell-splats-args"),
+])
+def test_clustered_templates_and_forwarded_arguments_are_not_passed(command, tool, work, monkeypatch, capsys):
+    """🔴 묶은 T 의 템플릿 파일과, 위치 매개변수로 넘겨받은 gh 인자는 막힌다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+# witness-corpus: 위치 매개변수처럼 보이지만 넘겨받은 인자가 아닌 특수 매개변수 — 인자 수 · 프로세스 번호
+_NOT_FORWARDED_ARGUMENTS = ["$#", "$$"]
+
+
+@pytest.mark.parametrize("special", _NOT_FORWARDED_ARGUMENTS)
+def test_special_parameters_are_not_forwarded_arguments(special, work, monkeypatch, capsys):
+    """대조군 — 인자 수 · 프로세스 번호는 넘겨받은 인자가 아니다(읽기 호출은 그대로 통과)."""
+    command = f'gh pr list --search "pid {special}"'
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create -t x -dT clean.md", id="clean-template-behind-a-cluster"),
+    pytest.param('L=bug; gh pr list --search "label:$L"', id="a-named-variable-is-not-a-forwarded-argument"),
+])
+def test_clean_clusters_and_named_variables_pass(command, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 템플릿과, 위치 매개변수가 아닌 이름 붙은 변수는 그대로다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 @pytest.mark.parametrize("command", [
     pytest.param("gh pr create -dF clean.md -t x", id="clean-body-file-behind-a-cluster"),
     pytest.param("gh release upload v9 -- -clean.md", id="clean-asset-after-end-of-options"),
