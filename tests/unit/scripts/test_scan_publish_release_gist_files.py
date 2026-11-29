@@ -83,6 +83,11 @@ def test_clean_templates_and_other_template_flags_pass(command, work, monkeypatc
     pytest.param('f() { gh release create "$@"; }; f v9 dirty.md --notes x', "Bash", id="function-forwards-release-create"),
     pytest.param('f() { gh pr create -t x "$1"; }; f --body-file=dirty.md', "Bash", id="function-forwards-one-argument"),
     pytest.param("function f { gh release upload @args }; f v9 dirty.md", "PowerShell", id="powershell-splats-args"),
+    # 다른 규칙이 대신 막지 않는 꼴 — 위치 매개변수 갈래(번호 · 중괄호 번호 · PowerShell args)마다 그것만 잡는다(뮤턴트 실측)
+    # shapes no other rule catches, one per branch of the positional pattern
+    pytest.param('f() { gh release upload $1; }; f "v9 dirty.md"', "Bash", id="unquoted-numbered-parameter-splits"),
+    pytest.param('f() { gh release upload ${1}; }; f "v9 dirty.md"', "Bash", id="braced-numbered-parameter"),
+    pytest.param("function f { gh release @args }; f upload v9 dirty.md", "PowerShell", id="powershell-args-as-the-action"),
 ])
 def test_clustered_templates_and_forwarded_arguments_are_not_passed(command, tool, work, monkeypatch, capsys):
     """🔴 묶은 T 의 템플릿 파일과, 위치 매개변수로 넘겨받은 gh 인자는 막힌다."""
@@ -95,8 +100,8 @@ _NOT_FORWARDED_ARGUMENTS = ["$#", "$$"]
 
 @pytest.mark.parametrize("special", _NOT_FORWARDED_ARGUMENTS)
 def test_special_parameters_are_not_forwarded_arguments(special, work, monkeypatch, capsys):
-    """대조군 — 인자 수 · 프로세스 번호는 넘겨받은 인자가 아니다(읽기 호출은 그대로 통과)."""
-    command = f'gh pr list --search "pid {special}"'
+    """대조군 — 인자 수 · 프로세스 번호는 넘겨받은 인자가 아니다. 낱말 하나 전체로 둬 낱말 전체 일치 규칙에 닿게 한다."""
+    command = f'gh pr list --search "{special}"'
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
