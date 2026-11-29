@@ -922,7 +922,12 @@ _GH_START_ANY_CASE = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+", re.I
 # 낱말로 선 gh — 대소문자 · 앞의 따옴표 · 뒤 글자를 가리지 않는다(`"gh …` · `$'gh'` · `&("gh")` · `xargs gh` · `-FilePath gh` ·
 # `gh^`). 경로의 한 마디(`~/.config/gh` — 경로로 부른 gh 는 위 꼴이 잡는다) · 대입 · 플래그 값(`=gh` — 대입은
 # `_GH_INDIRECT` 가 맡는다) · 파일 이름(`gh.md`)은 뺀다. / A standalone gh word, excluding path parts, `=gh` and file names.
-_GH_BARE_WORD = re.compile(r"(?<![\w.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
+# 뒤가 백슬래시 + `|` · 낱말 글자(`gh\|` · `gh\b`)면 뺀다 — 이스케이프가 몇 번 풀려도 `gh|`(인자 없는 gh 와 파이프) ·
+# `ghb`(다른 낱말)라 gh 를 인자와 함께 실행하지 못한다. 따옴표 글자 속 정규식의 «gh\|» 를 호출로 읽던 오탐이다(머지 직후
+# 실측). 다른 뒤 글자는 그대로 막는다 — `gh\.exe` · `eval gh\ pr …`(이스케이프가 풀려 `gh.exe` · `gh pr`) · 재지정
+# (`gh>x pr …`) · 빈 따옴표 잇기(`gh'' pr …`) · 중괄호 확장(`{gh,} pr …`) · 펼침(`gh$x pr …`)은 gh 를 실행한다(실측).
+# Only a backslash before `|` or a word character is let through: no unescaping turns it into gh with arguments.
+_GH_BARE_WORD = re.compile(r"(?<![\w.=/\\-])gh(?:\.exe)?(?![\w.-])(?!\\[|\w])", re.I)
 # 하위 명령 자리의 평범한 낱말 · 하위 명령 없이 쓰는 최상위 플래그 — 그 밖(따옴표 글 하나 · 다른 플래그 · 백틱 · 변수)이면
 # 실제 인자가 다른 꼴로 넘어간다(`Start-Process gh '…'` · `-ArgumentList` · PowerShell 줄 이음).
 # A plain subcommand word (or a top-level flag); anything else means the real arguments travel another way.
