@@ -945,8 +945,10 @@ _GH_BUILT_IN_COMMANDS = frozenset({
 })
 _EXTENSION_COMMANDS = frozenset({"extension", "extensions", "ext"})
 # 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
+# 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
+# 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
 # Built-in subcommands that run something else: an extension, or a remote command inside a codespace.
-_RUNS_ANOTHER_COMMAND = frozenset({(group, "exec") for group in _EXTENSION_COMMANDS} | {("codespace", "ssh"), ("cs", "ssh")})
+_RUNS_ANOTHER_COMMAND = {**{group: "exec" for group in _EXTENSION_COMMANDS}, "codespace": "ssh", "cs": "ssh"}
 # gh 뒤에 인자를 덧붙이는 실행기 — 같은 단순 명령에서 gh 앞에 있으면 보이는 인자가 전부가 아니다(`xargs -a 파일 gh …`).
 # `find -exec … {}` 는 덧붙일 자리 `{}` 가 보이는 인자라 «못 읽는 본문 파일» 로 이미 막힌다.
 # Runners that append arguments after gh; `find -exec … {}` is already unread through its `{}` placeholder.
@@ -1237,7 +1239,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
             # a user alias or an extension: what it publishes is not in this command
             unread.append("(gh 의 첫 낱말이 내장 명령이 아니다 — 별칭 · 확장은 무엇을 게시하는지 못 잰다 · 내장 명령으로 부른다)")
             continue
-        if tuple(words[:2]) in _RUNS_ANOTHER_COMMAND:
+        if words and _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]:
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
         before = stripped[:seg_start]

@@ -232,6 +232,9 @@ def test_a_first_word_outside_the_built_in_commands_is_unread(first, work, monke
     # 원격에서 명령을 실행한다 — 안쪽 gh 는 바깥 호출의 인자로 읽혀 재지 않았다(Grok b037dfb5 · 실측) / runs a remote command
     pytest.param("gh cs ssh -c NAME -- 'gh gist create --public -d x < notes.md'", id="codespace-ssh-remote-command"),
     pytest.param("gh codespace ssh -c NAME ls", id="codespace-ssh-positional-command"),
+    # 선택자 플래그가 하위 명령 앞에 와도 gh 는 받는다(`gh cs -c NAME ssh --help` 실측 · Cursor #1959)
+    pytest.param("gh cs -c NAME ssh -- 'gh gist create < notes.md'", id="codespace-flag-before-ssh"),
+    pytest.param("gh codespace --codespace NAME ssh ls", id="codespace-long-flag-before-ssh"),
 ])
 def test_running_an_extension_through_the_extension_command_is_unread(command, work, monkeypatch, capsys):
     """🔴 `gh extension exec` 는 확장을, `gh codespace ssh` 는 원격 명령을 부른다 — 첫 낱말이 내장이어도 막는다."""
