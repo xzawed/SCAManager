@@ -154,6 +154,40 @@ def test_gh_words_that_are_not_calls_are_unchanged(command, work, monkeypatch, c
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+# witness-corpus: 본문 파일이 보이는 호출 밖에서 gh 에 닿는 다른 길(이 PR 의 플래그 목록 밖) — 다른 규칙이 막는지 잰다
+_OTHER_FILE_SOURCES = ["/dev/stdin", "@-"]
+
+
+@pytest.mark.parametrize("source", _OTHER_FILE_SOURCES)
+def test_other_file_sources_are_measured_or_unread(source, work, monkeypatch, capsys):
+    """🔴 목록 밖의 파일 경로(stdin 경로 · stdin 필드)도 막힌다 — stdin 을 재는 규칙이 맡는다."""
+    command = (f"gh issue create --title t --body-file={source} < dirty.md" if source.startswith("/")
+               else f"gh {_API} -F body={source} < dirty.md")
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: gh 뒤에 인자를 붙여 돌리는 다른 실행기(이 PR 의 목록 밖) — 덧붙일 자리가 보이는 인자라 다른 규칙이 막는다
+_OTHER_APPENDERS = ["-exec", "-execdir"]
+
+
+@pytest.mark.parametrize("appender", _OTHER_APPENDERS)
+def test_other_appenders_are_unread_through_their_placeholder(appender, work, monkeypatch, capsys):
+    """🔴 `find -exec` · `-execdir` 는 덧붙일 자리 `{}` 를 못 읽는 본문 파일로 막는다."""
+    command = f"find . -name '*.md' {appender} gh gist create {{}} +"
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 하위 명령 없이 설 수 없는 gh 플래그(최상위 예외 밖) — 하위 명령 자리에 오면 인자를 못 잰다
+_NOT_TOP_LEVEL_FLAGS = ["-R", "--repo"]
+
+
+@pytest.mark.parametrize("flag", _NOT_TOP_LEVEL_FLAGS)
+def test_a_flag_in_the_subcommand_slot_is_unread(flag, work, monkeypatch, capsys):
+    """🔴 최상위 예외(`--version` · `--help` · `-h`) 밖의 플래그가 하위 명령 자리에 오면 막는다."""
+    command = f"gh {flag} o/r pr comment 1 --body hi"
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 def test_a_lowercase_call_with_a_dirty_file_is_still_counted(work, monkeypatch, capsys):
     """대조군 — 소문자 gh 는 지금처럼 본문 파일까지 잰다(못 잰 것이 아니라 꼴로 막힌다)."""
     assert _denied(_hook(monkeypatch, capsys, f"gh {_API} -F body=@dirty.md", work))
