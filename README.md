@@ -10,18 +10,14 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow?style=flat-square)](LICENSE)
 
-[🇰🇷 한국어](README.ko.md)
+[🇰🇷 한국어](README.ko.md) · [How it works](#how-it-works) · [Quick start](#try-it-without-touching-github) · [Scoring](#how-the-score-works) · [The gate](#the-gate) · [Deploying](#deploying)
 
 </div>
 
-## What is this?
-
 SCAManager watches a GitHub repository. Every time someone pushes a commit or opens a pull
 request, it runs static analyzers over the changed files, asks Claude to review the diff, turns
-both into a single score out of 100, and tells you about it.
-
-If you want it to, it can also act on that score by itself — approve the pull request, ask for
-changes, or squash-merge it.
+both into a single score out of 100, and tells you about it. If you want it to, it can also act on
+that score by itself — approve the pull request, ask for changes, or squash-merge it.
 
 **You run it yourself.** There is no service to sign up for and no account to create. It lives on
 your laptop, your server, or your own Railway project, and it talks to GitHub and Anthropic using
@@ -41,6 +37,30 @@ The AI cost card sits at zero because the seed data never called the API.</sub>
 
 </div>
 
+## How it works
+
+```mermaid
+flowchart LR
+    push(["GitHub push<br/>or pull request"]) -->|signed webhook| app["SCAManager"]
+    app --> static["Static analyzers<br/>on the changed files"]
+    app --> claude["Claude<br/>reviews the diff"]
+    static --> score{{"Score out of 100<br/>and a grade"}}
+    claude --> score
+    score --> store[("Your PostgreSQL")]
+    score --> notify["Notifications"]
+    score --> gate["PR gate<br/>(off until you turn it on)"]
+    store --> ui["Web dashboard"]
+```
+
+| | What you get |
+|---|---|
+| 🔍 **Analysis** | Static analyzers chosen by file type, plus a Claude review of the diff against a per-language checklist |
+| 💯 **One score** | Five parts that add up to 100 and a letter grade — the same rules for every push and pull request |
+| 💬 **Feedback where you work** | A review comment on the pull request, and the channels you choose: Telegram, Discord, Slack, email, webhook, n8n, GitHub |
+| 🚦 **An optional gate** | Approve, request changes or squash-merge by score — off until you switch it on, per repository |
+| 📊 **A dashboard** | Trends, insights, a security view and every analysis in detail, in English, Korean or Japanese |
+| 💻 **A CLI** | The same analysis on your working tree before you push — no GitHub involved |
+
 ## What it does to your repository
 
 This is the part worth reading before you install anything. Some of it starts the moment you add
@@ -51,22 +71,24 @@ a repository; the rest stays off until you switch it on.
 | **Analyze and score** | Every push and pull request is analyzed and scored. The result is stored and shown in the web UI. | **On** |
 | **AI review** | Claude reviews the diff. Each review is a Claude API call billed to your Anthropic account — skipped when there is no key, the feature is off, or the diff is empty. | **On** |
 | **PR review comment** | The review is posted as a comment on the pull request. | **On** |
-| **Notifications** | Telegram, Discord, Slack, email, webhook, n8n, GitHub commit comment, GitHub issue. | Off — except Telegram, which is enabled as soon as a bot token and chat ID exist |
+| **Telegram** | A summary of every analysis. The bot token and chat ID are required to start the server, so this channel is always on. | **On** |
+| **Other notifications** | Discord, Slack, email, webhook, n8n, GitHub commit comment, GitHub issue. | Off |
 | **Approve / request changes** | Acts on GitHub for you, based on the score. | **Off** |
 | **Squash-merge** | Merges the pull request once the score is high enough. | **Off** |
 
-Analysis and scoring always run. Every other row is configured per repository, on that
-repository's **⚙️ Settings** page.
+Analysis and scoring always run, and so does the Telegram summary. The other rows are configured
+per repository, on that repository's **⚙️ Settings** page.
 
 Two things happen once, when you add a repository, regardless of those settings: a **webhook is
 installed** on it, and — for **private** repositories only — a small `.scamanager/` directory
-(a config file and a CLI hook script) is **committed** to it. Public repositories do not get that
-commit.
+(a config file and an opt-in pre-push hook script) is **committed** to it. Public repositories do
+not get that commit.
 
 ## Try it without touching GitHub
 
-Before wiring anything up, you can run the same analysis over your working tree from the command
-line. It reads local files and never calls GitHub:
+Before wiring anything up — once you have cloned the repository and run `make install` (see
+[Install and run](#install-and-run)) — you can run the same analysis over your working tree from
+the command line. It reads local files and never calls GitHub:
 
 ```bash
 cp .env.example .env                   # then fill SESSION_SECRET — see below
@@ -75,9 +97,19 @@ python -m src.cli review --staged      # or just what you have staged
 python -m src.cli review --no-ai       # skip Claude entirely — no API key needed
 ```
 
-The CLI needs the same `.env` as the server, because settings are validated at import. It does not
-need a running database, a GitHub app, or an Anthropic key — but without `SESSION_SECRET` even
-`--help` exits with a validation error.
+| Flag | Meaning |
+|---|---|
+| `--base REF` | What to compare against (default `HEAD~1`) |
+| `--staged` | Review only the staged changes (not with `--base`) |
+| `--no-ai` | Static analysis only |
+| `--json` | Machine-readable output |
+
+The CLI exits with **2 when the grade is F**, so it can stand in a CI job or a git hook.
+
+The CLI needs the same `.env` as the server, because settings are validated at import — but it
+does not need a running database, a GitHub app, or GitHub at all. Two things to know:
+without `SESSION_SECRET` even `--help` exits with a validation error, and the CLI reads
+`ANTHROPIC_API_KEY` from your **shell environment**, not from `.env` — export it to get the AI part.
 
 On Windows, use `py -3` in place of `python`.
 
@@ -111,13 +143,15 @@ read `.venv-semgrep/bin` as `.venv-semgrep\Scripts`.
 
 `.env.example` ships with working example values for most settings, but **`SESSION_SECRET` is
 deliberately empty and the app will not start until you fill it** — in every environment, not just
-production. Fill that, point `DATABASE_URL` at a real database, and it boots.
+production. Fill that and point `DATABASE_URL` at a real database, and it boots — the other
+required values (Telegram) already have working examples.
 
-- **`SESSION_SECRET`** — generate one with `openssl rand -hex 32`. Until it is set, startup fails
-  with `SESSION_SECRET must be at least 32 characters long`. There is no development fallback.
-- **`ANTHROPIC_API_KEY`** — without it there is no AI review, and no score can exceed 89.
-- **`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`** — from a GitHub OAuth app, for signing in to
-  the web UI.
+| Variable | Why |
+|---|---|
+| **`SESSION_SECRET`** | Generate one with `openssl rand -hex 32`. Until it is set, startup fails with `SESSION_SECRET must be at least 32 characters long` — there is no development fallback. |
+| **`ANTHROPIC_API_KEY`** | Without it there is no AI review, and no score can exceed 89. |
+| **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | From a GitHub OAuth app, for signing in to the web UI. |
+| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Required to start. The example values let a local run boot. |
 
 Everything else is in [docs/reference/env-vars.md](docs/reference/env-vars.md).
 
@@ -140,7 +174,22 @@ A commit starts at 100 points and is judged on five things:
 | Direction | 25 | Claude — does the change do what it claims, and is this a sensible way to do it |
 | Tests | 15 | Claude |
 
-**A** is 90 and above, **B** 75, **C** 60, **D** 45, and anything below that is **F**.
+```mermaid
+pie showData title Where the 100 points come from
+    "Code quality — static" : 25
+    "Security — static" : 20
+    "Commit message — Claude" : 15
+    "Direction — Claude" : 25
+    "Tests — Claude" : 15
+```
+
+| Grade | Score |
+|---|---|
+| **A** | 90 and above |
+| **B** | 75 – 89 |
+| **C** | 60 – 74 |
+| **D** | 45 – 59 |
+| **F** | below 45 |
 
 Claude is responsible for 55 of those 100 points. When there is no usable AI review — no API key,
 the feature switched off, or an empty diff — those three parts are not zeroed. They are replaced
@@ -148,13 +197,13 @@ by fixed neutral values worth 44 of the 55, which is why a flawless static run t
 **89**: a B, never an A. The run is also flagged as unverified, so a score that never saw an AI
 review can be told apart from one that did.
 
-If the AI call genuinely failed — an API error, or a response that could not be parsed — no score
-is stored at all.
+If the AI call genuinely failed — an API error, or a response that could not be parsed — the
+analysis is kept but no score is stored.
 
-The static half works the same way. Every deployment installs 16 analyzers under a fixed
-contract. If one of them is missing and it applies to a file in the current change, that analysis
-is marked **incomplete**, and the gate will not auto-approve or auto-merge it. A run that could
-not analyze what it was given should not be able to score well.
+The static half works the same way. 16 analyzers make up a fixed contract, and the Docker image
+installs all of them. If one of them is missing and it applies to a file in the current change, that
+analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. A run that
+could not analyze what it was given should not be able to score well.
 
 <details>
 <summary><b>Language coverage</b> — 49 for the AI review, 25 with a static analyzer</summary>
@@ -162,11 +211,13 @@ not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **25** of those also have a static
-analyzer behind them. There are **24 registered analyzers**; **16** ship in every deployment as the
-contract described above, and the rest run when their binary happens to be on `PATH`.
+analyzer behind them. There are **24 registered analyzers**; **16** of them are the contract
+described above, and the rest run when their binary happens to be on `PATH`.
 
-A local `make run` will not have all 24 available, and that is fine — a missing *optional* analyzer
-is skipped quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
+The Docker image installs the whole contract. A local `make install` provides only part of it, so
+on such a machine a change in a language whose required analyzer is missing is marked incomplete —
+use the image when you want the gate to act on everything. A missing *optional* analyzer is
+skipped quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 
 Languages with static analysis:
 
@@ -179,16 +230,78 @@ terraform · typescript · yaml`
 ## The gate
 
 The gate is the part that acts on GitHub for you. It is off when you add a repository and stays
-off until you decide otherwise on the settings page.
+off until you decide otherwise on the settings page. It only acts on pull requests.
 
-Once enabled, the defaults are: approve at 75 or above, request changes below 50, squash-merge at
-75 or above. Approving has two modes — `auto` acts on GitHub immediately, while `semi-auto` sends
-a Telegram message with buttons and waits for your answer.
+| Approve mode | What happens |
+|---|---|
+| `disabled` (default) | Nothing — the score is only reported |
+| `auto` | Approves at 75 or above, requests changes below 50, leaves the rest alone |
+| `semi-auto` | Sends a Telegram message with **Approve** / **Reject** buttons and waits for you |
 
-A merge that GitHub rejects because CI is still running is queued and retried, not dropped.
+Squash-merge is a separate switch (merge at 75 or above when enabled). All three thresholds are
+yours to change. A merge that GitHub rejects because CI is still running is queued and retried,
+not dropped.
+
+Some results never act on GitHub, whatever the score:
+
+| The gate holds back when… | Why |
+|---|---|
+| static analysis is **incomplete** | A required analyzer was missing or timed out — the score did not see everything |
+| the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
+| the pull request **moved** after the analysis | The score belongs to an older head |
+| the change touches **sensitive paths** (merge only) | Workflows, migrations, Dockerfiles, dependency manifests, secrets-like files |
+| the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge |
+
+<details>
+<summary><b>Before you use <code>semi-auto</code></b></summary>
+
+<br>
+
+The buttons need a per-repository Telegram chat ID on the settings page, a
+`TELEGRAM_WEBHOOK_SECRET`, and a Telegram webhook pointed at `/api/webhook/telegram` with that
+secret — register the webhook with Telegram's `setWebhook` yourself.
+
+</details>
 
 Notification channels are independent of one another, so a webhook that starts failing does not
 stop the rest from being delivered.
+
+## The dashboard
+
+<div align="center">
+
+<!-- 재생성 / regenerate: py -3 scripts/capture_readme_hero.py -->
+![Part of one analysis: the score breakdown, Claude's summary and its suggestions](docs/readme/analysis.png)
+
+<sub>Part of one analysis — the score breakdown, Claude's summary and its suggestions. Seeded demo data;
+the static findings, per-file notes and feedback buttons sit further down the same page.</sub>
+
+</div>
+
+| Page | What it shows |
+|---|---|
+| **Dashboard** | Overview KPIs and trends, AI-written insights, a security view of GitHub code-scanning and secret-scanning alerts, your usage, and a per-repository report |
+| **Repository** | Analysis history, the score chart and this month's AI cost |
+| **Analysis** | The breakdown, Claude's review, static findings, 👍/👎 feedback, and one-click GitHub issues from a finding |
+| **Insights** | Recurring issues, problem files and the most common AI suggestions over 7, 30 or 90 days |
+| **Settings** | Notification channels, the gate, the review model and presets (`minimal` · `standard` · `strict`) |
+
+The interface comes in **English, Korean and Japanese** and four themes (dark, light, pastel,
+catppuccin), and can be installed to a phone's home screen.
+
+## Notifications
+
+| Channel | What arrives | How to turn it on |
+|---|---|---|
+| **Telegram** | Score, breakdown, top issues and the AI summary | Always on — the bot token and chat ID are required to start |
+| **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
+| **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
+| **Webhook** · **n8n** | The full result as JSON (n8n requests can be HMAC-signed) | A URL on the settings page |
+| **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
+| **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
+
+Every channel carries the same warning when a score is unreliable (static analysis incomplete,
+AI review missing or failed).
 
 ## Deploying
 
@@ -199,22 +312,27 @@ the OAuth redirect and GitHub's webhook delivery fail. Two settings live in the 
 not in the repository: the pre-deploy command `alembic upgrade head` and the healthcheck path
 `/health`. The [runbook](docs/runbooks/railway.md) has the specifics.
 
-**Anywhere else** — it is an ordinary ASGI application:
+**Anywhere else** — it is an ordinary ASGI application. Use the Docker image if you want every
+required analyzer installed:
 
 ```bash
 uvicorn src.main:app --host 0.0.0.0 --port 8000 --proxy-headers
 ```
 
+Background work — merge retries, the weekly report, trend alerts and the daily security scan —
+runs only in production mode (`ENVIRONMENT=production`, or an `https://` `APP_BASE_URL`).
+
 ## What leaves your machine
 
 Running it yourself is not the same as nothing leaving your network. Your diffs and scores reach:
 
-- **GitHub** — the review comment, the `.scamanager/` commit on private repositories, and any
-  approve or merge you enable
-- **Your own database** — scores, findings derived from the diff, and the AI review text
-- **Anthropic** — the diff itself, for the review
-- **Any notification channel you turn on** — score summaries
-- **OpenAI** — only if you enable the optional second-opinion verifier
+| Destination | What it receives |
+|---|---|
+| **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable |
+| **Your own database** | Scores, findings derived from the diff, and the AI review text |
+| **Anthropic** | The diff itself, for the review |
+| **Any notification channel you turn on** | Score summaries |
+| **OpenAI** | Only if you enable the optional second-opinion verifier |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full table, and how to switch each one off.
 

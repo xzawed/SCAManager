@@ -32,8 +32,10 @@ _DOCS = (
     "README.ko.md",
 )
 
-# `A(90+)` · `A (90+)` · `A 90` 형태를 모두 잡는다.
-_GRADE_IN_DOC = re.compile(r"\b([ABCD])\s*\(?\s*(\d{2})\s*\+?\s*\)?")
+# `A(90+)` · `A (90+)` · `A 90` 형태와 README 의 표 칸(`| **B** | 75 – 89 |`)을 잡는다 — 굵은 글씨 · 칸 경계를
+# 건너뛰지 않으면 README 의 등급 표는 한 줄도 재지 못한 채 초록이다.
+# Also the README table cell form; without skipping `**` and `|` the README table is never measured.
+_GRADE_IN_DOC = re.compile(r"\b([ABCD])(?:\*\*)?\s*(?:\|\s*)?\(?\s*(\d{2})\s*\+?\s*\)?")
 
 
 def canonical_thresholds() -> dict:
@@ -81,3 +83,6 @@ def test_detector_would_catch_a_wrong_value():
     canon = canonical_thresholds()
     found = _GRADE_IN_DOC.findall(f"- A({canon['A']}+) / B({canon['B'] + 5}+)")
     assert ("B", str(canon["B"] + 5)) in found, "패턴이 등급-숫자 쌍을 못 뽑는다"
+    # README 의 표 칸 꼴 / the README table cell form
+    row = f"| **C** | {canon['C'] + 1} – {canon['B'] - 1} |"
+    assert _GRADE_IN_DOC.findall(row) == [("C", str(canon["C"] + 1))], row
