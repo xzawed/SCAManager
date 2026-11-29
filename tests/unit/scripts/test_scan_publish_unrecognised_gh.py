@@ -172,6 +172,26 @@ def test_other_file_sources_are_measured_or_unread(source, work, monkeypatch, ca
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+@pytest.mark.parametrize(("words", "expected"), [
+    (["issue", "create", "--body-file=/dev/stdin"], ["-"]),
+    (["pr", "comment", "1", "--body-file", "/dev/fd/0"], ["-"]),
+    (["api", "x", "--input", "/proc/self/fd/0"], ["-"]),
+    (["api", "x", "-F", "body=@/dev/stdin"], ["-"]),
+    (["issue", "create", "--body-file", "notes.md"], ["notes.md"]),
+])
+def test_paths_naming_stdin_are_measured_as_stdin(words, expected):
+    """🔴 함수 계약 — stdin 을 가리키는 경로는 stdin(`-`)이다. 파일로 열면 검사기 자신의 stdin(빈 글)을 읽어 통과시킨다
+    (리눅스 CI 실측 — Windows 는 Git Bash 경로 규칙이 못 잰 것으로 막아 가려졌다)."""
+    import scripts.scan_publish as scan
+
+    assert scan._targets(words)[0] == expected, words
+
+
+def test_a_clean_redirected_stdin_path_passes_on_every_platform(work, monkeypatch, capsys):
+    """대조군 — `/dev/stdin` 을 stdin 으로 재면 깨끗한 `< f` 는 통과한다(전에는 Windows 에서 못 잰 것으로 막혔다)."""
+    assert not _denied(_hook(monkeypatch, capsys, "gh issue create --title t --body-file=/dev/stdin < clean.md", work))
+
+
 # witness-corpus: gh 뒤에 인자를 붙여 돌리는 다른 실행기(이 PR 의 목록 밖) — 덧붙일 자리가 보이는 인자라 다른 규칙이 막는다
 _OTHER_APPENDERS = ["-exec", "-execdir"]
 

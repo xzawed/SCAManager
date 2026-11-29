@@ -205,6 +205,9 @@ _TEXT_FLAGS = ("--body", "-b", "--title", "-t", "--notes", "-n", "--subject")
 _API_FIELD_FLAGS = ("-F", "--field", "-f", "--raw-field")
 _GIST_TEXT_FLAGS = ("-d", "--desc")
 _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
+# stdin 을 가리키는 경로 — 파일로 열면 검사기 자신의 stdin(빈 글)을 읽어 통과시킨다(리눅스 CI 실측 · Grok 395c0b1a).
+# stdin 으로 보고 알려진 출처(`< f` · heredoc · here-string)에서 잰다. / Paths naming stdin are measured as stdin.
+_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 
 
 def _unquote(word: str) -> str:
@@ -270,7 +273,7 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             paths.append(value)
         elif flag in _TEXT_FLAGS:
             texts.append(value)
-    return [p for p in paths if p != ""], texts
+    return ["-" if p in _STDIN_PATHS else p for p in paths if p != ""], texts
 
 
 def _resolve(path: str, assigned: dict[str, str | None], base: Path | None, shell: str = "bash") -> Path | None:
