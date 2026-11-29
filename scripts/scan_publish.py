@@ -161,7 +161,7 @@ _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
-_BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input)(?![\w-])"
+_BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input|--template|--recover)(?![\w-])"
                              r"|(?<![\w-])(?:-F|--field)(?:\s+|=)?[\"']?[^\s\"'=]*=@")
 # gh 를 변수 · 명령 치환으로 부르는 꼴 — 경로를 찾아 쓰거나(`$(which gh)` · `$(command -v gh)` · `(Get-Command gh)`) 변수에
 # 담는다(`G=gh` · `G=/usr/bin/gh`). 그 호출의 인자는 낱말로 못 가린다.
@@ -208,6 +208,104 @@ _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
 # stdin 을 가리키는 경로 — 파일로 열면 검사기 자신의 stdin(빈 글)을 읽어 통과시킨다(리눅스 CI 실측 · Grok 395c0b1a).
 # stdin 으로 보고 알려진 출처(`< f` · heredoc · here-string)에서 잰다. / Paths naming stdin are measured as stdin.
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# release upload · create 에서 값을 다음 낱말로 받는 플래그 — 그 값은 첨부 파일이 아니다(원장 #1940 M03).
+# Release flags whose value is the next word; that value is not an asset.
+_RELEASE_VALUE_FLAGS = ("-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "--discussion-category",
+                        "--notes-start-tag", "-R", "--repo")
+# pr · issue create 가 로컬 파일을 읽어 게시할 글로 쓰는 플래그 — 본문의 시작 글(`-T/--template`) · 실패한 실행의 입력
+# (`--recover`). 저장소 템플릿 이름만 주면 못 읽는 경로라 못 잰 것이다(보수적).
+# pr/issue create flags that read a local file into the published text; a bare template name is unread (conservative).
+_CREATE_FILE_FLAGS = ("-T", "--template", "--recover")
+# 재지정 낱말 — 위치 인자(gist · release 파일)가 아니다: fd 번호 · `{변수}` 뒤 `<` · `>` · `&` 로 시작하는 연산자. 대상이
+# 붙어 있지 않으면 다음 낱말이 대상이다. / A redirection word (optional fd or `{var}`, then an operator) is not a positional file.
+_REDIRECT_WORD = re.compile(r"(?:\{\w+\})?\d*[<>&][<>&|]*(?P<target>.*)", re.S)
+# 파일을 받는 짧은 플래그(F — 본문 파일 · T — 템플릿)를 품은 묶음(`-dF 파일` · `-dT파일`) — pflag 는 그 앞 글자를 불
+# 플래그로, F · T 를 값 플래그로 읽는다(Cursor #1957). / A clustered shorthand holding a file-taking F or T.
+_SHORT_CLUSTER_WITH_FILE_FLAG = re.compile(r"-(?P<booleans>[A-Za-z]+?)(?P<flag>[FT])(?P<rest>.*)", re.S)
+# 넘겨받은 인자 — bash 의 위치 매개변수(`$1` · `$@` · `$*` · `${…}` 의 모든 연산자 꼴 · `${!…}` 간접)와 앞 명령의 마지막
+# 인자(`$_`), PowerShell 의 자동 변수(`$args` · `@args` · `$input` · `$_` · `$PSItem` — 대소문자 무관 · 범위 접두사 · 중괄호).
+# 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 값이라 무엇이 게시되는지 못 잰다(Cursor #1957). 인자 수 · 길이(`$#` ·
+# `${#}` · `${#1}`) · 프로세스 번호(`$$`)는 값을 넘기지 않는다.
+# Forwarded arguments: bash positional parameters in every spelling plus `$_`; PowerShell's argument automatic variables.
+_BASH_FORWARDED = re.compile(r"\$(?:[0-9@*]|_(?!\w)|\{(?:!|[0-9@*]|_(?!\w)))")
+_POWERSHELL_FORWARDED = re.compile(
+    r"[$@]\{?(?:(?:global|local|script|private|using):)?(?:args|input|psitem|_)(?!\w)", re.I)
+
+
+def _forwards_parameters(text: str, shell: str) -> bool:
+    """`text` 가 넘겨받은 인자를 펼치는가 — 작은따옴표 · 이스케이프 안은 글자다. `shell` 이 "heredoc" 이면 따옴표 없는
+    heredoc 본문이다(따옴표도 글자 · 백슬래시만 이스케이프). bash 의 `$'…'` 는 작은따옴표로 읽는다 — 그 안의 `\\'` 처럼 둘이
+    갈리는 꼴은 낱말 나누기(shlex)가 먼저 실패해 못 잰 것이 된다.
+    Does `text` expand forwarded arguments outside single quotes and escapes? "heredoc" means an unquoted heredoc body."""
+    pattern = _POWERSHELL_FORWARDED if shell == "powershell" else _BASH_FORWARDED
+    escape = "`" if shell == "powershell" else "\\"
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == escape:
+            i += 2  # 다음 글자는 글자 그대로 / the next character is literal
+            continue
+        elif shell != "powershell" and text.startswith("$$", i):
+            i += 2  # 프로세스 번호 — 뒤 글자(`$$1`)는 글자다 / the PID; what follows is literal
+            continue
+        elif pattern.match(text, i):
+            return True
+        elif shell == "heredoc":
+            pass  # 따옴표도 글자다 / quotes are literal
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+# 게시하는 동작의 내장 별칭 — 본디 동작으로 읽는다(`gh help pr create` 의 ALIASES 실측 · Cursor Bugbot #1957). 읽기 동작의
+# 별칭(`release ls`)은 읽기 지름길만 놓친다(안전한 쪽).
+# Built-in aliases of publishing actions, read as the action they stand for.
+_ACTION_ALIASES = {("pr", "new"): "create", ("issue", "new"): "create", ("gist", "new"): "create",
+                   ("release", "new"): "create"}
+
+
+def _canonical_call(words: list[str] | None) -> list[str] | None:
+    """gh 호출의 낱말을 gh 가 읽는 꼴로 — 무리 낱말과 동작 사이의 저장소 플래그(`-R o/r` · `-Ro/r` · `--repo o/r` ·
+    `--repo=o/r`)를 동작 뒤로 옮기고, 동작의 내장 별칭(`new`)을 본디 동작(`create`)으로 바꾼다. 저장소 플래그는 무리 명령의
+    상속 플래그라 gh 가 그 자리에서도 받는다(`gh release -R o/r upload …` 실측) — 옮기지 않으면 플래그를 동작으로 읽는다.
+    Put the call's words in the form gh reads: repo flags before the action move after it, and action aliases are resolved."""
+    if not words or len(words) < 2:
+        return words
+    moved: list[str] = []
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word in ("-R", "--repo"):
+            moved += words[i:i + 2]
+            i += 2
+        elif word.startswith(("-R", "--repo=")):
+            moved.append(word)
+            i += 1
+        else:
+            break
+    out = [words[0], *words[i:i + 1], *moved, *words[i + 1:]]
+    if len(out) > 1:
+        out[1] = _ACTION_ALIASES.get((out[0], out[1]), out[1])
+    return out
+
+
+def _unclustered(words: list[str]) -> list[str]:
+    """파일을 받는 F · T 를 품은 묶은 짧은 플래그를 pflag 처럼 나눈다 — `-dF x` → `-d` `-F` `x`, `-dTx` → `-d` `-Tx`. 앞 글자가
+    실은 값 플래그였다면(`-tFoo`) 본문 파일을 하나 더 재는 쪽으로 틀린다(못 읽으면 못 잰 것). `--` 뒤는 나누지 않는다.
+    Split clustered shorthands holding a file-taking F or T the way pflag does; erring toward measuring one more file."""
+    out: list[str] = []
+    for index, word in enumerate(words):
+        if word == "--":
+            return out + words[index:]
+        cluster = _SHORT_CLUSTER_WITH_FILE_FLAG.fullmatch(word)
+        out += ([f"-{letter}" for letter in cluster.group("booleans")] + [f"-{cluster.group('flag')}{cluster.group('rest')}"]
+                if cluster else [word])
+    return out
 
 
 def _unquote(word: str) -> str:
@@ -243,15 +341,37 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
     """한 gh 호출 → (본문 파일 경로들 — `-` 는 stdin, 게시될 인라인 글들). 값이 빠진 플래그는 None 이다(못 잰 것).
     (body paths, '-' = stdin; inline texts); None marks a flag whose value is missing."""
     group, action = (words + ["", ""])[:2]
+    words = _unclustered(words)
     paths: list[str | None] = []
     texts: list[str | None] = []
     skip_next = False
+    end_of_options = False  # `--` 뒤는 `-` 로 시작해도 위치 인자다 / after `--` every word is positional
+    positional = 0  # release 의 위치 인자 수 — 첫째는 태그 / release positionals; the first is the tag
     for i, word in enumerate(words):
         if skip_next:
             skip_next = False
             continue
-        flag, value = _flag_value(words, i)
-        if group == "api":
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect:
+            skip_next = not redirect.group("target")  # `< f` — 대상은 다음 낱말 / the target is the next word
+            continue
+        if word == "--" and not end_of_options:
+            end_of_options = True
+            continue
+        flag, value = (None, "") if end_of_options else _flag_value(words, i)
+        if group == "release" and action in ("upload", "create"):
+            # 태그 뒤 위치 인자는 첨부 파일이다 — `파일#표시 이름` 꼴은 `#` 앞이 파일이다(원장 #1940 M03)
+            # positionals after the tag are assets; `file#label` names the file before `#`
+            if flag in _BODY_FILE_FLAGS:
+                paths.append(value)
+            elif flag in _TEXT_FLAGS:
+                texts.append(value)
+            elif flag is None and i >= 2:
+                positional += 1
+                if positional > 1:
+                    paths.append(word.split("#", 1)[0])
+            skip_next = _takes_separate_value(word, flag, _RELEASE_VALUE_FLAGS)
+        elif group == "api":
             if flag in _API_FIELD_FLAGS and value is None:
                 texts.append(None)
             elif flag in _API_FIELD_FLAGS and "=" in value:
@@ -269,10 +389,12 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             paths.append(value)
         elif group == "gist" and action == "edit" and flag in _GIST_TEXT_FLAGS:
             texts.append(value)
-        elif flag in _BODY_FILE_FLAGS:
+        elif flag in _BODY_FILE_FLAGS or (group in ("pr", "issue") and action == "create" and flag in _CREATE_FILE_FLAGS):
             paths.append(value)
         elif flag in _TEXT_FLAGS:
             texts.append(value)
+    if group == "gist" and action == "create" and not paths:
+        paths.append("-")  # 파일 인자 없는 gist 는 stdin 을 게시한다 / a file-less gist publishes stdin
     return ["-" if p in _STDIN_PATHS else p for p in paths if p != ""], texts
 
 
@@ -628,7 +750,7 @@ def _gh_segments(stripped: str, shell: str,
             end = _substitution_end(tail, shell)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
-        segments.append((seg.start(), seg.end() + len(rest), rest, _split(rest, shell)))
+        segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest, shell))))
     return segments
 
 
@@ -1048,6 +1170,12 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
+    if any(_forwards_parameters(rest, shell) for _start, _end, rest, _words in segments):
+        # 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 인자를 gh 호출 안에서 펼친다 — 보이지 않는 인자 · 글이다(읽기 지름길보다
+        # 먼저 · Cursor #1957). 큰따옴표 안 `$5` 도 bash 가 펼친다 — 작은따옴표 · 이스케이프 안만 글자다.
+        # forwarded arguments expanded inside the call are not visible; only single quotes and escapes keep them literal
+        unread.append("(gh 호출 안에서 넘겨받은 인자(위치 매개변수 · `$_` · `$args`)를 펼친다 — 무엇이 게시되는지 못 잰다 · "
+                      "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
     if _GH_INDIRECT.search(stripped):
@@ -1067,7 +1195,10 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         body = re.sub(r"\\([\\\n])", lambda m: "" if m.group(1) == "\n" else "\\\\", body)
         earlier = _assignments(_join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"),
                                                                 command[:heredoc.start()])))
-        value = None if ("$(" in body or "`" in body) else _expand_text(body, earlier)
+        # 넘겨받은 인자(`$1` · `$@` · `$_`)는 대입으로 풀 수 없다 — 글자로 두면 펼친 값을 놓친다(Cursor #1957)
+        # forwarded arguments cannot be resolved from assignments
+        value = (None if ("$(" in body or "`" in body or _forwards_parameters(body, "heredoc"))
+                 else _expand_text(body, earlier))
         if value is None:
             unread.append("(따옴표 없는 heredoc 본문이 펼쳐진다 — 펼친 값을 못 잰다)")
             continue

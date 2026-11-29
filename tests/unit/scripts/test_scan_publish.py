@@ -351,9 +351,14 @@ def test_a_variable_in_a_flag_that_is_not_published_stays_silent(flag, tmp_path,
     assert _hook(monkeypatch, capsys, command, tmp_path) is None
 
 
-def test_a_dollar_that_is_not_a_variable_name_is_plain_text(tmp_path, monkeypatch, capsys):
-    """대조군 — `$5` · 홀로 선 `$` 는 변수 이름이 아니다. 게시될 글에 `$` 가 들었다고 막지 않는다."""
-    assert _hook(monkeypatch, capsys, 'gh pr comment 3 --body "costs $5 or 5 $ total"', tmp_path) is None
+@pytest.mark.parametrize("command", [
+    "gh pr comment 3 --body 'costs $5 or 5 $ total'",
+    'gh pr comment 3 --body "or 5 $ total"',
+])
+def test_a_dollar_that_is_not_a_variable_name_is_plain_text(command, tmp_path, monkeypatch, capsys):
+    """대조군 — 작은따옴표 안 `$5` · 홀로 선 `$` 는 변수가 아니다. 게시될 글에 `$` 가 들었다고 막지 않는다.
+    큰따옴표 안 `$5` 는 bash 가 위치 매개변수로 펼친다 — 넘겨받은 인자라 못 잰 것이다(#1957)."""
+    assert _hook(monkeypatch, capsys, command, tmp_path) is None
 
 
 def test_arguments_after_a_heredoc_marker_on_the_same_line_are_judged(tmp_path, monkeypatch, capsys):
@@ -388,10 +393,12 @@ def test_a_here_string_body_is_measured(word, denied, why, tmp_path, monkeypatch
     ("hi $UNSET_BODY_FOR_TEST", "", True),
     ("hi `cat notes.md`", "", True),
     ("hi $B", "B=ok; ", False),
-    ("plain text, costs $5", "", False),
-], ids=["command-substitution", "unset-variable", "backtick", "literal-assignment", "no-reference"])
+    ("plain text, 5 $ total or \\$5", "", False),
+    ("plain text, costs $5", "", True),
+], ids=["command-substitution", "unset-variable", "backtick", "literal-assignment", "no-reference", "positional-parameter"])
 def test_an_unquoted_heredoc_body_is_judged_after_expansion(body, prefix, denied, tmp_path, monkeypatch, capsys):
-    """🔴 따옴표 없는 끝 표시(`<<EOF`)의 본문은 bash 가 펼친다 — 펼친 값을 못 재면 막는다. 인라인 글과 같은 규칙이다."""
+    """🔴 따옴표 없는 끝 표시(`<<EOF`)의 본문은 bash 가 펼친다 — 펼친 값을 못 재면 막는다. 인라인 글과 같은 규칙이다.
+    `$5` 는 위치 매개변수라 펼쳐진다(넘겨받은 인자 · #1957). 이스케이프한 `\\$5` · 홀로 선 `$` 는 글자다."""
     monkeypatch.delenv("UNSET_BODY_FOR_TEST", raising=False)
     (tmp_path / "notes.md").write_text("clean", encoding="utf-8")
     result = _hook(monkeypatch, capsys, f"{prefix}gh pr create --title t --body-file - <<EOF\n{body}\nEOF", tmp_path)
