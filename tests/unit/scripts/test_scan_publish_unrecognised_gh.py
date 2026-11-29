@@ -108,6 +108,12 @@ def test_text_that_mentions_GH_and_recognised_calls_are_unchanged(command, work,
     pytest.param(f"printf '%s\\n' -F body=@dirty.md | xargs gh {_API}", "Bash", id="field-file-through-xargs"),
     pytest.param("ls *.md | xargs gh gist create", "Bash", id="xargs-appends-positional-files"),
     pytest.param("ls *.md | parallel gh gist create", "Bash", id="parallel-appends-files"),
+    # 실행기 이름의 다른 꼴(Cursor #1956) — 경로 · 따옴표 · 대소문자 · `.exe` / other spellings of the runner
+    pytest.param(f"/usr/bin/xargs -a args.txt gh {_API}", "Bash", id="path-qualified-xargs"),
+    pytest.param(f'"xargs" -a args.txt gh {_API}', "Bash", id="quoted-xargs"),
+    pytest.param(f"XARGS -a args.txt gh {_API}", "Bash", id="upper-case-xargs"),
+    pytest.param(f"xargs.exe -a args.txt gh {_API}", "Bash", id="xargs-exe"),
+    pytest.param("ls *.md | /usr/bin/parallel gh gist create", "Bash", id="path-qualified-parallel"),
     # `find -exec … {}` — 덧붙일 자리 `{}` 를 못 읽는 본문 파일로 막는다 / unread through its `{}` placeholder
     pytest.param("find . -name '*.md' -exec gh gist create {} +", "Bash", id="find-exec-appends-files"),
     # C — 하위 명령 자리가 평범한 낱말이 아니다 / the subcommand slot is not a plain word

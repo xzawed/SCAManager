@@ -805,7 +805,8 @@ _PLAIN_SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*|--version|--help|-h")
 # gh 뒤에 인자를 덧붙이는 실행기 — 같은 단순 명령에서 gh 앞에 있으면 보이는 인자가 전부가 아니다(`xargs -a 파일 gh …`).
 # `find -exec … {}` 는 덧붙일 자리 `{}` 가 보이는 인자라 «못 읽는 본문 파일» 로 이미 막힌다.
 # Runners that append arguments after gh; `find -exec … {}` is already unread through its `{}` placeholder.
-_ARGUMENT_APPENDER = re.compile(r"(?:^|[\s;&|(])(?:xargs|parallel)(?=\s)")
+_ARGUMENT_APPENDER = re.compile(  # 경로 · 따옴표 · `.exe` · 대소문자 변형도(Cursor #1956) / path, quotes, .exe, any case
+    r"(?:^|(?<=[\s;&|(]))[\"']?(?:[^\s;&|()<>'\"`]*[/\\])?(?:xargs|parallel)(?:\.exe)?[\"']?(?=\s)", re.I)
 
 
 def _appended_gh_call(stripped: str, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
@@ -814,7 +815,9 @@ def _appended_gh_call(stripped: str, segments: list[tuple[int, int, str, list[st
     for start, _end, _rest, _words in segments:
         breaks = list(_SIMPLE_COMMAND_BREAK.finditer(masked, 0, start))
         command_start = breaks[-1].end() if breaks else 0
-        if _ARGUMENT_APPENDER.search(masked, command_start, start):
+        # 이름은 원문에서 찾는다 — 따옴표로 감싼 이름(`"xargs"`)은 가린 글자에서 보이지 않는다(경계는 가린 글자로 찾았다)
+        # look for the name in the raw text: a quoted name is invisible in the masked text
+        if _ARGUMENT_APPENDER.search(stripped, command_start, start):
             return True
     return False
 
