@@ -609,11 +609,15 @@ def _substitution_end(text: str, shell: str = "bash") -> int | None:
     return None
 
 
-def _gh_segments(stripped: str, shell: str) -> list[tuple[int, int, str, list[str] | None]]:
+def _gh_segments(stripped: str, shell: str,
+                 text_spans: list[tuple[int, int]] = ()) -> list[tuple[int, int, str, list[str] | None]]:
     """명령 글자 속 gh 호출마다 (시작 자리, 끝 자리, 그 호출의 인자 글자, 낱말 또는 None). 끝은 따옴표 밖 첫 구분자 — `$(gh …)`
-    안이면 그 치환을 닫는 괄호에서 먼저 자른다. / Each gh call: (start, end, its argument text, words or None)."""
+    안이면 그 치환을 닫는 괄호에서 먼저 자른다. 따옴표 «글자» 자리(`_quoted_text_spans`) 안의 gh 낱말은 호출이 아니다.
+    Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span."""
     segments = []
     for seg in _GH_START.finditer(stripped):
+        if _in_spans(seg.start(), text_spans):
+            continue
         tail = stripped[seg.end():]
         if stripped[:seg.start()].rstrip().endswith("$("):
             end = _substitution_end(tail, shell)
@@ -621,6 +625,165 @@ def _gh_segments(stripped: str, shell: str) -> list[tuple[int, int, str, list[st
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
         segments.append((seg.start(), seg.end() + len(rest), rest, _split(rest, shell)))
     return segments
+
+
+# 따옴표 «글자» 자리를 쓰는 명령 — 허락 목록이다(원장 #1940 M03 «따옴표 안 gh 낱말»). 명령 전체가 이것뿐일 때만 따옴표
+# 인자를 글자로 본다. 머리는 낱말 그대로 맞춘다 — 경로 · 대소문자가 다르거나 대입이 앞붙으면 다른 프로그램 · 환경일 수 있다.
+# test · [ 는 배열 첨자를 산술로 평가해 그 안의 치환을 돌리고, printf 는 옵션(-v)으로 변수 · 배열 첨자에 쓰고(그 첨자도 산술로
+# 평가된다), gh 는 표준 입력 · 별칭으로 글자를 실행할 수 있어 넣지 않는다.
+# Commands whose quoted arguments may be text (an allowlist); heads match verbatim.
+_QUOTED_TEXT_HEADS = frozenset({"echo", "printf", "grep", "egrep", "fgrep"})
+_TEXT_ONLY_HEADS = _QUOTED_TEXT_HEADS | frozenset({"cd", "ls", "cat", "head", "tail", "wc", "mkdir", "pwd", "true",
+                                                  "false", "sleep"})
+# git 하위 명령마다 허락하는 옵션 — (긴 옵션 · 단독 짧은 옵션, 묶어 쓸 수 있는 짧은 글자). commit · tag 는 `-m` ·
+# `--message` 의 값(메시지)을 받는다. 이 밖의 옵션(-e 편집기 · -c 재편집 · -S 서명 · -F 파일 · --output 쓰기 등) · 하위 명령
+# (push 의 --receive-pack · show 의 --ext-diff 등) · 앞 옵션(`-C 폴더` · `--no-pager` 밖 — `-c` 는 편집기 · fsmonitor · 훅
+# 경로를 바꿔 쓴 메시지를 돌린다)이 있으면 면제하지 않는다.
+# Allowed options per git subcommand; any other option, subcommand or leading option disables the exemption.
+_GIT_TEXT_OPTIONS: dict[str, tuple[frozenset[str], str]] = {
+    "commit": (frozenset({"--quiet", "--all", "--allow-empty", "--amend", "--no-edit", "--signoff", "--no-verify"}),
+               "qasn"),
+    "tag": (frozenset({"--annotate", "--force"}), "af"),
+    "add": (frozenset({"--all", "--update"}), "Au"),
+    "log": (frozenset({"--oneline", "--stat"}), ""),
+    "status": (frozenset({"--short", "--branch", "--porcelain"}), "sb"),
+    "rev-parse": (frozenset({"--short", "--abbrev-ref", "--verify", "--show-toplevel"}), "q"),
+}
+_GIT_MESSAGE_COMMANDS = frozenset({"commit", "tag"})
+_LOG_COUNT = re.compile(r"-\d+")
+
+
+def _quote_spans(text: str) -> list[tuple[int, int]]:
+    """따옴표로 싼 자리마다 (여는 따옴표, 닫는 따옴표 뒤) — 작은따옴표 안은 글자, 큰따옴표 안의 역빗금은 다음 글자를 넘긴다.
+    닫히지 않은 따옴표는 끝까지. / (start, end) of every quoted region."""
+    spans, quote, start, i = [], None, 0, 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                spans.append((start, i + 1))
+                quote = None
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote, start = ch, i
+        i += 1
+    if quote:
+        spans.append((start, len(text)))
+    return spans
+
+
+def _git_text_subcommand(words: list[str]) -> str | None:
+    """git 이 글자를 실행하거나 파일로 남길 길 없이 쓰였으면 그 하위 명령, 아니면 None — 앞 옵션은 `-C 폴더` · `--no-pager`
+    뿐, 하위 명령 옵션은 `_GIT_TEXT_OPTIONS` 의 것뿐이다. 옵션이 아닌 낱말(경로 · 태그 이름 · 리비전)은 실행되지 않는다.
+    The subcommand when git runs with allowlisted options only, else None."""
+    k = 1
+    while k < len(words) and words[k].startswith("-"):
+        if words[k] == "--no-pager":
+            k += 1
+        elif words[k] == "-C" and k + 1 < len(words):
+            k += 2
+        else:
+            return None
+    if k >= len(words) or words[k] not in _GIT_TEXT_OPTIONS:
+        return None
+    sub, args, i = words[k], words[k + 1:], 0
+    flags, letters = _GIT_TEXT_OPTIONS[sub]
+    message = sub in _GIT_MESSAGE_COMMANDS
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word == "--":
+            break  # 뒤는 모두 경로 / pathspecs follow
+        if not word.startswith("-") or word in flags or (sub == "log" and _LOG_COUNT.fullmatch(word)):
+            continue
+        if message and word in ("-m", "--message"):
+            i += 1  # 값은 다음 낱말 / the value is the next word
+            continue
+        if message and word.startswith("--message="):
+            continue
+        if word.startswith("--") or word == "-":
+            return None
+        for at, letter in enumerate(word[1:], start=1):
+            if message and letter == "m":
+                if at == len(word) - 1:
+                    i += 1  # `-qm 값` — 값은 다음 낱말 / the value is the next word
+                break  # `-mfoo` — 붙은 값 / a stuck value
+            if letter not in letters:
+                return None
+    return sub
+
+
+def _after_message_flag(before: str, letters: str) -> bool:
+    """`before` 가 메시지 플래그(`-m` · `-qam` 같은 묶음 · `--message` · `--message=`)로 끝나는가 — 그 뒤 따옴표가 메시지다.
+    Does `before` end with a message flag, so that the next quoted region is the message?"""
+    return re.search(rf"(?:^|\s)(?:-[{letters}]*m|--message)(?:\s+|=)?$", before) is not None
+
+
+def _expands(text: str) -> bool:
+    """작은따옴표 밖에 `$`(`$?` 밖) · 백틱이 있는가 — 큰따옴표 안에서도 치환 · 매개변수가 펼쳐지고, 배열 첨자는 산술로 평가돼
+    값 속 `$(…)` 까지 돌린다(`"${a[$_]}"`). 작은따옴표 안은 글자다.
+    Is there a `$` (other than `$?`) or a backtick outside single quotes?"""
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1  # 다음 글자는 글자 그대로 / the next character is literal
+        elif ch == "`" or (ch == "$" and not text.startswith("$?", i)):
+            return True
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+def _quoted_text_spans(stripped: str, shell: str) -> list[tuple[int, int]]:
+    """따옴표 «글자» 자리 — 그 안의 gh 낱말 · 본문 파일 플래그는 호출이 아니다. 명령 전체가 허락 목록의 명령뿐이고, 작은따옴표
+    밖의 `$`(`$?` 밖) · 백틱 · 따옴표 밖 괄호(서브셸 · 함수 정의 · 프로세스 치환) · 파일에 쓰는 재지정이 없을 때만이다 — 같은
+    명령 안에서 따옴표 글자가 실행되거나 실행하는 명령으로 넘어갈 길이 없다. 자리는 echo · printf · grep 의 따옴표 인자와
+    git commit · tag 의 메시지 값이다. PowerShell 은 따옴표 규칙이 달라 쓰지 않는다. 이미 있는 git 훅 · 설정이나 뒤 명령이
+    파일을 실행하는 길은 이 검사가 원래 보지 않는다(명령 글자만 잰다).
+    Quoted text spans whose gh words and body-file flags are not calls; empty unless the whole command is allowlisted."""
+    if shell != "bash" or _expands(stripped):
+        return []
+    masked = _mask_quoted(stripped)
+    if "(" in masked or ")" in masked:
+        return []
+    for redirect in _OUTPUT_REDIRECT_TARGET.finditer(masked):
+        if not _harmless_redirect(redirect.group("op"), stripped[redirect.start("target"):redirect.end("target")]):
+            return []
+    spans, start = [], 0
+    for brk in [*_SIMPLE_COMMAND_BREAK.finditer(masked), None]:
+        end = brk.start() if brk else len(stripped)
+        command = stripped[start:end]
+        words = _split(command, shell) if command.strip() else []
+        if words is None:
+            return []
+        if words:
+            head = words[0]
+            sub = _git_text_subcommand(words) if head == "git" else None
+            # printf 의 옵션(-v)은 재지정 뒤에도 산다 — bash 는 재지정을 인자로 세지 않는다(Cursor #1955 · 실측). 그래서 머리 뒤
+            # 어느 낱말이든 `-` 로 시작하면 면제하지 않는다. / printf options survive after a redirection: check every word
+            if not (head in _TEXT_ONLY_HEADS or sub) or (head == "printf" and any(w.startswith("-") for w in words[1:])):
+                return []
+            letters = _GIT_TEXT_OPTIONS[sub][1] if sub in _GIT_MESSAGE_COMMANDS else None
+            for at, to in _quote_spans(command):
+                if head in _QUOTED_TEXT_HEADS or (letters is not None and _after_message_flag(command[:at], letters)):
+                    spans.append((start + at, start + to))
+        start = brk.end() if brk else end
+    return spans
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
 
 
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
@@ -825,7 +988,10 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
     stripped = _join_continuations(_HEREDOC.sub(
         lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command))
-    segments = _gh_segments(stripped, shell)
+    # 따옴표 «글자» 자리 — 글자만 다루는 명령의 따옴표 인자 속 gh 낱말 · 본문 파일 플래그는 호출이 아니다(원장 #1940 M03)
+    # quoted text spans: gh words and body-file flags inside them are not calls
+    text_spans = _quoted_text_spans(stripped, shell)
+    segments = _gh_segments(stripped, shell, text_spans)
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
@@ -833,7 +999,8 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh 가 없다 — 게시가 아니다(P2-12)
         # Only read-only gh calls and no gh word outside them: nothing is published.
         return counts, unread
-    if any(not _inside_a_call(flag.start(), segments) for flag in _BODY_FILE_FLAG.finditer(stripped)):
+    if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
+           for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 --body-file — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
