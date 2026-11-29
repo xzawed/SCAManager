@@ -262,10 +262,18 @@ def _forwards_parameters(text: str, shell: str) -> bool:
     return False
 
 
-def _repo_flags_after_action(words: list[str] | None) -> list[str] | None:
-    """무리 낱말과 동작 사이의 저장소 플래그(`-R o/r` · `-Ro/r` · `--repo o/r` · `--repo=o/r`)를 동작 뒤로 옮긴다 — 무리 명령의
-    상속 플래그라 gh 는 그 자리에서도 받는다(`gh release -R o/r upload …` 실측). 옮기지 않으면 플래그를 동작으로 읽는다.
-    Move the repo flag between the group and the action after the action, so the action is read where gh reads it."""
+# 게시하는 동작의 내장 별칭 — 본디 동작으로 읽는다(`gh help pr create` 의 ALIASES 실측 · Cursor Bugbot #1957). 읽기 동작의
+# 별칭(`release ls`)은 읽기 지름길만 놓친다(안전한 쪽).
+# Built-in aliases of publishing actions, read as the action they stand for.
+_ACTION_ALIASES = {("pr", "new"): "create", ("issue", "new"): "create", ("gist", "new"): "create",
+                   ("release", "new"): "create"}
+
+
+def _canonical_call(words: list[str] | None) -> list[str] | None:
+    """gh 호출의 낱말을 gh 가 읽는 꼴로 — 무리 낱말과 동작 사이의 저장소 플래그(`-R o/r` · `-Ro/r` · `--repo o/r` ·
+    `--repo=o/r`)를 동작 뒤로 옮기고, 동작의 내장 별칭(`new`)을 본디 동작(`create`)으로 바꾼다. 저장소 플래그는 무리 명령의
+    상속 플래그라 gh 가 그 자리에서도 받는다(`gh release -R o/r upload …` 실측) — 옮기지 않으면 플래그를 동작으로 읽는다.
+    Put the call's words in the form gh reads: repo flags before the action move after it, and action aliases are resolved."""
     if not words or len(words) < 2:
         return words
     moved: list[str] = []
@@ -280,7 +288,10 @@ def _repo_flags_after_action(words: list[str] | None) -> list[str] | None:
             i += 1
         else:
             break
-    return [words[0], *words[i:i + 1], *moved, *words[i + 1:]] if moved else words
+    out = [words[0], *words[i:i + 1], *moved, *words[i + 1:]]
+    if len(out) > 1:
+        out[1] = _ACTION_ALIASES.get((out[0], out[1]), out[1])
+    return out
 
 
 def _unclustered(words: list[str]) -> list[str]:
@@ -739,7 +750,7 @@ def _gh_segments(stripped: str, shell: str,
             end = _substitution_end(tail, shell)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
-        segments.append((seg.start(), seg.end() + len(rest), rest, _repo_flags_after_action(_split(rest, shell))))
+        segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest, shell))))
     return segments
 
 

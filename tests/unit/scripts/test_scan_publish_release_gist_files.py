@@ -133,6 +133,36 @@ def test_repo_flags_before_the_action_and_forwarded_parameters_are_not_passed(co
     assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
 
 
+@pytest.mark.parametrize("command", [
+    # create 의 내장 별칭 `new`(`gh help pr create` 의 ALIASES 실측 · Cursor Bugbot #1957) / the built-in `new` alias
+    pytest.param("gh pr new -t x -T dirty.md", id="pr-new-template"),
+    pytest.param("gh issue new -t x --template dirty.md", id="issue-new-template"),
+    pytest.param("gh pr new --recover dirty.md", id="pr-new-recover"),
+    pytest.param("gh gist new dirty.md", id="gist-new-file"),
+    pytest.param("gh release new v9 dirty.md --notes x", id="release-new-asset"),
+    pytest.param("gh pr --repo o/r new -t x -T dirty.md", id="repo-flag-then-alias"),
+])
+def test_files_given_to_a_create_alias_are_measured(command, work, monkeypatch, capsys):
+    """🔴 별칭(`new`)으로 부른 create 의 템플릿 · 복구 · gist 파일 · 첨부도 create 처럼 잰다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 별칭 목록 밖의 동작 — 위치 인자에 파일 이름이 와도 create 로 읽지 않는다
+_NOT_CREATE_ALIASES = ["view", "delete"]
+
+
+@pytest.mark.parametrize("action", _NOT_CREATE_ALIASES)
+def test_other_actions_are_not_read_as_create(action, work, monkeypatch, capsys):
+    """대조군 — 별칭이 아닌 동작의 위치 인자(gist 번호 자리)는 게시될 파일이 아니다."""
+    assert not _denied(_hook(monkeypatch, capsys, f"gh gist {action} dirty.md", work))
+
+
+@pytest.mark.parametrize("command", ["gh gist new clean.md", "gh release new v9 clean.md --notes x"])
+def test_clean_files_given_to_a_create_alias_pass(command, work, monkeypatch, capsys):
+    """대조군 — 별칭으로 부른 create 의 깨끗한 파일은 그대로 통과한다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 @pytest.mark.parametrize(("command", "tool"), [
     pytest.param("gh release -R o/r upload v9 clean.md", "Bash", id="repo-before-the-action-with-a-clean-asset"),
     pytest.param("gh pr -R o/r view 1", "Bash", id="repo-before-a-read-only-action"),
