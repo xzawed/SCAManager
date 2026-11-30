@@ -159,6 +159,15 @@ _GH_START = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+")
 # «GH Actions» 같은 글자를 호출로 읽지 않게.
 # Any gh word anywhere, case-insensitive (Windows runs `GH`); only its absence means no gh call.
 _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
+# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `$'g'h` 는 gh 다)
+# quoting the shell removes before it reads a command name
+_QUOTING = re.compile(r"[\"'\\`]")
+
+
+def _mentions_gh(command: str) -> bool:
+    """명령에 gh 낱말이 있는가 — 따옴표 · 이스케이프를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01). 변수 · 치환 ·
+    문자열 연산으로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계). / Is there a gh word, quoting removed too?"""
+    return bool(_ANY_GH_WORD.search(command) or _ANY_GH_WORD.search(_QUOTING.sub("", command)))
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
@@ -1256,12 +1265,17 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     """
     unread: list[str] = []
     counts: dict[str, int] = {}
-    if not _ANY_GH_WORD.search(command):
+    if not _mentions_gh(command):
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
     if shell == "powershell":
         # PowerShell 은 재지 않는다 — 문법을 흉내 낼 때마다 적대 패스가 새 꼴을 찾았다(원장 #1963 결정 5). gh 는 Bash 로 부른다.
         # PowerShell is not modelled: any gh word there is refused outright.
         unread.append(_POWERSHELL_GH)
+        return counts, unread
+    if not _ANY_GH_WORD.search(command):
+        # 따옴표 · 이스케이프로 쪼갠 이름(`g""h`) — 셸은 gh 를 돌리는데 호출로 알아보지 못한다(원장 #1963 N01)
+        # a name split by quoting runs gh but is not recognised as a call
+        unread.append("(따옴표 · 이스케이프로 쪼갠 gh 이름 — 알아보지 못한 꼴로 부른 gh · gh 를 바로 부른다)")
         return counts, unread
     stripped = _join_continuations(_HEREDOC.sub(
         lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command))
@@ -1439,7 +1453,7 @@ def _hook() -> int:
     except (ValueError, TypeError, AttributeError, RecursionError):
         _record_denial(raw, "판정 불가")
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
-    if tool == "Monitor" and not _ANY_GH_WORD.search(command):
+    if tool == "Monitor" and not _mentions_gh(command):
         # Monitor 는 gh 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
         # 부른 gh 도 낱말은 있다 — Cursor 보안 검토 #1945). / With no gh word anywhere nothing is published.
         return 0
