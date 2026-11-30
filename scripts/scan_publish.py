@@ -944,6 +944,78 @@ _GH_BUILT_IN_COMMANDS = frozenset({
     "--version", "--help", "-h",
 })
 _EXTENSION_COMMANDS = frozenset({"extension", "extensions", "ext"})
+# 이름 붙은 변수 · 명령 치환의 펼침 — bash `$X` · `${…}` · `$(…)` · 백틱, PowerShell `$X` · `${…}` · `$(…)` · `@X`(펼쳐 넘기기)
+# Named-variable and command-substitution expansions per shell.
+_BASH_EXPANSION = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
+_POWERSHELL_EXPANSION = re.compile(r"\$(?:[A-Za-z_]|\{|\()")
+# bash 배열의 `[@]` 펼침 — 큰따옴표 안에서도 원소마다 낱말이 된다(`"${a[@]}"` · 조각 `"${a[@]:1}"`) — Grok e3eb5260 · 실측
+# A bash `[@]` array expansion yields one word per element even inside double quotes.
+_BASH_ARRAY_AT = re.compile(r"\$\{!?[A-Za-z_]\w*\[@\]")
+# 낱말 하나 전체가 펼침 / a whole word that is one expansion
+_WHOLE_WORD_EXPANSION = re.compile(r"\$(?:[A-Za-z_]\w*|\{[^}]*\}|\(.*\))|`[^`]*`|@[A-Za-z_(][^\s]*", re.S)
+
+
+def _splats(text: str, i: int) -> bool:
+    """PowerShell 의 펼쳐 넘기기(`@X` · `@(…)`)가 `i` 에서 시작하는가 — 낱말 머리일 때만(`a@b` 는 글자).
+    Does a PowerShell splat start at `i` (only at the start of a word)?"""
+    nxt = text[i + 1:i + 2]
+    return (text[i] == "@" and bool(nxt) and (nxt.isalpha() or nxt in "_(")
+            and not (i and (text[i - 1].isalnum() or text[i - 1] in "._")))
+
+
+def _unquoted_expansion(text: str, shell: str) -> bool:
+    """따옴표 밖에서 이름 붙은 변수 · 명령 치환이 펼쳐지는가 — bash 는 그 값을 낱말 여럿으로 나누고(`-F 파일` 이 끼어든다),
+    PowerShell 은 배열을 낱말 여럿으로 넘긴다. 작은따옴표 · 큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다).
+    Does a named expansion happen outside quotes, where it can split into several arguments?"""
+    powershell = shell == "powershell"
+    escape, pattern = ("`", _POWERSHELL_EXPANSION) if powershell else ("\\", _BASH_EXPANSION)
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == escape:
+            i += 2  # 다음 글자는 글자 그대로 / the next character is literal
+            continue
+        elif quote is None and (pattern.match(text, i) or (powershell and _splats(text, i))):
+            return True
+        elif quote == '"' and not powershell and _BASH_ARRAY_AT.match(text, i):
+            return True  # 큰따옴표 안이어도 원소마다 낱말 / one word per element even when quoted
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+# 값을 다음 낱말로 받는 gh 플래그 — 그 자리의 따옴표 친 `"$X"` 는 값으로 먹혀(pflag) 플래그가 되지 못한다. 글 · 본문 파일 자리는
+# 이미 대입으로 풀어 재고 못 풀면 막는다. 무리마다 뜻이 갈리는 짧은 플래그(`-p` · `-m` · `-s` · `-d` · `-e` · `-w` · `-f`)는 넣지
+# 않는다 — 모르는 플래그는 불 플래그로 보고 막는다. api 의 `-F` · `-f` 는 `키=@파일` 로 파일을 읽으니 넣지 않는다.
+# Flags whose next word is their value; a quoted expansion there cannot turn into a flag.
+_VALUE_FLAGS = frozenset({
+    "--base", "-B", "--head", "-H", "--repo", "-R", "--label", "-l", "--search", "-S", "--jq", "-q", "--json",
+    "--assignee", "-a", "--reviewer", "-r", "--milestone", "--project", "--limit", "-L", "--state", "--author", "-A",
+    "--tag", "--target", "--discussion-category", "--notes-start-tag", "--hostname", "--method", "-X", "--header",
+    "--title", "-t", "--body", "-b", "--notes", "-n", "--subject", "--body-file", "--notes-file", "--template", "-T",
+    "--recover", "--input", "--desc", "--filename",
+})
+
+
+def _expands_into_arguments(rest: str, words: list[str], shell: str) -> bool:
+    """게시하는 gh 호출에서 펼침이 인자가 되는가 — 따옴표 밖의 펼침은 어디서든, 따옴표 친 낱말 하나 전체(`"$X"`)는 값을 받는
+    플래그 뒤가 아닐 때(위치 인자 · 불 플래그 뒤 — 그 자체가 `-F파일` 같은 플래그일 수 있다).
+    Does an expansion become arguments: unquoted anywhere, a quoted whole word unless it follows a value flag?"""
+    if _unquoted_expansion(rest, shell):
+        return True
+    group = words[0] if words else ""
+    value_flags = set(_VALUE_FLAGS)
+    if group != "api":
+        value_flags.add("-F")  # 본문 파일(pr · issue · release) / a body file outside api
+    if group == "gist":
+        value_flags.update(("-d", "-f"))  # 설명 · 파일 이름 / description, file name
+    return any(_WHOLE_WORD_EXPANSION.fullmatch(word) and not (i and words[i - 1] in value_flags)
+               for i, word in enumerate(words))
 # 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
 # 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
 # 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
@@ -1245,6 +1317,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
+        if not _is_read_only_gh(words) and _expands_into_arguments(rest, words, shell):
+            # 이름 붙은 변수 · 명령 치환이 인자로 펼쳐진다 — 펼친 값이 플래그 · 파일이 될 수 있다(원장 #1940 M03). 뒤의 측정은
+            # 그대로 돌린다(다른 사유도 함께 알린다). / expansions become arguments; later measurement still runs
+            unread.append("(gh 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 무엇이 게시되는지 못 잰다 · 값을 글자로 적거나, "
+                          "큰따옴표로 감싸 값을 받는 플래그의 값으로만 쓴다)")
         before = stripped[:seg_start]
         assigned = _assignments(before)  # 게시될 글 — 사이 명령에서 잊는다 / published text: forgets on commands
         path_assigned = _assignments(before, forget=False)  # 경로 — 마지막 글자 대입 / paths: last literal value
