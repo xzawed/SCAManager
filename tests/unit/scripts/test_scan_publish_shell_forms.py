@@ -134,6 +134,17 @@ def test_brace_expansions_with_inner_braces_or_no_break_spaces_are_not_measured(
     _unread_with(command, work, monkeypatch, capsys, "낱말 나누기가 모르는 꼴")
 
 
+# witness-corpus: 셸 확장(글로브 · 변수)으로 gh 이름을 만들어 이 검사가 알아보지 못하는 꼴 — 알려진 한계(결정 6)
+_NAMES_BUILT_BY_EXPANSION = ["g?", "g*", "[g]h", "$c$h"]
+
+
+@pytest.mark.parametrize("name", _NAMES_BUILT_BY_EXPANSION)
+def test_names_built_by_expansion_are_a_known_limit(name):
+    """알려진 한계(원장 #1963 결정 6 «한 번 더 고치고 멈춤») — 글로브 · 변수로 만든 이름은 낱말 검사로 보지 못한다. 이 시험은
+    그 경계를 고정한다(고치면 이 시험을 바꾼다)."""
+    assert not scan._mentions_gh(f"{name} pr list")
+
+
 @pytest.mark.parametrize("command", [
     pytest.param("gh gist edit abc123 -f a.md dirty.md", id="short-filename-flag"),
     pytest.param("gh gist edit abc123 --filename a.md dirty.md", id="long-filename-flag"),
