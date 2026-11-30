@@ -312,43 +312,95 @@ def _unquote(word: str) -> str:
     return word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
 
 
-def _powershell_word(word: str) -> str:
-    """PowerShell 맨낱말의 값 — 낱말 안의 따옴표 조각을 이어 붙인다(`body="@./f"` → `body=@./f`, gh 는 그 파일을 읽는다 ·
-    원장 #1963 N01 P1-2). 작은따옴표 안은 글자 그대로(`''` 는 따옴표 하나), 큰따옴표 안 · 밖의 백틱은 다음 글자를 그대로 둔다.
-    The value of a PowerShell bare word: quoted pieces inside it are joined, as PowerShell passes them to a native command."""
-    out: list[str] = []
-    quote, i = None, 0
-    while i < len(word):
-        ch = word[i]
-        if quote == "'":
-            if ch == "'" and word[i + 1:i + 2] == "'":
-                out.append("'")  # `''` 은 작은따옴표 하나 / a doubled quote is one quote
+# PowerShell 이 따옴표로 읽는 글자 — 스마트 따옴표도 같은 따옴표다(5.1 · 7 실측)
+# characters PowerShell reads as quotes; smart quotes are quotes too (measured on 5.1 and 7)
+_PS_SINGLE_QUOTES = "'‘’‚‛"
+_PS_DOUBLE_QUOTES = '"“”„'
+# 백틱 특수 문자 — 맨낱말 · 큰따옴표 안 모두 쓰인다(5.1 · 7 실측 `n · `t). 나머지 글자는 그 글자 그대로다
+# backtick special characters, in bare words and double quotes alike; any other escaped character is itself
+_PS_BACKTICK_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _ps_quote_kind(ch: str) -> str | None:
+    return "s" if ch in _PS_SINGLE_QUOTES else "d" if ch in _PS_DOUBLE_QUOTES else None
+
+
+def _powershell_words(text: str) -> list[str] | None:
+    """PowerShell 이 네이티브 명령(gh)에 넘기는 인자 — 5.1 · 7 실측대로 나눈다(원장 #1963 N01 P1-2).
+    따옴표로 시작하는 낱말은 닫는 따옴표에서 끝나고(`"a"b` 는 인자 둘), 맨낱말 안 따옴표 조각은 그 안의 공백까지 이어
+    붙는다(`k[a" b]=@f"` 는 인자 하나 `k[a b]=@f` — gh 는 그 파일을 읽는다). 작은따옴표 안은 글자 그대로(`''` 는 따옴표
+    하나), 그 밖의 백틱은 다음 글자를 이스케이프한다(공백 · 따옴표 · 특수 문자). 닫히지 않은 따옴표 · 끝의 백틱은 None.
+    The arguments PowerShell passes to a native command, split as measured on 5.1 and 7."""
+    words: list[str] = []
+    i, n = 0, len(text)
+    while True:
+        while i < n and text[i].isspace():
+            i += 1
+        if i == n:
+            return words
+        out: list[str] = []
+        kind = _ps_quote_kind(text[i])
+        led = kind is not None  # 따옴표로 시작한 낱말 / a word that starts with a quote
+        i += led
+        while i < n:
+            ch = text[i]
+            if kind == "s":
+                if ch in _PS_SINGLE_QUOTES and i + 1 < n and text[i + 1] in _PS_SINGLE_QUOTES:
+                    out.append(text[i + 1])  # `''` 은 따옴표 하나 / a doubled quote is one quote
+                    i += 2
+                elif ch in _PS_SINGLE_QUOTES:
+                    kind, i = None, i + 1
+                    if led:
+                        break
+                else:
+                    out.append(ch)
+                    i += 1
+                continue
+            if ch == "`":
+                if i + 1 == n:
+                    return None  # 끝의 백틱은 줄 이음 — 이어질 글을 모른다 / a trailing backtick continues the line
+                out.append(_PS_BACKTICK_ESCAPES.get(text[i + 1], text[i + 1]))
                 i += 2
                 continue
-            if ch == "'":
-                quote = None
-            else:
+            if kind == "d":
+                if ch in _PS_DOUBLE_QUOTES and i + 1 < n and text[i + 1] in _PS_DOUBLE_QUOTES:
+                    out.append(text[i + 1])  # `""` 은 따옴표 하나 / a doubled quote is one quote
+                    i += 2
+                elif ch in _PS_DOUBLE_QUOTES:
+                    kind, i = None, i + 1
+                    if led:
+                        break
+                else:
+                    out.append(ch)
+                    i += 1
+                continue
+            if ch.isspace():
+                break
+            kind = _ps_quote_kind(ch)
+            if kind is None:
                 out.append(ch)
-        elif ch == "`" and i + 1 < len(word):
-            out.append(word[i + 1])  # 백틱 이스케이프 / backtick escape
-            i += 2
-            continue
-        elif ch == '"':
-            quote = None if quote == '"' else '"'
-        elif ch == "'" and quote is None:
-            quote = "'"
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
+            i += 1
+        if kind is not None:
+            return None  # 닫히지 않은 따옴표 / an unclosed quote
+        words.append("".join(out))
+
+
+def _windows_powershell_resplits(words: list[str]) -> bool:
+    """gh 가 PowerShell 이 본 것과 다르게 나눌 인자가 있는가(5.1 · 7 실측). Windows PowerShell 5.1 은 큰따옴표가 든 인자를
+    이스케이프 없이 넘기고, 공백이 든 인자는 큰따옴표로만 감싸며(끝 백슬래시가 닫는 따옴표를 먹는다), 빈 인자는 버린다.
+    `--%` 뒤는 두 판 모두 글자 그대로 넘긴다(`;` 도 인자다). gh 가 그 명령줄을 다시 나누면 숨은 `-F 키=@파일` 이 드러난다.
+    Does any argument reach gh split differently from how PowerShell parsed it?"""
+    return any(word in ("", "--%") or '"' in word or (word.endswith("\\") and any(c.isspace() for c in word))
+               for word in words)
 
 
 def _split(rest: str, shell: str) -> list[str] | None:
+    if shell == "powershell":
+        return _powershell_words(rest)
     try:
-        words = shlex.split(rest, posix=shell != "powershell")
+        return shlex.split(rest)
     except ValueError:
         return None
-    return [_powershell_word(w) for w in words] if shell == "powershell" else words
 
 
 def _flag_value(words: list[str], i: int) -> tuple[str | None, str | None]:
@@ -1326,6 +1378,13 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
                       "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
+    if shell == "powershell" and any(words and _windows_powershell_resplits(words)
+                                     for _start, _end, _rest, words in segments):
+        # 읽기 지름길보다 먼저 — gh 가 다시 나눈 인자가 읽기를 `-F 키=@파일` 쓰기로 바꿀 수 있다(원장 #1963 N01 P1-2)
+        # before the read-only shortcut: re-split arguments can turn a read into a publish
+        unread.append("(PowerShell 이 gh 에 다르게 넘길 수 있는 인자 — 큰따옴표 · 빈 인자 · 공백과 끝 백슬래시는 Windows "
+                      "PowerShell 5.1 이, `--%` 뒤는 두 판 모두 글자 그대로 넘겨 gh 가 다시 나눈다 · 큰따옴표 없이 적거나 "
+                      "본문은 파일로 넘긴다)")
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
