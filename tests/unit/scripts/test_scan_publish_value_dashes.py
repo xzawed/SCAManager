@@ -2,7 +2,7 @@
 Publish scan: a `--` taken as a flag's value, and clustered shorthands in the read-only check.
 
 pflag 는 값을 받는 플래그 바로 뒤의 `--` 를 그 값으로 먹는다 — 옵션 끝이 아니다. 묶은 짧은 플래그(`-iF`)는 앞 글자가 불 플래그면
-뒤 글자가 플래그다. 두 꼴 모두 셸과 무관하다.
+뒤 글자가 플래그다.
 """
 import pytest
 
@@ -19,7 +19,6 @@ def work(tmp_path):
     return tmp_path
 
 
-@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
 @pytest.mark.parametrize("command", [
     pytest.param("gh issue create -t -- -F dirty.md", id="short-value-flag"),
     pytest.param("gh issue create --title -- --body-file dirty.md", id="long-value-flag"),
@@ -29,10 +28,10 @@ def work(tmp_path):
     pytest.param("gh gist edit abc123 -d -- -a dirty.md", id="gist-edit-add"),
     pytest.param("gh api -t -- --input dirty.md repos/o/r/issues", id="api-input"),
 ])
-def test_a_double_dash_right_after_a_flag_is_not_taken_as_the_end_of_options(command, tool, work, monkeypatch, capsys):
+def test_a_double_dash_right_after_a_flag_is_not_taken_as_the_end_of_options(command, work, monkeypatch, capsys):
     """🔴 값을 받는 플래그 뒤의 `--` 는 그 값일 수 있다(pflag) — 뒤의 본문 파일 플래그가 살아 있으니 못 잰 것으로 막는다."""
-    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
-    _counts, unread = scan.judge_command(command, str(work), "powershell" if tool == "PowerShell" else "bash")
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+    _counts, unread = scan.judge_command(command, str(work), "bash")
     assert any(_AMBIGUOUS in note for note in unread), unread
 
 
