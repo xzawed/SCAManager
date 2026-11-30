@@ -159,9 +159,9 @@ _GH_START = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+")
 # «GH Actions» 같은 글자를 호출로 읽지 않게.
 # Any gh word anywhere, case-insensitive (Windows runs `GH`); only its absence means no gh call.
 _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
-# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `$'g'h` 는 gh 다)
-# quoting the shell removes before it reads a command name
-_QUOTING = re.compile(r"[\"'\\`]")
+# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `g$''h` · `$'g'h` 는 gh 다)
+# quoting the shell removes before it reads a command name, `$'…'` and `$"…"` included
+_QUOTING = re.compile(r"\$?[\"']|[\\`]")
 
 
 def _mentions_gh(command: str) -> bool:

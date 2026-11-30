@@ -26,6 +26,8 @@ def work(tmp_path):
     pytest.param("g\\h pr comment 1 --body-file dirty.md", id="backslash"),
     pytest.param("$'g'h pr comment 1 --body-file dirty.md", id="ansi-c-quote"),
     pytest.param("g``h pr comment 1 --body-file dirty.md", id="empty-backtick-substitution"),
+    pytest.param("g$''h pr comment 1 --body-file dirty.md", id="empty-ansi-c-quote"),
+    pytest.param('g$""h pr comment 1 --body-file dirty.md', id="empty-locale-quote"),
     pytest.param('"g"h api repos/o/r/issues/1/comments -F body=@dirty.md', id="quoted-first-letter"),
 ])
 def test_a_gh_name_split_by_quotes_or_escapes_is_not_passed(command, tool, work, monkeypatch, capsys):
