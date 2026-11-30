@@ -57,7 +57,8 @@ def test_powershell_words_match_what_powershell_passes(text, words):
     pytest.param('gh pr comment 1 --body-file="dirty.md"', id="quoted-body-file-value"),
     pytest.param('gh pr comment 1 --body-file dir"ty.md"', id="quoted-piece-inside-a-path"),
     pytest.param("gh pr comment 1 --body-file 'it''s.md'", id="doubled-single-quote-in-a-path"),
-    # `\`+줄바꿈은 bash 의 줄 이음이다 — PowerShell 에서는 두 줄이 두 명령이라 둘째 호출을 따로 잰다
+    # `\`+줄바꿈은 bash 의 줄 이음이다 — PowerShell 에서는 두 줄이 두 명령이라 둘째 호출을 따로 잰다(여러 줄이라 못 잰
+    # 것이기도 하다 — 둘째 호출의 꼴까지 센다)
     pytest.param("gh pr view 1\\\ngh issue comment 1 -F dirty.md", id="backslash-newline-is-two-commands"),
 ])
 def test_quoted_files_are_read_the_way_powershell_passes_them(command, work, monkeypatch, capsys):
@@ -83,6 +84,15 @@ def test_quoted_files_are_read_the_way_powershell_passes_them(command, work, mon
     pytest.param("gh pr create -t x ,--body-file ,dirty.md", id="unary-comma"),
     pytest.param(f"{_EP} -F 'a',b'=@dirty.md'", id="comma-next-to-a-quote"),
     pytest.param("gh release upload v1 -Ro/r.\\dirty.md", id="dash-word-with-a-dot"),
+    # 여러 줄 — here-string 의 값이 따로 선 플래그가 되거나, 안의 따옴표가 이 모델의 따옴표를 일찍 닫는다
+    pytest.param("gh pr comment 1 @'\n--body-file\n'@ dirty.md", id="single-quoted-here-string"),
+    pytest.param('gh issue comment 1 @"\n-F\n"@ dirty.md', id="double-quoted-here-string"),
+    pytest.param("gh pr create --title @'\nit's\n'@ -F dirty.md", id="here-string-hiding-the-next-line"),
+    pytest.param("gh pr comment 1 --body 'a\nb' --body-file clean.md", id="quote-across-lines"),
+    pytest.param("gh pr comment 1 -F body=@'dirty.md'", id="at-sign-before-a-quote"),
+    # 따옴표로 시작한 낱말 뒤에 붙은 글자 — `'x'.Length` 는 식이라 gh 는 그 값(파일 이름)을 받는다
+    pytest.param("gh issue comment 1 -F 'clean.md'.Length", id="member-access-on-a-quoted-word"),
+    pytest.param("gh pr comment 1 --body-file \"dir\"ty.md", id="quote-led-word-with-a-tail"),
 ])
 def test_forms_powershell_reads_differently_are_not_measured(command, work, monkeypatch, capsys):
     """🔴 이 모델이 PowerShell 대로 읽지 못하는 꼴(5.1 · 7 실측으로 gh 가 그 파일을 받는다)은 못 잰 것으로 막는다."""

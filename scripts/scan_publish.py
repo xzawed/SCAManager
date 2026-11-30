@@ -362,30 +362,47 @@ _POWERSHELL_UNMODELLED_CHARS = frozenset("`\u2018\u2019\u201a\u201b\u201c\u201d\
 
 
 def _powershell_unmodelled(text: str) -> bool:
-    """PowerShell 명령에 이 검사가 PowerShell 대로 읽지 못하는 꼴이 있는가(5.1 · 7 실측 · 원장 #1963 N01 P1-2) — 백틱 ·
-    스마트 따옴표 · 제어 문자(줄바꿈 · 탭 · 줄바꿈 앞 CR 밖) · ASCII 밖 공백, 따옴표 밖의 괄호 · 중괄호 · `#`(주석 · 블록
-    주석 · 묶음 식 · 스크립트 블록), 배열을 만드는 쉼표(낱말 머리 · 끝 · 따옴표 곁), 따옴표 밖 `-` 로 시작해 `.` 이 든 낱말
+    """PowerShell 명령에 이 검사가 PowerShell 대로 읽지 못하는 꼴이 있는가(5.1 · 7 실측 · 원장 #1963 N01 P1-2) — 여러 줄
+    (here-string · 줄을 넘는 따옴표 · 줄 구조), 백틱 · 스마트 따옴표 · 제어 문자(탭 · 끝 줄바꿈 밖) · ASCII 밖 공백, 따옴표
+    밖의 괄호 · 중괄호 · `#`(주석 · 묶음 식 · 스크립트 블록) · `@` 뒤 따옴표(here-string), 따옴표로 시작한 낱말이 닫힌 뒤 바로
+    붙은 글자(`'x'.Length` 는 식이다), 배열을 만드는 쉼표(낱말 머리 · 끝 · 따옴표 곁), 따옴표 밖 `-` 로 시작해 `.` 이 든 낱말
     (`-a.b` 는 `-a` 와 `.b` 로 갈린다). 하나라도 있으면 gh 가 받는 인자를 모른다 — 못 잰 것이다.
     Does the PowerShell command use a form this model does not read the way PowerShell does?"""
+    if "\n" in text.rstrip():
+        return True  # 여러 줄 — here-string · 줄을 넘는 따옴표 · 줄 구조는 재지 않는다 / multi-line forms are not modelled
     words: list[list[tuple[str, bool]]] = [[]]
-    quote = None
-    for i, ch in enumerate(text):
+    quote, led, i = None, False, 0
+    while i < len(text):
+        ch, nxt = text[i], text[i + 1:i + 2]
         # 백틱 + `$` 만 둔다 — `$` 를 글자로 만들 뿐이고, 모델 값에 백틱이 남아도 `-` · `@` 로 시작하는 값은 생기지 않는다
         # (경로면 파일을 못 찾아 못 잰 것). / backtick-dollar only makes `$` literal; a leftover backtick fails closed
-        if ch in _POWERSHELL_UNMODELLED_CHARS and not (ch == "`" and text[i + 1:i + 2] == "$"):
+        if ch in _POWERSHELL_UNMODELLED_CHARS and not (ch == "`" and nxt == "$"):
             return True
-        if ord(ch) < 0x20 and ch not in "\t\n" and not (ch == "\r" and text[i + 1:i + 2] == "\n"):
+        if ord(ch) < 0x20 and ch not in "\t\n" and not (ch == "\r" and nxt == "\n"):
             return True
         if ch.isspace() and ch not in " \t\n\r":
             return True
-        if quote is None and ch in "(){}#":
-            return True
-        if quote is None and (ch.isspace() or ch in ";|&"):
-            words.append([])
+        if quote is not None:
+            words[-1].append((ch, True))
+            if ch == quote and nxt == quote:
+                words[-1].append((nxt, True))  # `''` · `""` 는 따옴표 하나 / a doubled quote
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+                if led and nxt and not (nxt.isspace() or nxt in ";|&"):
+                    return True  # 따옴표로 시작한 낱말 뒤에 붙은 글자 — 멤버 접근 · 색인 · 새 인자
+            i += 1
             continue
-        words[-1].append((ch, quote is not None or ch in "'\""))
-        if ch in "'\"":
-            quote = None if quote == ch else quote or ch
+        if ch in "(){}#" or (ch == "@" and nxt in ("'", '"')):
+            return True
+        if ch.isspace() or ch in ";|&":
+            words.append([])
+        else:
+            if ch in "'\"":
+                quote, led = ch, not words[-1]
+            words[-1].append((ch, ch in "'\""))
+        i += 1
     for word in filter(None, words):
         raw = "".join(ch for ch, _quoted in word)
         commas = [k for k, (ch, quoted) in enumerate(word) if ch == "," and not quoted]
