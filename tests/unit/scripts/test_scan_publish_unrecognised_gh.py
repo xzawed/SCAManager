@@ -235,6 +235,8 @@ def test_a_first_word_outside_the_built_in_commands_is_unread(first, work, monke
     # 선택자 플래그가 하위 명령 앞에 와도 gh 는 받는다(`gh cs -c NAME ssh --help` 실측 · Cursor #1959)
     pytest.param("gh cs -c NAME ssh -- 'gh gist create < notes.md'", id="codespace-flag-before-ssh"),
     pytest.param("gh codespace --codespace NAME ssh ls", id="codespace-long-flag-before-ssh"),
+    # 내장이지만 다른 프로그램(Copilot CLI 에이전트)을 실행한다(`gh help copilot` 실측) / runs the Copilot CLI agent
+    pytest.param('gh copilot -p "make a gist of notes.md"', id="copilot-runs-an-agent"),
 ])
 def test_running_an_extension_through_the_extension_command_is_unread(command, work, monkeypatch, capsys):
     """🔴 `gh extension exec` 는 확장을, `gh codespace ssh` 는 원격 명령을 부른다 — 첫 낱말이 내장이어도 막는다."""
@@ -255,10 +257,10 @@ def test_built_in_first_words_and_aliases_pass(command, work, monkeypatch, capsy
 _BUILT_IN_FIRST_WORDS = [
     "auth", "browse", "codespace", "cs", "gist", "issue", "org", "pr", "project", "release", "repo", "cache", "run",
     "workflow", "co", "agent-task", "agent-tasks", "agent", "agents", "alias", "api", "attestation", "at", "completion",
-    "config", "copilot", "extension", "extensions", "ext", "gpg-key", "label", "licenses", "preview", "ruleset", "rs",
+    "config", "extension", "extensions", "ext", "gpg-key", "label", "licenses", "preview", "ruleset", "rs",
     "search", "secret", "ssh-key", "status", "variable", "help", "version",
     "accessibility", "actions", "environment", "exit-codes", "formatting", "mintty", "reference", "--version", "--help", "-h",
-]
+]  # `copilot` 은 내장이지만 다른 프로그램을 실행해 막힌다(위 거부 시험) / built-in but denied: it runs another program
 
 
 @pytest.mark.parametrize("first", _BUILT_IN_FIRST_WORDS)
