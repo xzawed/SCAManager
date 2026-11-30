@@ -13,6 +13,7 @@ from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook
 def work(tmp_path, monkeypatch):
     (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
     (tmp_path / "dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    (tmp_path / "@clean.md").write_text("clean body\n", encoding="utf-8")
     monkeypatch.delenv("EXTRA", raising=False)
     return tmp_path
 
@@ -36,6 +37,15 @@ def work(tmp_path, monkeypatch):
     pytest.param('gh pr create -t t --base "${arr[@]}"', "Bash", id="quoted-array-after-a-value-flag"),
     pytest.param('gh release create v1 --target "${arr[@]}"', "Bash", id="quoted-array-adds-release-assets"),
     pytest.param('gh release upload v1 --repo "${arr[@]:1}"', "Bash", id="quoted-array-slice"),
+    # Cursor #1962 — 펼침으로 시작하는 이어 붙임 · PowerShell 범위 이름 · api 필드에 붙은 펼침 · 읽기로 보이는 api
+    pytest.param('gh pr create -t t "$X$Y"', "Bash", id="quoted-concatenation"),
+    pytest.param('gh pr create -t t "${X}${Y}"', "Bash", id="quoted-braced-concatenation"),
+    pytest.param('gh pr create -t t "$env:EXTRA"', "PowerShell", id="powershell-scoped-name"),
+    pytest.param('gh api repos/o/r/issues -F"$X"', "Bash", id="api-field-glued-to-the-flag"),
+    pytest.param('gh api repos/o/r/issues --field="$X"', "Bash", id="api-long-field-with-equals"),
+    pytest.param('gh api repos/o/r/issues -Fbody="$X"', "Bash", id="api-field-value-may-read-a-file"),
+    pytest.param("gh api repos/o/r/issues $X", "Bash", id="read-looking-api-with-unquoted-variable"),
+    pytest.param('gh api repos/o/r/issues "$X"', "Bash", id="read-looking-api-with-quoted-variable"),
     # 작은따옴표 안의 백슬래시는 이스케이프가 아니다 — 따옴표는 둘째 `'` 에서 닫히고 `$FILES` 는 따옴표 밖이다(반박 고정)
     pytest.param("FILES='main dirty.md'; gh release create v1 --target 'x\\'$FILES", "Bash",
                  id="backslash-does-not-escape-inside-single-quotes"),
@@ -75,6 +85,10 @@ def test_a_quoted_variable_outside_a_value_flag_is_unread(command, work, monkeyp
     pytest.param("gh pr comment 1 --body-file clean.md --jq \\$y", "Bash", id="unquoted-escaped-dollar-is-literal"),
     pytest.param("gh pr create -t t --base '${arr[@]}' --body-file clean.md", "Bash",
                  id="single-quoted-array-is-literal"),
+    # 펼침이 낱말 머리가 아니면 플래그가 되지 못한다 · bash 에는 펼쳐 넘기기가 없다 · 따옴표 친 경로 안의 변수(읽기 api)
+    pytest.param('gh pr create -t t --body-file clean.md "x$Y"', "Bash", id="expansion-after-a-literal-prefix"),
+    pytest.param("gh gist create @clean.md", "Bash", id="bash-at-file-name-is-not-a-splat"),
+    pytest.param('N=1; gh api "repos/o/r/pulls/$N/comments" --jq .x', "Bash", id="read-api-with-a-quoted-path-variable"),
     pytest.param("gh pr create -t t --body-file clean.md --assignee me@example", "PowerShell",
                  id="powershell-at-inside-a-word-is-text"),
 ])

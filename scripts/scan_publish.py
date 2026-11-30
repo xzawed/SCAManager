@@ -951,8 +951,8 @@ _POWERSHELL_EXPANSION = re.compile(r"\$(?:[A-Za-z_]|\{|\()")
 # bash 배열의 `[@]` 펼침 — 큰따옴표 안에서도 원소마다 낱말이 된다(`"${a[@]}"` · 조각 `"${a[@]:1}"`) — Grok e3eb5260 · 실측
 # A bash `[@]` array expansion yields one word per element even inside double quotes.
 _BASH_ARRAY_AT = re.compile(r"\$\{!?[A-Za-z_]\w*\[@\]")
-# 낱말 하나 전체가 펼침 / a whole word that is one expansion
-_WHOLE_WORD_EXPANSION = re.compile(r"\$(?:[A-Za-z_]\w*|\{[^}]*\}|\(.*\))|`[^`]*`|@[A-Za-z_(][^\s]*", re.S)
+# 낱말 머리의 펼침(bash · PowerShell 공통 — PowerShell 의 `@X` 는 `_splats`) / an expansion at the start of a word
+_EXPANSION_HEAD = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
 
 
 def _splats(text: str, i: int) -> bool:
@@ -1002,10 +1002,19 @@ _VALUE_FLAGS = frozenset({
 })
 
 
+def _starts_with_expansion(word: str, shell: str) -> bool:
+    """낱말 머리를 펼침이 정하는가 — 그러면 펼친 값이 `-F파일` 같은 플래그가 될 수 있다(`"$X"` · `"$X$Y"` · `"${X}.md"` ·
+    PowerShell `"$env:X"` · `@X`). 머리가 글자면(`"x$Y"`) 플래그가 되지 못한다(Cursor #1962).
+    Does an expansion decide the start of the word, so the value may turn it into a flag?"""
+    return bool(_EXPANSION_HEAD.match(word)) or (shell == "powershell" and _splats(word, 0))
+
+
 def _expands_into_arguments(rest: str, words: list[str], shell: str) -> bool:
-    """게시하는 gh 호출에서 펼침이 인자가 되는가 — 따옴표 밖의 펼침은 어디서든, 따옴표 친 낱말 하나 전체(`"$X"`)는 값을 받는
-    플래그 뒤가 아닐 때(위치 인자 · 불 플래그 뒤 — 그 자체가 `-F파일` 같은 플래그일 수 있다).
-    Does an expansion become arguments: unquoted anywhere, a quoted whole word unless it follows a value flag?"""
+    """gh 호출에서 펼침이 재지 않는 인자가 되는가 — 따옴표 밖의 펼침은 어디서든, 펼침으로 시작하는 따옴표 친 낱말은 값을
+    받는 플래그 뒤가 아닐 때(위치 인자 · 불 플래그 뒤), api 의 `-F` · `--field` 는 값에 펼침이 있으면(`키=@파일` 로 파일을
+    읽는다 — 붙은 꼴 `-F"$X"` · `--field="$X"` 도).
+    Does an expansion become unmeasured arguments: unquoted anywhere, a word starting with one outside a value flag, an api
+    typed field holding one?"""
     if _unquoted_expansion(rest, shell):
         return True
     group = words[0] if words else ""
@@ -1014,8 +1023,14 @@ def _expands_into_arguments(rest: str, words: list[str], shell: str) -> bool:
         value_flags.add("-F")  # 본문 파일(pr · issue · release) / a body file outside api
     if group == "gist":
         value_flags.update(("-d", "-f"))  # 설명 · 파일 이름 / description, file name
-    return any(_WHOLE_WORD_EXPANSION.fullmatch(word) and not (i and words[i - 1] in value_flags)
-               for i, word in enumerate(words))
+    for i, word in enumerate(words):
+        if _starts_with_expansion(word, shell) and not (i and words[i - 1] in value_flags):
+            return True
+        if group == "api":
+            flag, value = _flag_value(words, i)
+            if flag in ("-F", "--field") and value and _EXPANSION_HEAD.search(value):
+                return True
+    return False
 # 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
 # 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
 # 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
@@ -1267,6 +1282,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
+    if any(words and words[0] == "api" and _expands_into_arguments(rest, words, shell)
+           for _start, _end, rest, words in segments):
+        # 보이는 인자로는 읽기여도 펼친 값이 `-X POST -F body=@파일` 이 될 수 있다 — 읽기 지름길보다 먼저(Cursor #1962)
+        # a read-looking api call whose expansion may turn it into a publishing one
+        unread.append("(gh api 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 쓰기로 바뀔 수 있어 못 잰다 · 값을 글자로 적는다)")
     if any(_forwards_parameters(rest, shell) for _start, _end, rest, _words in segments):
         # 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 인자를 gh 호출 안에서 펼친다 — 보이지 않는 인자 · 글이다(읽기 지름길보다
         # 먼저 · Cursor #1957). 큰따옴표 안 `$5` 도 bash 가 펼친다 — 작은따옴표 · 이스케이프 안만 글자다.
@@ -1317,7 +1337,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
-        if not _is_read_only_gh(words) and _expands_into_arguments(rest, words, shell):
+        if words and words[0] != "api" and not _is_read_only_gh(words) and _expands_into_arguments(rest, words, shell):
             # 이름 붙은 변수 · 명령 치환이 인자로 펼쳐진다 — 펼친 값이 플래그 · 파일이 될 수 있다(원장 #1940 M03). 뒤의 측정은
             # 그대로 돌린다(다른 사유도 함께 알린다). / expansions become arguments; later measurement still runs
             unread.append("(gh 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 무엇이 게시되는지 못 잰다 · 값을 글자로 적거나, "
