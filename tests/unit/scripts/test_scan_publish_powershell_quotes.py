@@ -1,8 +1,8 @@
 """게시 전 검사 — PowerShell 이 gh 에 넘기는 인자를 그 판대로 읽는다 (원장 #1963 N01 P1-2 — 상세는 작성자 메모).
 Publish scan: read the arguments PowerShell passes to gh the way PowerShell 5.1 and 7 actually pass them.
 
-낱말 나누기 · 따옴표 · 백틱은 5.1 · 7 실측대로 셈하고, Windows PowerShell 5.1 이 gh 에 다르게 넘기는 인자(gh 가 다시
-나눈다)는 못 잰 것으로 막는다.
+단순한 꼴(ASCII 따옴표 · 맨낱말)은 5.1 · 7 실측대로 나눠 재고, 이 모델이 PowerShell 대로 읽지 못하는 꼴과 Windows
+PowerShell 5.1 이 gh 에 다르게 넘기는 인자(gh 가 다시 나눈다)는 못 잰 것으로 막는다.
 """
 import pytest
 
@@ -10,42 +10,38 @@ import scripts.scan_publish as scan
 from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
 
 _EP = "gh api repos/o/r/issues/1/comments"
-
-
-def _assert_resplit(command, work, monkeypatch, capsys):
-    """훅이 막고, 그 사유가 «gh 가 다시 나눈다» 다 — 거부 문구는 사유를 다 싣지 않아 판정 함수로 확인한다."""
-    assert _denied(_hook(monkeypatch, capsys, command, work, tool="PowerShell")), command
-    _counts, unread = scan.judge_command(command, str(work), "powershell")
-    assert any("gh 가 다시 나눈다" in note for note in unread), unread
+_UNMODELLED = "PowerShell 이 이 검사와 다르게 읽는 꼴"
+_RESPLIT = "gh 가 다시 나눈다"
 
 
 @pytest.fixture
 def work(tmp_path):
     (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
-    for name in ("dirty.md", "sub/dirty.md", "it's.md", "my dirty.md"):
+    for name in ("dirty.md", "sub/dirty.md", "it's.md"):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
     return tmp_path
 
 
+def _assert_unread(command, work, monkeypatch, capsys, reason):
+    """훅이 막고, 그 사유가 reason 이다 — 거부 문구는 사유를 다 싣지 않아 판정 함수로 확인한다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool="PowerShell")), command
+    _counts, unread = scan.judge_command(command, str(work), "powershell")
+    assert any(reason in note for note in unread), unread
+
+
 @pytest.mark.parametrize(("text", "words"), [
     pytest.param('-F body="@./f.md"', ["-F", "body=@./f.md"], id="double-quoted-piece"),
     pytest.param('-F k[a" b]=@f.md"', ["-F", "k[a b]=@f.md"], id="space-inside-a-mid-word-quote"),
-    pytest.param("k[a` b]=@f.md", ["k[a b]=@f.md"], id="backtick-space"),
     pytest.param('"dir"ty.md', ["dir", "ty.md"], id="quote-led-word-ends-at-its-quote"),
     pytest.param("\"a\"'b'", ["a", "b"], id="quote-led-word-then-another-quote"),
     pytest.param("x'it''s.md'", ["xit's.md"], id="doubled-single-quote-mid-word"),
     pytest.param("'it''s.md'", ["it's.md"], id="doubled-single-quote-in-a-quote-led-word"),
     pytest.param('a"b""c"', ['ab"c'], id="doubled-double-quote"),
-    pytest.param("a`nb", ["a\nb"], id="backtick-special-character"),
-    pytest.param("dirty`.md", ["dirty.md"], id="backtick-ordinary-character"),
     pytest.param("'say \"hi\"'", ['say "hi"'], id="double-quote-inside-single-quotes"),
-    pytest.param("“@f.md” ‘x’", ["@f.md", "x"], id="smart-quotes"),
-    pytest.param("k[a“ b]=@f.md”", ["k[a b]=@f.md"], id="smart-quote-mid-word-with-space"),
     pytest.param("''", [""], id="empty-quoted-word"),
     pytest.param("x,y", ["x,y"], id="comma-stays-in-the-word"),
     pytest.param('"open', None, id="unclosed-quote"),
-    pytest.param("ab`", None, id="trailing-backtick-continues-the-line"),
 ])
 def test_powershell_words_match_what_powershell_passes(text, words):
     """함수 계약 — PowerShell 5.1 · 7 이 네이티브 명령에 넘긴 인자(실측)와 같다."""
@@ -60,17 +56,37 @@ def test_powershell_words_match_what_powershell_passes(text, words):
     pytest.param(f'{_EP} -F k[a" b]=@dirty.md"', id="space-inside-a-mid-word-quote"),
     pytest.param('gh pr comment 1 --body-file="dirty.md"', id="quoted-body-file-value"),
     pytest.param('gh pr comment 1 --body-file dir"ty.md"', id="quoted-piece-inside-a-path"),
-    pytest.param("gh pr comment 1 --body-file dirty`.md", id="backtick-escaped-character-in-a-path"),
     pytest.param("gh pr comment 1 --body-file 'it''s.md'", id="doubled-single-quote-in-a-path"),
-    pytest.param("gh pr comment 1 --body-file my` dirty.md", id="backtick-space-in-a-path"),
-    pytest.param("gh pr comment 1 --body-file “dirty.md”", id="smart-double-quotes"),
-    pytest.param("gh pr comment 1 --body-file ‘dirty.md’", id="smart-single-quotes"),
-    pytest.param("gh pr comment 1 --body-file my“ dirty.md”", id="smart-quote-with-space-mid-word"),
+    # `\`+줄바꿈은 bash 의 줄 이음이다 — PowerShell 에서는 두 줄이 두 명령이라 둘째 호출을 따로 잰다
+    pytest.param("gh pr view 1\\\ngh issue comment 1 -F dirty.md", id="backslash-newline-is-two-commands"),
 ])
 def test_quoted_files_are_read_the_way_powershell_passes_them(command, work, monkeypatch, capsys):
     """🔴 PowerShell 이 넘기는 값대로 파일을 읽어 잰다 — 비밀값이 있으면 개수로 막는다."""
     result = _hook(monkeypatch, capsys, command, work, tool="PowerShell")
     assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr comment 1 --body-file dirty`.md", id="backtick"),
+    pytest.param("gh pr comment 1 --body-file `$`.md", id="backtick-after-an-allowed-backtick-dollar"),
+    pytest.param('gh issue comment 1 "`u{2D}F" dirty.md', id="backtick-unicode-escape"),
+    pytest.param("gh issue comment 1 `\r\n-F dirty.md", id="backtick-line-continuation"),
+    pytest.param("gh pr comment 1 --body-file “dirty.md”", id="smart-double-quotes"),
+    pytest.param("gh pr comment 1 --body-file ‘dirty.md’", id="smart-single-quotes"),
+    pytest.param("gh release create v1 -n\x1c dirty.md", id="control-character"),
+    pytest.param("gh pr view 1\rgh issue comment 1 -F dirty.md", id="lone-carriage-return"),
+    pytest.param("gh pr comment 1 --body-file dirty.md", id="non-ascii-space"),
+    pytest.param("gh issue comment 1 <#c#>-F dirty.md", id="block-comment"),
+    pytest.param("gh issue comment 1 <#\n#> -F dirty.md", id="block-comment-across-lines"),
+    pytest.param("gh issue comment 1 ('-F','dirty.md')", id="parenthesised-array"),
+    pytest.param("gh issue comment 1 {-F dirty.md}", id="script-block"),
+    pytest.param("gh pr create -t x ,--body-file ,dirty.md", id="unary-comma"),
+    pytest.param(f"{_EP} -F 'a',b'=@dirty.md'", id="comma-next-to-a-quote"),
+    pytest.param("gh release upload v1 -Ro/r.\\dirty.md", id="dash-word-with-a-dot"),
+])
+def test_forms_powershell_reads_differently_are_not_measured(command, work, monkeypatch, capsys):
+    """🔴 이 모델이 PowerShell 대로 읽지 못하는 꼴(5.1 · 7 실측으로 gh 가 그 파일을 받는다)은 못 잰 것으로 막는다."""
+    _assert_unread(command, work, monkeypatch, capsys, _UNMODELLED)
 
 
 @pytest.mark.parametrize("command", [
@@ -80,18 +96,17 @@ def test_quoted_files_are_read_the_way_powershell_passes_them(command, work, mon
     pytest.param(f"{_EP} -f --% a=b; -F body=@dirty.md", id="stop-parsing-passes-the-separator"),
     # 보이는 인자로는 읽기(GET)다 — 다시 나눈 인자가 쓰기로 바꾼다(읽기 지름길보다 먼저 잰다)
     pytest.param("gh api repos/o/r/issues -H 'x:a\"b' 'c\" -X POST -F body=@dirty.md'", id="read-turned-into-a-write"),
-    pytest.param('gh pr comment 1 --body-file clean.md --repo "own`"er/x"', id="backtick-escaped-double-quote"),
 ])
 def test_arguments_windows_powershell_resplits_are_not_measured(command, work, monkeypatch, capsys):
     """🔴 Windows PowerShell 5.1 은 큰따옴표 · 빈 인자 · 공백과 끝 백슬래시를, `--%` 뒤는 두 판 모두 그대로 넘긴다(실측) —
     gh 가 다시 나눈 인자는 이 검사가 본 것과 다르다. 못 잰 것으로 막는다."""
-    _assert_resplit(command, work, monkeypatch, capsys)
+    _assert_unread(command, work, monkeypatch, capsys, _RESPLIT)
 
 
 def test_a_read_with_a_double_quote_is_blocked_by_decision(work, monkeypatch, capsys):
     """결정(fail-closed) — 읽기만 하는 호출도 큰따옴표가 든 인자는 막는다(jq 식 등). 5.1 에서 다시 나뉜 인자가 쓰기로 바꿀 수
-    있다. 비용: PowerShell 도구에서 큰따옴표가 든 jq 식은 Bash 도구로 돌리거나 작은따옴표 식으로 적는다."""
-    _assert_resplit("gh pr view 1 --json title --jq '.title | \"x\"'", work, monkeypatch, capsys)
+    있다. 비용: PowerShell 도구에서 큰따옴표가 든 jq 식은 Bash 도구로 돌린다."""
+    _assert_unread("gh pr view 1 --json title --jq '.title | \"x\"'", work, monkeypatch, capsys, _RESPLIT)
 
 
 @pytest.mark.parametrize("command", [
@@ -99,8 +114,11 @@ def test_a_read_with_a_double_quote_is_blocked_by_decision(work, monkeypatch, ca
     pytest.param("gh pr comment 1 --body \"it's fine\"", id="apostrophe-inside-double-quotes"),
     pytest.param("gh pr comment 1 --body 'it''s fine'", id="doubled-single-quote"),
     pytest.param("gh pr comment 1 --body-file clean.md --repo 'own\\er/x'", id="backslash-without-a-space"),
-    pytest.param("gh pr view 1 --json title --jq '.title'", id="read-without-a-double-quote"),
+    pytest.param("gh pr view 1 --json title,body --jq '.title'", id="field-list-comma"),
+    pytest.param('gh pr create --title "fix(x): #1 a.b, c" --body-file clean.md', id="quoted-parens-hash-comma-dot"),
+    pytest.param("gh pr comment 1 --body-file clean.md\r\n", id="crlf-line-end"),
+    pytest.param('gh pr list --search "`$args"', id="backtick-dollar-is-literal"),
 ])
-def test_clean_and_literal_quotes_pass(command, work, monkeypatch, capsys):
-    """대조군 — 깨끗한 파일 · 큰따옴표 없는 값 · 공백 없는 백슬래시는 그대로 통과한다."""
+def test_clean_and_plain_forms_pass(command, work, monkeypatch, capsys):
+    """대조군 — 깨끗한 파일 · 큰따옴표 없는 값 · 따옴표 안의 괄호 · # · 쉼표 · 점 · 필드 목록 쉼표 · CRLF 는 그대로 통과한다."""
     assert not _denied(_hook(monkeypatch, capsys, command, work, tool="PowerShell")), command

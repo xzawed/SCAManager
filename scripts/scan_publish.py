@@ -312,25 +312,12 @@ def _unquote(word: str) -> str:
     return word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
 
 
-# PowerShell 이 따옴표로 읽는 글자 — 스마트 따옴표도 같은 따옴표다(5.1 · 7 실측)
-# characters PowerShell reads as quotes; smart quotes are quotes too (measured on 5.1 and 7)
-_PS_SINGLE_QUOTES = "'‘’‚‛"
-_PS_DOUBLE_QUOTES = '"“”„'
-# 백틱 특수 문자 — 맨낱말 · 큰따옴표 안 모두 쓰인다(5.1 · 7 실측 `n · `t). 나머지 글자는 그 글자 그대로다
-# backtick special characters, in bare words and double quotes alike; any other escaped character is itself
-_PS_BACKTICK_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
-
-
-def _ps_quote_kind(ch: str) -> str | None:
-    return "s" if ch in _PS_SINGLE_QUOTES else "d" if ch in _PS_DOUBLE_QUOTES else None
-
-
 def _powershell_words(text: str) -> list[str] | None:
     """PowerShell 이 네이티브 명령(gh)에 넘기는 인자 — 5.1 · 7 실측대로 나눈다(원장 #1963 N01 P1-2).
     따옴표로 시작하는 낱말은 닫는 따옴표에서 끝나고(`"a"b` 는 인자 둘), 맨낱말 안 따옴표 조각은 그 안의 공백까지 이어
-    붙는다(`k[a" b]=@f"` 는 인자 하나 `k[a b]=@f` — gh 는 그 파일을 읽는다). 작은따옴표 안은 글자 그대로(`''` 는 따옴표
-    하나), 그 밖의 백틱은 다음 글자를 이스케이프한다(공백 · 따옴표 · 특수 문자). 닫히지 않은 따옴표 · 끝의 백틱은 None.
-    The arguments PowerShell passes to a native command, split as measured on 5.1 and 7."""
+    붙는다(`k[a" b]=@f"` 는 인자 하나 `k[a b]=@f` — gh 는 그 파일을 읽는다). 따옴표 안의 `''` · `""` 는 따옴표 하나다.
+    백틱 · 스마트 따옴표 같은 그 밖의 꼴은 `_powershell_unmodelled` 가 먼저 못 잰 것으로 막는다. 닫히지 않은 따옴표는 None.
+    The arguments PowerShell passes to a native command, for the plain forms this model covers."""
     words: list[str] = []
     i, n = 0, len(text)
     while True:
@@ -339,50 +326,74 @@ def _powershell_words(text: str) -> list[str] | None:
         if i == n:
             return words
         out: list[str] = []
-        kind = _ps_quote_kind(text[i])
-        led = kind is not None  # 따옴표로 시작한 낱말 / a word that starts with a quote
+        quote = text[i] if text[i] in "'\"" else None
+        led = quote is not None  # 따옴표로 시작한 낱말 / a word that starts with a quote
         i += led
         while i < n:
             ch = text[i]
-            if kind == "s":
-                if ch in _PS_SINGLE_QUOTES and i + 1 < n and text[i + 1] in _PS_SINGLE_QUOTES:
-                    out.append(text[i + 1])  # `''` 은 따옴표 하나 / a doubled quote is one quote
+            if quote is not None:
+                if ch == quote and text[i + 1:i + 2] == quote:
+                    out.append(quote)  # `''` · `""` 는 따옴표 하나 / a doubled quote is one quote
                     i += 2
-                elif ch in _PS_SINGLE_QUOTES:
-                    kind, i = None, i + 1
-                    if led:
-                        break
-                else:
+                    continue
+                i += 1
+                if ch != quote:
                     out.append(ch)
-                    i += 1
-                continue
-            if ch == "`":
-                if i + 1 == n:
-                    return None  # 끝의 백틱은 줄 이음 — 이어질 글을 모른다 / a trailing backtick continues the line
-                out.append(_PS_BACKTICK_ESCAPES.get(text[i + 1], text[i + 1]))
-                i += 2
-                continue
-            if kind == "d":
-                if ch in _PS_DOUBLE_QUOTES and i + 1 < n and text[i + 1] in _PS_DOUBLE_QUOTES:
-                    out.append(text[i + 1])  # `""` 은 따옴표 하나 / a doubled quote is one quote
-                    i += 2
-                elif ch in _PS_DOUBLE_QUOTES:
-                    kind, i = None, i + 1
-                    if led:
-                        break
-                else:
-                    out.append(ch)
-                    i += 1
+                    continue
+                quote = None
+                if led:
+                    break
                 continue
             if ch.isspace():
                 break
-            kind = _ps_quote_kind(ch)
-            if kind is None:
+            if ch in "'\"":
+                quote = ch
+            else:
                 out.append(ch)
             i += 1
-        if kind is not None:
+        if quote is not None:
             return None  # 닫히지 않은 따옴표 / an unclosed quote
         words.append("".join(out))
+
+
+# PowerShell 이 이 모델과 다르게 읽는 글자 — 백틱(이스케이프 · 줄 이음 · 7 의 `u{…}`) · 스마트 따옴표(따옴표로 읽는다)
+# characters PowerShell reads differently from this model: backticks and smart quotes
+_POWERSHELL_UNMODELLED_CHARS = frozenset("`\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
+
+
+def _powershell_unmodelled(text: str) -> bool:
+    """PowerShell 명령에 이 검사가 PowerShell 대로 읽지 못하는 꼴이 있는가(5.1 · 7 실측 · 원장 #1963 N01 P1-2) — 백틱 ·
+    스마트 따옴표 · 제어 문자(줄바꿈 · 탭 · 줄바꿈 앞 CR 밖) · ASCII 밖 공백, 따옴표 밖의 괄호 · 중괄호 · `#`(주석 · 블록
+    주석 · 묶음 식 · 스크립트 블록), 배열을 만드는 쉼표(낱말 머리 · 끝 · 따옴표 곁), 따옴표 밖 `-` 로 시작해 `.` 이 든 낱말
+    (`-a.b` 는 `-a` 와 `.b` 로 갈린다). 하나라도 있으면 gh 가 받는 인자를 모른다 — 못 잰 것이다.
+    Does the PowerShell command use a form this model does not read the way PowerShell does?"""
+    words: list[list[tuple[str, bool]]] = [[]]
+    quote = None
+    for i, ch in enumerate(text):
+        # 백틱 + `$` 만 둔다 — `$` 를 글자로 만들 뿐이고, 모델 값에 백틱이 남아도 `-` · `@` 로 시작하는 값은 생기지 않는다
+        # (경로면 파일을 못 찾아 못 잰 것). / backtick-dollar only makes `$` literal; a leftover backtick fails closed
+        if ch in _POWERSHELL_UNMODELLED_CHARS and not (ch == "`" and text[i + 1:i + 2] == "$"):
+            return True
+        if ord(ch) < 0x20 and ch not in "\t\n" and not (ch == "\r" and text[i + 1:i + 2] == "\n"):
+            return True
+        if ch.isspace() and ch not in " \t\n\r":
+            return True
+        if quote is None and ch in "(){}#":
+            return True
+        if quote is None and (ch.isspace() or ch in ";|&"):
+            words.append([])
+            continue
+        words[-1].append((ch, quote is not None or ch in "'\""))
+        if ch in "'\"":
+            quote = None if quote == ch else quote or ch
+    for word in filter(None, words):
+        raw = "".join(ch for ch, _quoted in word)
+        commas = [k for k, (ch, quoted) in enumerate(word) if ch == "," and not quoted]
+        if commas and (commas[0] == 0 or commas[-1] == len(word) - 1 or "'" in raw or '"' in raw):
+            return True
+        if word[0] == ("-", False) and "." in raw:
+            return True
+    return False
 
 
 def _windows_powershell_resplits(words: list[str]) -> bool:
@@ -1352,8 +1363,12 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     counts: dict[str, int] = {}
     if not _ANY_GH_WORD.search(command):
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
-    stripped = _join_continuations(_HEREDOC.sub(
-        lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command))
+    stripped = _HEREDOC.sub(
+        lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command)
+    if shell != "powershell":
+        # `\`+줄바꿈 줄 이음은 bash 의 것이다 — PowerShell 에서 `\` 는 글자라 두 줄은 두 명령이다(원장 #1963 N01 P1-2)
+        # line continuation is bash syntax; in PowerShell the two lines stay two commands
+        stripped = _join_continuations(stripped)
     # 따옴표 «글자» 자리 — 글자만 다루는 명령의 따옴표 인자 속 gh 낱말 · 본문 파일 플래그는 호출이 아니다(원장 #1940 M03)
     # quoted text spans: gh words and body-file flags inside them are not calls
     text_spans = _quoted_text_spans(stripped, shell)
@@ -1378,6 +1393,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
                       "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
+    if shell == "powershell" and _powershell_unmodelled(stripped):
+        # 읽기 지름길보다 먼저 — PowerShell 이 다르게 읽는 꼴은 숨은 인자 · 명령을 만든다(원장 #1963 N01 P1-2)
+        # before the read-only shortcut: forms PowerShell reads differently hide arguments and commands
+        unread.append("(PowerShell 이 이 검사와 다르게 읽는 꼴 — 백틱 · 스마트 따옴표 · 제어 문자 · 따옴표 밖 괄호 · 중괄호 · "
+                      "# · 배열 쉼표 · 점이 든 - 낱말 · 단순한 꼴로 적거나 Bash 도구로 부른다)")
     if shell == "powershell" and any(words and _windows_powershell_resplits(words)
                                      for _start, _end, _rest, words in segments):
         # 읽기 지름길보다 먼저 — gh 가 다시 나눈 인자가 읽기를 `-F 키=@파일` 쓰기로 바꿀 수 있다(원장 #1963 N01 P1-2)
