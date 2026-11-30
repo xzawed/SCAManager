@@ -82,6 +82,59 @@ def test_a_powershell_name_spelled_with_a_code_point_is_refused(work, monkeypatc
 
 
 @pytest.mark.parametrize("command", [
+    # 퇴행 회귀 — 구간이 `2>&1` 너머로 늘자 fd `00` 의 문자열 비교가 stdin 출처를 빠뜨렸다(main 은 막았다)
+    pytest.param("gh pr comment 1 --body-file - 2>&1 <<<ok 00<dirty.md", id="zero-padded-fd-after-a-duplication"),
+    pytest.param("gh pr comment 1 --body-file - <clean.md 00<dirty.md", id="zero-padded-fd-overrides-a-file"),
+    pytest.param("gh pr comment 1 --body-file - <<<ok 000<dirty.md", id="triple-zero-fd"),
+])
+def test_a_zero_padded_stdin_fd_is_a_stdin_source(command, work, monkeypatch, capsys):
+    """🔴 bash 는 `00<` · `000<` 도 fd 0(stdin)으로 연다 — 출처가 여럿이니 못 잰 것으로 막는다."""
+    _unread_with(command, work, monkeypatch, capsys, "stdin 출처가 여럿")
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh issue create --title '>' --body-file dirty.md", id="single-quoted"),
+    pytest.param('gh issue create --title ">" --body-file dirty.md', id="double-quoted"),
+    pytest.param("gh issue create --title \\> --body-file dirty.md", id="escaped"),
+    pytest.param("gh pr create -t '&' -F dirty.md", id="quoted-ampersand"),
+    pytest.param("gh release create '&' dirty.md", id="quoted-ampersand-as-a-tag"),
+    pytest.param("gh pr create --title '>' --body-file clean.md", id="clean-body-is-refused-by-decision"),
+])
+def test_a_quoted_redirection_lookalike_is_not_measured(command, work, monkeypatch, capsys):
+    """🔴 결정(막는 쪽) — 따옴표 · 이스케이프 안의 `>` · `&` 낱말을 이 검사는 재지정으로 읽어 뒤 인자를 놓칠 수 있다. 본문이
+    깨끗해도 못 잰 것으로 막는다(제목이 `<` · `>` · `&` 로 시작하는 정직한 명령의 오탐을 받아들인다)."""
+    _unread_with(command, work, monkeypatch, capsys, "재지정 꼴 글자")
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh release create {1}>/dev/null dirty.md", id="numeric-brace-before-a-redirection"),
+    pytest.param("gh gist edit abc123 {1}>/dev/null", id="numeric-brace-hides-the-gist-file"),
+])
+def test_a_brace_word_that_is_not_an_fd_variable_is_a_glued_redirection(command, work, monkeypatch, capsys):
+    """🔴 bash 는 `{이름}` 이 식별자일 때만 fd 변수로 본다 — `{1}>f` 는 낱말 `{1}` 과 재지정이다."""
+    _unread_with(command, work, monkeypatch, capsys, "재지정이 빠진 argv")
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr list -S gh;$'\\x67h' pr comment 1 -F dirty.md", id="after-a-separator"),
+    pytest.param("$'\\x67h'>gh.log gist edit abc123 dirty.md", id="before-a-redirection"),
+    pytest.param('(gh pr list -S gh);g""h pr comment 1 -F dirty.md', id="after-a-subshell"),
+])
+def test_a_split_name_glued_to_a_metacharacter_is_found(command, work, monkeypatch, capsys):
+    """🔴 bash 는 메타문자에서 낱말을 끊는다 — 구분자 · 재지정에 붙은 쪼갠 이름도 낱말로 본다."""
+    _unread_with(command, work, monkeypatch, capsys, "쪼갠 gh 이름")
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh issue create {-t,x{},-F,dirty.md}", id="inner-empty-braces"),
+    pytest.param("gh issue create {-t,a b,-F,dirty.md}", id="no-break-space-inside"),
+])
+def test_brace_expansions_with_inner_braces_or_no_break_spaces_are_not_measured(command, work, monkeypatch, capsys):
+    """🔴 안쪽 `{}` · NBSP(bash 의 빈칸이 아니다)가 든 중괄호 확장도 낱말 나누기가 모르는 꼴이다."""
+    _unread_with(command, work, monkeypatch, capsys, "낱말 나누기가 모르는 꼴")
+
+
+@pytest.mark.parametrize("command", [
     pytest.param("gh gist edit abc123 -f a.md dirty.md", id="short-filename-flag"),
     pytest.param("gh gist edit abc123 --filename a.md dirty.md", id="long-filename-flag"),
     pytest.param("gh gist edit -d desc abc123 dirty.md", id="flag-before-the-id"),
@@ -96,7 +149,6 @@ def test_a_local_file_given_to_gist_edit_is_measured(command, work, monkeypatch,
     pytest.param("gh pr create --title x --body-file clean.md 2>&1", id="trailing-redirection"),
     pytest.param("gh pr comment 1 --body-file clean.md >/dev/null 2>&1", id="two-trailing-redirections"),
     pytest.param("gh pr create --body-file - <<'EOF' --title ok\nclean body\nEOF", id="heredoc-marker-after-a-value"),
-    pytest.param("gh pr create --title '>' --body-file clean.md", id="quoted-angle-bracket-is-text"),
     pytest.param("gh pr create --title='a>b' --body-file clean.md", id="quoted-angle-bracket-inside-a-word"),
     pytest.param("gh pr comment 1 --body-file clean.md 2>&1 1>/dev/null", id="fd-numbers-before-the-operator"),
     pytest.param("gh pr view 1 2>/dev/null --json title", id="read-with-a-middle-redirection"),
