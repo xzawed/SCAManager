@@ -99,6 +99,17 @@ def test_forms_powershell_reads_differently_are_not_measured(command, work, monk
     _assert_unread(command, work, monkeypatch, capsys, _UNMODELLED)
 
 
+# witness-corpus: PowerShell 특수 글자가 들었지만 5.1 · 7 실측으로 글자 그대로 넘어가 모델 밖으로 보지 않는 값
+_LITERAL_IN_POWERSHELL = ["[int]5", "-a+b", "x,y", "-a:b"]
+
+
+@pytest.mark.parametrize("value", _LITERAL_IN_POWERSHELL)
+def test_powershell_characters_passed_literally_are_measured_not_refused(value):
+    """부류의 경계 — 형식 리터럴 · `+` · 낱말 안 쉼표 · `:` 는 5.1 · 7 이 글자 그대로 넘긴다(실측). 모델 안에서 잰다."""
+    assert not scan._powershell_unmodelled(f"gh pr list --search {value}")
+    assert scan._powershell_words(f"--search {value}") == ["--search", value]
+
+
 @pytest.mark.parametrize("command", [
     pytest.param(f"{_EP} -H 'x:a\"b' 'c\" -F body=@dirty.md'", id="double-quote-reveals-a-flag"),
     pytest.param(f"{_EP} -H 'x: a\\' ' -F body=@dirty.md'", id="trailing-backslash-reveals-a-flag"),
