@@ -164,18 +164,52 @@ _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
 _QUOTING = re.compile(r"\$?[\"']|[\\`‘’‚‛“”„]")
 
 
+# bash 의 ANSI-C 따옴표 `$'…'` 와 그 이스케이프 · PowerShell 7 의 코드 포인트 `` `u{…} `` — 셸은 풀어서 이름을 읽는다
+# `$'…'` escapes and PowerShell 7 code points, which a shell decodes before reading a name
+_ANSI_C_QUOTE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.S)
+_ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+_POWERSHELL_CODE_POINT = re.compile(r"`u\{([0-9A-Fa-f]{1,6})\}")
+
+
+def _code_point(value: int) -> str:
+    return chr(min(value, 0x10FFFF))
+
+
+def _ansi_c_value(body: str) -> str:
+    """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body."""
+    def one(match: re.Match[str]) -> str:
+        escape = match.group(1)
+        if escape[0] in "xuU":
+            return _code_point(int(escape[1:], 16))
+        if escape[0].isdigit():
+            return chr(int(escape, 8) & 0xFF)
+        if escape[0] == "c":
+            return chr(ord(escape[1]) & 0x1F)
+        return _ANSI_C_LETTERS.get(escape, escape)
+    return _ANSI_C_ESCAPE.sub(one, body)
+
+
+def _spelled(text: str) -> str:
+    """셸이 읽는 글자 — `$'…'` 와 `` `u{…} `` 를 풀고 따옴표 · 이스케이프를 걷는다(이름 판정만 쓴다 · 원장 #1963 «정할 것» 6).
+    The text a shell reads, escapes decoded and quoting removed (for name detection only)."""
+    text = _ANSI_C_QUOTE.sub(lambda m: _ansi_c_value(m.group(1)), text)
+    text = _POWERSHELL_CODE_POINT.sub(lambda m: _code_point(int(m.group(1), 16)), text)
+    return _QUOTING.sub("", text)
+
+
 def _mentions_gh(command: str) -> bool:
-    """명령에 gh 낱말이 있는가 — 줄 이음을 잇고, 따옴표 · 이스케이프를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01).
-    이스케이프를 «푸는» 꼴(`$'\\x67h'`) · 변수 · 치환 · 문자열 연산으로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계).
-    Is there a gh word, line continuations joined and quoting removed too?"""
+    """명령에 gh 낱말이 있는가 — 줄 이음을 잇고, 이스케이프를 풀고 따옴표를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01).
+    변수 · 치환 · 문자열 연산 · 글로브로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계).
+    Is there a gh word, line continuations joined, escapes decoded and quoting removed too?"""
     text = _join_continuations(command)
-    return bool(_ANY_GH_WORD.search(text) or _ANY_GH_WORD.search(_QUOTING.sub("", text)))
+    return bool(_ANY_GH_WORD.search(text) or _ANY_GH_WORD.search(_spelled(text)))
 
 
 def _split_gh_name(command: str) -> bool:
-    """따옴표 · 이스케이프를 걷어야만 gh 가 되는 낱말이 있는가 — 낱말마다 본다(명령 다른 곳의 gh 낱말이 가리지 못한다).
-    Is there a word that becomes gh only once quoting is removed?"""
-    return any(not _ANY_GH_WORD.search(word) and _ANY_GH_WORD.search(_QUOTING.sub("", word))
+    """이스케이프를 풀고 따옴표를 걷어야만 gh 가 되는 낱말이 있는가 — 낱말마다 본다(명령 다른 곳의 gh 낱말이 가리지 못한다).
+    Is there a word that becomes gh only once its escapes are decoded and quoting removed?"""
+    return any(not _ANY_GH_WORD.search(word) and _ANY_GH_WORD.search(_spelled(word))
                for word in _join_continuations(command).split())
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
@@ -188,7 +222,9 @@ _BODY_FILE_FLAG = re.compile(r"(?<![\w-])(?:--body-file|--notes-file|--input|--t
 _GH_INDIRECT = re.compile(
     r"(?:\$\(|`|\()\s*(?:which|command\s+-v|type\s+-[pP]|where(?:\.exe)?|Get-Command)\s+[\"']?gh(?:\.exe)?[\"']?\s*[)`]"
     r"|(?<![\w-])[A-Za-z_]\w*=[\"']?(?:[^\s;&|()<>'\"`]*[/\\])?gh(?:\.exe)?[\"']?(?=[\s;&|)]|$)")
-_UNQUOTED_SEGMENT = re.compile(r"[^\n;&|]*")
+# 호출 구간 — 따옴표 밖 첫 구분자까지. 재지정 속 `&` · `|`(`2>&1` · `&>` · `>|`)는 구분자가 아니다(원장 #1963 «정할 것» 6)
+# a call runs to the first unquoted separator; `&` and `|` inside a redirection do not end it
+_UNQUOTED_SEGMENT = re.compile(r"(?:[^\n;&|]|(?<=[<>])&|&(?=>)|(?<=>)\|)*")
 # 셸 변수를 바꾸는 대입 — 대입 낱말뿐인 단순 명령(`B=x;` · `A=1 B=2 &&`)에서만 값을 얻는다. 따옴표 안 글자 · 다른 명령의
 # 인자는 대입이 아니고, 앞붙임(`B=x cmd` · `B=x gh …` — 그 명령의 환경에만 든다) · `+=` · 배열 · 첨자는 값을 모른다. 대입과
 # gh 사이에 그 밖의 명령이 하나라도 돌면 — 선언 내장(`declare -n/-i/-u` · 따옴표로 감싼 옵션 · 첨자 대입 · 함수 밖 `local`)
@@ -224,6 +260,7 @@ _TEXT_FLAGS = ("--body", "-b", "--title", "-t", "--notes", "-n", "--subject")
 _API_FIELD_FLAGS = ("-F", "--field", "-f", "--raw-field")
 _GIST_TEXT_FLAGS = ("-d", "--desc")
 _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
+_GIST_EDIT_VALUE_FLAGS = _GIST_VALUE_FLAGS + ("-a", "--add", "-r", "--remove")
 # stdin 을 가리키는 경로 — 파일로 열면 검사기 자신의 stdin(빈 글)을 읽어 통과시킨다(리눅스 CI 실측 · Grok 395c0b1a).
 # stdin 으로 보고 알려진 출처(`< f` · heredoc · here-string)에서 잰다. / Paths naming stdin are measured as stdin.
 _STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
@@ -398,10 +435,18 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             elif flag in _GIST_TEXT_FLAGS:
                 texts.append(value)
             skip_next = _takes_separate_value(word, flag, _GIST_VALUE_FLAGS)
-        elif group == "gist" and action == "edit" and flag in ("--add", "-a"):
-            paths.append(value)
-        elif group == "gist" and action == "edit" and flag in _GIST_TEXT_FLAGS:
-            texts.append(value)
+        elif group == "gist" and action == "edit":
+            # `gh gist edit <id> [<파일>]` — id 뒤 위치 인자는 그 gist 파일을 바꿀 로컬 파일이다(원장 #1963 «정할 것» 6)
+            # a positional after the id is the local file that replaces the gist file
+            if flag in ("--add", "-a"):
+                paths.append(value)
+            elif flag in _GIST_TEXT_FLAGS:
+                texts.append(value)
+            elif flag is None and i >= 2:
+                positional += 1
+                if positional > 1:
+                    paths.append(word)
+            skip_next = _takes_separate_value(word, flag, _GIST_EDIT_VALUE_FLAGS)
         elif flag in _BODY_FILE_FLAGS or (group in ("pr", "issue") and action == "create" and flag in _CREATE_FILE_FLAGS):
             paths.append(value)
         elif flag in _TEXT_FLAGS:
@@ -696,6 +741,33 @@ _API_WRITE_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
 # `-ifk=v` · `-iXPOST`). 앞 글자가 실은 값 플래그였다면 쓰기 쪽으로 틀린다(읽기 지름길을 잃을 뿐).
 # a cluster holding an api write or method shorthand; erring toward a write only loses the read-only shortcut
 _API_WRITE_CLUSTER = re.compile(r"-[A-Za-z]+?(?P<flag>[fFX].*)", re.S)
+
+
+# 따옴표 밖 중괄호 확장(`{a,b}` · `{1..3}`) — 낱말 하나가 여럿이 된다 / an unquoted brace expansion
+_BRACE_EXPANSION = re.compile(r"\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}")
+
+
+def _unsplittable(rest: str) -> bool:
+    """gh 호출 글자에 이 검사의 낱말 나누기(shlex)가 모르는 꼴이 있는가 — 따옴표 밖 `$'…'` · `$"…"`(bash 가 풀거나 옮긴
+    글자가 `-F` 같은 플래그가 된다) · 중괄호 확장(낱말이 여럿으로 갈린다). 원장 #1963 «정할 것» 6.
+    Does the call use `$'…'`, `$"…"` or a brace expansion, which shlex does not split the way bash does?"""
+    masked = _mask_quoted(rest)
+    return (any(ch == "$" and rest[i + 1:i + 2] in ("'", '"') for i, ch in enumerate(masked))
+            or bool(_BRACE_EXPANSION.search(masked)))
+
+
+def _redirection_in_a_value_slot(rest: str) -> bool:
+    """플래그처럼 생긴 낱말 바로 뒤에 재지정이 있는가 — 재지정은 argv 에서 빠지니(`-F >/dev/null x` 의 `-F` 값은 `x`) 그
+    플래그의 값이 이 검사가 본 것과 달라진다. 따옴표 안의 `>` 는 글자다. 원장 #1963 «정할 것» 6.
+    Does a redirection sit right after a flag-like word, so the flag's value is not what this check paired it with?"""
+    masked = _mask_quoted(rest)
+    spans = [match.span() for match in re.finditer(r"\S+", masked)]
+    for (prev_start, prev_end), (start, end) in zip(spans, spans[1:]):
+        prev = _QUOTING.sub("", rest[prev_start:prev_end])
+        if (_REDIRECT_WORD.fullmatch(masked[start:end]) and prev.startswith("-") and prev not in ("-", "--")
+                and "=" not in prev):
+            return True
+    return False
 
 
 def _ambiguous_end_of_options(words: list[str]) -> bool:
@@ -1324,6 +1396,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
                       "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
+    if any(_unsplittable(rest) for _start, _end, rest, _words in segments):
+        # 읽기 지름길보다 먼저 — 숨은 `-F` 가 읽기로 보이는 api 를 쓰기로 바꾼다(원장 #1963 «정할 것» 6)
+        # before the read-only shortcut: a hidden `-F` turns a read-looking api call into a write
+        unread.append("(gh 인자에 낱말 나누기가 모르는 꼴 — `$'…'` · `$\"…\"` · 중괄호 확장이 숨은 플래그 · 파일이 될 수 있다 · "
+                      "글자로 적는다)")
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
@@ -1366,6 +1443,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
+        if words and not _is_read_only_gh(words) and _redirection_in_a_value_slot(rest):
+            # 재지정이 빠진 argv 는 플래그와 값의 짝이 다르다 — 뒤의 측정은 그대로 돌린다(원장 #1963 «정할 것» 6)
+            # the argv without the redirection pairs flags differently; later measurement still runs
+            unread.append("(플래그의 값 자리에 낀 재지정 — 재지정이 빠진 argv 는 플래그와 값의 짝이 달라 못 잰다 · 재지정은 "
+                          "명령 끝에 둔다)")
         if words and not _is_read_only_gh(words) and _ambiguous_end_of_options(words):
             # 값으로 먹힌 `--` 뒤의 플래그를 위치 인자로 버리지 않는다 — 뒤의 측정은 그대로 돌린다(원장 #1963 N01)
             # a `--` that may be a value does not end the options; later measurement still runs

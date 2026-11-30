@@ -1,0 +1,105 @@
+"""게시 전 검사 — 남은 셸 꼴: 재지정 · ANSI-C 따옴표 · 중괄호 확장 · 이스케이프로 푼 이름 · gist edit 위치 인자
+(원장 #1963 «정할 것» 6 «한 번 더 고치고 멈춤» — 상세는 작성자 메모).
+Publish scan: redirections between arguments, `$'…'` arguments, brace expansion, escaped names and gist edit files.
+"""
+import pytest
+
+import scripts.scan_publish as scan
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
+
+_EP = "gh api repos/o/r/issues/1/comments"
+
+
+@pytest.fixture
+def work(tmp_path):
+    (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "a.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    return tmp_path
+
+
+def _unread_with(command, work, monkeypatch, capsys, reason):
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+    _counts, unread = scan.judge_command(command, str(work), "bash")
+    assert any(reason in note for note in unread), unread
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f"{_EP} -F >/dev/null body=@dirty.md", id="redirection-in-a-value-slot"),
+    pytest.param("gh gist create -d >/dev/null clean.md <dirty.md", id="redirection-shifts-the-gist-files"),
+    pytest.param(f"{_EP} -F 2> /dev/null body=@dirty.md", id="separate-target-in-a-value-slot"),
+])
+def test_a_redirection_in_a_value_slot_is_not_measured(command, work, monkeypatch, capsys):
+    """🔴 재지정 낱말은 argv 에서 빠진다 — 플래그 바로 뒤(값 자리)에 끼면 그 값이 이 검사와 달라진다. 못 잰 것으로 막는다."""
+    _unread_with(command, work, monkeypatch, capsys, "값 자리에 낀 재지정")
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create -t x 2>&1 -F dirty.md", id="duplicated-stderr"),
+    pytest.param("gh issue create -t x &>/dev/null -F dirty.md", id="both-streams"),
+    pytest.param("gh release create v1 -t x 2>&1 dirty.md", id="release-asset-after-it"),
+    pytest.param("gh gist edit abc123 2>&1 -a dirty.md", id="gist-add-after-it"),
+    pytest.param("gh pr comment 1 >|out.txt --body-file dirty.md", id="clobber"),
+])
+def test_an_ampersand_or_bar_inside_a_redirection_does_not_end_the_call(command, work, monkeypatch, capsys):
+    """🔴 `2>&1` · `&>` · `>|` 는 재지정이다 — 호출이 거기서 끝나지 않으니 뒤의 파일을 잰다."""
+    result = _hook(monkeypatch, capsys, command, work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh issue create -t x $'-F' dirty.md", id="ansi-c-flag"),
+    pytest.param(f"{_EP} $'-F' body=@dirty.md", id="ansi-c-flag-in-a-read-looking-api-call"),
+    pytest.param('gh issue create -t x $"--body-file" dirty.md', id="locale-quoted-flag"),
+    pytest.param("gh pr comment 1 {--body-file,dirty.md}", id="brace-expansion"),
+    pytest.param(f"{_EP} {{-F,body=@dirty.md}}", id="brace-expansion-in-a-read-looking-api-call"),
+    pytest.param("gh release create v1 dirty{1..2}.md", id="brace-sequence"),
+])
+def test_ansi_c_quotes_and_brace_expansion_in_arguments_are_not_measured(command, work, monkeypatch, capsys):
+    """🔴 `$'…'` · `$"…"` · 중괄호 확장은 이 검사의 낱말 나누기가 모른다 — 숨은 플래그 · 파일이 될 수 있어 못 잰 것이다."""
+    _unread_with(command, work, monkeypatch, capsys, "낱말 나누기가 모르는 꼴")
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+@pytest.mark.parametrize("command", [
+    pytest.param("$'\\x67h' pr comment 1 --body-file dirty.md", id="hex-escape"),
+    pytest.param("$'\\147\\150' pr comment 1 --body-file dirty.md", id="octal-escape"),
+    pytest.param("$'\\u0067h' pr comment 1 --body-file dirty.md", id="unicode-escape"),
+    pytest.param("g$'\\x68' api repos/o/r/issues/1/comments -F body=@dirty.md", id="escape-in-the-second-letter"),
+])
+def test_a_name_spelled_with_ansi_c_escapes_is_not_passed(command, tool, work, monkeypatch, capsys):
+    """🔴 bash 는 `$'\\x67h'` 를 gh 로 푼다 — 쪼갠 이름으로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+    _counts, unread = scan.judge_command(command, str(work), "bash")
+    assert any("쪼갠 gh 이름" in note for note in unread), unread
+
+
+def test_a_powershell_name_spelled_with_a_code_point_is_refused(work, monkeypatch, capsys):
+    """🔴 PowerShell 7 은 `` `u{67} `` 를 g 로 푼다 — PowerShell 도구의 gh 로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, '& "`u{67}h" pr comment 1 --body-file dirty.md', work, tool="PowerShell"))
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh gist edit abc123 -f a.md dirty.md", id="short-filename-flag"),
+    pytest.param("gh gist edit abc123 --filename a.md dirty.md", id="long-filename-flag"),
+    pytest.param("gh gist edit -d desc abc123 dirty.md", id="flag-before-the-id"),
+])
+def test_a_local_file_given_to_gist_edit_is_measured(command, work, monkeypatch, capsys):
+    """🔴 `gh gist edit <id> [<파일>]` 의 파일은 그 gist 파일을 바꿀 로컬 파일이다 — 재고 막는다."""
+    result = _hook(monkeypatch, capsys, command, work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr create --title x --body-file clean.md 2>&1", id="trailing-redirection"),
+    pytest.param("gh pr comment 1 --body-file clean.md >/dev/null 2>&1", id="two-trailing-redirections"),
+    pytest.param("gh pr create --body-file - <<'EOF' --title ok\nclean body\nEOF", id="heredoc-marker-after-a-value"),
+    pytest.param("gh pr create --title '>' --body-file clean.md", id="quoted-angle-bracket-is-text"),
+    pytest.param("gh pr view 1 2>/dev/null --json title", id="read-with-a-middle-redirection"),
+    pytest.param('gh pr create --title "a {b,c} $\'x\'" --body-file clean.md', id="quoted-brace-and-dollar-quote"),
+    pytest.param("gh gist edit abc123 -f a.md clean.md", id="clean-gist-edit-file"),
+    pytest.param("echo $'\\x41' && gh pr view 1", id="ansi-c-outside-the-call"),
+])
+def test_plain_forms_pass(command, work, monkeypatch, capsys):
+    """대조군 — 끝의 재지정 · 읽기 호출 · 따옴표 안의 중괄호 · 깨끗한 gist 파일은 그대로 통과한다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
