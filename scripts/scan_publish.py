@@ -312,12 +312,43 @@ def _unquote(word: str) -> str:
     return word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
 
 
+def _powershell_word(word: str) -> str:
+    """PowerShell 맨낱말의 값 — 낱말 안의 따옴표 조각을 이어 붙인다(`body="@./f"` → `body=@./f`, gh 는 그 파일을 읽는다 ·
+    원장 #1963 N01 P1-2). 작은따옴표 안은 글자 그대로(`''` 는 따옴표 하나), 큰따옴표 안 · 밖의 백틱은 다음 글자를 그대로 둔다.
+    The value of a PowerShell bare word: quoted pieces inside it are joined, as PowerShell passes them to a native command."""
+    out: list[str] = []
+    quote, i = None, 0
+    while i < len(word):
+        ch = word[i]
+        if quote == "'":
+            if ch == "'" and word[i + 1:i + 2] == "'":
+                out.append("'")  # `''` 은 작은따옴표 하나 / a doubled quote is one quote
+                i += 2
+                continue
+            if ch == "'":
+                quote = None
+            else:
+                out.append(ch)
+        elif ch == "`" and i + 1 < len(word):
+            out.append(word[i + 1])  # 백틱 이스케이프 / backtick escape
+            i += 2
+            continue
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _split(rest: str, shell: str) -> list[str] | None:
     try:
         words = shlex.split(rest, posix=shell != "powershell")
     except ValueError:
         return None
-    return [_unquote(w) for w in words] if shell == "powershell" else words
+    return [_powershell_word(w) for w in words] if shell == "powershell" else words
 
 
 def _flag_value(words: list[str], i: int) -> tuple[str | None, str | None]:
