@@ -159,15 +159,24 @@ _GH_START = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+")
 # «GH Actions» 같은 글자를 호출로 읽지 않게.
 # Any gh word anywhere, case-insensitive (Windows runs `GH`); only its absence means no gh call.
 _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
-# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `g$''h` · `$'g'h` 는 gh 다)
-# quoting the shell removes before it reads a command name, `$'…'` and `$"…"` included
-_QUOTING = re.compile(r"\$?[\"']|[\\`]")
+# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `g$''h` · `$'g'h` 는 gh 다). 스마트
+# 따옴표는 PowerShell 의 따옴표다. / quoting a shell removes before it reads a command name (smart quotes for PowerShell)
+_QUOTING = re.compile(r"\$?[\"']|[\\`‘’‚‛“”„]")
 
 
 def _mentions_gh(command: str) -> bool:
-    """명령에 gh 낱말이 있는가 — 따옴표 · 이스케이프를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01). 변수 · 치환 ·
-    문자열 연산으로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계). / Is there a gh word, quoting removed too?"""
-    return bool(_ANY_GH_WORD.search(command) or _ANY_GH_WORD.search(_QUOTING.sub("", command)))
+    """명령에 gh 낱말이 있는가 — 줄 이음을 잇고, 따옴표 · 이스케이프를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01).
+    이스케이프를 «푸는» 꼴(`$'\\x67h'`) · 변수 · 치환 · 문자열 연산으로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계).
+    Is there a gh word, line continuations joined and quoting removed too?"""
+    text = _join_continuations(command)
+    return bool(_ANY_GH_WORD.search(text) or _ANY_GH_WORD.search(_QUOTING.sub("", text)))
+
+
+def _split_gh_name(command: str) -> bool:
+    """따옴표 · 이스케이프를 걷어야만 gh 가 되는 낱말이 있는가 — 낱말마다 본다(명령 다른 곳의 gh 낱말이 가리지 못한다).
+    Is there a word that becomes gh only once quoting is removed?"""
+    return any(not _ANY_GH_WORD.search(word) and _ANY_GH_WORD.search(_QUOTING.sub("", word))
+               for word in _join_continuations(command).split())
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
@@ -692,9 +701,17 @@ _API_WRITE_CLUSTER = re.compile(r"-[A-Za-z]+?(?P<flag>[fFX].*)", re.S)
 def _ambiguous_end_of_options(words: list[str]) -> bool:
     """플래그처럼 생긴 낱말(`=` 없는 `-x` · `--x` · 묶음) 바로 뒤에 `--` 가 있는가 — pflag 는 값을 받는 플래그 뒤의 `--` 를 그
     값으로 먹어(옵션 끝이 아니다) 뒤의 `-F 파일` 이 플래그로 산다. 불 플래그인지 값 플래그인지 몰라 못 잰 것이다(원장 #1963 N01).
-    Is a `--` right after a flag-like word, where pflag may take it as that flag's value?"""
+    재지정 낱말과 그 대상은 argv 에서 빠지니 건너뛰고 본다(`-t >/dev/null --` 도 gh 에게는 `-t --`).
+    Is a `--` right after a flag-like word, where pflag may take it as that flag's value? Redirections are skipped."""
+    argv: list[str] = []
+    target_next = False
+    for word in words:
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if not target_next and not redirect:
+            argv.append(word)
+        target_next = bool(redirect) and not redirect.group("target")
     return any(word == "--" and prev.startswith("-") and prev != "--" and "=" not in prev
-               for prev, word in zip(words, words[1:]))
+               for prev, word in zip(argv, argv[1:]))
 
 
 def _is_read_only_gh(words: list[str]) -> bool:
@@ -1272,7 +1289,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         # PowerShell is not modelled: any gh word there is refused outright.
         unread.append(_POWERSHELL_GH)
         return counts, unread
-    if not _ANY_GH_WORD.search(command):
+    if _split_gh_name(command):
         # 따옴표 · 이스케이프로 쪼갠 이름(`g""h`) — 셸은 gh 를 돌리는데 호출로 알아보지 못한다(원장 #1963 N01)
         # a name split by quoting runs gh but is not recognised as a call
         unread.append("(따옴표 · 이스케이프로 쪼갠 gh 이름 — 알아보지 못한 꼴로 부른 gh · gh 를 바로 부른다)")

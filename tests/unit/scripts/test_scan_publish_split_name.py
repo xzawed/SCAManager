@@ -7,7 +7,7 @@ Publish scan: a gh name split by quotes or escapes still runs gh.
 import pytest
 
 import scripts.scan_publish as scan
-from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
 
 _SPLIT = "쪼갠 gh 이름"
 
@@ -37,9 +37,31 @@ def test_a_gh_name_split_by_quotes_or_escapes_is_not_passed(command, tool, work,
     assert any(_SPLIT in note for note in unread), unread
 
 
-def test_a_split_name_in_powershell_is_refused_too(work, monkeypatch, capsys):
-    """🔴 PowerShell 도구도 쪼갠 이름을 gh 로 본다 — 통째로 막는다."""
-    assert _denied(_hook(monkeypatch, capsys, 'g""h pr comment 1 --body-file dirty.md', work, tool="PowerShell"))
+@pytest.mark.parametrize("command", [
+    pytest.param('g""h pr create -F dirty.md -R o/gh', id="a-gh-word-elsewhere"),
+    pytest.param('gh auth status && g""h pr create -F dirty.md', id="a-recognised-call-beside-it"),
+])
+def test_a_split_name_is_found_word_by_word(command, work, monkeypatch, capsys):
+    """🔴 명령 어딘가에 gh 낱말이 있어도, 걷어야만 gh 가 되는 낱말이 있으면 그 이름을 못 잰 것으로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+    _counts, unread = scan.judge_command(command, str(work), "bash")
+    assert any(_SPLIT in note for note in unread), unread
+
+
+def test_a_name_joined_by_a_line_continuation_is_a_call(work, monkeypatch, capsys):
+    """🔴 `g\\` + 줄바꿈 + `h` 는 bash 가 이어 gh 다 — 호출로 읽어 본문을 잰다."""
+    result = _hook(monkeypatch, capsys, "g\\\nh pr create -F dirty.md", work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param('g""h pr comment 1 --body-file dirty.md', id="ascii-quotes"),
+    pytest.param("g‘’h pr comment 1 --body-file dirty.md", id="smart-single-quotes"),
+    pytest.param("g“”h pr comment 1 --body-file dirty.md", id="smart-double-quotes"),
+])
+def test_a_split_name_in_powershell_is_refused_too(command, work, monkeypatch, capsys):
+    """🔴 PowerShell 도구도 쪼갠 이름을 gh 로 본다(스마트 따옴표도 PowerShell 의 따옴표다) — 통째로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work, tool="PowerShell")), command
 
 
 @pytest.mark.parametrize("command", [

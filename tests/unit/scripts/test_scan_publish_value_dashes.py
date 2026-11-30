@@ -27,6 +27,12 @@ def work(tmp_path):
     pytest.param("gh release edit v1 -t -- -F dirty.md", id="release-edit"),
     pytest.param("gh gist edit abc123 -d -- -a dirty.md", id="gist-edit-add"),
     pytest.param("gh api -t -- --input dirty.md repos/o/r/issues", id="api-input"),
+    # 재지정 낱말은 argv 에서 빠진다 — 플래그와 `--` 사이에 끼어도 gh 에게는 맞붙어 있다
+    pytest.param("gh pr create -t >/dev/null -- -F dirty.md", id="redirection-between"),
+    pytest.param("gh issue create -t <clean.md -- --body-file dirty.md", id="input-redirection-between"),
+    pytest.param("gh pr create -t 2> /dev/null -- -F dirty.md", id="separate-redirection-target"),
+    pytest.param("gh pr create -t <<EOF -- -F dirty.md\nhi\nEOF", id="heredoc-between"),
+    pytest.param("gh gist edit abc123 -d >/dev/null -- -a dirty.md", id="gist-edit-redirection-between"),
 ])
 def test_a_double_dash_right_after_a_flag_is_not_taken_as_the_end_of_options(command, work, monkeypatch, capsys):
     """🔴 값을 받는 플래그 뒤의 `--` 는 그 값일 수 있다(pflag) — 뒤의 본문 파일 플래그가 살아 있으니 못 잰 것으로 막는다."""
@@ -64,6 +70,7 @@ def test_read_only_api_reads_clusters_like_pflag(words, read_only):
     pytest.param("gh issue create -t title -F clean.md", id="value-then-body-file"),
     pytest.param("gh issue create -R o/r -t x -- ", id="double-dash-after-a-value"),
     pytest.param("gh issue create --title=x -- ", id="double-dash-after-an-attached-value"),
+    pytest.param("gh issue create -R o/r >/dev/null -- ", id="redirection-after-a-value"),
     pytest.param("gh issue create -t x -- --", id="double-dash-after-a-double-dash"),
     pytest.param("gh pr view 1 --web -- && gh pr comment 1 --body-file clean.md", id="read-call-beside-a-publish"),
     pytest.param("gh api -i repos/o/r/pulls", id="include-alone"),
