@@ -164,10 +164,10 @@ def test_a_powershell_post_with_anything_before_it_is_not_measured(command, bodi
 @pytest.mark.parametrize("command", [
     pytest.param("gh pr comment 1 --body-file clean.md", id="bare"),
     pytest.param("& gh pr comment 1 --body-file clean.md", id="call-operator"),
-    pytest.param('gh pr comment 1 --body-file clean.md --repo "own`"er/x"', id="backtick-escape-in-argument"),
+    # 백틱은 이 검사가 PowerShell 대로 읽지 않는 꼴이라 못 잰 것이 된다 — test_scan_publish_powershell_quotes.py
 ])
 def test_a_powershell_post_standing_alone_is_measured(command, bodies, monkeypatch, capsys):
-    """대조군 — 홀로 선 PowerShell 게시는 본문을 잰다: 깨끗하면 통과, 꼴이면 막힘. 백틱은 이스케이프다(bash 의 치환이 아니다)."""
+    """대조군 — 홀로 선 PowerShell 게시는 본문을 잰다: 깨끗하면 통과, 꼴이면 막힘."""
     assert _hook(monkeypatch, capsys, command, bodies, tool="PowerShell") is None
     assert _denied(_hook(monkeypatch, capsys, command.replace("clean.md", "dirty.md"), bodies, tool="PowerShell"))
 
