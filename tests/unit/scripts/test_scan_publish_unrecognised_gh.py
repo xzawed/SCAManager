@@ -214,6 +214,61 @@ def test_a_flag_in_the_subcommand_slot_is_unread(flag, work, monkeypatch, capsys
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+# witness-corpus: 내장 명령 밖의 첫 낱말 — 사용자 별칭 · 확장 이름. 무엇을 실행하는지(`gh alias set` 의 저장 글) 못 잰다.
+# `prn` · `my-ext` 는 내장 이름(`pr` · `ext`)을 품는다 — 판정이 부분 문자열이 아니라 소속임을 본다.
+_NOT_BUILT_IN_FIRST_WORDS = ["prn", "my-ext", "dash", "lgtm", "fzf"]
+
+
+@pytest.mark.parametrize("first", _NOT_BUILT_IN_FIRST_WORDS)
+def test_a_first_word_outside_the_built_in_commands_is_unread(first, work, monkeypatch, capsys):
+    """🔴 내장 명령이 아닌 첫 낱말(별칭 · 확장)은 막는다 — `gh alias set prn 'pr create --body-file f'` 뒤의 `gh prn` 은
+    보이는 인자가 없어도 그 파일을 게시한다(원장 #1940 M03 «알아본 호출의 첫 낱말 자리»)."""
+    assert _denied(_hook(monkeypatch, capsys, f"gh {first}", work))
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh extension exec my-ext --body-file dirty.md", id="extension-exec"),
+    pytest.param("gh ext exec my-ext", id="extension-alias-exec"),
+    # 원격에서 명령을 실행한다 — 안쪽 gh 는 바깥 호출의 인자로 읽혀 재지 않았다(Grok b037dfb5 · 실측) / runs a remote command
+    pytest.param("gh cs ssh -c NAME -- 'gh gist create --public -d x < notes.md'", id="codespace-ssh-remote-command"),
+    pytest.param("gh codespace ssh -c NAME ls", id="codespace-ssh-positional-command"),
+    # 선택자 플래그가 하위 명령 앞에 와도 gh 는 받는다(`gh cs -c NAME ssh --help` 실측 · Cursor #1959)
+    pytest.param("gh cs -c NAME ssh -- 'gh gist create < notes.md'", id="codespace-flag-before-ssh"),
+    pytest.param("gh codespace --codespace NAME ssh ls", id="codespace-long-flag-before-ssh"),
+    # 내장이지만 다른 프로그램(Copilot CLI 에이전트)을 실행한다(`gh help copilot` 실측) / runs the Copilot CLI agent
+    pytest.param('gh copilot -p "make a gist of notes.md"', id="copilot-runs-an-agent"),
+])
+def test_running_an_extension_through_the_extension_command_is_unread(command, work, monkeypatch, capsys):
+    """🔴 `gh extension exec` 는 확장을, `gh codespace ssh` 는 원격 명령을 부른다 — 첫 낱말이 내장이어도 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    "gh co 1958", "gh cs list", "gh ext list", "gh status", "gh help", "gh version", "gh --version",
+    "gh agent-task list", "gh attestation verify x.tgz -R o/r", "gh alias set prn 'pr create'",
+])
+def test_built_in_first_words_and_aliases_pass(command, work, monkeypatch, capsys):
+    """대조군 — 내장 명령 · 그 별칭(`co` · `cs` · `ext`) · 최상위 플래그는 그대로 통과한다(별칭을 정하는 것은 막지 않는다)."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# 내장 첫 낱말 — `gh help` · `gh help <명령>` ALIASES 를 손으로 옮긴 독립 사본(gh 2.89). 코드의 집합에서 끌어오지 않는다
+# (거기서 끌어오면 이름을 빼도 시험이 같이 줄어 공허하다). / An independent copy of the built-in first words.
+_BUILT_IN_FIRST_WORDS = [
+    "auth", "browse", "codespace", "cs", "gist", "issue", "org", "pr", "project", "release", "repo", "cache", "run",
+    "workflow", "co", "agent-task", "agent-tasks", "agent", "agents", "alias", "api", "attestation", "at", "completion",
+    "config", "extension", "extensions", "ext", "gpg-key", "label", "licenses", "preview", "ruleset", "rs",
+    "search", "secret", "ssh-key", "status", "variable", "help", "version",
+    "accessibility", "actions", "environment", "exit-codes", "formatting", "mintty", "reference", "--version", "--help", "-h",
+]  # `copilot` 은 내장이지만 다른 프로그램을 실행해 막힌다(위 거부 시험) / built-in but denied: it runs another program
+
+
+@pytest.mark.parametrize("first", _BUILT_IN_FIRST_WORDS)
+def test_every_built_in_first_word_passes(first, work, monkeypatch, capsys):
+    """대조군 — 내장 명령은 첫 낱말 규칙에 걸리지 않는다(목록에서 이름을 빼면 이 시험이 붉어진다)."""
+    assert not _denied(_hook(monkeypatch, capsys, f"gh {first}", work)), first
+
+
 def test_the_escaped_pipe_false_positive_is_accepted(work, monkeypatch, capsys):
     """결정 고정 — 알아본 호출과 섞인 명령의 따옴표 정규식 속 «gh\\|» 는 막힌다(받아들인 오탐 · #1958).
     뒤 글자 예외는 좁힐 때마다 gh 를 실행하는 꼴을 열었다 — 이 시험이 붉어지면 예외를 다시 넣은 것이다. 위의 거부 시험과

@@ -931,6 +931,27 @@ _GH_BARE_WORD = re.compile(r"(?<![\w.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
 # 실제 인자가 다른 꼴로 넘어간다(`Start-Process gh '…'` · `-ArgumentList` · PowerShell 줄 이음).
 # A plain subcommand word (or a top-level flag); anything else means the real arguments travel another way.
 _PLAIN_SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*|--version|--help|-h")
+# gh 의 내장 최상위 명령 · 그 별칭 · 도움말 주제(gh 2.89 의 `gh help` · `gh help <명령>` ALIASES 실측). 그 밖의 첫 낱말은
+# 사용자 별칭 · 확장이라 무엇을 실행하는지 못 잰다(원장 #1940 M03) — gh 는 별칭이 내장 명령을 가리지 못하게 한다. 새 gh 의
+# 새 명령은 여기 더할 때까지 막힌다(안전한 쪽).
+# gh's built-in top-level commands, their aliases and help topics; any other first word is a user alias or an extension.
+_GH_BUILT_IN_COMMANDS = frozenset({
+    "auth", "browse", "codespace", "cs", "gist", "issue", "org", "pr", "project", "release", "repo", "cache", "run",
+    "workflow", "co", "agent-task", "agent-tasks", "agent", "agents", "alias", "api", "attestation", "at", "completion",
+    "config", "copilot", "extension", "extensions", "ext", "gpg-key", "label", "licenses", "preview", "ruleset", "rs",
+    "search", "secret", "ssh-key", "status", "variable", "help", "version",
+    "accessibility", "actions", "environment", "exit-codes", "formatting", "mintty", "reference",
+    "--version", "--help", "-h",
+})
+_EXTENSION_COMMANDS = frozenset({"extension", "extensions", "ext"})
+# 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
+# 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
+# 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
+# Built-in subcommands that run something else: an extension, or a remote command inside a codespace.
+_RUNS_ANOTHER_COMMAND = {**{group: "exec" for group in _EXTENSION_COMMANDS}, "codespace": "ssh", "cs": "ssh"}
+# 무리 자체가 다른 프로그램을 실행한다 — `gh copilot` 은 Copilot CLI(도구를 쓰는 에이전트)를 돌린다(`gh help copilot` 실측)
+# Groups that run another program outright: `gh copilot` runs the Copilot CLI agent.
+_RUNS_ANOTHER_PROGRAM = frozenset({"copilot"})
 # gh 뒤에 인자를 덧붙이는 실행기 — 같은 단순 명령에서 gh 앞에 있으면 보이는 인자가 전부가 아니다(`xargs -a 파일 gh …`).
 # `find -exec … {}` 는 덧붙일 자리 `{}` 가 보이는 인자라 «못 읽는 본문 파일» 로 이미 막힌다.
 # Runners that append arguments after gh; `find -exec … {}` is already unread through its `{}` placeholder.
@@ -1215,6 +1236,14 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and not _PLAIN_SUBCOMMAND.fullmatch(words[0]):
             # 하위 명령 자리가 평범한 낱말이 아니다 — 실제 인자는 다른 꼴로 넘어간다 / the subcommand slot is not a plain word
             unread.append("(gh 의 하위 명령 자리가 평범한 낱말이 아니다 — 인자를 못 잰다 · gh 를 바로 부른다)")
+            continue
+        if words and words[0] not in _GH_BUILT_IN_COMMANDS:
+            # 사용자 별칭 · 확장 — 저장된 글이 무엇을 게시하는지 이 명령에 보이지 않는다
+            # a user alias or an extension: what it publishes is not in this command
+            unread.append("(gh 의 첫 낱말이 내장 명령이 아니다 — 별칭 · 확장은 무엇을 게시하는지 못 잰다 · 내장 명령으로 부른다)")
+            continue
+        if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
+            unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
         before = stripped[:seg_start]
         assigned = _assignments(before)  # 게시될 글 — 사이 명령에서 잊는다 / published text: forgets on commands
