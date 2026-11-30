@@ -756,11 +756,21 @@ def _unsplittable(rest: str) -> bool:
             or bool(_BRACE_EXPANSION.search(masked)))
 
 
+# 낱말에 붙은 재지정 — bash 는 따옴표 밖 `<` · `>` 에서 낱말을 끊는다(`-F>/dev/null` 은 `-F` 와 재지정). 앞이 fd 번호 ·
+# `{이름}` · `&` 뿐이면 재지정 낱말 하나다. / bash splits a word at an unquoted `<` or `>` unless only an fd spec precedes it
+_GLUED_REDIRECTION = re.compile(r"[<>]")
+_FD_SPEC = re.compile(r"\d+|\{\w+\}|&")
+
+
 def _redirection_in_a_value_slot(rest: str) -> bool:
-    """플래그처럼 생긴 낱말 바로 뒤에 재지정이 있는가 — 재지정은 argv 에서 빠지니(`-F >/dev/null x` 의 `-F` 값은 `x`) 그
-    플래그의 값이 이 검사가 본 것과 달라진다. 따옴표 안의 `>` 는 글자다. 원장 #1963 «정할 것» 6.
-    Does a redirection sit right after a flag-like word, so the flag's value is not what this check paired it with?"""
+    """재지정이 gh 인자의 짝을 바꾸는가 — 플래그처럼 생긴 낱말 바로 뒤의 재지정(argv 에서 빠져 `-F >/dev/null x` 의 `-F` 값은
+    `x`), 그리고 낱말에 붙은 재지정(`-F>/dev/null x` 도 같다). 따옴표 안의 `<` · `>` 는 글자다. 원장 #1963 «정할 것» 6.
+    Does a redirection re-pair gh arguments: right after a flag-like word, or glued to a word?"""
     masked = _mask_quoted(rest)
+    for token in masked.split():
+        glued = _GLUED_REDIRECTION.search(token)
+        if glued and glued.start() and not _FD_SPEC.fullmatch(token[:glued.start()]):
+            return True
     spans = [match.span() for match in re.finditer(r"\S+", masked)]
     for (prev_start, prev_end), (start, end) in zip(spans, spans[1:]):
         prev = _QUOTING.sub("", rest[prev_start:prev_end])
@@ -1446,8 +1456,8 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and not _is_read_only_gh(words) and _redirection_in_a_value_slot(rest):
             # 재지정이 빠진 argv 는 플래그와 값의 짝이 다르다 — 뒤의 측정은 그대로 돌린다(원장 #1963 «정할 것» 6)
             # the argv without the redirection pairs flags differently; later measurement still runs
-            unread.append("(플래그의 값 자리에 낀 재지정 — 재지정이 빠진 argv 는 플래그와 값의 짝이 달라 못 잰다 · 재지정은 "
-                          "명령 끝에 둔다)")
+            unread.append("(값 자리에 끼거나 낱말에 붙은 재지정 — 재지정이 빠진 argv 는 플래그와 값의 짝이 달라 못 잰다 · "
+                          "재지정은 명령 끝에 띄어 둔다)")
         if words and not _is_read_only_gh(words) and _ambiguous_end_of_options(words):
             # 값으로 먹힌 `--` 뒤의 플래그를 위치 인자로 버리지 않는다 — 뒤의 측정은 그대로 돌린다(원장 #1963 N01)
             # a `--` that may be a value does not end the options; later measurement still runs

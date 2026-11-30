@@ -28,10 +28,12 @@ def _unread_with(command, work, monkeypatch, capsys, reason):
     pytest.param(f"{_EP} -F >/dev/null body=@dirty.md", id="redirection-in-a-value-slot"),
     pytest.param("gh gist create -d >/dev/null clean.md <dirty.md", id="redirection-shifts-the-gist-files"),
     pytest.param(f"{_EP} -F 2> /dev/null body=@dirty.md", id="separate-target-in-a-value-slot"),
+    pytest.param(f"{_EP} -F>/dev/null body=@dirty.md", id="redirection-glued-to-the-flag"),
+    pytest.param("gh issue create -t x --body-file<clean.md dirty.md", id="input-redirection-glued-to-a-flag"),
 ])
 def test_a_redirection_in_a_value_slot_is_not_measured(command, work, monkeypatch, capsys):
     """🔴 재지정 낱말은 argv 에서 빠진다 — 플래그 바로 뒤(값 자리)에 끼면 그 값이 이 검사와 달라진다. 못 잰 것으로 막는다."""
-    _unread_with(command, work, monkeypatch, capsys, "값 자리에 낀 재지정")
+    _unread_with(command, work, monkeypatch, capsys, "재지정이 빠진 argv")
 
 
 @pytest.mark.parametrize("command", [
@@ -95,6 +97,8 @@ def test_a_local_file_given_to_gist_edit_is_measured(command, work, monkeypatch,
     pytest.param("gh pr comment 1 --body-file clean.md >/dev/null 2>&1", id="two-trailing-redirections"),
     pytest.param("gh pr create --body-file - <<'EOF' --title ok\nclean body\nEOF", id="heredoc-marker-after-a-value"),
     pytest.param("gh pr create --title '>' --body-file clean.md", id="quoted-angle-bracket-is-text"),
+    pytest.param("gh pr create --title='a>b' --body-file clean.md", id="quoted-angle-bracket-inside-a-word"),
+    pytest.param("gh pr comment 1 --body-file clean.md 2>&1 1>/dev/null", id="fd-numbers-before-the-operator"),
     pytest.param("gh pr view 1 2>/dev/null --json title", id="read-with-a-middle-redirection"),
     pytest.param('gh pr create --title "a {b,c} $\'x\'" --body-file clean.md', id="quoted-brace-and-dollar-quote"),
     pytest.param("gh gist edit abc123 -f a.md clean.md", id="clean-gist-edit-file"),
