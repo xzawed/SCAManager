@@ -337,6 +337,47 @@ def _takes_separate_value(word: str, flag: str | None, value_flags: tuple[str, .
     return flag in value_flags and "=" not in word and (word.startswith("--") or len(word) == 2)
 
 
+# 다음 낱말을 값으로 먹는 짧은 글자 · 긴 플래그. 그 값이 `--` 여도 pflag 는 옵션 끝으로 보지 않고 뒤 플래그를 읽는다.
+# 불 플래그(`pr` 의 `-d` 초안 · `-f` 채움, `api` 의 `-i`)는 빼 둔다 — 그 뒤의 `--` 는 정말 옵션 끝이다.
+# Short letters and long flags that take the next word. pflag keeps reading flags after a value of `--`.
+# Boolean flags are absent: a `--` after one of those really ends options.
+_VALUE_SHORT = {
+    "pr": frozenset("abBFHlmprTtR"),
+    "issue": frozenset("abFlmpTtR"),
+    "release": frozenset("FnRt"),
+    "api": frozenset("FfHqXtp"),
+    "gist": frozenset("dfar"),
+}
+_VALUE_LONG = {
+    "pr": frozenset({
+        "--assignee", "--attach", "--base", "--body", "--body-file", "--head", "--label", "--milestone",
+        "--project", "--recover", "--reviewer", "--template", "--title", "--repo",
+    }),
+    "issue": frozenset({
+        "--assignee", "--attach", "--blocked-by", "--blocking", "--body", "--body-file", "--label",
+        "--milestone", "--parent", "--project", "--recover", "--template", "--title", "--type", "--repo",
+    }),
+    "release": frozenset({
+        "--discussion-category", "--notes", "--notes-file", "--notes-start-tag", "--target", "--title", "--repo",
+    }),
+    "api": frozenset({
+        "--cache", "--field", "--header", "--hostname", "--input", "--jq", "--method", "--preview",
+        "--raw-field", "--template",
+    }),
+    "gist": frozenset({"--add", "--desc", "--filename", "--remove"}),
+}
+
+
+def _value_word_follows(word: str, group: str) -> bool:
+    """이 낱말이 다음 낱말을 값으로 먹는가. 묶음의 마지막 글자가 값 플래그이면(`-dt` · `-dl`) 그 글자가 값을 먹는다.
+    Does this word take the next word as its value, including a cluster whose last letter does?"""
+    if "=" in word:
+        return False
+    if word.startswith("--"):
+        return word in _VALUE_LONG.get(group, frozenset())
+    return len(word) >= 2 and word[0] == "-" and word[1:].isalpha() and word[-1] in _VALUE_SHORT.get(group, frozenset())
+
+
 def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
     """한 gh 호출 → (본문 파일 경로들 — `-` 는 stdin, 게시될 인라인 글들). 값이 빠진 플래그는 None 이다(못 잰 것).
     (body paths, '-' = stdin; inline texts); None marks a flag whose value is missing."""
@@ -356,7 +397,10 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             skip_next = not redirect.group("target")  # `< f` — 대상은 다음 낱말 / the target is the next word
             continue
         if word == "--" and not end_of_options:
-            end_of_options = True
+            # 앞 플래그의 값이면 옵션 끝이 아니다 — `gh issue create -t -- -F f` 는 제목이 `--` 이고 본문은 f 다.
+            # A value of the previous flag is not the end of options: the title is `--` and the body file follows.
+            if not (i and _value_word_follows(words[i - 1], group)):
+                end_of_options = True
             continue
         flag, value = (None, "") if end_of_options else _flag_value(words, i)
         if group == "release" and action in ("upload", "create"):
@@ -694,6 +738,9 @@ def _is_read_only_gh(words: list[str]) -> bool:
     """이 gh 호출이 아무것도 게시하지 않는가 / Does this gh call publish nothing?"""
     group = words[0] if words else ""
     if group == "api":
+        # `-iF` 는 `-i` `-F` 다. 나누기 전에 `-i` 로만 보면 쓰기 필드가 가려져 읽기 지름길로 빠진다.
+        # `-iF` is `-i` then `-F`; unread as one word, the write field is hidden and the call looks read-only.
+        words = _unclustered(words)
         for i, word in enumerate(words):
             flag, value = _flag_value(words, i)
             if flag in _API_WRITE_FLAGS:
