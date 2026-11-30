@@ -801,10 +801,26 @@ _READ_ONLY_GH = {
 _API_WRITE_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
 
 
+# api 의 쓰기 · 메서드 짧은 플래그를 품은 묶음 — pflag 는 앞 글자(불 플래그 `-i`)를 지나 그 플래그를 읽는다(`-iF 값` ·
+# `-ifk=v` · `-iXPOST`). 앞 글자가 실은 값 플래그였다면 쓰기 쪽으로 틀린다(읽기 지름길을 잃을 뿐).
+# a cluster holding an api write or method shorthand; erring toward a write only loses the read-only shortcut
+_API_WRITE_CLUSTER = re.compile(r"-[A-Za-z]+?(?P<flag>[fFX].*)", re.S)
+
+
+def _ambiguous_end_of_options(words: list[str]) -> bool:
+    """플래그처럼 생긴 낱말(`=` 없는 `-x` · `--x` · 묶음) 바로 뒤에 `--` 가 있는가 — pflag 는 값을 받는 플래그 뒤의 `--` 를 그
+    값으로 먹어(옵션 끝이 아니다) 뒤의 `-F 파일` 이 플래그로 산다. 불 플래그인지 값 플래그인지 몰라 못 잰 것이다(원장 #1963 N01).
+    Is a `--` right after a flag-like word, where pflag may take it as that flag's value?"""
+    return any(word == "--" and prev.startswith("-") and prev != "--" and "=" not in prev
+               for prev, word in zip(words, words[1:]))
+
+
 def _is_read_only_gh(words: list[str]) -> bool:
     """이 gh 호출이 아무것도 게시하지 않는가 / Does this gh call publish nothing?"""
     group = words[0] if words else ""
     if group == "api":
+        words = [f"-{cluster.group('flag')}" if (cluster := _API_WRITE_CLUSTER.fullmatch(word)) else word
+                 for word in words]
         for i, word in enumerate(words):
             flag, value = _flag_value(words, i)
             if flag in _API_WRITE_FLAGS:
@@ -1464,6 +1480,11 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
+        if words and not _is_read_only_gh(words) and _ambiguous_end_of_options(words):
+            # 값으로 먹힌 `--` 뒤의 플래그를 위치 인자로 버리지 않는다 — 뒤의 측정은 그대로 돌린다(원장 #1963 N01)
+            # a `--` that may be a value does not end the options; later measurement still runs
+            unread.append("(플래그 바로 뒤의 `--` — 그 플래그의 값인지 옵션 끝인지 몰라 뒤 인자를 못 잰다 · `--` 를 빼거나 "
+                          "값을 `=` 로 붙인다)")
         if words and words[0] != "api" and not _is_read_only_gh(words) and _expands_into_arguments(rest, words, shell):
             # 이름 붙은 변수 · 명령 치환이 인자로 펼쳐진다 — 펼친 값이 플래그 · 파일이 될 수 있다(원장 #1940 M03). 뒤의 측정은
             # 그대로 돌린다(다른 사유도 함께 알린다). / expansions become arguments; later measurement still runs
