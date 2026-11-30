@@ -41,6 +41,16 @@ def test_a_double_dash_right_after_a_flag_is_not_taken_as_the_end_of_options(com
     assert any(_AMBIGUOUS in note for note in unread), unread
 
 
+# witness-corpus: 값이 붙은 플래그 낱말이지만 `=` 가 없어 이 검사가 붙은 값으로 알아보지 못하는 꼴(pflag 짧은 플래그의 붙은 값)
+_ATTACHED_WITHOUT_EQUALS = ["-tTitle", "-Rowner/repo"]
+
+
+@pytest.mark.parametrize("word", _ATTACHED_WITHOUT_EQUALS)
+def test_an_attached_value_without_equals_is_still_ambiguous_by_decision(word):
+    """결정(막는 쪽 오탐) — `-tTitle --` 의 `--` 는 실은 옵션 끝이지만, 불 플래그 묶음(`-dt`)과 글자로 가릴 수 없어 모호로 본다."""
+    assert scan._ambiguous_end_of_options(["issue", "create", word, "--"])
+
+
 @pytest.mark.parametrize("command", [
     pytest.param("gh api -iF 'body=@dirty.md' repos/o/r/issues/1/comments", id="boolean-then-field"),
     pytest.param("gh api -iF'body=@dirty.md' repos/o/r/issues/1/comments", id="attached-field"),

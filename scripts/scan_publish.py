@@ -1484,7 +1484,9 @@ def _hook() -> int:
     if unread:
         lines.append(f"못 읽은 본문 {len(unread)}개 — 경로 · 인라인 글의 변수를 못 풀었거나(명령 치환 · 같은 명령 안에서 대입하지 "
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
-        lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note or note == _POWERSHELL_GH)
+        lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
+        if _POWERSHELL_GH in unread:
+            lines.append(_POWERSHELL_GH)  # 무엇을 하면 풀리는지 알린다 / say how to get through
     _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문")
     return _deny("\n".join(lines))
 
