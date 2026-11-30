@@ -89,8 +89,6 @@ def test_a_quoted_variable_outside_a_value_flag_is_unread(command, work, monkeyp
     pytest.param('gh pr create -t t --body-file clean.md "x$Y"', "Bash", id="expansion-after-a-literal-prefix"),
     pytest.param("gh gist create @clean.md", "Bash", id="bash-at-file-name-is-not-a-splat"),
     pytest.param('N=1; gh api "repos/o/r/pulls/$N/comments" --jq .x', "Bash", id="read-api-with-a-quoted-path-variable"),
-    pytest.param("gh pr create -t t --body-file clean.md --assignee me@example", "PowerShell",
-                 id="powershell-at-inside-a-word-is-text"),
 ])
 def test_measured_slots_literals_and_reads_pass(command, tool, work, monkeypatch, capsys):
     """대조군 — 재는 값 자리의 따옴표 친 변수 · 읽기 호출 · 이스케이프는 그대로다."""

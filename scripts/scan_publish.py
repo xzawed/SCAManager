@@ -8,6 +8,7 @@
   명령 글자 전체와 그 명령이 가리키는 본문 파일(`--body-file` · `-F` · `--notes-file` · api 의 `key=@파일` · `--input`)을 재고,
   꼴이 있으면 deny 한다(종류 · 개수만 알린다). 경로를 못 풀거나 파일을 못 읽으면 막는다(못 재면 red). 게시될 인라인 글
   (`--body` · `--title` · api 필드 · gist 설명 · 머지 제목)의 변수도 같은 명령 안의 글자 대입으로 못 풀면 막는다.
+  PowerShell 도구는 재지 않는다 — gh 낱말이 든 PowerShell 명령은 모두 막고 Bash 도구로 부르라고 알린다(원장 #1963 결정 5).
 
 꼴(`_KINDS`)은 이름 · 개수로만 쓰인다 — 맞은 글자는 어디에도 찍지 않는다. 시험 = `tests/unit/scripts/test_scan_publish.py`.
 Count secret / personal-data shapes before a public write; values are never printed.
@@ -158,6 +159,24 @@ _GH_START = re.compile(r"(?:^|(?<=[\s;&|(]))" + _GH_WORD + r"\s+")
 # «GH Actions» 같은 글자를 호출로 읽지 않게.
 # Any gh word anywhere, case-insensitive (Windows runs `GH`); only its absence means no gh call.
 _ANY_GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
+# 따옴표 · 이스케이프 — 셸은 이것을 걷어 낸 뒤 이름을 읽는다(`g""h` · `g''h` · `g\h` · `g$''h` · `$'g'h` 는 gh 다). 스마트
+# 따옴표는 PowerShell 의 따옴표다. / quoting a shell removes before it reads a command name (smart quotes for PowerShell)
+_QUOTING = re.compile(r"\$?[\"']|[\\`‘’‚‛“”„]")
+
+
+def _mentions_gh(command: str) -> bool:
+    """명령에 gh 낱말이 있는가 — 줄 이음을 잇고, 따옴표 · 이스케이프를 걷은 글자도 본다(셸이 읽는 이름이다 · 원장 #1963 N01).
+    이스케이프를 «푸는» 꼴(`$'\\x67h'`) · 변수 · 치환 · 문자열 연산으로 이름을 만드는 꼴은 낱말 검사로 보지 못한다(알려진 한계).
+    Is there a gh word, line continuations joined and quoting removed too?"""
+    text = _join_continuations(command)
+    return bool(_ANY_GH_WORD.search(text) or _ANY_GH_WORD.search(_QUOTING.sub("", text)))
+
+
+def _split_gh_name(command: str) -> bool:
+    """따옴표 · 이스케이프를 걷어야만 gh 가 되는 낱말이 있는가 — 낱말마다 본다(명령 다른 곳의 gh 낱말이 가리지 못한다).
+    Is there a word that becomes gh only once quoting is removed?"""
+    return any(not _ANY_GH_WORD.search(word) and _ANY_GH_WORD.search(_QUOTING.sub("", word))
+               for word in _join_continuations(command).split())
 # 본문 파일 플래그 — 알아본 gh 호출 밖에 있으면 누가 그 파일을 게시하는지 모른다(`GH … --body-file f` · `bash -c "gh … --body-file f"`
 # · `… | xargs gh` · PowerShell 줄 이음 뒤). `--body-file` · `--notes-file` · api 의 `--input` · `-F/--field 키=@파일`(원장 #1940 M03).
 # A body-file flag outside every recognised gh call: whoever reads that file is unknown.
@@ -223,13 +242,10 @@ _REDIRECT_WORD = re.compile(r"(?:\{\w+\})?\d*[<>&][<>&|]*(?P<target>.*)", re.S)
 # 플래그로, F · T 를 값 플래그로 읽는다(Cursor #1957). / A clustered shorthand holding a file-taking F or T.
 _SHORT_CLUSTER_WITH_FILE_FLAG = re.compile(r"-(?P<booleans>[A-Za-z]+?)(?P<flag>[FT])(?P<rest>.*)", re.S)
 # 넘겨받은 인자 — bash 의 위치 매개변수(`$1` · `$@` · `$*` · `${…}` 의 모든 연산자 꼴 · `${!…}` 간접)와 앞 명령의 마지막
-# 인자(`$_`), PowerShell 의 자동 변수(`$args` · `@args` · `$input` · `$_` · `$PSItem` — 대소문자 무관 · 범위 접두사 · 중괄호).
-# 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 값이라 무엇이 게시되는지 못 잰다(Cursor #1957). 인자 수 · 길이(`$#` ·
-# `${#}` · `${#1}`) · 프로세스 번호(`$$`)는 값을 넘기지 않는다.
-# Forwarded arguments: bash positional parameters in every spelling plus `$_`; PowerShell's argument automatic variables.
+# 인자(`$_`). 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 값이라 무엇이 게시되는지 못 잰다(Cursor #1957). 인자 수 · 길이
+# (`$#` · `${#}` · `${#1}`) · 프로세스 번호(`$$`)는 값을 넘기지 않는다.
+# Forwarded arguments: bash positional parameters in every spelling plus `$_`.
 _BASH_FORWARDED = re.compile(r"\$(?:[0-9@*]|_(?!\w)|\{(?:!|[0-9@*]|_(?!\w)))")
-_POWERSHELL_FORWARDED = re.compile(
-    r"[$@]\{?(?:(?:global|local|script|private|using):)?(?:args|input|psitem|_)(?!\w)", re.I)
 
 
 def _forwards_parameters(text: str, shell: str) -> bool:
@@ -237,20 +253,18 @@ def _forwards_parameters(text: str, shell: str) -> bool:
     heredoc 본문이다(따옴표도 글자 · 백슬래시만 이스케이프). bash 의 `$'…'` 는 작은따옴표로 읽는다 — 그 안의 `\\'` 처럼 둘이
     갈리는 꼴은 낱말 나누기(shlex)가 먼저 실패해 못 잰 것이 된다.
     Does `text` expand forwarded arguments outside single quotes and escapes? "heredoc" means an unquoted heredoc body."""
-    pattern = _POWERSHELL_FORWARDED if shell == "powershell" else _BASH_FORWARDED
-    escape = "`" if shell == "powershell" else "\\"
     quote, i = None, 0
     while i < len(text):
         ch = text[i]
         if quote == "'":
             quote = None if ch == "'" else quote
-        elif ch == escape:
+        elif ch == "\\":
             i += 2  # 다음 글자는 글자 그대로 / the next character is literal
             continue
-        elif shell != "powershell" and text.startswith("$$", i):
+        elif text.startswith("$$", i):
             i += 2  # 프로세스 번호 — 뒤 글자(`$$1`)는 글자다 / the PID; what follows is literal
             continue
-        elif pattern.match(text, i):
+        elif _BASH_FORWARDED.match(text, i):
             return True
         elif shell == "heredoc":
             pass  # 따옴표도 글자다 / quotes are literal
@@ -312,119 +326,7 @@ def _unquote(word: str) -> str:
     return word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
 
 
-def _powershell_words(text: str) -> list[str] | None:
-    """PowerShell 이 네이티브 명령(gh)에 넘기는 인자 — 5.1 · 7 실측대로 나눈다(원장 #1963 N01 P1-2).
-    따옴표로 시작하는 낱말은 닫는 따옴표에서 끝나고(`"a"b` 는 인자 둘), 맨낱말 안 따옴표 조각은 그 안의 공백까지 이어
-    붙는다(`k[a" b]=@f"` 는 인자 하나 `k[a b]=@f` — gh 는 그 파일을 읽는다). 따옴표 안의 `''` · `""` 는 따옴표 하나다.
-    백틱 · 스마트 따옴표 같은 그 밖의 꼴은 `_powershell_unmodelled` 가 먼저 못 잰 것으로 막는다. 닫히지 않은 따옴표는 None.
-    The arguments PowerShell passes to a native command, for the plain forms this model covers."""
-    words: list[str] = []
-    i, n = 0, len(text)
-    while True:
-        while i < n and text[i].isspace():
-            i += 1
-        if i == n:
-            return words
-        out: list[str] = []
-        quote = text[i] if text[i] in "'\"" else None
-        led = quote is not None  # 따옴표로 시작한 낱말 / a word that starts with a quote
-        i += led
-        while i < n:
-            ch = text[i]
-            if quote is not None:
-                if ch == quote and text[i + 1:i + 2] == quote:
-                    out.append(quote)  # `''` · `""` 는 따옴표 하나 / a doubled quote is one quote
-                    i += 2
-                    continue
-                i += 1
-                if ch != quote:
-                    out.append(ch)
-                    continue
-                quote = None
-                if led:
-                    break
-                continue
-            if ch.isspace():
-                break
-            if ch in "'\"":
-                quote = ch
-            else:
-                out.append(ch)
-            i += 1
-        if quote is not None:
-            return None  # 닫히지 않은 따옴표 / an unclosed quote
-        words.append("".join(out))
-
-
-# PowerShell 이 이 모델과 다르게 읽는 글자 — 백틱(이스케이프 · 줄 이음 · 7 의 `u{…}`) · 스마트 따옴표(따옴표로 읽는다)
-# characters PowerShell reads differently from this model: backticks and smart quotes
-_POWERSHELL_UNMODELLED_CHARS = frozenset("`\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
-
-
-def _powershell_unmodelled(text: str) -> bool:
-    """PowerShell 명령에 이 검사가 PowerShell 대로 읽지 못하는 꼴이 있는가(5.1 · 7 실측 · 원장 #1963 N01 P1-2) — 여러 줄
-    (here-string · 줄을 넘는 따옴표 · 줄 구조), 백틱 · 스마트 따옴표 · 제어 문자(탭 · 끝 줄바꿈 밖) · ASCII 밖 공백, 따옴표
-    밖의 괄호 · 중괄호 · `#`(주석 · 묶음 식 · 스크립트 블록) · `@` 뒤 따옴표(here-string), 따옴표로 시작한 낱말이 닫힌 뒤 바로
-    붙은 글자(`'x'.Length` 는 식이다), 배열을 만드는 쉼표(낱말 머리 · 끝 · 따옴표 곁), 따옴표 밖 `-` 로 시작해 `.` 이 든 낱말
-    (`-a.b` 는 `-a` 와 `.b` 로 갈린다). 하나라도 있으면 gh 가 받는 인자를 모른다 — 못 잰 것이다.
-    Does the PowerShell command use a form this model does not read the way PowerShell does?"""
-    if "\n" in text.rstrip():
-        return True  # 여러 줄 — here-string · 줄을 넘는 따옴표 · 줄 구조는 재지 않는다 / multi-line forms are not modelled
-    words: list[list[tuple[str, bool]]] = [[]]
-    quote, led, i = None, False, 0
-    while i < len(text):
-        ch, nxt = text[i], text[i + 1:i + 2]
-        # 백틱 + `$` 만 둔다 — `$` 를 글자로 만들 뿐이고, 모델 값에 백틱이 남아도 `-` · `@` 로 시작하는 값은 생기지 않는다
-        # (경로면 파일을 못 찾아 못 잰 것). / backtick-dollar only makes `$` literal; a leftover backtick fails closed
-        if ch in _POWERSHELL_UNMODELLED_CHARS and not (ch == "`" and nxt == "$"):
-            return True
-        if ord(ch) < 0x20 and ch not in "\t\n" and not (ch == "\r" and nxt == "\n"):
-            return True
-        if ch.isspace() and ch not in " \t\n\r":
-            return True
-        if quote is not None:
-            words[-1].append((ch, True))
-            if ch == quote and nxt == quote:
-                words[-1].append((nxt, True))  # `''` · `""` 는 따옴표 하나 / a doubled quote
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-                if led and nxt and not (nxt.isspace() or nxt in ";|&"):
-                    return True  # 따옴표로 시작한 낱말 뒤에 붙은 글자 — 멤버 접근 · 색인 · 새 인자
-            i += 1
-            continue
-        if ch in "(){}#" or (ch == "@" and nxt in ("'", '"')):
-            return True
-        if ch.isspace() or ch in ";|&":
-            words.append([])
-        else:
-            if ch in "'\"":
-                quote, led = ch, not words[-1]
-            words[-1].append((ch, ch in "'\""))
-        i += 1
-    for word in filter(None, words):
-        raw = "".join(ch for ch, _quoted in word)
-        commas = [k for k, (ch, quoted) in enumerate(word) if ch == "," and not quoted]
-        if commas and (commas[0] == 0 or commas[-1] == len(word) - 1 or "'" in raw or '"' in raw):
-            return True
-        if word[0] == ("-", False) and "." in raw:
-            return True
-    return False
-
-
-def _windows_powershell_resplits(words: list[str]) -> bool:
-    """gh 가 PowerShell 이 본 것과 다르게 나눌 인자가 있는가(5.1 · 7 실측). Windows PowerShell 5.1 은 큰따옴표가 든 인자를
-    이스케이프 없이 넘기고, 공백이 든 인자는 큰따옴표로만 감싸며(끝 백슬래시가 닫는 따옴표를 먹는다), 빈 인자는 버린다.
-    `--%` 뒤는 두 판 모두 글자 그대로 넘긴다(`;` 도 인자다). gh 가 그 명령줄을 다시 나누면 숨은 `-F 키=@파일` 이 드러난다.
-    Does any argument reach gh split differently from how PowerShell parsed it?"""
-    return any(word in ("", "--%") or '"' in word or (word.endswith("\\") and any(c.isspace() for c in word))
-               for word in words)
-
-
-def _split(rest: str, shell: str) -> list[str] | None:
-    if shell == "powershell":
-        return _powershell_words(rest)
+def _split(rest: str) -> list[str] | None:
     try:
         return shlex.split(rest)
     except ValueError:
@@ -605,7 +507,7 @@ def _runs_gh_directly(before: str) -> bool:
     masked = _mask_quoted(before)
     # gh 를 감싼 치환(`echo "$(gh …)"` · `URL=$(gh …)`) 안이면 gh 의 단순 명령은 그 치환 안에서 시작한다(Cursor Bugbot #1946)
     # Inside a substitution wrapping gh, gh's simple command starts within it.
-    events = list(_substitution_events(before, "bash"))
+    events = list(_substitution_events(before))
     floor = events[-1][2] if events and events[-1][0] == "unclosed" else 0
     breaks = [brk for brk in _COMMAND_BREAK.finditer(masked) if brk.start() >= floor]
     start = breaks[-1].end() if breaks else floor
@@ -637,30 +539,27 @@ def _harmless_redirect(op: str, target: str) -> bool:
     return target == "/dev/null" or (op.endswith("&") and bool(_FD_TARGET.fullmatch(target)))
 
 
-def _substitution_opener(text: str, i: int, quoted: bool, shell: str) -> int:
-    """`text[i]` 에서 여는 치환 표시의 길이(없으면 0) — bash: `$(` · 따옴표 밖 `<(` · `>(`. PowerShell: `$(` · 따옴표 밖 `@(` · `(`
-    (인자 자리 그룹도 gh 보다 먼저 돈다 — Cursor #1946). / Length of a substitution opener at `text[i]`, or 0."""
+def _substitution_opener(text: str, i: int, quoted: bool) -> int:
+    """`text[i]` 에서 여는 치환 표시의 길이(없으면 0) — `$(` · 따옴표 밖 `<(` · `>(`.
+    Length of a substitution opener at `text[i]`, or 0."""
     if text.startswith("$(", i):
         return 2
     if quoted:
         return 0
-    if shell == "powershell":
-        return 2 if text.startswith("@(", i) else (1 if text[i] == "(" else 0)
     return 2 if text.startswith(("<(", ">("), i) else 0
 
 
-def _substitution_events(text: str, shell: str):
+def _substitution_events(text: str):
     """치환을 따라 읽으며 (종류, 여는 자리, 끝, 산술인가) 를 낸다 — "span"(끝 = 닫는 괄호 다음) · "unclosed"(끝 = 안쪽이 시작하는
-    자리, 거기서 멈춘다) · "backtick"(bash 의 백틱 치환, 거기서 멈춘다). 작은따옴표 안은 글자 그대로라 뺀다. PowerShell 은 백틱이
-    이스케이프다. / Walk the substitutions of `text`, yielding spans, then an unclosed opener or a bash backtick if any."""
-    escape = "`" if shell == "powershell" else "\\"
+    자리, 거기서 멈춘다) · "backtick"(백틱 치환, 거기서 멈춘다). 작은따옴표 안은 글자 그대로라 뺀다.
+    Walk the substitutions of `text`, yielding spans, then an unclosed opener or a backtick if any."""
     quote: str | None = None
     i = 0
     while i < len(text):
         ch = text[i]
         if quote == "'":
             quote = None if ch == "'" else quote
-        elif ch == escape:
+        elif ch == "\\":
             i += 2
             continue
         elif ch == "`":
@@ -670,42 +569,39 @@ def _substitution_events(text: str, shell: str):
             quote = None if quote == '"' else '"'
         elif ch == "'" and quote is None:
             quote = "'"
-        elif opener := _substitution_opener(text, i, quote is not None, shell):
-            end = _substitution_end(text[i + opener:], shell)
+        elif opener := _substitution_opener(text, i, quote is not None):
+            end = _substitution_end(text[i + opener:])
             if end is None:
                 yield "unclosed", i, i + opener, False
                 return
-            yield "span", i, i + opener + end + 1, shell != "powershell" and text.startswith("$((", i)
+            yield "span", i, i + opener + end + 1, text.startswith("$((", i)
             i += opener + end + 1
             continue
         i += 1
 
 
-def _substitution_spans(text: str, shell: str = "bash") -> list[tuple[int, int, bool]] | None:
+def _substitution_spans(text: str) -> list[tuple[int, int, bool]] | None:
     """명령 치환 · 프로세스 치환 · 산술 펼침(`$((…))`, bash 만)의 자리 — (여는 표시, 닫는 괄호 다음, 산술인가). bash 의 백틱
     치환 · 닫히지 않은 치환이 있으면 None(안을 모른다).
     Substitution spans; None for a bash backtick or an unclosed one."""
     spans: list[tuple[int, int, bool]] = []
-    for kind, start, end, arithmetic in _substitution_events(text, shell):
+    for kind, start, end, arithmetic in _substitution_events(text):
         if kind != "span":
             return None
         spans.append((start, end, arithmetic))
     return spans
 
 
-def _substitution_rewriter(text: str, shell: str, spans: list[tuple[int, int, bool]] | None = None) -> str | None:
+def _substitution_rewriter(text: str, spans: list[tuple[int, int, bool]] | None = None) -> str | None:
     """`text` 의 치환 안에서 파일을 쓰거나 변수를 다시 묶을 수 있는 명령 — 치환은 gh 보다 먼저 돈다(그 자리가 gh 의 인자여도).
-    백틱 · 닫히지 않은 치환은 안을 모르니 그 자체로 돌려준다. PowerShell 의 치환은 안쪽을 bash 모형으로 재지 않고 그 자체로
-    돌려준다(따옴표 · 이스케이프 · 대입이 다르다 — Cursor #1946).
+    백틱 · 닫히지 않은 치환은 안을 모르니 그 자체로 돌려준다.
     A rewriting command inside a substitution of `text`; substitutions run before gh, even inside its own arguments."""
-    spans = _substitution_spans(text, shell) if spans is None else spans
+    spans = _substitution_spans(text) if spans is None else spans
     if spans is None:
         return "`…`"
-    if shell == "powershell":
-        return "PowerShell 의 치환 `(…)`" if spans else None
     for start, end, arithmetic in spans:
         inner = f"(( {text[start + 3:end - 2]} ))" if arithmetic else text[start + 2:end - 1]
-        found = _rewriting_command(inner + "\n", shell)
+        found = _rewriting_command(inner + "\n")
         if found:
             return f"$({found})"
     return None
@@ -714,23 +610,18 @@ def _substitution_rewriter(text: str, shell: str, spans: list[tuple[int, int, bo
 _ARITHMETIC_ASSIGNMENT = re.compile(r"(?<![=!<>])=(?!=)|\+\+|--")
 
 
-def _rewriting_command(before: str, shell: str = "bash") -> str | None:
+def _rewriting_command(before: str) -> str | None:
     """`before`(게시하는 gh 앞 글자)에서 본문 파일을 쓰거나 변수를 다시 묶을 수 있는 첫 단순 명령 — 없으면 None. 출력 리디렉션
     (버리는 곳 · fd 복제 밖)과 치환 안의 명령도 본다. gh 자신의 단순 명령(마지막 구분자 뒤)은 치환만 본다.
     The first command before gh that may rewrite a file or rebind a variable (redirections and substitutions count)."""
-    if shell == "powershell":
-        # PowerShell 의 따옴표 · 이스케이프(백틱 · `\` 는 글자) · 그룹 · 대입은 이 셸 모형(bash)과 다르다 — gh 앞에 무엇이든
-        # 있으면(호출 연산자 `&` 만 빼고) 본문 파일을 못 잰 것으로 본다(나눠 부른다 · Cursor #1946).
-        # PowerShell parses differently; anything before gh but the call operator leaves the body unmeasured.
-        return "PowerShell 의 앞 명령" if before.strip() not in ("", "&") else None
-    events = list(_substitution_events(before, shell))
+    events = list(_substitution_events(before))
     if events and events[-1][0] == "unclosed":
         # gh 를 감싼 치환(`URL=$(… gh …)`) — 닫는 괄호는 gh 뒤에 있다. 그 바깥과, 그 안에서 gh 앞에 도는 명령을 따로 잰다
         # (Cursor Bugbot #1946 — «닫히지 않은 치환» 으로 막던 오탐). / gh sits inside this substitution: judge outside and inside.
         _kind, open_at, inner_at, _arithmetic = events[-1]
-        return _rewriting_command(before[:open_at], shell) or _rewriting_command(before[inner_at:], shell)
-    spans = _substitution_spans(before, shell)
-    found = _substitution_rewriter(before, shell, spans)
+        return _rewriting_command(before[:open_at]) or _rewriting_command(before[inner_at:])
+    spans = _substitution_spans(before)
+    found = _substitution_rewriter(before, spans)
     if found:
         return found
     # 치환 안은 따로 쟀다 — 바깥 경계 · 낱말 · 리디렉션 판정에서 가린다(`N=$(gh pr view …; true)` 가 한 낱말)
@@ -801,10 +692,38 @@ _READ_ONLY_GH = {
 _API_WRITE_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
 
 
+# api 의 쓰기 · 메서드 짧은 플래그를 품은 묶음 — pflag 는 앞 글자(불 플래그 `-i`)를 지나 그 플래그를 읽는다(`-iF 값` ·
+# `-ifk=v` · `-iXPOST`). 앞 글자가 실은 값 플래그였다면 쓰기 쪽으로 틀린다(읽기 지름길을 잃을 뿐).
+# a cluster holding an api write or method shorthand; erring toward a write only loses the read-only shortcut
+_API_WRITE_CLUSTER = re.compile(r"-[A-Za-z]+?(?P<flag>[fFX].*)", re.S)
+
+
+def _ambiguous_end_of_options(words: list[str]) -> bool:
+    """플래그처럼 생긴 낱말(`=` 없는 `-x` · `--x` · 묶음) 바로 뒤에 `--` 가 있는가 — pflag 는 값을 받는 플래그 뒤의 `--` 를 그
+    값으로 먹어(옵션 끝이 아니다) 뒤의 `-F 파일` 이 플래그로 산다. 불 플래그인지 값 플래그인지 몰라 못 잰 것이다(원장 #1963 N01).
+    재지정 낱말과 그 대상은 argv 에서 빠지니 건너뛰고 본다(`-t >/dev/null --` 도 gh 에게는 `-t --`).
+    Is a `--` right after a flag-like word, where pflag may take it as that flag's value? Redirections are skipped."""
+    argv: list[str] = []
+    target_next = False
+    for word in words:
+        if target_next:
+            target_next = False  # 재지정 대상은 한 낱말이다 — 연산자 꼴(`'>'`)이어도 / a target is one word, whatever it looks like
+            continue
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect:
+            target_next = not redirect.group("target")
+            continue
+        argv.append(word)
+    return any(word == "--" and prev.startswith("-") and prev != "--" and "=" not in prev
+               for prev, word in zip(argv, argv[1:]))
+
+
 def _is_read_only_gh(words: list[str]) -> bool:
     """이 gh 호출이 아무것도 게시하지 않는가 / Does this gh call publish nothing?"""
     group = words[0] if words else ""
     if group == "api":
+        words = [f"-{cluster.group('flag')}" if (cluster := _API_WRITE_CLUSTER.fullmatch(word)) else word
+                 for word in words]
         for i, word in enumerate(words):
             flag, value = _flag_value(words, i)
             if flag in _API_WRITE_FLAGS:
@@ -818,21 +737,17 @@ def _is_read_only_gh(words: list[str]) -> bool:
     return allowed is None or (len(words) > 1 and words[1] in allowed)
 
 
-def _substitution_end(text: str, shell: str = "bash") -> int | None:
+def _substitution_end(text: str) -> int | None:
     """`$(` 바로 뒤 글자에서 그 치환을 닫는 `)` 의 자리 — 따옴표 · 안쪽 괄호를 따라 센다. 못 찾으면 None(원장 #1940 M03 P2-15).
-    PowerShell 은 백틱이 이스케이프(`\\` 는 글자)이고, 블록 주석(`<#`)이 있으면 닫는 괄호를 모르니 None 이다(Cursor #1946).
     Where the `)` closing a `$(` substitution sits, following quotes and nested parens; None when it never closes."""
-    escape = "`" if shell == "powershell" else "\\"
     depth, quote, i = 0, None, 0
     while i < len(text):
         ch = text[i]
         if quote == "'":
             quote = None if ch == "'" else quote
-        elif ch == escape:
+        elif ch == "\\":
             i += 2
             continue
-        elif shell == "powershell" and text.startswith("<#", i):
-            return None
         elif quote == '"':
             quote = None if ch == '"' else quote
         elif ch in "'\"":
@@ -847,7 +762,7 @@ def _substitution_end(text: str, shell: str = "bash") -> int | None:
     return None
 
 
-def _gh_segments(stripped: str, shell: str,
+def _gh_segments(stripped: str,
                  text_spans: list[tuple[int, int]] = ()) -> list[tuple[int, int, str, list[str] | None]]:
     """명령 글자 속 gh 호출마다 (시작 자리, 끝 자리, 그 호출의 인자 글자, 낱말 또는 None). 끝은 따옴표 밖 첫 구분자 — `$(gh …)`
     안이면 그 치환을 닫는 괄호에서 먼저 자른다. 따옴표 «글자» 자리(`_quoted_text_spans`) 안의 gh 낱말은 호출이 아니다.
@@ -858,10 +773,10 @@ def _gh_segments(stripped: str, shell: str,
             continue
         tail = stripped[seg.end():]
         if stripped[:seg.start()].rstrip().endswith("$("):
-            end = _substitution_end(tail, shell)
+            end = _substitution_end(tail)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
-        segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest, shell))))
+        segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest))))
     return segments
 
 
@@ -983,14 +898,14 @@ def _expands(text: str) -> bool:
     return False
 
 
-def _quoted_text_spans(stripped: str, shell: str) -> list[tuple[int, int]]:
+def _quoted_text_spans(stripped: str) -> list[tuple[int, int]]:
     """따옴표 «글자» 자리 — 그 안의 gh 낱말 · 본문 파일 플래그는 호출이 아니다. 명령 전체가 허락 목록의 명령뿐이고, 작은따옴표
     밖의 `$`(`$?` 밖) · 백틱 · 따옴표 밖 괄호(서브셸 · 함수 정의 · 프로세스 치환) · 파일에 쓰는 재지정이 없을 때만이다 — 같은
     명령 안에서 따옴표 글자가 실행되거나 실행하는 명령으로 넘어갈 길이 없다. 자리는 echo · printf · grep 의 따옴표 인자와
-    git commit · tag 의 메시지 값이다. PowerShell 은 따옴표 규칙이 달라 쓰지 않는다. 이미 있는 git 훅 · 설정이나 뒤 명령이
+    git commit · tag 의 메시지 값이다. 이미 있는 git 훅 · 설정이나 뒤 명령이
     파일을 실행하는 길은 이 검사가 원래 보지 않는다(명령 글자만 잰다).
     Quoted text spans whose gh words and body-file flags are not calls; empty unless the whole command is allowlisted."""
-    if shell != "bash" or _expands(stripped):
+    if _expands(stripped):
         return []
     masked = _mask_quoted(stripped)
     if "(" in masked or ")" in masked:
@@ -1002,7 +917,7 @@ def _quoted_text_spans(stripped: str, shell: str) -> list[tuple[int, int]]:
     for brk in [*_SIMPLE_COMMAND_BREAK.finditer(masked), None]:
         end = brk.start() if brk else len(stripped)
         command = stripped[start:end]
-        words = _split(command, shell) if command.strip() else []
+        words = _split(command) if command.strip() else []
         if words is None:
             return []
         if words:
@@ -1055,42 +970,31 @@ _GH_BUILT_IN_COMMANDS = frozenset({
     "--version", "--help", "-h",
 })
 _EXTENSION_COMMANDS = frozenset({"extension", "extensions", "ext"})
-# 이름 붙은 변수 · 명령 치환의 펼침 — bash `$X` · `${…}` · `$(…)` · 백틱, PowerShell `$X` · `${…}` · `$(…)` · `@X`(펼쳐 넘기기)
-# Named-variable and command-substitution expansions per shell.
+# 이름 붙은 변수 · 명령 치환의 펼침 — `$X` · `${…}` · `$(…)` · 백틱
+# Named-variable and command-substitution expansions.
 _BASH_EXPANSION = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
-_POWERSHELL_EXPANSION = re.compile(r"\$(?:[A-Za-z_]|\{|\()")
 # bash 배열의 `[@]` 펼침 — 큰따옴표 안에서도 원소마다 낱말이 된다(`"${a[@]}"` · 조각 `"${a[@]:1}"`) — Grok e3eb5260 · 실측
 # A bash `[@]` array expansion yields one word per element even inside double quotes.
 _BASH_ARRAY_AT = re.compile(r"\$\{!?[A-Za-z_]\w*\[@\]")
-# 낱말 머리의 펼침(bash · PowerShell 공통 — PowerShell 의 `@X` 는 `_splats`) / an expansion at the start of a word
+# 낱말 머리의 펼침 / an expansion at the start of a word
 _EXPANSION_HEAD = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
 
 
-def _splats(text: str, i: int) -> bool:
-    """PowerShell 의 펼쳐 넘기기(`@X` · `@(…)`)가 `i` 에서 시작하는가 — 낱말 머리일 때만(`a@b` 는 글자).
-    Does a PowerShell splat start at `i` (only at the start of a word)?"""
-    nxt = text[i + 1:i + 2]
-    return (text[i] == "@" and bool(nxt) and (nxt.isalpha() or nxt in "_(")
-            and not (i and (text[i - 1].isalnum() or text[i - 1] in "._")))
-
-
-def _unquoted_expansion(text: str, shell: str) -> bool:
-    """따옴표 밖에서 이름 붙은 변수 · 명령 치환이 펼쳐지는가 — bash 는 그 값을 낱말 여럿으로 나누고(`-F 파일` 이 끼어든다),
-    PowerShell 은 배열을 낱말 여럿으로 넘긴다. 작은따옴표 · 큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다).
+def _unquoted_expansion(text: str) -> bool:
+    """따옴표 밖에서 이름 붙은 변수 · 명령 치환이 펼쳐지는가 — 그 값은 낱말 여럿으로 나뉜다(`-F 파일` 이 끼어든다). 작은따옴표 ·
+    큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다).
     Does a named expansion happen outside quotes, where it can split into several arguments?"""
-    powershell = shell == "powershell"
-    escape, pattern = ("`", _POWERSHELL_EXPANSION) if powershell else ("\\", _BASH_EXPANSION)
     quote, i = None, 0
     while i < len(text):
         ch = text[i]
         if quote == "'":
             quote = None if ch == "'" else quote
-        elif ch == escape:
+        elif ch == "\\":
             i += 2  # 다음 글자는 글자 그대로 / the next character is literal
             continue
-        elif quote is None and (pattern.match(text, i) or (powershell and _splats(text, i))):
+        elif quote is None and _BASH_EXPANSION.match(text, i):
             return True
-        elif quote == '"' and not powershell and _BASH_ARRAY_AT.match(text, i):
+        elif quote == '"' and _BASH_ARRAY_AT.match(text, i):
             return True  # 큰따옴표 안이어도 원소마다 낱말 / one word per element even when quoted
         elif ch == '"':
             quote = None if quote == '"' else '"'
@@ -1113,20 +1017,20 @@ _VALUE_FLAGS = frozenset({
 })
 
 
-def _starts_with_expansion(word: str, shell: str) -> bool:
-    """낱말 머리를 펼침이 정하는가 — 그러면 펼친 값이 `-F파일` 같은 플래그가 될 수 있다(`"$X"` · `"$X$Y"` · `"${X}.md"` ·
-    PowerShell `"$env:X"` · `@X`). 머리가 글자면(`"x$Y"`) 플래그가 되지 못한다(Cursor #1962).
+def _starts_with_expansion(word: str) -> bool:
+    """낱말 머리를 펼침이 정하는가 — 그러면 펼친 값이 `-F파일` 같은 플래그가 될 수 있다(`"$X"` · `"$X$Y"` · `"${X}.md"`).
+    머리가 글자면(`"x$Y"`) 플래그가 되지 못한다(Cursor #1962).
     Does an expansion decide the start of the word, so the value may turn it into a flag?"""
-    return bool(_EXPANSION_HEAD.match(word)) or (shell == "powershell" and _splats(word, 0))
+    return bool(_EXPANSION_HEAD.match(word))
 
 
-def _expands_into_arguments(rest: str, words: list[str], shell: str) -> bool:
+def _expands_into_arguments(rest: str, words: list[str]) -> bool:
     """gh 호출에서 펼침이 재지 않는 인자가 되는가 — 따옴표 밖의 펼침은 어디서든, 펼침으로 시작하는 따옴표 친 낱말은 값을
     받는 플래그 뒤가 아닐 때(위치 인자 · 불 플래그 뒤), api 의 `-F` · `--field` 는 값에 펼침이 있으면(`키=@파일` 로 파일을
     읽는다 — 붙은 꼴 `-F"$X"` · `--field="$X"` 도).
     Does an expansion become unmeasured arguments: unquoted anywhere, a word starting with one outside a value flag, an api
     typed field holding one?"""
-    if _unquoted_expansion(rest, shell):
+    if _unquoted_expansion(rest):
         return True
     group = words[0] if words else ""
     value_flags = set(_VALUE_FLAGS)
@@ -1135,7 +1039,7 @@ def _expands_into_arguments(rest: str, words: list[str], shell: str) -> bool:
     if group == "gist":
         value_flags.update(("-d", "-f"))  # 설명 · 파일 이름 / description, file name
     for i, word in enumerate(words):
-        if _starts_with_expansion(word, shell) and not (i and words[i - 1] in value_flags):
+        if _starts_with_expansion(word) and not (i and words[i - 1] in value_flags):
             return True
         if group == "api":
             flag, value = _flag_value(words, i)
@@ -1367,6 +1271,10 @@ def _measure_stdin(rest: str, before: str, assigned: dict[str, str | None], path
     _add(counts, count_kinds(text))
 
 
+# PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다(원장 #1963 결정 5) / gh from the PowerShell tool is refused
+_POWERSHELL_GH = "(PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다 · gh 는 Bash 도구로 부른다)"
+
+
 def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, int], list[str]]:
     """gh 명령 → (꼴별 개수, 못 잰 것들). 명령 글자 · heredoc · 인라인 본문 · 본문 파일을 잰다.
 
@@ -1378,18 +1286,24 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     """
     unread: list[str] = []
     counts: dict[str, int] = {}
-    if not _ANY_GH_WORD.search(command):
+    if not _mentions_gh(command):
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
-    stripped = _HEREDOC.sub(
-        lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command)
-    if shell != "powershell":
-        # `\`+줄바꿈 줄 이음은 bash 의 것이다 — PowerShell 에서 `\` 는 글자라 두 줄은 두 명령이다(원장 #1963 N01 P1-2)
-        # line continuation is bash syntax; in PowerShell the two lines stay two commands
-        stripped = _join_continuations(stripped)
+    if shell == "powershell":
+        # PowerShell 은 재지 않는다 — 문법을 흉내 낼 때마다 적대 패스가 새 꼴을 찾았다(원장 #1963 결정 5). gh 는 Bash 로 부른다.
+        # PowerShell is not modelled: any gh word there is refused outright.
+        unread.append(_POWERSHELL_GH)
+        return counts, unread
+    if _split_gh_name(command):
+        # 따옴표 · 이스케이프로 쪼갠 이름(`g""h`) — 셸은 gh 를 돌리는데 호출로 알아보지 못한다(원장 #1963 N01)
+        # a name split by quoting runs gh but is not recognised as a call
+        unread.append("(따옴표 · 이스케이프로 쪼갠 gh 이름 — 알아보지 못한 꼴로 부른 gh · gh 를 바로 부른다)")
+        return counts, unread
+    stripped = _join_continuations(_HEREDOC.sub(
+        lambda m: (_HEREDOC_MARK if m.group("fd") in (None, "0") else _OTHER_FD_HEREDOC_MARK) + m.group("tail"), command))
     # 따옴표 «글자» 자리 — 글자만 다루는 명령의 따옴표 인자 속 gh 낱말 · 본문 파일 플래그는 호출이 아니다(원장 #1940 M03)
     # quoted text spans: gh words and body-file flags inside them are not calls
-    text_spans = _quoted_text_spans(stripped, shell)
-    segments = _gh_segments(stripped, shell, text_spans)
+    text_spans = _quoted_text_spans(stripped)
+    segments = _gh_segments(stripped, text_spans)
     if _unrecognised_gh_call(stripped, segments, text_spans):
         unread.append("(알아보지 못한 꼴로 부른 gh — 대소문자를 바꾸거나 따옴표 안 글로 넘겨 본문을 못 잰다 · gh 를 바로 부른다)")
     # 읽기 전용 지름길보다 먼저 — 보이는 인자로는 읽기여도 다른 길(`… | xargs gh api …`)로 온 본문 파일 플래그가 게시로 바꾼다
@@ -1397,7 +1311,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
-    if any(words and words[0] == "api" and _expands_into_arguments(rest, words, shell)
+    if any(words and words[0] == "api" and _expands_into_arguments(rest, words)
            for _start, _end, rest, words in segments):
         # 보이는 인자로는 읽기여도 펼친 값이 `-X POST -F body=@파일` 이 될 수 있다 — 읽기 지름길보다 먼저(Cursor #1962)
         # a read-looking api call whose expansion may turn it into a publishing one
@@ -1406,22 +1320,10 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         # 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 인자를 gh 호출 안에서 펼친다 — 보이지 않는 인자 · 글이다(읽기 지름길보다
         # 먼저 · Cursor #1957). 큰따옴표 안 `$5` 도 bash 가 펼친다 — 작은따옴표 · 이스케이프 안만 글자다.
         # forwarded arguments expanded inside the call are not visible; only single quotes and escapes keep them literal
-        unread.append("(gh 호출 안에서 넘겨받은 인자(위치 매개변수 · `$_` · `$args`)를 펼친다 — 무엇이 게시되는지 못 잰다 · "
+        unread.append("(gh 호출 안에서 넘겨받은 인자(위치 매개변수 · `$_`)를 펼친다 — 무엇이 게시되는지 못 잰다 · "
                       "글자로 쓰려면 작은따옴표로 감싼다)")
     if _appended_gh_call(stripped, segments):
         unread.append("(gh 앞의 xargs · parallel · -exec 가 인자를 덧붙인다 — 무엇이 게시되는지 못 잰다 · gh 를 바로 부른다)")
-    if shell == "powershell" and _powershell_unmodelled(stripped):
-        # 읽기 지름길보다 먼저 — PowerShell 이 다르게 읽는 꼴은 숨은 인자 · 명령을 만든다(원장 #1963 N01 P1-2)
-        # before the read-only shortcut: forms PowerShell reads differently hide arguments and commands
-        unread.append("(PowerShell 이 이 검사와 다르게 읽는 꼴 — 백틱 · 스마트 따옴표 · 제어 문자 · 따옴표 밖 괄호 · 중괄호 · "
-                      "# · 배열 쉼표 · 점이 든 - 낱말 · 단순한 꼴로 적거나 Bash 도구로 부른다)")
-    if shell == "powershell" and any(words and _windows_powershell_resplits(words)
-                                     for _start, _end, _rest, words in segments):
-        # 읽기 지름길보다 먼저 — gh 가 다시 나눈 인자가 읽기를 `-F 키=@파일` 쓰기로 바꿀 수 있다(원장 #1963 N01 P1-2)
-        # before the read-only shortcut: re-split arguments can turn a read into a publish
-        unread.append("(PowerShell 이 gh 에 다르게 넘길 수 있는 인자 — 큰따옴표 · 빈 인자 · 공백과 끝 백슬래시는 Windows "
-                      "PowerShell 5.1 이, `--%` 뒤는 두 판 모두 글자 그대로 넘겨 gh 가 다시 나눈다 · 큰따옴표 없이 적거나 "
-                      "본문은 파일로 넘긴다)")
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
@@ -1464,7 +1366,12 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         if words and (words[0] in _RUNS_ANOTHER_PROGRAM or _RUNS_ANOTHER_COMMAND.get(words[0]) in words[1:]):
             unread.append("(gh 가 확장 · 원격 명령을 실행한다 — 무엇을 게시하는지 못 잰다)")
             continue
-        if words and words[0] != "api" and not _is_read_only_gh(words) and _expands_into_arguments(rest, words, shell):
+        if words and not _is_read_only_gh(words) and _ambiguous_end_of_options(words):
+            # 값으로 먹힌 `--` 뒤의 플래그를 위치 인자로 버리지 않는다 — 뒤의 측정은 그대로 돌린다(원장 #1963 N01)
+            # a `--` that may be a value does not end the options; later measurement still runs
+            unread.append("(플래그 바로 뒤의 `--` — 그 플래그의 값인지 옵션 끝인지 몰라 뒤 인자를 못 잰다 · `--` 를 빼거나 "
+                          "값을 `=` 로 붙인다)")
+        if words and words[0] != "api" and not _is_read_only_gh(words) and _expands_into_arguments(rest, words):
             # 이름 붙은 변수 · 명령 치환이 인자로 펼쳐진다 — 펼친 값이 플래그 · 파일이 될 수 있다(원장 #1940 M03). 뒤의 측정은
             # 그대로 돌린다(다른 사유도 함께 알린다). / expansions become arguments; later measurement still runs
             unread.append("(gh 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 무엇이 게시되는지 못 잰다 · 값을 글자로 적거나, "
@@ -1487,7 +1394,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
             continue
         # 같은 명령에서 gh 앞의 명령이 본문 파일을 다시 쓰거나 경로 변수를 다시 묶을 수 있다 — 검사가 읽은 것은 옛 내용이다(P1-12 · 13)
         # A command before gh may have rewritten the body file or rebound its path variable.
-        rewriter = _rewriting_command(before, shell) or _substitution_rewriter(rest, shell)
+        rewriter = _rewriting_command(before) or _substitution_rewriter(rest)
         rewritten_note = (f"(같은 명령에서 gh 앞의 `{rewriter}` 가 본문 파일을 바꿀 수 있다 — 본문 파일을 만드는 명령과 게시를 "
                           "나눠 부른다)") if rewriter else None
         for text in texts:
@@ -1567,7 +1474,7 @@ def _hook() -> int:
     except (ValueError, TypeError, AttributeError, RecursionError):
         _record_denial(raw, "판정 불가")
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
-    if tool == "Monitor" and not _ANY_GH_WORD.search(command):
+    if tool == "Monitor" and not _mentions_gh(command):
         # Monitor 는 gh 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
         # 부른 gh 도 낱말은 있다 — Cursor 보안 검토 #1945). / With no gh word anywhere nothing is published.
         return 0
@@ -1582,6 +1489,8 @@ def _hook() -> int:
         lines.append(f"못 읽은 본문 {len(unread)}개 — 경로 · 인라인 글의 변수를 못 풀었거나(명령 치환 · 같은 명령 안에서 대입하지 "
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
+        if _POWERSHELL_GH in unread:
+            lines.append(_POWERSHELL_GH)  # 무엇을 하면 풀리는지 알린다 / say how to get through
     _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문")
     return _deny("\n".join(lines))
 

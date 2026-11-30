@@ -117,59 +117,11 @@ def test_commands_that_write_no_file_keep_the_body_measurable(between, bodies, m
     assert _denied(result) and "email 1" in _reason(result), result
 
 
-_POWERSHELL_REWRITES = [
-    pytest.param("echo @(Copy-Item dirty.md clean.md); gh pr comment 1 --body-file clean.md", id="array-subexpression"),
-    pytest.param("gh pr comment 1 --body-file clean.md --repo (Copy-Item dirty.md clean.md)", id="argument-grouping"),
-    pytest.param('gh pr comment 1 --body-file clean.md --repo "$(echo `); Copy-Item dirty.md clean.md; echo x/y)"',
-                 id="backtick-escaped-paren"),
-    pytest.param("git status 2>$null; gh pr comment 1 --body-file clean.md", id="anything-before-gh"),
-    pytest.param('echo `"; Copy-Item dirty.md clean.md; echo `"; gh pr comment 1 --body-file clean.md',
-                 id="backtick-escaped-quote-hides-a-writer"),
-]
-
-
-def test_a_powershell_substitution_in_gh_arguments_is_named_as_such(bodies, monkeypatch, capsys):
-    """gh 인자 안 PowerShell 치환은 안쪽이 읽기뿐이어도(`(Get-Date)`) 막고, 이유를 «PowerShell 의 치환» 으로 댄다 — 안쪽을 bash
-    모형으로 재지 않는다(보수 규칙이 낳는 오탐 · 나눠 부르면 풀린다)."""
-    result = _hook(monkeypatch, capsys, "gh pr comment 1 --body-file clean.md --repo (Get-Date)", bodies, tool="PowerShell")
-    assert _denied(result) and "PowerShell 의 치환" in _reason(result), _reason(result)
-
-
-def test_the_substitution_end_follows_the_shell_escape():
-    """`$(` 의 끝 — bash 는 `\\` 가, PowerShell 은 백틱이 이스케이프다. PowerShell 의 블록 주석은 끝을 모른다(None)."""
+def test_the_substitution_end_follows_the_escape():
+    """`$(` 의 끝 — `\\` 가 이스케이프다(백틱은 글자 하나로 센다)."""
     from scripts import scan_publish  # pylint: disable=import-outside-toplevel
-    assert scan_publish._substitution_end("echo `)x)", "bash") == 6
-    assert scan_publish._substitution_end("echo `)x)", "powershell") == 8
-    assert scan_publish._substitution_end("echo \\)x)", "bash") == 8
-    assert scan_publish._substitution_end("echo \\)x)", "powershell") == 6
-    assert scan_publish._substitution_end("echo <# ) #> x)", "powershell") is None
-
-
-def test_a_powershell_backslash_quote_does_not_hide_a_writer(bodies, monkeypatch, capsys):
-    """🔴 PowerShell 에서 `\\` 는 글자다 — `"C:\\temp\\"` 뒤의 Copy-Item 은 따옴표 밖에서 돈다. bash 식으로 가리면 따옴표가 안
-    닫혀 gh 앞 전체가 한 낱말이 되니, 그 게시는 «다른 명령이 gh 를 돌린다» 로 막힌다(막히는 것이 요점이다)."""
-    command = 'echo "C:\\temp\\"; Copy-Item dirty.md clean.md; gh pr comment 1 --body-file clean.md'
-    assert _denied(_hook(monkeypatch, capsys, command, bodies, tool="PowerShell"))
-
-
-@pytest.mark.parametrize("command", _POWERSHELL_REWRITES)
-def test_a_powershell_post_with_anything_before_it_is_not_measured(command, bodies, monkeypatch, capsys):
-    """🔴 PowerShell 의 따옴표 · 이스케이프 · 그룹 · 대입은 이 셸 모형(bash)과 다르다 — gh 앞에 무엇이든 있거나 gh 의 인자에
-    치환(`$(…)` · `@(…)` · `(…)`)이 있으면 본문 파일을 못 잰 것으로 막고 나눠 부르라고 알린다(Cursor #1946)."""
-    result = _hook(monkeypatch, capsys, command, bodies, tool="PowerShell")
-    assert _denied(result), command
-    assert "나눠" in _reason(result), _reason(result)
-
-
-@pytest.mark.parametrize("command", [
-    pytest.param("gh pr comment 1 --body-file clean.md", id="bare"),
-    pytest.param("& gh pr comment 1 --body-file clean.md", id="call-operator"),
-    # 백틱은 이 검사가 PowerShell 대로 읽지 않는 꼴이라 못 잰 것이 된다 — test_scan_publish_powershell_quotes.py
-])
-def test_a_powershell_post_standing_alone_is_measured(command, bodies, monkeypatch, capsys):
-    """대조군 — 홀로 선 PowerShell 게시는 본문을 잰다: 깨끗하면 통과, 꼴이면 막힘."""
-    assert _hook(monkeypatch, capsys, command, bodies, tool="PowerShell") is None
-    assert _denied(_hook(monkeypatch, capsys, command.replace("clean.md", "dirty.md"), bodies, tool="PowerShell"))
+    assert scan_publish._substitution_end("echo `)x)") == 6
+    assert scan_publish._substitution_end("echo \\)x)") == 8
 
 
 def test_nul_is_a_file_in_bash(bodies, monkeypatch, capsys):

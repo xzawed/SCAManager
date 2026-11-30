@@ -173,9 +173,6 @@ def test_clean_files_given_to_a_create_alias_pass(command, work, monkeypatch, ca
     pytest.param("gh pr comment 1 --body-file - <<EOF\n\\$1\nEOF", "Bash", id="escaped-heredoc-parameter-is-literal"),
     # `_` 로 시작하는 이름 · args 로 시작하는 이름은 넘겨받은 인자가 아니다 / names that only start like one
     pytest.param('_x=1; gh pr comment 1 --body "$_x"', "Bash", id="a-name-starting-with-underscore"),
-    pytest.param("gh pr view $argsList", "PowerShell", id="a-name-starting-with-args"),
-    pytest.param("gh pr list --search '$args'", "PowerShell", id="powershell-single-quoted-args-is-literal"),
-    pytest.param('gh pr list --search "`$args"', "PowerShell", id="powershell-backtick-escaped-args-is-literal"),
 ])
 def test_clean_repo_flags_and_literal_parameters_pass(command, tool, work, monkeypatch, capsys):
     """대조군 — 깨끗한 첨부 · 읽기 호출의 동작 앞 저장소 플래그와, 펼쳐지지 않는 위치 매개변수 글자는 그대로다."""

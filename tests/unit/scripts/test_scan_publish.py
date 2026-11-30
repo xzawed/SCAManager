@@ -774,14 +774,6 @@ def test_a_relative_body_path_after_an_unmodelled_directory_change_is_denied(pre
     assert _denied(result) and "못" in _reason(result), result
 
 
-def test_powershell_commands_are_checked_too(tmp_path, monkeypatch, capsys):
-    """PowerShell 도구의 gh 명령도 같은 판정이다(역슬래시 경로)."""
-    body = tmp_path / "pr.md"
-    body.write_text(_PLANTED["anthropic-key"], encoding="utf-8")
-    result = _hook(monkeypatch, capsys, f'gh pr create --body-file "{body}"', tmp_path, tool="PowerShell")
-    assert _denied(result) and "anthropic-key 1" in _reason(result), result
-
-
 def test_non_gh_commands_and_reads_stay_silent(tmp_path, monkeypatch, capsys):
     """대조군 — gh 가 아닌 명령 · 꼴 없는 gh 읽기는 조용하다(`if` 가 못 거른 경우에도)."""
     assert _hook(monkeypatch, capsys, "git status --short && npm ci", tmp_path) is None
