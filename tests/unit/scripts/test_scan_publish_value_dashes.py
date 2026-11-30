@@ -33,6 +33,8 @@ def work(tmp_path):
     pytest.param("gh pr create -t 2> /dev/null -- -F dirty.md", id="separate-redirection-target"),
     pytest.param("gh pr create -t <<EOF -- -F dirty.md\nhi\nEOF", id="heredoc-between"),
     pytest.param("gh gist edit abc123 -d >/dev/null -- -a dirty.md", id="gist-edit-redirection-between"),
+    # 재지정 대상은 한 낱말이다 — 대상이 연산자 꼴(`'>'`)이어도 다음 `--` 를 삼키지 않는다(Cursor #1966)
+    pytest.param("gh pr create -t > '>' -- -F dirty.md", id="operator-looking-redirection-target"),
 ])
 def test_a_double_dash_right_after_a_flag_is_not_taken_as_the_end_of_options(command, work, monkeypatch, capsys):
     """🔴 값을 받는 플래그 뒤의 `--` 는 그 값일 수 있다(pflag) — 뒤의 본문 파일 플래그가 살아 있으니 못 잰 것으로 막는다."""

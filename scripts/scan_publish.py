@@ -706,10 +706,14 @@ def _ambiguous_end_of_options(words: list[str]) -> bool:
     argv: list[str] = []
     target_next = False
     for word in words:
+        if target_next:
+            target_next = False  # 재지정 대상은 한 낱말이다 — 연산자 꼴(`'>'`)이어도 / a target is one word, whatever it looks like
+            continue
         redirect = _REDIRECT_WORD.fullmatch(word)
-        if not target_next and not redirect:
-            argv.append(word)
-        target_next = bool(redirect) and not redirect.group("target")
+        if redirect:
+            target_next = not redirect.group("target")
+            continue
+        argv.append(word)
     return any(word == "--" and prev.startswith("-") and prev != "--" and "=" not in prev
                for prev, word in zip(argv, argv[1:]))
 
