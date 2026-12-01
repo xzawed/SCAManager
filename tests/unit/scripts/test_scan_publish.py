@@ -9,6 +9,7 @@
    CI 경로)은 witness corpus 로 심어 «아무 주소 · 아무 경로나 막기» 같은 싼 판정이 초록이 되지 않게 한다.
 4. 배선 — Bash · PowerShell 의 gh 명령에만 뜨는 두 handler(`if`)이고, 고장 나면 막는다(`onFailure: "block"`).
 """
+import fnmatch
 import io
 import json
 import re
@@ -800,15 +801,64 @@ def _publish_handlers():
             if "scripts/scan_publish.py" in h.get("command", "")]
 
 
-def test_the_hook_is_wired_for_gh_on_both_shells_and_blocks_on_failure():
-    """🔴 배선 — Bash · PowerShell 은 gh 명령에만 뜨는 두 handler, Monitor 는 거름 없는 한 handler(gh 가 없는 명령은
-    스크립트가 거른다 · 원장 #1940 «정할 것» 7). 모두 고장 나면 막는다."""
+def test_the_hook_runs_unfiltered_and_blocks_on_failure():
+    """🔴 배선 — 거름(`if`) 없는 handler 만 둔다(gh 가 없는 명령은 판정 첫 줄이 거른다 · 원장 #1963 N01 P1-1).
+    모두 고장 나면 막는다."""
     handlers = _publish_handlers()
-    assert sorted(h.get("if") or "" for h in handlers) == ["", "Bash(gh *)", "PowerShell(gh *)"], handlers
+    assert handlers and not [h for h in handlers if h.get("if")], handlers
     assert all(h.get("onFailure") == "block" and re.search(r"scan_publish\.py --hook$", h["command"]) for h in handlers)
 
 
-# --- 리포 스크립트의 공개 쓰기 — 게시 전 검사 훅은 gh 로 시작하는 명령만 본다 (원장 #1940 M03 P2-16) ---
+# witness-corpus: 판정은 막지만 gh 로 시작하지 않는 게시 — 거름 `if: Bash(gh *)` 가 훅에 넘기지 않던 꼴(쪼갠 · 따옴표 · 대문자 이름 · 실행기)
+_NOT_GH_PREFIXED_PUBLISHES = [
+    'g""h issue comment 1 --body-file body.md',
+    "g''h pr comment 1 --body-file body.md",
+    "g\\h pr comment 1 --body-file body.md",
+    '"gh" pr comment 1 --body-file body.md',
+    "GH pr comment 1 --body-file body.md",
+    "echo 1 | xargs gh issue comment --body-file body.md",
+]
+
+
+def _if_admits(rule, tool, command):
+    """하네스 `if` 의 근사 — `도구(패턴)` 의 패턴을 명령 전체에 글롭으로 댄다. 거름이 없으면 모든 호출이 든다.
+    An approximation of the harness `if`: the rule's glob against the whole command; no rule admits every call."""
+    if not rule:
+        return True
+    shape = re.fullmatch(r"(\w+)\((.*)\)", rule)
+    return bool(shape) and shape.group(1) == tool and fnmatch.fnmatchcase(command, shape.group(2))
+
+
+def _delivered(tool, command):
+    """settings.json 이 이 호출을 게시 전 검사 훅에 넘기는가 — matcher 와 `if` 를 함께 본다.
+    Whether settings.json hands this call to the publish scan: matcher and `if` both."""
+    settings = json.loads((_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    for entry in settings["hooks"]["PreToolUse"]:
+        if not any(re.fullmatch(token, tool) for token in entry.get("matcher", "").split("|") if token):
+            continue
+        if any("scripts/scan_publish.py" in h.get("command", "") and _if_admits(h.get("if"), tool, command)
+               for h in entry.get("hooks", [])):
+            return True
+    return False
+
+
+def test_the_if_model_tells_the_old_filter_apart():
+    """대조군 — 옛 거름 `Bash(gh *)` 는 이 꼴들을 들이지 않고 gh 로 시작하는 호출은 들인다(근사가 공허하지 않다)."""
+    assert not [c for c in _NOT_GH_PREFIXED_PUBLISHES if _if_admits("Bash(gh *)", "Bash", c)]
+    assert _if_admits("Bash(gh *)", "Bash", "gh pr comment 1 --body-file body.md")
+    assert not _if_admits("Bash(gh *)", "PowerShell", "gh pr comment 1 --body-file body.md")
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell", "Monitor"])
+@pytest.mark.parametrize("command", _NOT_GH_PREFIXED_PUBLISHES)
+def test_publishes_not_starting_with_gh_reach_the_hook_and_are_denied(command, tool, tmp_path, monkeypatch, capsys):
+    """🔴 배선까지 잰다 — 판정 함수만 재면 거름이 훅을 띄우지 않아도 초록이었다(원장 #1963 N01 P1-1).
+    설정이 이 호출을 훅에 넘기고, 훅이 막는다. / The wiring delivers the call and the hook denies it."""
+    assert _delivered(tool, command), f"{tool} 의 이 호출이 게시 전 검사 훅에 닿지 않는다: {command}"
+    assert _denied(_hook(monkeypatch, capsys, command, tmp_path, tool=tool)), command
+
+
+# --- 리포 스크립트의 공개 쓰기 — 게시 전 검사 훅은 도구 호출만 보고 스크립트의 subprocess 는 못 본다 (원장 #1940 M03 P2-16) ---
 # 스크립트가 안에서 부르는 gh 는 훅 밖이다 — 그 자리는 스크립트가 올리기 전에 `count_kinds` 로 직접 잰다. 새 자리가 생기면
 # 이 시험이 붉어져 같은 장치를 달게 한다(동작은 각 스크립트의 시험이 잰다).
 # Scripts call gh outside the hook; each such site scans its own body. A new site turns this red.
