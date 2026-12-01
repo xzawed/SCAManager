@@ -858,6 +858,100 @@ def test_publishes_not_starting_with_gh_reach_the_hook_and_are_denied(command, t
     assert _denied(_hook(monkeypatch, capsys, command, tmp_path, tool=tool)), command
 
 
+# --- 모든 호출에 뜨는 훅은 정직한 비-gh 명령을 죽이지 않는다 (적대 패스 wf_9c34dba1-90b) -------------------------------
+# 훅이 죽거나 30초를 넘기면 `onFailure: block` 이 막음으로 바꾼다 — 거름을 걷자 gh 와 무관한 명령까지 닿았다.
+
+# witness-corpus: 적대 패스가 재현한 정직한 명령 — 정규식 `'…$'` 의 닫는 `$'` 뒤 Windows 경로(`\U` · `\u` · `\x`) · 끝의 `\c`
+_HONEST_NON_GH = [
+    ("PowerShell", r"if ($name -match '^v\d+$') { Copy-Item .\build\out.zip C:\Users\me\Desktop\ } else { Write-Warning 'skip' }"),
+    ("PowerShell", r"Select-String -Path C:\work\*.log -Pattern 'timeout$' | Out-File C:\Users\me\hits.txt; Write-Host 'ok'"),
+    ("PowerShell", r"Get-ChildItem -Filter '*.ps1$' -Path .\src\utils; Write-Output 'listed'"),
+    ("Bash", r"""grep -v '^$' "C:\Users\me\a.txt" | wc -l; echo 'lines'"""),
+    ("Bash", r"""grep -c 'x$' "F:\xml\a.txt"; echo 'done'"""),
+    ("Bash", r"echo $'no newline\c'"),
+    ("Monitor", r"""tail -f 'app$' "C:\Users\me\app.log" | grep --line-buffered 'ERROR'"""),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), _HONEST_NON_GH)
+def test_honest_non_gh_commands_neither_crash_nor_get_denied(tool, command, tmp_path, monkeypatch, capsys):
+    assert _hook(monkeypatch, capsys, command, tmp_path, tool=tool) is None, command
+
+
+# witness-corpus: bash 5.3.15 실측(`printf '%s' $'…' | od -c`) — 16진 숫자 없는 \x · \u · \U 와 끝의 \c 는 글자 그대로 남는다
+@pytest.mark.parametrize(("body", "bash_value"), [
+    (r"a\xZ", r"a\xZ"), (r"a\u", r"a\u"), (r"a\UZ", r"a\UZ"), (r"a\c", r"a\c"), (r"\x", r"\x"),
+    (r"\x67h", "gh"), (r"\cA", "\x01"),
+])
+def test_ansi_c_edge_escapes_decode_as_bash_does(body, bash_value):
+    assert scan._ansi_c_value(body) == bash_value
+
+
+def _inside_double_quotes_reference(prefix):
+    """고치기 전 스크립트의 큰따옴표 판정 그대로 — 새 셈과 코드를 나누지 않는 기준 / the old helper, verbatim."""
+    quote, escaped = None, False
+    for ch in "".join(prefix):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+    return quote == '"'
+
+
+def _join_continuations_reference(text):
+    """고치기 전의 셈(앞글자를 매번 다시 훑는다) — 새 셈이 같은 값을 내는지 대는 기준 / the old quadratic algorithm."""
+    out, i, single = [], 0, False
+    while i < len(text):
+        ch = text[i]
+        if single:
+            single = ch != "'"
+        elif ch == "\\" and i + 1 < len(text):
+            if text[i + 1] != "\n":
+                out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch == "'" and not _inside_double_quotes_reference(out):
+            single = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+# witness-corpus: 줄 이음 · 따옴표가 엇갈리는 꼴 — 큰따옴표 안 작은따옴표 · 이스케이프한 따옴표 · 작은따옴표 안 백슬래시
+_CONTINUATION_SHAPES = [
+    "a \\\nb", "'a \\\nb'", "\"it's \\\nok\"", "x\\'y \\\nz", "\"a\\\"b' \\\nc\"", "'a\\' \\\nb",
+    "\\\\\nx", "echo \"'\" 'x' \\\n\"y\"", "$'\\'' \\\nq", "",
+]
+
+
+@pytest.mark.parametrize("text", _CONTINUATION_SHAPES)
+def test_join_continuations_matches_the_old_algorithm(text):
+    assert scan._join_continuations(text) == _join_continuations_reference(text)
+
+
+def test_join_continuations_matches_the_old_algorithm_on_random_text():
+    import random  # pylint: disable=import-outside-toplevel
+    rng = random.Random(1963)
+    for _ in range(3000):
+        text = "".join(rng.choice("ab '\"\\\n$") for _ in range(rng.randint(0, 30)))
+        assert scan._join_continuations(text) == _join_continuations_reference(text), repr(text)
+
+
+def test_a_quote_dense_heredoc_is_judged_in_linear_time():
+    """작은따옴표가 빽빽한 168KB heredoc — 앞글자를 매번 다시 훑던 셈은 30초 훅 제한을 넘겼다(막힘이 된다)."""
+    import time  # pylint: disable=import-outside-toplevel
+    rows = "\n".join(f"INSERT INTO items (id, name, kind, note) VALUES ({i}, 'item {i}', 'basic', 'n/a');"
+                     for i in range(2000))
+    command = f"sqlite3 dev.db <<'SQL'\n{rows}\nSQL"
+    started = time.perf_counter()
+    assert scan.judge_command(command, None, "bash") == ({}, [])
+    assert time.perf_counter() - started < 5, "판정이 선형이 아니다"
+
+
 # --- 리포 스크립트의 공개 쓰기 — 게시 전 검사 훅은 도구 호출만 보고 스크립트의 subprocess 는 못 본다 (원장 #1940 M03 P2-16) ---
 # 스크립트가 안에서 부르는 gh 는 훅 밖이다 — 그 자리는 스크립트가 올리기 전에 `count_kinds` 로 직접 잰다. 새 자리가 생기면
 # 이 시험이 붉어져 같은 장치를 달게 한다(동작은 각 스크립트의 시험이 잰다).

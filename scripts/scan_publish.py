@@ -178,9 +178,15 @@ def _code_point(value: int) -> str:
 
 
 def _ansi_c_value(body: str) -> str:
-    """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body."""
+    """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body.
+
+    16진 숫자 없는 `\\x` · `\\u` · `\\U` 와 끝의 `\\c` 는 bash 처럼 글자 그대로 둔다(bash 5.3 실측). 이 함수는 모든 명령에
+    도는 훅 안에 있으니 어떤 입력에도 죽지 않아야 한다 — 정규식의 닫는 `$'` 를 여는 따옴표로 읽어도 그렇다(적대 패스
+    wf_9c34dba1-90b). / Bare `\\x` `\\u` `\\U` and a trailing `\\c` stay literal, as in bash; this never raises."""
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
+        if escape in ("x", "u", "U", "c"):
+            return "\\" + escape
         if escape[0] in "xuU":
             return _code_point(int(escape[1:], 16))
         if escape[0].isdigit():
@@ -1212,8 +1218,12 @@ def _count_value(value: str, measured: str) -> dict[str, int]:
 def _join_continuations(text: str) -> str:
     """bash 처럼 작은따옴표 밖의 `\\`+줄바꿈(줄 이음)을 지운다 — 쪼갠 대입 값 · 경로 · 키는 이어진 값으로 쓰인다.
     이스케이프한 백슬래시(`\\\\`) 뒤의 줄바꿈은 진짜 줄바꿈이다. heredoc 본문은 이 함수에 오기 전에 걷는다.
-    Remove backslash-newline outside single quotes, as bash does; heredoc bodies are stripped before this."""
+    Remove backslash-newline outside single quotes, as bash does; heredoc bodies are stripped before this.
+
+    큰따옴표 안인지는 쓴 글자를 한 번씩만 따라 센다 — 작은따옴표마다 앞글자를 다시 훑던 셈은 따옴표가 빽빽한 긴 명령에서
+    제곱 시간이라 30초 훅 제한을 넘겼다(적대 패스 wf_9c34dba1-90b). / Quote state is tracked incrementally (was quadratic)."""
     out: list[str] = []
+    state = _QuoteState()
     i, single = 0, False
     while i < len(text):
         ch = text[i]
@@ -1222,29 +1232,36 @@ def _join_continuations(text: str) -> str:
         elif ch == "\\" and i + 1 < len(text):
             if text[i + 1] != "\n":
                 out.append(text[i:i + 2])  # 이스케이프 두 글자 그대로 / an escape pair, kept
+                state.feed(text[i:i + 2])
             i += 2
             continue
-        elif ch == "'" and not _inside_double_quotes(out):
+        elif ch == "'" and state.quote != '"':
             single = True
         out.append(ch)
+        state.feed(ch)
         i += 1
     return "".join(out)
 
 
-def _inside_double_quotes(prefix: list[str]) -> bool:
-    """지금까지 쓴 글자가 큰따옴표 안에서 끝나는가 — 작은따옴표 · 이스케이프를 따라 센다. / Is the prefix inside "…"?"""
-    quote: str | None = None
-    escaped = False
-    for ch in "".join(prefix):
-        if escaped:
-            escaped = False
-        elif ch == "\\" and quote != "'":
-            escaped = True
-        elif quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-    return quote == '"'
+class _QuoteState:
+    """쓴 글자를 따라 따옴표 상태를 센다 — 작은따옴표 · 이스케이프를 따른다. / Quote state over the text written so far."""
+
+    __slots__ = ("quote", "escaped")
+
+    def __init__(self) -> None:
+        self.quote: str | None = None
+        self.escaped = False
+
+    def feed(self, chars: str) -> None:
+        for ch in chars:
+            if self.escaped:
+                self.escaped = False
+            elif ch == "\\" and self.quote != "'":
+                self.escaped = True
+            elif self.quote:
+                self.quote = None if ch == self.quote else self.quote
+            elif ch in "'\"":
+                self.quote = ch
 
 
 def _mask_quoted(text: str) -> str:
