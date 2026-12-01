@@ -890,6 +890,13 @@ def test_ansi_c_edge_escapes_decode_as_bash_does(body, bash_value):
     assert scan._ansi_c_value(body) == bash_value
 
 
+@pytest.mark.parametrize("digit", ["９", "٣", "８", "²"])
+def test_a_non_ascii_digit_after_a_backslash_does_not_crash(digit):
+    """`.` 갈래는 유니코드 숫자도 잡는다 — 8진 분기를 isdigit 로 거르면 `int('９', 8)` 로 죽는다(0~7 만 8진이다)."""
+    scan._ansi_c_value("\\" + digit)
+    assert scan.judge_command(f"grep 'x$' \"D:\\{digit}dir\\a.txt\"", None, "bash") == ({}, [])
+
+
 def _inside_double_quotes_reference(prefix):
     """고치기 전 스크립트의 큰따옴표 판정 그대로 — 새 셈과 코드를 나누지 않는 기준 / the old helper, verbatim."""
     quote, escaped = None, False
