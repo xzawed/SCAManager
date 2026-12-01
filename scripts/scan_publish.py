@@ -37,15 +37,18 @@ except ImportError:  # pragma: no cover — 리포 안의 파일이다 / it ship
 
 # 사람 것이 아닌 홈 — CI 러너(`runner` · `runneradmin`), Windows 공용 프로필(`Public` · `Default` · `All Users`), macOS 공용
 # 폴더(`Shared`), 이 리포 컨테이너의 앱 계정(Dockerfile `ENV HOME` — 시험이 Dockerfile 에서 읽어 대조한다). 이름 뒤는 경로
-# 끝이어야 한다 — 끝으로 보는 것은 구분자 · 공백 · 따옴표, 문장부호 뒤의 공백 · 끝, 한글 조사(비ASCII)뿐이다. `app2` ·
-# `Publicity` · `app+kim` 은 사람 이름일 수 있고, `/home/app/../kim` 은 남의 홈을 가리킨다(원장 #1963 N01 P2-4 · 축소 패스).
-# Homes of no person: CI runners, Windows shared profiles, the macOS shared folder, this repo's container app account. The
-# name ends only at a separator, space, quote, punctuation before a space or the end, or a glued Hangul particle; `/..` after
-# it points into someone else's home.
-_NAME_ENDS = r"(?![\\/]+\.\.)(?=[\\/\s\"'`]|[.,;:)\]>]+(?:[\s\"'`\\/]|$)|[^\x00-\x7f]|$)"
+# 끝이어야 한다 — 이름을 잇는 글자(영숫자 · `_ + @ $ % = ~ -` · 영숫자 앞의 `.`)가 뒤에 오면 다른 이름이다(`app2` ·
+# `Publicity` · `app+kim` · `app.bak`). 그 밖의 글자(공백 · 문장부호 · 괄호 · 셸 기호 · 한글 조사)는 끝이다. 공용 홈 뒤의
+# `/../` 는 남의 홈을 가리킨다(말줄임 `/...` 은 아니다 · 원장 #1963 N01 P2-4 · 축소 패스 wf_9048dd9c-2b8 · 재확인).
+# Homes of no person: CI runners, Windows shared profiles, the macOS shared folder, this repo's container app account. A
+# name-continuing character after it makes another name; anything else ends it. A `/../` hop points into another home.
+_NAME_ENDS = r"(?![\\/]+\.\.[\\/])(?![A-Za-z0-9_+@$%=~-])(?!\.[A-Za-z0-9])"
+_WINDOWS_SHARED = "public|default|all users"
 _NOT_PERSONAL_HOME = {
-    "windows": rf"(?i:runneradmin|public|default|all users){_NAME_ENDS}",
-    "mac": rf"(?:runner|Shared){_NAME_ENDS}",
+    "windows": rf"(?i:runneradmin|{_WINDOWS_SHARED}){_NAME_ENDS}",
+    # 드라이브 문자가 낱말에 붙은 Windows 경로(`x\nC:/Users/Public`)는 이 갈래로 온다 — 공용 프로필도 뺀다
+    # a drive path glued to a word lands here, so the Windows shared profiles are left out too
+    "mac": rf"(?:runner|runneradmin|Shared|(?i:{_WINDOWS_SHARED})){_NAME_ENDS}",
     "linux": rf"(?:runner|app){_NAME_ENDS}",
 }
 

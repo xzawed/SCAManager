@@ -75,6 +75,13 @@ _HARMLESS = [
     "CI 홈은 /home/runner.",
     "PATH=/home/app:/usr/local/bin",
     "(see /home/app), then",
+    # 재확인 wf_79bd34af-59d — 한국어 산문의 괄호 · 말줄임 · 물음표 · 마크다운 · 셸 관용구 · 낱말에 붙은 드라이브 경로
+    "CI 러너 홈(/home/runner)에서 돈다", "컨테이너 홈(/home/app)은 사람 것이 아니다", "(C:\\Users\\Public)은",
+    "CI 홈(C:\\Users\\runneradmin)에서", "files live under /home/app/... in the image", "C:\\Users\\Public\\...",
+    "Is it /home/app?", "It is /home/runner!", "**/home/app**", "*C:\\Users\\Public*", "[/home/app](https://example.com)",
+    "/home/app,다음", "/home/app#L1", "HOME=${HOME:-/home/app}", "-v ./data:/home/app:ro", "PATH=/home/runner:$PATH",
+    "cd /home/app;ls", "cd /home/app&&ls", "ls /home/app|wc -l", "{/home/app}", "x\\nC:/Users/Public/Desktop",
+    "1C:/Users/Default/x",
 ]
 
 
@@ -106,7 +113,7 @@ _NEXT_TO_A_SHARED_HOME = [
     "/" + "home/apple/x", "/" + "home/app-old/x", "/" + "home/app.bak/x", "/" + "home/runner-x/y",
     "C:\\Users\\Publicity\\x", "C:\\Users\\Default.alice\\x", "C:\\Users\\All\\x", "/Users/SharedBob/x",
     "/" + "home/app/../kim/x", "C:\\Users\\Public\\..\\kim\\x", "/" + "home/runner/../kim", "/" + "home/app+kim/x",
-    "C:/Users/Public%20kim/x",
+    "C:/Users/Public%20kim/x", "/" + "home/app@corp/x", "/" + "home/app=1/x",
 ]
 
 
