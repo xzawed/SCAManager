@@ -396,6 +396,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install pip-audit
+        id: install_pip_audit
         run: "pip install --only-binary=:all: pip-audit==2.10.1"
 
       - name: Audit app requirements for known vulnerabilities
@@ -413,6 +414,9 @@ jobs:
         # 예외(--ignore-vuln) 목록 · 근거 · 제거 조건은 scripts/semgrep_audit.py 한 곳에만 둔다(회고 원장 L09 P2-54).
         # Blocks only the PR that changes requirements-semgrep.txt; elsewhere it warns. The exception list,
         # reasons and removal conditions live in scripts/semgrep_audit.py; a weekly run reports through an issue.
+        # 앱 감사가 실패해도 돈다(pip-audit 설치가 됐다면) — 기본 조건이면 앞 스텝 실패에 같이 건너뛰어 그 결과가 가려진다.
+        # Runs even when the app audit fails, once pip-audit is installed; the default condition would skip it.
+        if: ${{ !cancelled() && steps.install_pip_audit.outcome == 'success' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

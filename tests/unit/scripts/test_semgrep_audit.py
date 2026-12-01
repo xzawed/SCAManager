@@ -10,12 +10,14 @@ semgrep 의 정확 전이 핀에 상류 권고가 뜨면 우리 쪽에서 고칠
 1. 막는 조건 — PR 이 `requirements-semgrep.txt` 를 바꿨거나 바꿨는지 못 쟀을 때 · 주간 실행(`--always-block`).
 2. 막지 않을 때는 감사가 실패해도 exit 0 · `::warning::` · job summary.
 3. 주간 실행의 알림은 **정확히 같은 제목**의 열린 이슈에 댓글, 없으면 새 이슈 — 비슷한 제목은 다른 이슈다.
-4. 배선 — CI 감사 스텝이 PR base/head 를 넘기고 전체 이력을 받는다 · 주간 워크플로는 늘 초록으로 끝낸다.
+4. 배선 — CI 감사 스텝이 PR base/head 를 넘기고 전체 이력을 받는다 · 앱 감사가 실패해도 돈다 ·
+   주간 워크플로는 늘 초록으로 끝낸다.
 5. 예외 목록(`--ignore-vuln`)은 스크립트 한 곳에만 있다.
 """
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess  # nosec B404 — 격리된 임시 리포와 가짜 gh 만
 from pathlib import Path
@@ -301,6 +303,90 @@ def test_ci_audit_step_passes_the_pr_range_and_fetches_history():
     assert "pull_request.head.sha" in str(passed.get("PR_HEAD_SHA")), passed
     checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout.get("with", {}).get("fetch-depth") == 0, "base 커밋이 없으면 «모름» 이 되어 늘 막는다"
+
+
+# 앱 감사가 실패해도 semgrep 감사는 돈다 — 기본 조건(`success()`)이면 앞 스텝 실패에 같이 건너뛰어 그 결과가 가려진다.
+# 이 꼴 하나만 받는다: 다른 조건은 이 시험이 뜻을 못 재므로 red 다(바꾸려면 이 시험도 같이 고친다).
+# Only this exact condition is accepted; any other form is unmeasured here and fails.
+_PAST_THE_APP_AUDIT = re.compile(r"!cancelled\(\) && steps\.([A-Za-z_][A-Za-z0-9_-]*)\.outcome == 'success'")
+
+
+def _condition(step: dict) -> str | None:
+    """스텝 `if:` 를 `${{ }}` · 공백 차이 없이 — 없으면 None(기본 `success()`)."""
+    raw = step.get("if")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return " ".join(text.split())
+
+
+def _command_lines(run: str) -> list[list[str]]:
+    return [shlex.split(line) for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
+def _runs_pip_audit(run: str) -> bool:
+    return any(tokens[i:i + 2] == ["-m", "pip_audit"] for tokens in _command_lines(run) for i in range(len(tokens)))
+
+
+def _installs_pip_audit(run: str) -> bool:
+    return any("install" in tokens and any(tok.startswith("pip-audit==") for tok in tokens)
+               for tokens in _command_lines(run))
+
+
+def _why_the_app_audit_hides_semgrep(steps: list[dict]) -> str | None:
+    """앱 감사의 실패가 semgrep 감사를 가리거나 앱 감사가 잡을 막지 못하면 그 사유, 아니면 None — 모르는 꼴도 사유다."""
+    semgrep = [i for i, step in enumerate(steps) if _script_args(step.get("run", ""))]
+    app = [i for i, step in enumerate(steps) if _runs_pip_audit(step.get("run", "")) and i not in semgrep]
+    if len(semgrep) != 1 or len(app) != 1:
+        return f"semgrep 감사 {len(semgrep)} · 앱 감사 {len(app)} 스텝 — 하나씩이어야 잰다"
+    at_semgrep, at_app = semgrep[0], app[0]
+    if at_semgrep < at_app:
+        return "semgrep 감사가 앱 감사보다 앞이다 — 이 시험이 아는 꼴이 아니다"
+    if "if" in steps[at_app] or "continue-on-error" in steps[at_app]:
+        return "앱 감사에 조건 · continue-on-error 가 있다 — 그 실패가 잡을 막지 못할 수 있다"
+    if "continue-on-error" in steps[at_semgrep]:
+        return "semgrep 감사에 continue-on-error 가 있다 — 그 파일을 바꾼 PR 을 막지 못한다"
+    match = _PAST_THE_APP_AUDIT.fullmatch(_condition(steps[at_semgrep]) or "")
+    if not match:
+        return (f"semgrep 감사 조건 {steps[at_semgrep].get('if')!r} — 앱 감사가 실패하면 같이 건너뛰거나"
+                " 이 시험이 뜻을 못 잰다")
+    named = [i for i, step in enumerate(steps) if step.get("id") == match.group(1)]
+    if len(named) != 1 or named[0] >= at_app:
+        return f"조건이 가리키는 스텝 `{match.group(1)}` 이 앱 감사보다 앞의 단 하나가 아니다"
+    if not _installs_pip_audit(steps[named[0]].get("run", "")):
+        return f"조건이 가리키는 스텝 `{match.group(1)}` 이 pip-audit 설치가 아니다"
+    return None
+
+
+_INSTALL = {"id": "install_pip_audit", "run": "pip install --only-binary=:all: pip-audit==2.10.1"}
+_APP = {"run": "python -m pip_audit -r requirements.txt -r requirements-dev.txt --desc on"}
+_PASSES = "${{ !cancelled() && steps.install_pip_audit.outcome == 'success' }}"
+
+
+@pytest.mark.parametrize("install, app, semgrep_if, hidden", [
+    (_INSTALL, _APP, None, True),  # 기본 success() — 앱 감사가 실패하면 건너뛴다
+    (_INSTALL, _APP, "${{ success() }}", True),
+    (_INSTALL, _APP, "${{ always() }}", True),  # 뜻은 비슷해도 이 시험이 아는 꼴이 아니다 — 못 재면 red
+    (_INSTALL, _APP, _PASSES, False),
+    (_INSTALL, _APP, "!cancelled()  &&  steps.install_pip_audit.outcome == 'success'", False),  # `${{ }}` · 공백 차이
+    (_INSTALL, {**_APP, "id": "app"}, "${{ !cancelled() && steps.app.outcome == 'success' }}", True),  # 앱 감사를 가리킴
+    ({**_INSTALL, "run": "pip install pyyaml"}, _APP, _PASSES, True),  # 가리킨 스텝이 설치가 아니다
+    (_INSTALL, {**_APP, "continue-on-error": True}, _PASSES, True),  # 앱 감사가 잡을 못 막는다
+    (_INSTALL, {**_APP, "if": "${{ !cancelled() }}"}, _PASSES, True),
+])
+def test_the_hiding_judge_sees_each_shape(install, app, semgrep_if, hidden):
+    """두 심음 — 지금 main 의 꼴(조건 없음)은 잡고, 고친 꼴만 통과시킨다."""
+    semgrep = {"run": "python scripts/semgrep_audit.py"} | ({"if": semgrep_if} if semgrep_if is not None else {})
+    steps = [{"uses": "actions/checkout@v7"}, install, app, semgrep]
+    assert (_why_the_app_audit_hides_semgrep(steps) is not None) is hidden, _why_the_app_audit_hides_semgrep(steps)
+
+
+def test_the_semgrep_audit_runs_even_when_the_app_audit_fails():
+    """🔴 앱 감사의 해석 실패(묶음 충돌 등)가 semgrep 감사를 가리면 그 PR 의 semgrep 권고가 안 보인다 (원장 #1963 P2-73)."""
+    steps = _workflow(_ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["dependency-audit"]["steps"]
+    assert _why_the_app_audit_hides_semgrep(steps) is None, _why_the_app_audit_hides_semgrep(steps)
 
 
 def test_the_weekly_workflow_audits_and_notifies_without_turning_red():
