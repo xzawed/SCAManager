@@ -180,16 +180,16 @@ def _code_point(value: int) -> str:
 def _ansi_c_value(body: str) -> str:
     """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body.
 
-    16진 숫자 없는 `\\x` · `\\u` · `\\U` 와 끝의 `\\c` 는 bash 처럼 글자 그대로 둔다(bash 5.3 실측). 이 함수는 모든 명령에
+    16진 숫자 없는 `\\x` · `\\u` · `\\U`, 끝의 `\\c`, 8진 숫자가 아닌 `\\8` · `\\9` 는 bash 처럼 글자 그대로 둔다(bash 5.3 실측). 이 함수는 모든 명령에
     도는 훅 안에 있으니 어떤 입력에도 죽지 않아야 한다 — 정규식의 닫는 `$'` 를 여는 따옴표로 읽어도 그렇다(적대 패스
     wf_9c34dba1-90b). / Bare `\\x` `\\u` `\\U` and a trailing `\\c` stay literal, as in bash; this never raises."""
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
-        if escape in ("x", "u", "U", "c"):
+        if escape in ("x", "u", "U", "c", "8", "9"):
             return "\\" + escape
         if escape[0] in "xuU":
             return _code_point(int(escape[1:], 16))
-        if escape[0].isdigit():
+        if escape[0] in "01234567":
             return chr(int(escape, 8) & 0xFF)
         if escape[0] == "c":
             return chr(ord(escape[1]) & 0x1F)

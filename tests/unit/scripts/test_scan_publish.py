@@ -869,6 +869,7 @@ _HONEST_NON_GH = [
     ("Bash", r"""grep -v '^$' "C:\Users\me\a.txt" | wc -l; echo 'lines'"""),
     ("Bash", r"""grep -c 'x$' "F:\xml\a.txt"; echo 'done'"""),
     ("Bash", r"echo $'no newline\c'"),
+    ("Bash", r"""grep -c 'x$' "D:\8bit\a.txt"; echo 'done'"""),
     ("Monitor", r"""tail -f 'app$' "C:\Users\me\app.log" | grep --line-buffered 'ERROR'"""),
 ]
 
@@ -878,9 +879,11 @@ def test_honest_non_gh_commands_neither_crash_nor_get_denied(tool, command, tmp_
     assert _hook(monkeypatch, capsys, command, tmp_path, tool=tool) is None, command
 
 
-# witness-corpus: bash 5.3.15 실측(`printf '%s' $'…' | od -c`) — 16진 숫자 없는 \x · \u · \U 와 끝의 \c 는 글자 그대로 남는다
+# witness-corpus: bash 5.3.15 실측(`printf '%s' $'…' | od -c`) — 16진 숫자 없는 \x · \u · \U, 끝의 \c, 8진 숫자가 아닌 \8 · \9 는
+# 글자 그대로 남는다(\8 · \9 는 재확인 wf_e1cf740b-826 이 찾았다)
 @pytest.mark.parametrize(("body", "bash_value"), [
     (r"a\xZ", r"a\xZ"), (r"a\u", r"a\u"), (r"a\UZ", r"a\UZ"), (r"a\c", r"a\c"), (r"\x", r"\x"),
+    (r"a\8b", r"a\8b"), (r"\9", r"\9"), (r"\101", "A"),
     (r"\x67h", "gh"), (r"\cA", "\x01"),
 ])
 def test_ansi_c_edge_escapes_decode_as_bash_does(body, bash_value):
