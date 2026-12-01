@@ -341,7 +341,9 @@ def _plain(step: dict, run: re.Pattern, keys: set[str]) -> bool:
 
 
 def _why_the_app_audit_hides_semgrep(job: dict) -> str | None:
-    """앱 감사의 실패가 semgrep 감사를 가리거나, 두 감사 중 하나가 잡을 막지 못할 수 있으면 그 사유 — 아니면 None."""
+    """잡 키 · 세 스텝(설치 · 앱 감사 · semgrep 감사)이 허용 꼴이 아니거나 semgrep 감사가 앱 감사 실패에 같이 건너뛰면
+    그 사유 — 아니면 None. 다른 스텝 · 워크플로 수준 키 · env 값은 보지 않는다(그쪽의 방해는 이 꼴 검사로 못 닫는다).
+    """
     if not set(job) <= {"name", "runs-on", "timeout-minutes", "steps"}:
         return f"잡 키 {sorted(job)} — 조건 · continue-on-error · needs 등은 감사 실패를 초록으로 만들 수 있다"
     steps = job.get("steps", [])
