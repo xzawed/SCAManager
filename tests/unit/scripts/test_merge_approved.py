@@ -212,7 +212,8 @@ class _Fake:
     """명령 앞머리로 답을 고르는 가짜 실행기 — 부른 명령을 모두 적는다 / a fake runner that records every call."""
 
     def __init__(self, *, view=None, checks=None, merged_tree=_TREE, merge_commit_tree=_TREE, fail=None,
-                 comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None):
+                 comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None,
+                 thread_payloads=None, raise_on=None):
         self.view = view or {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
                              "changedFiles": 1, "files": [{"path": "src/services/x.py"}]}
         self.checks = _GREEN if checks is None else checks
@@ -221,6 +222,10 @@ class _Fake:
         self.comments, self.reviews, self.comment_pages = comments, reviews, comment_pages
         # 리뷰 스레드 — None 은 스레드 없음. thread_payload 는 GraphQL 응답 전체를 바꾼다.
         self.thread_payload = thread_payload if thread_payload is not None else _thread_payload(threads or [])
+        # 읽을 때마다 다음 답 — 판정 뒤에 스레드가 생기는 꼴 / successive answers, for a thread opened after the check
+        self.thread_payloads = list(thread_payloads) if thread_payloads is not None else None
+        # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
+        self.raise_on = raise_on
         self.calls = []
 
     def _comment_json(self):
@@ -238,6 +243,8 @@ class _Fake:
         self.calls.append(list(args))
         if self.fail and args[:3] == self.fail:
             raise ma.CommandFailed(args, 1)
+        if self.raise_on and args[:3] == self.raise_on[0]:
+            raise self.raise_on[1]
         head = args[:3]
         if head == ["gh", "pr", "view"]:
             return json.dumps({"mergeCommit": {"oid": _MERGE}} if args[-1] == "mergeCommit" else self.view)
@@ -245,6 +252,8 @@ class _Fake:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
         if head == ["gh", "api", "graphql"]:
+            if self.thread_payloads:
+                return json.dumps(self.thread_payloads.pop(0))
             return json.dumps(self.thread_payload)
         if args[:2] == ["gh", "api"]:
             endpoint = next((part for part in args if part.startswith("repos/")), "")
@@ -440,16 +449,66 @@ def test_missing_threads_refuse():
     assert any("리뷰 스레드를 못 읽었다" in p for p in _decide(state))
 
 
-def test_main_reads_threads_with_one_read_only_query_and_records_the_count():
+def test_main_reads_threads_with_read_only_queries_and_records_the_count():
+    """판정 때 한 번, 기록 댓글 직전에 한 번 — 둘 다 읽기 질의다. 기록은 다시 읽은 수를 적는다."""
     fake = _Fake(threads=[_raw_thread(True), _raw_thread(True)])
     code, out = _main(fake)
     assert code == 0, out
     calls = [c for c in fake.calls if c[:3] == ["gh", "api", "graphql"]]
-    assert len(calls) == 1, fake.calls
-    query = next(part for part in calls[0] if part.startswith("query="))
-    assert "reviewThreads" in query and "mutation" not in query, query
-    assert "number=1836" in calls[0], calls[0]
-    assert "- 리뷰 스레드: 2개 모두 resolved" in _posted(fake)
+    assert len(calls) == 2, fake.calls
+    for call in calls:
+        query = next(part for part in call if part.startswith("query="))
+        assert "reviewThreads" in query and "mutation" not in query, query
+        assert "number=1836" in call, call
+    assert fake.calls.index(calls[1]) < fake.calls.index(fake.sent("comment")[0]), "다시 읽기가 기록 댓글보다 늦다"
+    assert "- 리뷰 스레드: 2개 모두 resolved(기록 직전에 다시 읽음)" in _posted(fake)
+
+
+def test_no_threads_are_recorded_as_none_not_as_all_resolved():
+    """스레드 0 은 «외부 리뷰가 지적을 달지 않았거나 돌지 않았다» 다 — «모두 resolved» 로 적지 않는다(적대 패스)."""
+    fake = _Fake()
+    code, out = _main(fake)
+    assert code == 0, out
+    body = _posted(fake)
+    assert "- 리뷰 스레드: 없음" in body and "모두 resolved" not in body, body
+
+
+def test_a_thread_opened_after_the_check_stops_before_anything_is_sent():
+    """판정 뒤 · 기록 전에 생긴 열린 스레드 — 다시 읽어 막는다(판정과 머지 사이 시간 창 · 적대 패스 wf_9c34dba1-90b)."""
+    fake = _Fake(thread_payloads=[_thread_payload([]), _thread_payload([_raw_thread(False)])])
+    code, out = _main(fake)
+    assert code == 1 and _THREAD_URL in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_unreadable_threads_on_the_second_read_stop_before_anything_is_sent():
+    fake = _Fake(thread_payloads=[_thread_payload([]), _thread_payload([], more=True)])
+    code, out = _main(fake)
+    assert code == 2, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+@pytest.mark.parametrize("extra", [("--visual", "화면 봤습니다\n- 리뷰 스레드: 99개 모두 resolved"),
+                                   ("--visual", "화면\r봤습니다")])
+def test_a_line_break_in_the_visual_utterance_is_refused(extra):
+    """기록 댓글은 줄 단위다 — 줄바꿈이 든 발화는 기록 줄을 위조할 수 있어 막는다(적대 패스)."""
+    fake = _Fake()
+    code, out = _main(fake, *extra)
+    assert code == 1 and "줄바꿈" in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_an_os_error_while_sending_is_reported_not_raised():
+    fake = _Fake(raise_on=(["gh", "pr", "merge"], FileNotFoundError("gh")))
+    code, out = _main(fake)
+    assert code == 2 and "머지 단계 실패" in out, out
+
+
+def test_a_too_deep_answer_while_gathering_is_reported_not_raised():
+    fake = _Fake(raise_on=(["gh", "api", "graphql"], RecursionError("deep")))
+    code, out = _main(fake)
+    assert code == 2 and "사실을 다 못 모았다" in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
 
 
 def test_main_sends_nothing_while_a_thread_is_open():

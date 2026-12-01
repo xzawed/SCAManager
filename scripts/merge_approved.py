@@ -14,8 +14,9 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
   3. `src/templates/` · `src/static/` · `src/i18n/` 를 바꾼 PR 은 사용자가 화면을 본 발화(`--visual`)가 있다 — 정적
      시험 통과는 근거가 아니다. 문구도 화면이다(길이가 줄바꿈을 바꾼다). 바꾼 파일 목록을 다 못 읽으면 시각 변경으로 본다.
   4. main 과 합친 트리 = 시험한 트리(기본 = PR head 의 트리 · 합친 트리를 따로 돌렸으면 `--tested-tree`).
-  5. 리뷰 스레드가 모두 resolved 다 — 외부 리뷰(Cursor 등)의 지적을 읽고 답해 닫은 뒤에만 머지한다. 지난 head 에 단
-     스레드(outdated)도 센다. 다음 쪽이 있어(100개 넘음) 다 못 읽었거나 꼴을 못 읽으면 막는다.
+  5. 리뷰 스레드가 모두 resolved 다 — 판정 때와 기록 댓글 직전에 두 번 읽는다. 지난 head 에 단 스레드(outdated)도 센다.
+     resolve 여부만 본다 — 답을 달았는지, 리뷰 본문 · 이슈 댓글로 단 지적은 보지 않는다. 다음 쪽이 있어(100개 넘음) 다 못
+     읽었거나 꼴을 못 읽으면 막는다. 발화에 줄바꿈이 있으면 막는다(기록 댓글의 줄을 위조할 수 있다).
 건 뒤에는 PR 에 승인 기록 댓글(발화 인용 · 근거 댓글 · head · 화면 확인 · 트리)을 남기고 `--match-head-commit` 으로 머지한 다음,
 머지 커밋의 트리가 시험한 트리인지 다시 본다. 발화는 사용자가 한 말을 그대로 옮긴다 — 지어내지 않는다.
 """
@@ -71,6 +72,10 @@ class CommandFailed(RuntimeError):
     def __init__(self, args, returncode):
         super().__init__(f"exit {returncode}: {' '.join(args[:4])} …")
         self.returncode = returncode
+
+
+# 사실을 못 읽은 것 — 막는다(종료 2). 너무 깊은 JSON 도 여기다 / facts that could not be read; refuse with exit 2
+_UNREADABLE = (CommandFailed, ValueError, AttributeError, TypeError, RecursionError)
 
 
 def _run(args, ok_codes=frozenset({0})):
@@ -302,6 +307,8 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
     problems = []
     if not approval.strip():
         problems.append("승인 발화(--approval)가 비었다")
+    if any(mark in (text or "") for text in (approval, visual) for mark in "\r\n"):
+        problems.append("발화(--approval · --visual)에 줄바꿈이 있다 — 기록 댓글은 줄 단위라 줄을 위조할 수 있다 · 한 줄로 받는다")
     # fullmatch — `$` 는 끝 줄바꿈 앞에서도 맞는다(Grok da1b75aa) / `$` also matches before a trailing newline
     if not _HEX.fullmatch(head):
         problems.append("--head 는 7~40자리 16진수다")
@@ -352,7 +359,8 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
         f"- head: `{state['head']}` — 승인한 head 로만 머지한다(`--match-head-commit`)",
         f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else "- 화면 확인: 시각 변경 없음",
         f"- 검사: {len(checks)}개 통과(required {len(state['required'])}개 포함)",
-        f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved",
+        (f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved(기록 직전에 다시 읽음)" if state["threads"]
+         else "- 리뷰 스레드: 없음 — 외부 리뷰가 스레드를 달지 않았거나 돌지 않았다"),
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
     ]
     return "\n".join(lines) + "\n"
@@ -386,7 +394,7 @@ def main(argv=None, *, run=_run, out=print) -> int:
     tested_tree = (args.tested_tree or "").strip() or None
     try:
         state = gather(args.pr, run)
-    except (CommandFailed, ValueError, AttributeError, TypeError) as exc:
+    except _UNREADABLE as exc:
         out(f"⛔ 사실을 다 못 모았다 — 머지하지 않는다: {exc}")
         return 2
     evidence = matching_approval(state, args.approval)
@@ -405,6 +413,23 @@ def main(argv=None, *, run=_run, out=print) -> int:
     if args.check:
         out(f"✅ PR #{args.pr} 조건 충족(--check — 댓글 · 머지 안 함)")
         return 0
+    # 판정 뒤에 생긴 스레드 — 기록 댓글 직전에 다시 읽는다. 창은 댓글 · 머지 한 번으로 줄 뿐 닫히지 않는다(서버 쪽은 ruleset 의
+    # 스레드 해결 요구 · 적대 패스 wf_9c34dba1-90b). / Re-read right before the record; the window narrows, it does not close.
+    try:
+        state["threads"] = _review_threads(run, args.pr)
+    except _UNREADABLE as exc:
+        out(f"⛔ 기록 직전 리뷰 스레드를 다 못 읽었다 — 머지하지 않는다: {exc}")
+        return 2
+    late = _thread_problems(state)
+    if late:
+        out(f"⛔ PR #{args.pr} 판정 뒤에 열린 리뷰 스레드 — 머지하지 않는다:")
+        for problem in late:
+            out(f"  - {problem}")
+        return 1
+    body = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence)
+    if count_kinds(body):
+        out("⛔ 머지 기록 댓글에 비밀값 · 개인정보 꼴 — 머지하지 않는다(값은 열지 않는다)")
+        return 1
     expected = tested_tree or state["head_tree"]
     try:
         run(["gh", "pr", "comment", str(args.pr), "--body", body])
@@ -412,7 +437,7 @@ def main(argv=None, *, run=_run, out=print) -> int:
         merge_commit = _json(run, ["gh", "pr", "view", str(args.pr), "--json", "mergeCommit"])["mergeCommit"]["oid"]
         run(["git", "fetch", "-q", "origin", _BASE])
         merged = run(["git", "rev-parse", f"{merge_commit}^{{tree}}"]).strip()
-    except (CommandFailed, ValueError, KeyError, TypeError) as exc:
+    except (CommandFailed, ValueError, KeyError, TypeError, OSError) as exc:
         out(f"⛔ 머지 단계 실패 — PR 상태를 직접 본다: {exc}")
         return 2
     if merged != expected:
