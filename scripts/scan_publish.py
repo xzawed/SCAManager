@@ -1231,8 +1231,8 @@ def _join_continuations(text: str) -> str:
             single = ch != "'"
         elif ch == "\\" and i + 1 < len(text):
             if text[i + 1] != "\n":
-                out.append(text[i:i + 2])  # 이스케이프 두 글자 그대로 / an escape pair, kept
-                state.feed(text[i:i + 2])
+                # 이스케이프 두 글자 그대로 — 상태는 안 바뀐다(백슬래시가 다음 글자를 먹는다) / an escape pair; state unchanged
+                out.append(text[i:i + 2])
             i += 2
             continue
         elif ch == "'" and state.quote != '"':
