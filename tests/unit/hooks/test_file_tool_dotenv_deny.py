@@ -1,5 +1,5 @@
-"""파일 도구 · 위임 실행의 차단면 — settings 의 거부 목록을 훅의 .env 이름 판정과 대조한다(원장 #1940 M08).
-File tools and delegated execution: the settings deny list is checked against the hook's .env name test.
+"""파일 도구 · 위임 실행 · 발송 도구의 차단면 — settings 의 거부 목록을 훅의 .env 이름 판정과 대조한다(원장 #1940 M08 ·
+#1963 결정 14). / File tools, delegated execution and outbound tools: the settings deny list against the hook's .env test.
 
 credential 훅은 셸 도구(Bash · PowerShell)와 운영 MCP 만 본다. Read · Grep · Glob 으로 .env 를 여는 길과 Grok 위임
 실행은 그 훅 밖이다 — 그 길은 `.claude/settings.json` `permissions.deny` 가 막는다. Claude Code 는 Read 거부를
@@ -132,3 +132,34 @@ def test_grok_runs_in_plan_mode_only():
     assert not missing, f"셸을 도는 Grok 도구가 거부 목록에 없다: {missing}"
     over = [tool for tool in _GROK_KEPT if _GROK + tool in rules or f"{_GROK}*" in rules]
     assert not over, f"계획 · 상태 도구까지 막았다 — claim-review 를 부를 길이 없다: {over}"
+
+
+# 외부로 되돌릴 수 없이 나가는 도구 — 메일 발송 · 자동 전달 필터, Drive 쓰기 · 접근 요청 메일, 캘린더 초대 · 취소 · 응답.
+# 이 리포 작업은 쓰지 않는다(원장 #1963 결정 14). 읽기 도구(검색 · 조회)는 남긴다.
+# Outbound tools this repo never uses (mail, Drive writes, calendar invites); read tools stay.
+_OUTBOUND = {
+    "mcp__plugin_small-business_gmail__": ("send_message", "forward", "reply", "create_draft", "update_draft",
+                                           "create_filter"),
+    "mcp__plugin_small-business_google-drive__": ("create_file", "update_file", "upload_file_revision", "copy_file",
+                                                  "request_access"),
+    "mcp__plugin_small-business_google-calendar__": ("create_event", "update_event", "delete_event",
+                                                     "respond_to_event"),
+}
+_OUTBOUND_KEPT = ("mcp__plugin_small-business_gmail__search_threads", "mcp__plugin_small-business_google-drive__read_file_content",
+                  "mcp__plugin_small-business_google-calendar__list_events")
+
+
+def test_outbound_send_tools_are_denied_and_reads_are_kept():
+    """🔴 gh 밖 발송 도구는 게시 전 검사(셸 명령만 잰다)가 닿지 않는다 — 거부 목록이 이름으로 막는다. 대조군: 읽기 도구는
+    막지 않는다(서버 통째 거부 `mcp__…` · 글롭이면 red)."""
+    rules = set(_deny_rules())
+    missing = [server + tool for server, tools in _OUTBOUND.items() for tool in tools if server + tool not in rules]
+    assert not missing, f"발송 도구가 거부 목록에 없다: {missing}"
+    over = [kept for kept in _OUTBOUND_KEPT if any(_denies(rule, kept) for rule in rules)]
+    assert not over, f"읽기 도구까지 막았다: {over}"
+
+
+def _denies(rule: str, tool: str) -> bool:
+    """거부 규칙이 그 MCP 도구에 걸리는가 — 이름 그대로 · 서버 이름만(서버 통째) · 글롭.
+    Does a deny rule hit the tool: exact name, the bare server name (whole server), or a glob."""
+    return rule in (tool, tool.rsplit("__", 1)[0]) or fnmatch.fnmatchcase(tool, rule)

@@ -90,12 +90,14 @@
 2. 에이전트에게 알릴 것은 stdout 전체를 JSON 한 개로 낸다 — `hookSpecificOutput.additionalContext`(에이전트) ·
    `systemMessage`(사람). PreToolUse · PostToolUse 의 plain stdout 은 디버그 로그로만 간다. 시험(`tests/unit/hooks/`)은
    출력을 JSON 으로 파싱해 채널까지 단언한다.
-3. 운영 MCP 허용 목록(`.claude/hooks/block_credential_dump.py::_PROD_RAILWAY_MCP_READS = frozenset` · 그 Supabase 짝)을 바꾸면
-   문서가 처방한 MCP 도구 이름을 `git grep -n "MCP" -- docs/` 로 모아 목록과 대조한다.
-4. 공개 쓰기(gh 의 Issue · PR 본문 · 댓글 · 릴리스 노트)는 `scripts/scan_publish.py` 가 훅으로 먼저 잰다 — 비밀값 · 개인정보 꼴이
-   있으면 막고 종류 · 개수만 알린다. 본문 파일 경로는 그대로 적는다(명령 치환 · 정의 안 된 변수는 못 재서 막는다).
+3. 운영 MCP 허용 목록(`.claude/hooks/block_credential_dump.py::_PROD_RAILWAY_READS =` — 로컬 MCP · 커넥터 두 목록의 합 · 그
+   Supabase 짝)을 바꾸면 문서가 처방한 MCP 도구 이름을 `git grep -n "MCP" -- docs/` 로 모아 목록과 대조한다.
+4. 공개 쓰기(gh 의 Issue · PR 본문 · 댓글 · 릴리스 노트)는 `scripts/scan_publish.py` 가 셸 호출마다 훅으로 먼저 잰다 — 꼴이
+   있으면 막고 종류 · 개수만 알린다. 본문은 앞선 호출(Write)에서 만들고 게시 명령에는 글자 경로를 준다. 변수는 큰따옴표로 감싸
+   값을 받는 플래그 뒤나 api 경로 낱말 안에만 둔다 — 따옴표 밖 변수 · 명령 치환은 못 재서 막는다.
 5. 훅 밖의 길은 `.claude/settings.json` `permissions.deny` 가 막는다 — 파일 도구의 .env 꼴(작업 폴더 아래 `.env.*` 전체 ·
-   템플릿만 `!` 예외, 그 밖은 `//**/` 이름 목록)과 Grok 의 셸 도구. Read 거부는 Grep · Glob 과 이름을 적은 셸의 cat · grep · ls
+   템플릿만 `!` 예외, 그 밖은 `//**/` 이름 목록), Grok 의 셸 도구, 이 리포가 쓰지 않는 외부 발송 도구(메일 · Drive · 캘린더
+   쓰기). Read 거부는 Grep · Glob 과 이름을 적은 셸의 cat · grep · ls
    에도 걸려, 남는 값 없는 확인은 `test -f .env` 다(이름 · 개수는 사용자 `!`). .env 꼴 이름을 넓히면 훅 `_is_dotenv_name` 과
    거부 목록을 같이 고친다 — 시험이 둘을 대조한다. Monitor 는 Bash 와 같은 판정을, AntiGravity 위임은 계획 모드 인자만
    통과를 받는다(credential 훅 · 모르는 AntiGravity 도구는 막는 쪽).

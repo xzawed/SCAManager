@@ -35,7 +35,22 @@
       "Read(//**/*[._-]env[._-]copy*)",
       "mcp__plugin_grok_grok-build__grok_build_delegate",
       "mcp__plugin_grok_grok-build__grok_build_verify",
-      "mcp__plugin_grok_grok-build__grok_cli"
+      "mcp__plugin_grok_grok-build__grok_cli",
+      "mcp__plugin_small-business_gmail__send_message",
+      "mcp__plugin_small-business_gmail__forward",
+      "mcp__plugin_small-business_gmail__reply",
+      "mcp__plugin_small-business_gmail__create_draft",
+      "mcp__plugin_small-business_gmail__update_draft",
+      "mcp__plugin_small-business_gmail__create_filter",
+      "mcp__plugin_small-business_google-drive__create_file",
+      "mcp__plugin_small-business_google-drive__update_file",
+      "mcp__plugin_small-business_google-drive__upload_file_revision",
+      "mcp__plugin_small-business_google-drive__copy_file",
+      "mcp__plugin_small-business_google-drive__request_access",
+      "mcp__plugin_small-business_google-calendar__create_event",
+      "mcp__plugin_small-business_google-calendar__update_event",
+      "mcp__plugin_small-business_google-calendar__delete_event",
+      "mcp__plugin_small-business_google-calendar__respond_to_event"
     ]
   },
   "hooks": {

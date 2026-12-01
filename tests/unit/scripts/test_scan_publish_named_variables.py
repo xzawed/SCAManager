@@ -6,7 +6,7 @@ Publish scan: named variables and command substitutions that expand into whole a
 """
 import pytest
 
-from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
 
 
 @pytest.fixture
@@ -46,6 +46,10 @@ def work(tmp_path, monkeypatch):
     pytest.param('gh api repos/o/r/issues -Fbody="$X"', "Bash", id="api-field-value-may-read-a-file"),
     pytest.param("gh api repos/o/r/issues $X", "Bash", id="read-looking-api-with-unquoted-variable"),
     pytest.param('gh api repos/o/r/issues "$X"', "Bash", id="read-looking-api-with-quoted-variable"),
+    # 원장 #1963 N01 P2-1 — 따옴표 없는 경로 안의 변수(낱말 중간)도 막는다(N=1 같은 글자 대입 · 반복문 목록은 풀지 않는다)
+    pytest.param("N=1; gh api repos/o/r/issues/$N/comments", "Bash", id="unquoted-variable-inside-an-api-path"),
+    pytest.param('for n in 1955 1957; do gh api repos/o/r/issues/$n/comments --jq ".[]"; done', "Bash",
+                 id="loop-variable-inside-an-unquoted-api-path"),
     # 작은따옴표 안의 백슬래시는 이스케이프가 아니다 — 따옴표는 둘째 `'` 에서 닫히고 `$FILES` 는 따옴표 밖이다(반박 고정)
     pytest.param("FILES='main dirty.md'; gh release create v1 --target 'x\\'$FILES", "Bash",
                  id="backslash-does-not-escape-inside-single-quotes"),
@@ -89,7 +93,21 @@ def test_a_quoted_variable_outside_a_value_flag_is_unread(command, work, monkeyp
     pytest.param('gh pr create -t t --body-file clean.md "x$Y"', "Bash", id="expansion-after-a-literal-prefix"),
     pytest.param("gh gist create @clean.md", "Bash", id="bash-at-file-name-is-not-a-splat"),
     pytest.param('N=1; gh api "repos/o/r/pulls/$N/comments" --jq .x', "Bash", id="read-api-with-a-quoted-path-variable"),
+    pytest.param('for n in 1955 1957; do gh api "repos/o/r/issues/$n/comments" --jq ".[]"; done', "Bash",
+                 id="loop-variable-inside-a-quoted-api-path"),
 ])
 def test_measured_slots_literals_and_reads_pass(command, tool, work, monkeypatch, capsys):
     """대조군 — 재는 값 자리의 따옴표 친 변수 · 읽기 호출 · 이스케이프는 그대로다."""
     assert not _denied(_hook(monkeypatch, capsys, command, work, tool=tool)), command
+
+
+def test_a_blocked_api_path_variable_is_told_the_form_that_passes(work, monkeypatch, capsys):
+    """🔴 막힘 사유가 통과하는 꼴(경로 낱말을 큰따옴표로)을 알려 준다 — 정직한 읽기가 막혀도 바로 고쳐 부른다(원장 #1963
+    N01 P2-1). 알려 준 꼴을 그대로 적용한 명령은 통과한다(처방이 거짓이면 red)."""
+    blocked = _hook(monkeypatch, capsys, "N=1; gh api repos/o/r/issues/$N --jq .x", work)
+    hint = '"repos/o/r/issues/$N"'
+    assert _denied(blocked) and hint in _reason(blocked), blocked
+    assert not _denied(_hook(monkeypatch, capsys, f"N=1; gh api {hint} --jq .x", work))
+    # 처방의 단서도 사실이어야 한다 — 변수로 시작하는 낱말은 감싸도 막힌다(축소 패스 wf_9048dd9c-2b8 의 반례)
+    head = _hook(monkeypatch, capsys, 'R=repos/o/r; gh api "$R/issues/1" --jq .x', work)
+    assert _denied(head) and "변수로 시작하는 낱말은 감싸도 막힌다" in _reason(head), head

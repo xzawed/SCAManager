@@ -10,6 +10,7 @@ Two execution paths that bypassed the hooks: the Monitor tool and AntiGravity de
 훅은 배선된 방식대로 subprocess 로 돌린다 — 함수만 재면 main() 이 그 함수를 부르지 않아도 초록이다(«거짓 집행자»).
 """
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,9 @@ from tests.unit.hooks.test_block_credential_dump import pretooluse_commands_for
 _ROOT = Path(__file__).resolve().parents[3]
 _HOOK = _ROOT / ".claude" / "hooks" / "block_credential_dump.py"
 _SCAN = _ROOT / "scripts" / "scan_publish.py"
+# 게시 전 검사를 부르는 훅 명령 — 경로 · 모듈(`-m scripts.scan_publish`) · 대소문자 표기 어느 쪽이든(축소 패스 wf_9048dd9c-2b8)
+# A hook command that runs the publish scan, however it is spelled (path, module, case).
+_PUBLISH_SCAN = re.compile(r"scan_publish", re.I)
 _SETTINGS = _ROOT / ".claude" / "settings.json"
 _AG = "mcp__plugin_antigravity-delegate_antigravity-delegate__"
 
@@ -61,7 +65,23 @@ def test_the_publish_scan_is_wired_for_both_shells_and_monitor_only():
         assert any("scan_publish.py --hook" in c for c in commands), (tool, commands)
     for tool in ("mcp__claude_ai_Railway__get-logs", "mcp__railway__list_deployments", _AG + "start_ag_task"):
         commands = pretooluse_commands_for(_settings(), tool)
-        assert commands and not [c for c in commands if "scan_publish.py" in c], (tool, commands)
+        assert commands and not [c for c in commands if _PUBLISH_SCAN.search(c)], (tool, commands)
+
+
+# 게시 전 검사가 판정하는 도구 — 훅은 `tool_input.command` 만 읽는다 / the tools whose `command` the scan reads
+_COMMAND_TOOLS = {"Bash", "PowerShell", "Monitor"}
+
+
+def test_the_publish_scan_matcher_names_only_tools_with_a_command():
+    """🔴 게시 전 검사 항목의 matcher 는 command 를 받는 도구 이름만 든다 — command 가 없는 도구로 넓히면 그 페이로드는
+    빈 글로 판정돼 통과한다(판정 0 인 초록 가드 · 원장 #1963 N01 P2-6). 넓히려면 그 도구의 추출기가 먼저다."""
+    groups = [group for group in _settings()["hooks"]["PreToolUse"]
+              if any(_PUBLISH_SCAN.search(hook.get("command", "")) for hook in group.get("hooks", []))]
+    assert groups, "게시 전 검사 항목이 없다 — 계기가 비었다"
+    for group in groups:
+        names = group.get("matcher", "").split("|")
+        assert all(re.fullmatch(r"[A-Za-z]+", name) for name in names), group["matcher"]  # 정규식이면 무엇이 드는지 모른다
+        assert set(names) <= _COMMAND_TOOLS, group["matcher"]
 
 
 # --- 2. Monitor — Bash 와 같은 판정 ------------------------------------------------------------------
