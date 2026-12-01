@@ -4,7 +4,8 @@
 리포는 공개다. Issue · PR 본문 · 댓글은 올리는 순간 공개되고 편집 이력에 남는다. 그래서 올리기 **전에** 잰다.
 
 - 파일 검사: `py -3 scripts/scan_publish.py <파일>...` — 파일마다 꼴별 개수를 찍고, 하나라도 있으면 exit 1.
-- 훅: `.claude/settings.json` PreToolUse(`if: Bash(gh *)` · `PowerShell(gh *)` — gh 명령에만 뜬다 · `onFailure: "block"`).
+- 훅: `.claude/settings.json` PreToolUse(Bash · PowerShell · Monitor 의 모든 호출에 거름 없이 뜬다 — gh 낱말이 없으면 판정 첫
+  줄이 바로 통과시킨다 · `onFailure: "block"`). gh 로 시작하는 명령에만 띄우면 쪼갠 이름 같은 꼴이 훅에 닿지 않는다.
   명령 글자 전체와 그 명령이 가리키는 본문 파일(`--body-file` · `-F` · `--notes-file` · api 의 `key=@파일` · `--input`)을 재고,
   꼴이 있으면 deny 한다(종류 · 개수만 알린다). 경로를 못 풀거나 파일을 못 읽으면 막는다(못 재면 red). 게시될 인라인 글
   (`--body` · `--title` · api 필드 · gist 설명 · 머지 제목)의 변수도 같은 명령 안의 글자 대입으로 못 풀면 막는다.
@@ -177,12 +178,18 @@ def _code_point(value: int) -> str:
 
 
 def _ansi_c_value(body: str) -> str:
-    """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body."""
+    """`$'…'` 안의 글자를 bash 처럼 푼다(`\\x67` · `\\147` · `\\u0067` · `\\cX` · `\\n` …). / Decode a `$'…'` body.
+
+    16진 숫자 없는 `\\x` · `\\u` · `\\U`, 끝의 `\\c`, 8진 숫자가 아닌 `\\8` · `\\9` 는 bash 처럼 글자 그대로 둔다(bash 5.3 실측). 이 함수는 모든 명령에
+    도는 훅 안에 있으니 어떤 입력에도 죽지 않아야 한다 — 정규식의 닫는 `$'` 를 여는 따옴표로 읽어도 그렇다(적대 패스
+    wf_9c34dba1-90b). / Bare `\\x` `\\u` `\\U` and a trailing `\\c` stay literal, as in bash; this never raises."""
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
+        if escape in ("x", "u", "U", "c", "8", "9"):
+            return "\\" + escape
         if escape[0] in "xuU":
             return _code_point(int(escape[1:], 16))
-        if escape[0].isdigit():
+        if escape[0] in "01234567":
             return chr(int(escape, 8) & 0xFF)
         if escape[0] == "c":
             return chr(ord(escape[1]) & 0x1F)
@@ -1211,8 +1218,12 @@ def _count_value(value: str, measured: str) -> dict[str, int]:
 def _join_continuations(text: str) -> str:
     """bash 처럼 작은따옴표 밖의 `\\`+줄바꿈(줄 이음)을 지운다 — 쪼갠 대입 값 · 경로 · 키는 이어진 값으로 쓰인다.
     이스케이프한 백슬래시(`\\\\`) 뒤의 줄바꿈은 진짜 줄바꿈이다. heredoc 본문은 이 함수에 오기 전에 걷는다.
-    Remove backslash-newline outside single quotes, as bash does; heredoc bodies are stripped before this."""
+    Remove backslash-newline outside single quotes, as bash does; heredoc bodies are stripped before this.
+
+    큰따옴표 안인지는 쓴 글자를 한 번씩만 따라 센다 — 작은따옴표마다 앞글자를 다시 훑던 셈은 따옴표가 빽빽한 긴 명령에서
+    제곱 시간이라 30초 훅 제한을 넘겼다(적대 패스 wf_9c34dba1-90b). / Quote state is tracked incrementally (was quadratic)."""
     out: list[str] = []
+    state = _QuoteState()
     i, single = 0, False
     while i < len(text):
         ch = text[i]
@@ -1220,30 +1231,37 @@ def _join_continuations(text: str) -> str:
             single = ch != "'"
         elif ch == "\\" and i + 1 < len(text):
             if text[i + 1] != "\n":
-                out.append(text[i:i + 2])  # 이스케이프 두 글자 그대로 / an escape pair, kept
+                # 이스케이프 두 글자 그대로 — 상태는 안 바뀐다(백슬래시가 다음 글자를 먹는다) / an escape pair; state unchanged
+                out.append(text[i:i + 2])
             i += 2
             continue
-        elif ch == "'" and not _inside_double_quotes(out):
+        elif ch == "'" and state.quote != '"':
             single = True
         out.append(ch)
+        state.feed(ch)
         i += 1
     return "".join(out)
 
 
-def _inside_double_quotes(prefix: list[str]) -> bool:
-    """지금까지 쓴 글자가 큰따옴표 안에서 끝나는가 — 작은따옴표 · 이스케이프를 따라 센다. / Is the prefix inside "…"?"""
-    quote: str | None = None
-    escaped = False
-    for ch in "".join(prefix):
-        if escaped:
-            escaped = False
-        elif ch == "\\" and quote != "'":
-            escaped = True
-        elif quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-    return quote == '"'
+class _QuoteState:
+    """쓴 글자를 따라 따옴표 상태를 센다 — 작은따옴표 · 이스케이프를 따른다. / Quote state over the text written so far."""
+
+    __slots__ = ("quote", "escaped")
+
+    def __init__(self) -> None:
+        self.quote: str | None = None
+        self.escaped = False
+
+    def feed(self, chars: str) -> None:
+        for ch in chars:
+            if self.escaped:
+                self.escaped = False
+            elif ch == "\\" and self.quote != "'":
+                self.escaped = True
+            elif self.quote:
+                self.quote = None if ch == self.quote else self.quote
+            elif ch in "'\"":
+                self.quote = ch
 
 
 def _mask_quoted(text: str) -> str:
@@ -1590,7 +1608,7 @@ def _hook() -> int:
         _record_denial(raw, "판정 불가")
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
     if tool == "Monitor" and not _mentions_gh(command):
-        # Monitor 는 gh 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
+        # 이 훅은 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
         # 부른 gh 도 낱말은 있다 — Cursor 보안 검토 #1945). / With no gh word anywhere nothing is published.
         return 0
     counts, unread = judge_command(command, cwd, "powershell" if tool == "PowerShell" else "bash")

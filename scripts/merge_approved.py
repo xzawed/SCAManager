@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# 머지 기록 댓글도 공개 쓰기다 — 게시 전 검사 훅은 gh 로 시작하는 명령만 보므로 올리기 전에 같은 꼴로 잰다(원장 #1940 M03 P2-16).
+# 머지 기록 댓글도 공개 쓰기다 — 게시 전 검사 훅은 도구 호출만 보고 이 스크립트의 subprocess 는 못 보므로, 올리기 전에 같은 꼴로 잰다(원장 #1940 M03 P2-16).
 # The merge record is a public write the hook never sees; scan it with the same shapes before posting.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position

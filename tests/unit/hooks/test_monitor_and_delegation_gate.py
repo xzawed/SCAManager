@@ -53,14 +53,15 @@ def test_the_credential_hook_is_wired_for_monitor_and_antigravity():
         assert any("block_credential_dump.py" in c for c in commands), f"{tool} 에 credential 훅 배선이 없다: {commands}"
 
 
-def test_the_publish_scan_is_wired_for_monitor():
-    """Monitor 로 도는 gh 도 공개 쓰기다 — 게시 전 검사가 Monitor 에도 붙는다. 거름(`if`) 없는 그 handler 는 Monitor 전용
-    항목에만 있어야 한다 — 공용 항목에 두면 모든 셸 · MCP 호출마다 프로세스가 하나 더 뜬다."""
-    commands = pretooluse_commands_for(_settings(), "Monitor")
-    assert any("scan_publish.py --hook" in c for c in commands), commands
-    unfiltered = [entry["matcher"] for entry in _settings()["hooks"]["PreToolUse"] for h in entry.get("hooks", [])
-                  if "scan_publish.py" in h.get("command", "") and not h.get("if")]
-    assert unfiltered == ["Monitor"], unfiltered
+def test_the_publish_scan_is_wired_for_both_shells_and_monitor_only():
+    """Monitor 로 도는 gh 도 공개 쓰기다 — 게시 전 검사는 두 셸과 Monitor 에 거름 없이 붙는다(원장 #1963 N01 P1-1).
+    그 handler 는 셸 · Monitor 항목에만 있어야 한다 — 공용 항목에 두면 MCP 호출마다 프로세스가 하나 더 뜬다."""
+    for tool in ("Bash", "PowerShell", "Monitor"):
+        commands = pretooluse_commands_for(_settings(), tool)
+        assert any("scan_publish.py --hook" in c for c in commands), (tool, commands)
+    for tool in ("mcp__claude_ai_Railway__get-logs", "mcp__railway__list_deployments", _AG + "start_ag_task"):
+        commands = pretooluse_commands_for(_settings(), tool)
+        assert commands and not [c for c in commands if "scan_publish.py" in c], (tool, commands)
 
 
 # --- 2. Monitor — Bash 와 같은 판정 ------------------------------------------------------------------
