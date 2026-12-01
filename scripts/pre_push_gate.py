@@ -141,7 +141,7 @@ _NOT_COVERED_JOBS = {
 }
 # 여기서 초록이어도 CI 가 red 일 수 있는 축 — 항상 인쇄한다.
 # Axes this runner cannot see; printed every run so green here is never read as green in CI.
-_NOT_COVERED = ("CodeQL · SonarCloud · Codecov(patch coverage) — 서비스 의존", *_NOT_COVERED_JOBS.values())
+_NOT_COVERED = ("CodeQL · Codecov(patch coverage) — 서비스 의존", *_NOT_COVERED_JOBS.values())
 
 # PR 맥락(본문 · base/head)이 있어야 재는 가드 — 맥락 없이 낸 exit 0 은 «OK» 가 아니라 «안 잼» 이다
 # (회고 원장 L13 P2-75 — 비봇 PR 빨강의 거의 절반이 바로 이 두 스텝이었다). `--pr-body` 를 주면 CI 처럼 잰다.

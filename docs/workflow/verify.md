@@ -58,7 +58,7 @@
 
 ### CI (`.github/workflows/ci.yml` — push:main · PR:base 무관)
 
-- `test-and-analyze` — `pytest tests/` 전량 + coverage.xml → Codecov·SonarCloud. PR 은
+- `test-and-analyze` — `pytest tests/` 전량 + coverage.xml → Codecov. PR 은
   역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 `e2e` 잡 끝에서) + 본문 수치 ↔ junit.
 - `pg-concurrency` — SKIP LOCKED + 마이그레이션 round-trip.
   **node-id 핀 목록** — 새 PG 테스트를 등재 안 하면 단위 스위트가 red 로 잡는다.
