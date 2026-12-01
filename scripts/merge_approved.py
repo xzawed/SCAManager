@@ -14,6 +14,8 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
   3. `src/templates/` · `src/static/` · `src/i18n/` 를 바꾼 PR 은 사용자가 화면을 본 발화(`--visual`)가 있다 — 정적
      시험 통과는 근거가 아니다. 문구도 화면이다(길이가 줄바꿈을 바꾼다). 바꾼 파일 목록을 다 못 읽으면 시각 변경으로 본다.
   4. main 과 합친 트리 = 시험한 트리(기본 = PR head 의 트리 · 합친 트리를 따로 돌렸으면 `--tested-tree`).
+  5. 리뷰 스레드가 모두 resolved 다 — 외부 리뷰(Cursor 등)의 지적을 읽고 답해 닫은 뒤에만 머지한다. 지난 head 에 단
+     스레드(outdated)도 센다. 다음 쪽이 있어(100개 넘음) 다 못 읽었거나 꼴을 못 읽으면 막는다.
 건 뒤에는 PR 에 승인 기록 댓글(발화 인용 · 근거 댓글 · head · 화면 확인 · 트리)을 남기고 `--match-head-commit` 으로 머지한 다음,
 머지 커밋의 트리가 시험한 트리인지 다시 본다. 발화는 사용자가 한 말을 그대로 옮긴다 — 지어내지 않는다.
 """
@@ -54,6 +56,13 @@ _HOOK_SURFACE = (".claude/", "scripts/")
 # 세션 시작 때 읽히는 것 — 당겨도 지금 세션에는 안 들어온다(다시 시작해야 한다)
 # Read at session start: pulling is not enough, the session must restart.
 _SESSION_LOADED = (".claude/settings.json", "CLAUDE.md")
+# 리뷰 스레드 — 읽기만 하는 질의다. 100개를 넘으면 다음 쪽을 읽지 않고 막는다(원장 #1963 N01 P1-2)
+# Review threads: a read-only query. Past 100 the next page is not read; the gate refuses instead.
+_THREADS_QUERY = (
+    "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
+    "pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}"
+    "nodes{isResolved comments(first:1){nodes{author{login} url}}}}}}}"
+)
 
 
 class CommandFailed(RuntimeError):
@@ -123,6 +132,46 @@ def _load_notes(run, path: str, norm) -> list:
     return [norm(item) for item in _flatten_pages(data)]
 
 
+def _first_comment(node: dict) -> dict:
+    """스레드의 첫 지적 — 작성자 · 주소만. 꼴이 다르면 빈 값(알림 문구에만 쓴다).
+    The thread's first comment: author and URL only, empty when the shape differs (used in the message only).
+    """
+    comments = node.get("comments")
+    nodes = comments.get("nodes") if isinstance(comments, dict) else None
+    first = nodes[0] if isinstance(nodes, list) and nodes and isinstance(nodes[0], dict) else {}
+    author = first.get("author")
+    login = author.get("login") if isinstance(author, dict) else None
+    url = first.get("url")
+    return {"author": login if isinstance(login, str) else "", "url": url if isinstance(url, str) else ""}
+
+
+def _norm_thread(node) -> dict:
+    """닫힘 여부는 bool 이어야 한다 — 빠짐 · 글자는 못 읽은 것이다.
+    The resolution must be a bool; missing or text means unreadable.
+    """
+    if not isinstance(node, dict) or type(node.get("isResolved")) is not bool:
+        raise ValueError("리뷰 스레드 항목을 못 읽었다")
+    return {"resolved": node["isResolved"], **_first_comment(node)}
+
+
+def _review_threads(run, pr: int) -> list:
+    """PR 의 리뷰 스레드 전부 — 다음 쪽이 있으면(100개 넘음) 다 못 읽은 것이다.
+    Every review thread of the PR; a next page (over 100) means not all were read.
+    """
+    data = _json(run, ["gh", "api", "graphql", "-f", f"query={_THREADS_QUERY}",
+                       "-F", "owner={owner}", "-F", "name={repo}", "-F", f"number={pr}"])
+    try:
+        threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+        nodes, more = threads["nodes"], threads["pageInfo"]["hasNextPage"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("리뷰 스레드 답의 꼴을 못 읽었다") from exc
+    if more is not False:
+        raise ValueError("리뷰 스레드가 100개를 넘거나 다음 쪽 여부를 모른다 — 다 못 읽었다")
+    if not isinstance(nodes, list):
+        raise ValueError("리뷰 스레드 목록을 못 읽었다")
+    return [_norm_thread(node) for node in nodes]
+
+
 def gather(pr: int, run=_run) -> dict:
     """판정에 쓸 사실을 모은다 — 값만, 판정은 `decide` 가 한다 / collect the facts; `decide` judges them."""
     view = _json(run, ["gh", "pr", "view", str(pr), "--json",
@@ -134,6 +183,7 @@ def gather(pr: int, run=_run) -> dict:
     notes = f"repos/{{owner}}/{{repo}}"
     comments = _load_notes(run, f"{notes}/issues/{pr}/comments", _norm_comment)
     reviews = _load_notes(run, f"{notes}/pulls/{pr}/reviews", _norm_review)
+    threads = _review_threads(run, pr)
     run(["git", "fetch", "-q", "origin", _BASE, f"pull/{pr}/head"])
     head_tree = run(["git", "rev-parse", f"{head}^{{tree}}"]).strip() if head else ""
     # 충돌이면 merge-tree 가 1 로 끝난다 — 그때 합친 트리는 없다 / exit 1 = conflict: no merged tree
@@ -146,7 +196,7 @@ def gather(pr: int, run=_run) -> dict:
         "head": head, "files": [f.get("path", "") for f in view.get("files") or []],
         "changed_files": view.get("changedFiles"), "checks": checks, "required": required,
         "head_tree": head_tree, "merged_tree": merged_tree,
-        "comments": comments, "reviews": reviews,
+        "comments": comments, "reviews": reviews, "threads": threads,
     }
 
 
@@ -162,6 +212,18 @@ def _check_problems(state: dict) -> list[str]:
     passed = {c.get("name") for c in checks if c.get("bucket") in _PASSED}
     problems += [f"required 검사 «{name}» 가 통과 목록에 없다" for name in required if name not in passed]
     return problems
+
+
+def _thread_problems(state: dict) -> list[str]:
+    """열린 리뷰 스레드마다 막을 이유 하나 — 못 읽으면 막는다. True 만 닫힘이다.
+    One reason per open review thread; unreadable refuses. Only True is resolved.
+    """
+    threads = state.get("threads")
+    if not isinstance(threads, list) or not all(isinstance(t, dict) for t in threads):
+        return ["리뷰 스레드를 못 읽었다 — 못 읽으면 머지하지 않는다"]
+    return [f"리뷰 스레드가 열려 있다 — {t.get('author') or '?'} · {t.get('url') or '?'} "
+            "(지적을 읽고 답해 resolve 한 뒤 머지한다)"
+            for t in threads if t.get("resolved") is not True]
 
 
 def _note_records(state: dict) -> list | None:
@@ -253,6 +315,7 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
     if refusal:
         problems.append(refusal)
     problems += _check_problems(state)
+    problems += _thread_problems(state)
     files_seen = type(state["changed_files"]) is int and state["changed_files"] == len(state["files"])
     visual_change = not files_seen or any(path.startswith(_VISUAL_PREFIXES) for path in state["files"])
     if visual_change and not (visual or "").strip():
@@ -289,6 +352,7 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
         f"- head: `{state['head']}` — 승인한 head 로만 머지한다(`--match-head-commit`)",
         f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else "- 화면 확인: 시각 변경 없음",
         f"- 검사: {len(checks)}개 통과(required {len(state['required'])}개 포함)",
+        f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved",
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
     ]
     return "\n".join(lines) + "\n"
