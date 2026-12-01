@@ -430,7 +430,7 @@ jobs:
       - name: Checkout (full history for the reverse-mutation guard)
         uses: actions/checkout@v7
         with:
-          # 역-뮤테이션(`scripts/check_reverse_mutation.py`)이 PR 범위(base...head)를 git 으로 읽는다 — shallow-clone 금지
+          # 역-뮤테이션 가드(아래 «P1 역-뮤테이션» 단계)가 PR 범위(base...head)를 git 으로 읽는다 — shallow-clone 금지
           # The reverse-mutation guard reads the PR range (base...head) with git.
           fetch-depth: 0
 
