@@ -419,9 +419,9 @@ jobs:
         run: python scripts/semgrep_audit.py
 
   test-and-analyze:
-    # 이름은 main 보호 규칙의 필수 검사 이름이라 그대로 둔다 — SonarCloud 단계는 뺐다(원장 #1963 결정 15). 이름을
-    # 바꾸려면 보호 규칙의 필수 검사 이름을 같이 바꾼다(`docs/runbooks/branch-protection.md`).
-    # The name is a required-check context on main, so it stays although the SonarCloud step is gone; rename both together.
+    # 이름은 main 보호 규칙의 필수 검사 이름이라 그대로 둔다 — SonarCloud 단계는 없다(원장 #1963 결정 15). 바꾸려면
+    # `docs/runbooks/branch-protection.md` 의 «이름 변경» 절차(네 곳)를 따른다.
+    # The name is a required-check context on main, so it stays though no SonarCloud step runs; renaming follows the runbook.
     name: pytest + Codecov + SonarCloud
     runs-on: ubuntu-latest
     needs: secret-scan
