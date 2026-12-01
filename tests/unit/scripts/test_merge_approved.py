@@ -63,6 +63,8 @@ def _state(**over):
         "head_tree": _TREE, "merged_tree": _TREE,
         # 통과 기준선 — 사용자 승인 기록. --head 짧은 SHA 는 승인이 아니다.
         "comments": [_record(_approval_body())], "reviews": [],
+        # 리뷰 스레드 없음 — 열린 스레드가 있으면 막는다(원장 #1963 N01 P1-2)
+        "threads": [],
     }
     state.update(over)
     return state
@@ -74,6 +76,25 @@ def _decide(state, *, head=_HEAD[:8], approval=_APPROVAL, visual=None, tested_tr
 
 def _with_bucket(name, bucket):
     return [dict(c, bucket=bucket) if c["name"] == name else dict(c) for c in _GREEN]
+
+
+_THREAD_URL = "https://github.com/example/repo/pull/1836#discussion_r2001"
+
+
+def _thread(resolved, *, author="cursor", url=_THREAD_URL):
+    """decide 가 읽는 스레드 — gather 가 GraphQL 응답에서 만드는 꼴."""
+    return {"resolved": resolved, "author": author, "url": url}
+
+
+def _raw_thread(resolved, *, author="cursor", url=_THREAD_URL):
+    """GraphQL reviewThreads 의 노드 원형 / a raw reviewThreads node."""
+    return {"isResolved": resolved, "comments": {"nodes": [{"author": {"login": author}, "url": url}]}}
+
+
+def _thread_payload(nodes, *, more=False):
+    """`gh api graphql` 응답 전체 / the whole GraphQL answer."""
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}}
 
 
 # --- 1. 판정 — 머지해도 되는 때 ---------------------------------------------------
@@ -191,13 +212,20 @@ class _Fake:
     """명령 앞머리로 답을 고르는 가짜 실행기 — 부른 명령을 모두 적는다 / a fake runner that records every call."""
 
     def __init__(self, *, view=None, checks=None, merged_tree=_TREE, merge_commit_tree=_TREE, fail=None,
-                 comments=None, reviews=None, comment_pages=None):
+                 comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None,
+                 thread_payloads=None, raise_on=None):
         self.view = view or {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
                              "changedFiles": 1, "files": [{"path": "src/services/x.py"}]}
         self.checks = _GREEN if checks is None else checks
         self.merged_tree, self.merge_commit_tree, self.fail = merged_tree, merge_commit_tree, fail
         # None = 지금 head 40자리와 발화를 담은 댓글 한 건. 빈 목록은 «승인 댓글 없음».
         self.comments, self.reviews, self.comment_pages = comments, reviews, comment_pages
+        # 리뷰 스레드 — None 은 스레드 없음. thread_payload 는 GraphQL 응답 전체를 바꾼다.
+        self.thread_payload = thread_payload if thread_payload is not None else _thread_payload(threads or [])
+        # 읽을 때마다 다음 답 — 판정 뒤에 스레드가 생기는 꼴 / successive answers, for a thread opened after the check
+        self.thread_payloads = list(thread_payloads) if thread_payloads is not None else None
+        # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
+        self.raise_on = raise_on
         self.calls = []
 
     def _comment_json(self):
@@ -215,12 +243,18 @@ class _Fake:
         self.calls.append(list(args))
         if self.fail and args[:3] == self.fail:
             raise ma.CommandFailed(args, 1)
+        if self.raise_on and args[:3] == self.raise_on[0]:
+            raise self.raise_on[1]
         head = args[:3]
         if head == ["gh", "pr", "view"]:
             return json.dumps({"mergeCommit": {"oid": _MERGE}} if args[-1] == "mergeCommit" else self.view)
         if head == ["gh", "pr", "checks"]:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
+        if head == ["gh", "api", "graphql"]:
+            if self.thread_payloads:
+                return json.dumps(self.thread_payloads.pop(0))
+            return json.dumps(self.thread_payload)
         if args[:2] == ["gh", "api"]:
             endpoint = next((part for part in args if part.startswith("repos/")), "")
             if endpoint.endswith("/comments"):
@@ -375,6 +409,152 @@ def _posted(fake):
     sent = fake.sent("comment")
     assert len(sent) == 1, fake.calls
     return sent[0][sent[0].index("--body") + 1]
+
+
+# --- 4a. 리뷰 스레드 — 열린 지적을 읽지 않고 머지하지 않는다 (원장 #1963 N01 P1-2) ------------
+
+
+def test_resolved_review_threads_may_merge():
+    assert _decide(_state(threads=[_thread(True), _thread(True, author="owner")])) == []
+
+
+def test_an_unresolved_thread_refuses_and_says_where_it_is():
+    """열린 스레드 하나 — 막고, 누가 어디에 단 지적인지 알린다(읽으러 갈 곳)."""
+    problems = _decide(_state(threads=[_thread(True), _thread(False)]))
+    assert len(problems) == 1, problems
+    assert "리뷰 스레드가 열려 있다" in problems[0] and _THREAD_URL in problems[0] and "cursor" in problems[0]
+
+
+def test_every_unresolved_thread_is_listed():
+    other = _THREAD_URL.replace("2001", "2002")
+    problems = _decide(_state(threads=[_thread(False), _thread(False, url=other)]))
+    assert [p for p in problems if _THREAD_URL in p] and [p for p in problems if other in p], problems
+
+
+@pytest.mark.parametrize("resolved", [None, "true", "True", 1])
+def test_a_resolution_that_is_not_exactly_true_refuses(resolved):
+    """True 만 닫힘이다 — 빠짐 · 글자 · 1 은 닫혔다는 기록이 아니다(1 == True 로 새지 않게)."""
+    assert any("리뷰 스레드가 열려 있다" in p for p in _decide(_state(threads=[_thread(resolved)])))
+
+
+@pytest.mark.parametrize("threads", [None, {}, "[]", [None], [["x"]]])
+def test_unreadable_threads_refuse(threads):
+    assert any("리뷰 스레드를 못 읽었다" in p for p in _decide(_state(threads=threads)))
+
+
+def test_missing_threads_refuse():
+    """판정 입력에 스레드가 아예 없으면 — 빈 목록(«스레드 없음»)과 구별해 막는다."""
+    state = _state()
+    del state["threads"]
+    assert any("리뷰 스레드를 못 읽었다" in p for p in _decide(state))
+
+
+def test_main_reads_threads_with_read_only_queries_and_records_the_count():
+    """판정 때 한 번, 기록 댓글 직전에 한 번 — 둘 다 읽기 질의다. 기록은 다시 읽은 수를 적는다."""
+    fake = _Fake(threads=[_raw_thread(True), _raw_thread(True)])
+    code, out = _main(fake)
+    assert code == 0, out
+    calls = [c for c in fake.calls if c[:3] == ["gh", "api", "graphql"]]
+    assert len(calls) == 2, fake.calls
+    for call in calls:
+        query = next(part for part in call if part.startswith("query="))
+        assert "reviewThreads" in query and "mutation" not in query, query
+        assert "number=1836" in call, call
+    assert fake.calls.index(calls[1]) < fake.calls.index(fake.sent("comment")[0]), "다시 읽기가 기록 댓글보다 늦다"
+    assert "- 리뷰 스레드: 2개 모두 resolved(기록 직전에 다시 읽음)" in _posted(fake)
+
+
+def test_no_threads_are_recorded_as_none_not_as_all_resolved():
+    """스레드 0 은 «외부 리뷰가 지적을 달지 않았거나 돌지 않았다» 다 — «모두 resolved» 로 적지 않는다(적대 패스)."""
+    fake = _Fake()
+    code, out = _main(fake)
+    assert code == 0, out
+    body = _posted(fake)
+    assert "- 리뷰 스레드: 없음" in body and "모두 resolved" not in body, body
+
+
+def test_a_thread_opened_after_the_check_stops_before_anything_is_sent():
+    """판정 뒤 · 기록 전에 생긴 열린 스레드 — 다시 읽어 막는다(판정과 머지 사이 시간 창 · 적대 패스 wf_9c34dba1-90b)."""
+    fake = _Fake(thread_payloads=[_thread_payload([]), _thread_payload([_raw_thread(False)])])
+    code, out = _main(fake)
+    assert code == 1 and _THREAD_URL in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_unreadable_threads_on_the_second_read_stop_before_anything_is_sent():
+    fake = _Fake(thread_payloads=[_thread_payload([]), _thread_payload([], more=True)])
+    code, out = _main(fake)
+    assert code == 2, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+@pytest.mark.parametrize("extra", [("--visual", "화면 봤습니다\n- 리뷰 스레드: 99개 모두 resolved"),
+                                   ("--visual", "화면\r봤습니다")])
+def test_a_line_break_in_the_visual_utterance_is_refused(extra):
+    """기록 댓글은 줄 단위다 — 줄바꿈이 든 발화는 기록 줄을 위조할 수 있어 막는다(적대 패스)."""
+    fake = _Fake()
+    code, out = _main(fake, *extra)
+    assert code == 1 and "줄바꿈" in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_an_os_error_while_sending_is_reported_not_raised():
+    fake = _Fake(raise_on=(["gh", "pr", "merge"], FileNotFoundError("gh")))
+    code, out = _main(fake)
+    assert code == 2 and "머지 단계 실패" in out, out
+
+
+def test_a_too_deep_answer_while_gathering_is_reported_not_raised():
+    fake = _Fake(raise_on=(["gh", "api", "graphql"], RecursionError("deep")))
+    code, out = _main(fake)
+    assert code == 2 and "사실을 다 못 모았다" in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_main_sends_nothing_while_a_thread_is_open():
+    fake = _Fake(threads=[_raw_thread(True), _raw_thread(False)])
+    code, out = _main(fake)
+    assert code == 1 and _THREAD_URL in out, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_an_open_thread_by_a_deleted_account_still_refuses():
+    """지운 계정의 지적은 author 가 null 이다 — 꼴이 맞으면 열린 스레드로 막는다(못 읽은 것으로 넘기지 않는다)."""
+    node = {"isResolved": False, "comments": {"nodes": [{"author": None, "url": _THREAD_URL}]}}
+    fake = _Fake(threads=[node])
+    code, out = _main(fake)
+    assert code == 1 and "리뷰 스레드가 열려 있다" in out, out
+
+
+# witness-corpus: GraphQL 이 실제로 돌려줄 수 있는 «다 못 읽은» 답 — 다음 쪽 있음 · 권한 없음(null) · 오류 · 꼴 다름
+_UNREADABLE_THREAD_ANSWERS = [
+    _thread_payload([], more=True),
+    _thread_payload([], more=None),
+    {"data": {"repository": {"pullRequest": None}}},
+    {"data": {"repository": None}},
+    {"data": None},
+    {"errors": [{"message": "Could not resolve to a Repository"}]},
+    _thread_payload(None),
+    _thread_payload([None]),
+    _thread_payload([{"isResolved": "true"}]),
+    _thread_payload([{"comments": {"nodes": []}}]),
+]
+
+
+@pytest.mark.parametrize("payload", _UNREADABLE_THREAD_ANSWERS)
+def test_unreadable_thread_answers_refuse_before_anything_is_sent(payload):
+    """100개를 넘어 다음 쪽이 있거나 꼴을 못 읽으면 — 다 못 읽은 것이다. 사실 모으기에서 멈춘다(종료 2)."""
+    fake = _Fake(thread_payload=payload)
+    code, out = _main(fake)
+    assert code == 2, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
+
+
+def test_thread_query_failure_refuses_before_anything_is_sent():
+    fake = _Fake(fail=["gh", "api", "graphql"])
+    code, out = _main(fake)
+    assert code == 2, out
+    assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
 
 
 # --- 4b. 승인 근거 — --head 는 승인이 아니다 (원장 #1917 M03 P1-8) ---------------------------
