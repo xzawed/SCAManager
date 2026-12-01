@@ -7,7 +7,7 @@
 ```
 Repo integrity guards (stdlib backstop)
 pip-audit (SCA — 의존성 취약점 게이트)
-pytest + Codecov + SonarCloud
+pytest + Codecov + SonarCloud  # 이름만 — SonarCloud 단계는 뺐다
 Static analysis gate (pylint + bandit on src/)
 TruffleHog secret scan
 Lint changed test files (F401/F841 — C1)

@@ -14,10 +14,8 @@ on:
 
 # 최소 권한 원칙 — GITHUB_TOKEN 을 읽기 전용으로 제한 (회고 P2 공급망 하드닝).
 # 모든 job(secret-scan/lint-changed-tests/test-and-analyze/pg-concurrency)이 read 만 필요 — write 필요 step 없음.
-# (SonarCloud PR 데코레이션은 SonarCloud GitHub App 경유 — GITHUB_TOKEN write 불필요.)
 # Least-privilege — restrict GITHUB_TOKEN to read-only (retro P2 supply-chain hardening).
-# All jobs need read only — no write step. (SonarCloud PR decoration goes via the SonarCloud
-# GitHub App, not GITHUB_TOKEN.)
+# All jobs need read only — no write step.
 permissions:
   contents: read
   # 🔴 PR 본문을 API 로 조회하기 위해 필요 — 없으면 404/403 이고 fail-closed 로 red 가 된다.
@@ -421,16 +419,19 @@ jobs:
         run: python scripts/semgrep_audit.py
 
   test-and-analyze:
+    # 이름은 main 보호 규칙의 필수 검사 이름이라 그대로 둔다 — SonarCloud 단계는 뺐다(원장 #1963 결정 15). 이름을
+    # 바꾸려면 보호 규칙의 필수 검사 이름을 같이 바꾼다(`docs/runbooks/branch-protection.md`).
+    # The name is a required-check context on main, so it stays although the SonarCloud step is gone; rename both together.
     name: pytest + Codecov + SonarCloud
     runs-on: ubuntu-latest
     needs: secret-scan
     timeout-minutes: 25
     steps:
-      - name: Checkout (with full history for SonarCloud)
+      - name: Checkout (full history for the reverse-mutation guard)
         uses: actions/checkout@v7
         with:
-          # SonarCloud 가 새 파일/변경 이력을 제대로 분석하려면 shallow-clone 금지
-          # Full history required so SonarCloud can analyse new files and change history correctly.
+          # 역-뮤테이션(`scripts/check_reverse_mutation.py`)이 PR 범위(base...head)를 git 으로 읽는다 — shallow-clone 금지
+          # The reverse-mutation guard reads the PR range (base...head) with git.
           fetch-depth: 0
 
       - name: Set up Python 3.12
@@ -552,7 +553,7 @@ jobs:
           cat "$RUNNER_TEMP/semgrep-rule-did-not-finish.json"
           echo "SEMGREP_RULE_DID_NOT_FINISH_JSON=$RUNNER_TEMP/semgrep-rule-did-not-finish.json" >> "$GITHUB_ENV"
 
-      - name: Run pytest with coverage (XML for Codecov + SonarCloud)
+      - name: Run pytest with coverage (XML for Codecov)
         env:
           # conftest.py 에서 setdefault 되지만 CI 환경이라 중복 안전
           # Also set by conftest.py via setdefault, but harmlessly redundant in CI.
@@ -652,16 +653,6 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
-
-      - name: SonarCloud scan
-        # Dependabot PR 는 GitHub 보안 정책상 SONAR_TOKEN 시크릿에 접근 불가 — 건너뜀
-        # Dependabot PRs cannot access SONAR_TOKEN due to GitHub security policy — skip.
-        if: github.actor != 'dependabot[bot]'
-        uses: SonarSource/sonarqube-scan-action@v8
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: https://sonarcloud.io
 
   # 운영 이미지 — 루트 `Dockerfile` 이 썩지 않게 매 PR 에서 빌드하고, 그 안에서 분석기를 실제로 돌린다.
   # 빌드 자체가 `PROVISIONED_ANALYZERS` 부재를 실패로 만든다. 여기서는 그 위에 (1) 런타임 사용자
