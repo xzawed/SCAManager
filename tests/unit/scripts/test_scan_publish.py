@@ -3,11 +3,12 @@
 ## 이 파일이 잠그는 것
 
 1. 파일 검사 — 꼴별 개수만 찍고 하나라도 있으면 exit 1. 맞은 값은 어디에도 찍지 않는다.
-2. 훅 — gh 명령이면 명령 글자 전체와 그 명령이 가리키는 본문 파일(`--body-file` · `-F` · `--notes-file` · api 의 `key=@파일` ·
+2. 훅 — gh 낱말이 든 명령이면 명령 글자 전체와 그 명령이 가리키는 본문 파일(`--body-file` · `-F` · `--notes-file` · api 의 `key=@파일` ·
    `--input`)을 재고, 꼴이 있으면 deny 한다(개수만). 경로를 못 풀거나 파일을 못 읽으면 막는다(못 재면 red).
 3. 계기 뒤집기 — 같은 명령 꼴에서 깨끗한 본문은 조용하다. 꼴 밖의 값(noreply 주소 · 예시 주소 · 저장소 URL · 세션 UUID ·
    CI 경로)은 witness corpus 로 심어 «아무 주소 · 아무 경로나 막기» 같은 싼 판정이 초록이 되지 않게 한다.
-4. 배선 — Bash · PowerShell 의 gh 명령에만 뜨는 두 handler(`if`)이고, 고장 나면 막는다(`onFailure: "block"`).
+4. 배선 — Bash · PowerShell · Monitor 의 모든 호출에 거름 없이 뜨는 handler 이고, 고장 나면 막는다(`onFailure: "block"`).
+   `tool_input.command` 만 읽으므로 그 밖의 도구로 넓히려면 그 도구의 추출기가 먼저다(`tests/unit/hooks/` 의 배선 시험).
 """
 import fnmatch
 import io
@@ -66,6 +67,12 @@ _HARMLESS = [
     "러너 홈은 C:\\Users\\runneradmin이다",
     # Cursor Bugbot(#1943) — 슬래시로 쓴 Windows 러너 경로가 macOS 갈래(`/Users/`)에 다시 걸렸다
     "C:/Users/runneradmin/work/SCAManager/SCAManager",
+    # 원장 #1963 N01 P2-4 — 사람 것이 아닌 홈(공용 프로필 · 공용 폴더) · 문장 끝 마침표
+    "C:\\Users\\Public\\Desktop\\x.lnk",
+    "C:/Users/Default/AppData/Local",
+    "C:\\Users\\All Users\\Microsoft",
+    "/Users/Shared/build",
+    "CI 홈은 /home/runner.",
 ]
 
 
@@ -78,6 +85,54 @@ def test_each_planted_shape_is_counted_under_its_kind(kind):
 def test_harmless_lookalikes_count_nothing():
     """대조군(뒤집기) — 닮았지만 공개해도 되는 값은 0 이다."""
     assert {line: scan.count_kinds(line) for line in _HARMLESS if scan.count_kinds(line)} == {}
+
+
+# --- 사람 것이 아닌 홈 · 커밋 쪽 판정과의 대조 (원장 #1963 N01 P2-4) ---
+
+def test_the_container_home_from_the_dockerfile_is_not_personal():
+    """이 리포 컨테이너의 HOME 은 사람 것이 아니다 — Dockerfile 에서 읽으므로 HOME 이 바뀌면 이 시험이 먼저 red 다."""
+    found = re.search(r"^ENV HOME=(\S+)$", (_ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
+    assert found, "Dockerfile 에 `ENV HOME=` 줄이 없다 — 계기가 비었다"
+    home = found.group(1)
+    assert scan.count_kinds(f"the image sets HOME to {home}; caches go to {home}/.cache") == {}
+    assert scan.count_kinds(f"{home}2/x").get("local-home-path") == 1, "이웃 이름은 사람일 수 있다"
+
+
+# witness-corpus: 공용 이름 옆의 사람 이름 — 이름이 경로 끝에서 끝나지 않으면 공용 홈이 아니다
+_NEXT_TO_A_SHARED_HOME = [
+    "/" + "home/apple/x", "/" + "home/app-old/x", "/" + "home/app.bak/x", "/" + "home/runner-x/y",
+    "C:\\Users\\Publicity\\x", "C:\\Users\\Default.alice\\x", "C:\\Users\\All\\x", "/Users/SharedBob/x",
+]
+
+
+@pytest.mark.parametrize("text", _NEXT_TO_A_SHARED_HOME)
+def test_names_next_to_a_shared_home_are_still_personal(text):
+    """🔴 공용 홈을 빼도 그 옆 이름(`apple` · `Publicity` · `runner-x`)은 사람 홈으로 센다."""
+    assert scan.count_kinds(text).get("local-home-path") == 1, text
+
+
+_PERSON_NAMES = ("alice", "bob.smith", "dev-1", "홍길동")
+_HOME_FORMS = ("C:\\Users\\{}\\x", "C:/Users/{}/x", "/c/Users/{}/x", "/" + "home/{}/x", "/Users/{}/x",
+               "C:\\\\Users\\\\{}\\\\x", "see C:\\Users\\{}.")
+
+
+def test_publish_flags_every_home_path_the_commit_check_flags():
+    """🔴 두 판정의 정의 대조 — 커밋 쪽(`scripts/check_home_path_name.py` — 지금 사람의 이름만)이 막는 홈 경로는 게시
+    쪽(아무 사람 이름)도 막는다. URL 인코딩 꼴(`%2F`)은 커밋 쪽만 잰다 — 게시 쪽은 아무 이름이나 세므로 그 꼴까지 재면
+    `%2Fhome%2F` 가 든 URL 질의를 막는다."""
+    import scripts.check_home_path_name as commit_side
+
+    measured, gaps = 0, []
+    for name in _PERSON_NAMES:
+        pattern = commit_side.home_path_pattern([name])
+        for form in _HOME_FORMS:
+            text = form.format(name)
+            if pattern.search(text):
+                measured += 1
+                if not scan.count_kinds(text).get("local-home-path"):
+                    gaps.append(text)
+    assert not gaps, f"커밋 쪽은 막는데 게시 쪽은 통과시키는 홈 경로: {gaps}"
+    assert measured >= len(_PERSON_NAMES) * (len(_HOME_FORMS) - 1), "커밋 쪽이 거의 안 막았다 — 대조가 공허하다"
 
 
 # --- 꼴마다 양성 시료 · 값에 붙은 한글 · 이 리포의 비밀 이름 (원장 #1940 M03 P1-14 · P1-16) ---

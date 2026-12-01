@@ -35,6 +35,18 @@ except ImportError:  # pragma: no cover — 리포 안의 파일이다 / it ship
     def git_bash_to_windows(path: str) -> str | None:
         return path if os.name != "nt" or not path.startswith("/") or path.startswith("//") else None
 
+# 사람 것이 아닌 홈 — CI 러너(`runner` · `runneradmin`), Windows 공용 프로필(`Public` · `Default` · `All Users`), macOS 공용
+# 폴더(`Shared`), 이 리포 컨테이너의 앱 계정(Dockerfile `ENV HOME` — 시험이 Dockerfile 에서 읽어 대조한다). 이름 뒤는 경로
+# 끝이어야 한다 — `app2` · `Publicity` · `runner-x` 는 사람 이름일 수 있다(문장 끝 마침표는 끝으로 본다 · 원장 #1963 N01 P2-4).
+# Homes of no person: CI runners, Windows shared profiles, the macOS shared folder, this repo's container app account. The
+# name must end the path segment (a sentence-final dot counts as an end).
+_NAME_ENDS = r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])"
+_NOT_PERSONAL_HOME = {
+    "windows": rf"(?i:runneradmin|public|default|all users){_NAME_ENDS}",
+    "mac": rf"(?:runner|Shared){_NAME_ENDS}",
+    "linux": rf"(?:runner|app){_NAME_ENDS}",
+}
+
 # 꼴 — 종류 이름 → 정규식. DB 주소 꼴은 `.pre-commit-config.yaml` 의 `check-db-url-in-diff` 와 같은 식이다(시험이 대조한다).
 # Shapes: kind → regex. The DB URL shape is the same expression as the pre-commit `check-db-url-in-diff` hook.
 _KINDS = {
@@ -66,11 +78,12 @@ _KINDS = {
                         r"|(?-i:[a-z]{16,}|[A-Z]{16,})(?![A-Za-z0-9+/_(-]|\.[A-Za-z0-9_]))"),
     # 사람 주소 — 공개용 주소(noreply · 예시 · git SSH)는 아래 `_PUBLIC_EMAIL` 이 뺀다.
     "email": r"(?<![\w.+%-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
-    # 개인 홈 경로(사용자 이름이 든다) — CI 러너 경로(Linux `runner` · Windows `runneradmin`)는 사람 것이 아니다. 대소문자를
-    # 가리지 않는 것은 Windows 쪽뿐이다 — 통째로 가리지 않으면 API 경로 `/api/users/me` 가 macOS 홈으로 읽혔다.
-    # CI runner homes are not personal; case-insensitive on the Windows side only (else `/api/users/me` read as a home).
-    "local-home-path": (r"\b[A-Za-z]:[\\/]+(?i:users)[\\/]+(?!(?i:runneradmin)\b)[^\\/\s\"'`]+"
-                        r"|(?<![A-Za-z]:)/Users/(?!runner\b)[^/\s\"'`]+|/home/(?!runner\b)[^/\s\"'`]+"),
+    # 개인 홈 경로(사용자 이름이 든다) — 사람 것이 아닌 홈(`_NOT_PERSONAL_HOME`)은 뺀다. 대소문자를 가리지 않는 것은
+    # Windows 쪽뿐이다 — 통째로 가리지 않으면 API 경로 `/api/users/me` 가 macOS 홈으로 읽혔다.
+    # Homes that belong to no person are left out; case-insensitive on the Windows side only (`/api/users/me`).
+    "local-home-path": (rf"\b[A-Za-z]:[\\/]+(?i:users)[\\/]+(?!{_NOT_PERSONAL_HOME['windows']})[^\\/\s\"'`]+"
+                        rf"|(?<![A-Za-z]:)/Users/(?!{_NOT_PERSONAL_HOME['mac']})[^/\s\"'`]+"
+                        rf"|/home/(?!{_NOT_PERSONAL_HOME['linux']})[^/\s\"'`]+"),
 }
 # 경계(`\b` · `\w`)는 ASCII 로 본다 — 유니코드로 보면 값 앞뒤에 붙은 한글(조사 · 낱말)이 낱말 글자라 경계가 사라져 놓쳤다
 # (원장 #1940 M03 P1-16). / Boundaries are ASCII: Hangul glued to a value erased a Unicode `\b`.
@@ -1391,6 +1404,10 @@ def _measure_stdin(rest: str, before: str, assigned: dict[str, str | None], path
 
 # PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다(원장 #1963 결정 5) / gh from the PowerShell tool is refused
 _POWERSHELL_GH = "(PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다 · gh 는 Bash 도구로 부른다)"
+# 읽기로 보이는 api 의 펼침 — 정직한 읽기(반복문 경로 변수)가 가장 자주 걸리는 꼴이라 통과하는 꼴을 사유에 싣는다(원장 #1963
+# N01 P2-1). / The most common honest read that is blocked; the reason carries the form that passes.
+_API_EXPANSION = ("(gh api 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 쓰기로 바뀔 수 있어 못 잰다 · 값을 글자로 적거나, "
+                  "경로 안의 변수는 경로 낱말을 큰따옴표로 감싼다: \"repos/o/r/issues/$N\")")
 
 
 def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, int], list[str]]:
@@ -1433,7 +1450,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
            for _start, _end, rest, words in segments):
         # 보이는 인자로는 읽기여도 펼친 값이 `-X POST -F body=@파일` 이 될 수 있다 — 읽기 지름길보다 먼저(Cursor #1962)
         # a read-looking api call whose expansion may turn it into a publishing one
-        unread.append("(gh api 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 쓰기로 바뀔 수 있어 못 잰다 · 값을 글자로 적는다)")
+        unread.append(_API_EXPANSION)
     if any(_forwards_parameters(rest, shell) for _start, _end, rest, _words in segments):
         # 함수 · 스크립트 · `set --` · 파이프라인이 넘긴 인자를 gh 호출 안에서 펼친다 — 보이지 않는 인자 · 글이다(읽기 지름길보다
         # 먼저 · Cursor #1957). 큰따옴표 안 `$5` 도 bash 가 펼친다 — 작은따옴표 · 이스케이프 안만 글자다.
@@ -1622,8 +1639,7 @@ def _hook() -> int:
         lines.append(f"못 읽은 본문 {len(unread)}개 — 경로 · 인라인 글의 변수를 못 풀었거나(명령 치환 · 같은 명령 안에서 대입하지 "
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
-        if _POWERSHELL_GH in unread:
-            lines.append(_POWERSHELL_GH)  # 무엇을 하면 풀리는지 알린다 / say how to get through
+        lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION) if note in unread)  # 무엇을 하면 풀리는지 / how through
     _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문")
     return _deny("\n".join(lines))
 
