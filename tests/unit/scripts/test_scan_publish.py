@@ -119,7 +119,7 @@ def test_names_next_to_a_shared_home_are_still_personal(text):
 _PERSON_NAMES = ("alice", "bob.smith", "dev-1", "홍길동")
 # 뒤 넷은 축소 패스 wf_9048dd9c-2b8 의 반례 — 겹친 구분자 · scp 호스트 · 붙은 JSON 이스케이프 · 식별자 뒤의 드라이브 문자
 _HOME_FORMS = ("C:\\Users\\{}\\x", "C:/Users/{}/x", "/c/Users/{}/x", "/" + "home/{}/x", "/Users/{}/x",
-               "C:\\\\Users\\\\{}\\\\x", "see C:\\Users\\{}.", "/" + "home//{}/x", "mac:/Users/{}/p",
+               "C:\\\\Users\\\\{}\\\\x", "see C:\\Users\\{}.", "/" + "home//{}/x", "/Users//{}/x", "mac:/Users/{}/p",
                "x\\nC:/Users/{}/y", "aC:/Users/{}")
 
 
