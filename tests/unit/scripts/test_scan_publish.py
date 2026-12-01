@@ -73,6 +73,8 @@ _HARMLESS = [
     "C:\\Users\\All Users\\Microsoft",
     "/Users/Shared/build",
     "CI 홈은 /home/runner.",
+    "PATH=/home/app:/usr/local/bin",
+    "(see /home/app), then",
 ]
 
 
@@ -98,10 +100,13 @@ def test_the_container_home_from_the_dockerfile_is_not_personal():
     assert scan.count_kinds(f"{home}2/x").get("local-home-path") == 1, "이웃 이름은 사람일 수 있다"
 
 
-# witness-corpus: 공용 이름 옆의 사람 이름 — 이름이 경로 끝에서 끝나지 않으면 공용 홈이 아니다
+# witness-corpus: 공용 이름 옆의 사람 이름 — 이름이 경로 끝에서 끝나지 않거나 `..` 로 남의 홈을 가리키면 공용 홈이 아니다
+# (뒤 다섯은 축소 패스 wf_9048dd9c-2b8 의 반례)
 _NEXT_TO_A_SHARED_HOME = [
     "/" + "home/apple/x", "/" + "home/app-old/x", "/" + "home/app.bak/x", "/" + "home/runner-x/y",
     "C:\\Users\\Publicity\\x", "C:\\Users\\Default.alice\\x", "C:\\Users\\All\\x", "/Users/SharedBob/x",
+    "/" + "home/app/../kim/x", "C:\\Users\\Public\\..\\kim\\x", "/" + "home/runner/../kim", "/" + "home/app+kim/x",
+    "C:/Users/Public%20kim/x",
 ]
 
 
@@ -112,8 +117,10 @@ def test_names_next_to_a_shared_home_are_still_personal(text):
 
 
 _PERSON_NAMES = ("alice", "bob.smith", "dev-1", "홍길동")
+# 뒤 넷은 축소 패스 wf_9048dd9c-2b8 의 반례 — 겹친 구분자 · scp 호스트 · 붙은 JSON 이스케이프 · 식별자 뒤의 드라이브 문자
 _HOME_FORMS = ("C:\\Users\\{}\\x", "C:/Users/{}/x", "/c/Users/{}/x", "/" + "home/{}/x", "/Users/{}/x",
-               "C:\\\\Users\\\\{}\\\\x", "see C:\\Users\\{}.")
+               "C:\\\\Users\\\\{}\\\\x", "see C:\\Users\\{}.", "/" + "home//{}/x", "mac:/Users/{}/p",
+               "x\\nC:/Users/{}/y", "aC:/Users/{}")
 
 
 def test_publish_flags_every_home_path_the_commit_check_flags():

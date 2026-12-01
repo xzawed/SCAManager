@@ -108,3 +108,6 @@ def test_a_blocked_api_path_variable_is_told_the_form_that_passes(work, monkeypa
     hint = '"repos/o/r/issues/$N"'
     assert _denied(blocked) and hint in _reason(blocked), blocked
     assert not _denied(_hook(monkeypatch, capsys, f"N=1; gh api {hint} --jq .x", work))
+    # 처방의 단서도 사실이어야 한다 — 변수로 시작하는 낱말은 감싸도 막힌다(축소 패스 wf_9048dd9c-2b8 의 반례)
+    head = _hook(monkeypatch, capsys, 'R=repos/o/r; gh api "$R/issues/1" --jq .x', work)
+    assert _denied(head) and "변수로 시작하는 낱말은 감싸도 막힌다" in _reason(head), head

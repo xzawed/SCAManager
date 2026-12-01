@@ -37,10 +37,12 @@ except ImportError:  # pragma: no cover — 리포 안의 파일이다 / it ship
 
 # 사람 것이 아닌 홈 — CI 러너(`runner` · `runneradmin`), Windows 공용 프로필(`Public` · `Default` · `All Users`), macOS 공용
 # 폴더(`Shared`), 이 리포 컨테이너의 앱 계정(Dockerfile `ENV HOME` — 시험이 Dockerfile 에서 읽어 대조한다). 이름 뒤는 경로
-# 끝이어야 한다 — `app2` · `Publicity` · `runner-x` 는 사람 이름일 수 있다(문장 끝 마침표는 끝으로 본다 · 원장 #1963 N01 P2-4).
+# 끝이어야 한다 — 끝으로 보는 것은 구분자 · 공백 · 따옴표, 문장부호 뒤의 공백 · 끝, 한글 조사(비ASCII)뿐이다. `app2` ·
+# `Publicity` · `app+kim` 은 사람 이름일 수 있고, `/home/app/../kim` 은 남의 홈을 가리킨다(원장 #1963 N01 P2-4 · 축소 패스).
 # Homes of no person: CI runners, Windows shared profiles, the macOS shared folder, this repo's container app account. The
-# name must end the path segment (a sentence-final dot counts as an end).
-_NAME_ENDS = r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])"
+# name ends only at a separator, space, quote, punctuation before a space or the end, or a glued Hangul particle; `/..` after
+# it points into someone else's home.
+_NAME_ENDS = r"(?![\\/]+\.\.)(?=[\\/\s\"'`]|[.,;:)\]>]+(?:[\s\"'`\\/]|$)|[^\x00-\x7f]|$)"
 _NOT_PERSONAL_HOME = {
     "windows": rf"(?i:runneradmin|public|default|all users){_NAME_ENDS}",
     "mac": rf"(?:runner|Shared){_NAME_ENDS}",
@@ -79,11 +81,13 @@ _KINDS = {
     # 사람 주소 — 공개용 주소(noreply · 예시 · git SSH)는 아래 `_PUBLIC_EMAIL` 이 뺀다.
     "email": r"(?<![\w.+%-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
     # 개인 홈 경로(사용자 이름이 든다) — 사람 것이 아닌 홈(`_NOT_PERSONAL_HOME`)은 뺀다. 대소문자를 가리지 않는 것은
-    # Windows 쪽뿐이다 — 통째로 가리지 않으면 API 경로 `/api/users/me` 가 macOS 홈으로 읽혔다.
-    # Homes that belong to no person are left out; case-insensitive on the Windows side only (`/api/users/me`).
+    # Windows 쪽뿐이다 — 통째로 가리지 않으면 API 경로 `/api/users/me` 가 macOS 홈으로 읽혔다. macOS 갈래가 비키는 것은
+    # 드라이브 문자 하나(`C:/Users/…` 는 Windows 갈래 몫)뿐이다 — scp 호스트(`mac:/Users/…`)는 잰다. 겹친 구분자도 잰다.
+    # Homes of no person are left out; case-insensitive on the Windows side only. The macOS branch yields only to a single
+    # drive letter (an scp host `mac:/Users/…` is measured); doubled separators are measured too.
     "local-home-path": (rf"\b[A-Za-z]:[\\/]+(?i:users)[\\/]+(?!{_NOT_PERSONAL_HOME['windows']})[^\\/\s\"'`]+"
-                        rf"|(?<![A-Za-z]:)/Users/(?!{_NOT_PERSONAL_HOME['mac']})[^/\s\"'`]+"
-                        rf"|/home/(?!{_NOT_PERSONAL_HOME['linux']})[^/\s\"'`]+"),
+                        rf"|(?<!\b[A-Za-z]:)/Users/+(?!{_NOT_PERSONAL_HOME['mac']})[^/\s\"'`]+"
+                        rf"|/home/+(?!{_NOT_PERSONAL_HOME['linux']})[^/\s\"'`]+"),
 }
 # 경계(`\b` · `\w`)는 ASCII 로 본다 — 유니코드로 보면 값 앞뒤에 붙은 한글(조사 · 낱말)이 낱말 글자라 경계가 사라져 놓쳤다
 # (원장 #1940 M03 P1-16). / Boundaries are ASCII: Hangul glued to a value erased a Unicode `\b`.
@@ -1407,7 +1411,8 @@ _POWERSHELL_GH = "(PowerShell 도구의 gh — 이 검사는 PowerShell 을 재�
 # 읽기로 보이는 api 의 펼침 — 정직한 읽기(반복문 경로 변수)가 가장 자주 걸리는 꼴이라 통과하는 꼴을 사유에 싣는다(원장 #1963
 # N01 P2-1). / The most common honest read that is blocked; the reason carries the form that passes.
 _API_EXPANSION = ("(gh api 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 쓰기로 바뀔 수 있어 못 잰다 · 값을 글자로 적거나, "
-                  "경로 안의 변수는 경로 낱말을 큰따옴표로 감싼다: \"repos/o/r/issues/$N\")")
+                  "경로 안의 변수는 글자로 시작하는 경로 낱말을 큰따옴표로 감싼다: \"repos/o/r/issues/$N\" — 변수로 시작하는 "
+                  "낱말은 감싸도 막힌다)")
 
 
 def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, int], list[str]]:
