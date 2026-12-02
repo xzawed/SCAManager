@@ -46,6 +46,11 @@ def _js(wf: str, names: list[str], expr: str):
     assert node, "node 가 없다 — 최초 설정(`npm install`)을 할 것. 못 잰 것은 통과가 아니다"
     text = (_WF / wf).read_text(encoding="utf-8")
     src = "\n".join(_function_source(text, n) for n in names)
+    # 고른 빌더가 실행 제약(`runRules`)을 부르면 그것도 싣는다 — 없으면 빌더가 node 에서 죽는다. 부르지 않으면 싣지 않는다
+    # (Windows 명령줄 길이 한도).
+    # Add runRules only when a selected builder calls it (Windows command-line length limit).
+    if "runRules(" in src:
+        src += "\n" + _function_source(text, "runRules")
     out = subprocess.run([node, "-e", f"{src}\nconsole.log(JSON.stringify({expr}))"],
                          capture_output=True, text=True, encoding="utf-8", check=False, timeout=60)
     assert out.returncode == 0, out.stderr[-800:]
