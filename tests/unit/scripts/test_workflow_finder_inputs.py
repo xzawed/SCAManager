@@ -28,7 +28,7 @@ import pytest
 _WF = Path(__file__).resolve().parents[3] / ".claude" / "workflows"
 # 워크플로 → (finder 프롬프트 빌더 이름, 그 빌더를 부르는 JS 식 — `PRIOR` · `ROUND` 자리)
 _FINDER = {
-    "retrospective.mjs": ("finderPrompt", "finderPrompt({id: 'code', focus: 'f'}, '', ROUND, PRIOR)"),
+    "retrospective.mjs": ("finderPrompt", "finderPrompt({id: 'code', focus: 'f'}, '', ROUND, PRIOR, '001-f')"),
     "integrity-audit.mjs": ("auditPrompt", "auditPrompt({id: 'gate', focus: 'f', paths: ['src/']}, null, ROUND, PRIOR)"),
 }
 _PRIOR = [{"severity": "P1", "title": "ALREADY-REPORTED-7f3a", "file": "src/a.py", "line": 9, "domain": "code"}]
@@ -45,8 +45,12 @@ def _js(wf: str, names: list[str], expr: str):
     node = shutil.which("node")
     assert node, "node 가 없다 — 최초 설정(`npm install`)을 할 것. 못 잰 것은 통과가 아니다"
     text = (_WF / wf).read_text(encoding="utf-8")
-    src = "\n".join(_function_source(text, n) for n in names)
-    out = subprocess.run([node, "-e", f"{src}\nconsole.log(JSON.stringify({expr}))"],
+    # 브리프 빌더가 부르는 실행 제약(`runRules`)을 정의한 워크플로는 그것도 싣는다 — 없으면 빌더가 node 에서 죽는다.
+    # 프로그램은 stdin 으로 넘긴다 — 명령줄(`-e`)로 넘기면 Windows 명령줄 길이 한도에 걸린다(WinError 206).
+    # Carry runRules where defined; feed the program on stdin (a -e argument hits the Windows length limit).
+    helpers = ["runRules"] if re.search(r"^function runRules\(", text, re.M) else []
+    src = "\n".join(_function_source(text, n) for n in [*names, *helpers])
+    out = subprocess.run([node, "-"], input=f"{src}\nconsole.log(JSON.stringify({expr}))",
                          capture_output=True, text=True, encoding="utf-8", check=False, timeout=60)
     assert out.returncode == 0, out.stderr[-800:]
     return json.loads(out.stdout)
@@ -107,7 +111,7 @@ def test_the_completeness_critic_sees_what_was_already_covered(wf):
     """+1 비평가가 개수가 아니라 이미 다룬 항목의 제목을 받는다."""
     covered = [{"severity": "P2", "title": "COVERED-TOPIC-91c2", "file": "src/b.py", "line": 1, "domain": "code"}]
     prompt = _js(wf, ["priorList", "completenessPrompt"],
-                 f"completenessPrompt([{{id: 'code'}}], {json.dumps(covered)}, 'scope')")
+                 f"completenessPrompt([{{id: 'code'}}], {json.dumps(covered)}, 'scope', '001-c')")
     assert "COVERED-TOPIC-91c2" in prompt, "비평가가 이미 검증된 주제를 모른다 — 같은 주제를 gap 으로 다시 고른다"
 
 
