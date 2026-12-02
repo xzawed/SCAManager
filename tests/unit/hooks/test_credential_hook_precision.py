@@ -431,12 +431,14 @@ def test_a_missing_or_odd_id_is_not_written_and_reads_as_synthetic(key, value, t
 
 
 def test_a_full_harness_payload_writes_only_the_two_ids(tmp_path, monkeypatch, capsys):
-    """하네스가 실제로 보내는 다른 필드(대화 기록 경로 · cwd · 권한 모드)는 기록에 들지 않는다 — 키 집합을 고정한다."""
+    """하네스가 실제로 보내는 다른 필드(대화 기록 경로 · cwd · 권한 모드 · 프롬프트 id)는 기록에 들지 않는다 — 키 집합을
+    고정한다. 다른 필드에도 식별자 꼴 값을 넣는다 — 경로 꼴만 넣으면 식별자 검사가 먼저 걸러 «다른 필드를 적는» 회귀가 안 보인다."""
     log = tmp_path / "denials.jsonl"
     monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
     _run_main(monkeypatch, capsys, {
         "tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION, "tool_use_id": _TOOL_USE,
-        "transcript_path": str(tmp_path / "SYNTHETIC_MARKER.jsonl"), "cwd": str(tmp_path),
+        "transcript_path": "SYNTHETIC_MARKER_transcript", "cwd": "SYNTHETIC_MARKER_cwd",
+        "prompt_id": "SYNTHETIC_MARKER_prompt", "agent_id": "SYNTHETIC_MARKER_agent",
         "permission_mode": "default", "hook_event_name": "PreToolUse"})
     (record,) = _records(log)
     assert set(record) == {"ts", "kind", "reason", "session", "tool_use", "sha256", "len"}, record
