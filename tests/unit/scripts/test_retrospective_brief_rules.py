@@ -1,5 +1,5 @@
-"""회고 워크플로의 분석 에이전트 브리프가 실행 제약을 싣고, 동의한 토큰 상한을 받는다 (원장 #1963 N03 P1-5 · P1-6 ·
-P1-8 · P1-9 · P2-18 · P2-20 · P2-21).
+"""회고 워크플로의 분석 에이전트 브리프가 실행 제약을 싣고, 동의한 상한을 에이전트 수로 받는다 (원장 #1963 N03 P1-5 ·
+P1-6 · P1-8 · P1-9 · P2-18 · P2-20 · P2-21).
 
 ## 사고 (11-30 회고)
 
@@ -7,12 +7,14 @@ P1-8 · P1-9 · P2-18 · P2-20 · P2-21).
   쓰기 금지가 또 빠졌다(P1-5).
 - 분석관이 훅을 실제 셸에서 재현해 실제 거부 기록에 탐침 줄이 쌓였다(P2-18 · P2-21). 분석관 전원이 scratchpad
   한 곳을 나눠 써서 계기 파일이 덮였다(P2-20).
-- 사용자가 동의한 토큰 상한이 워크플로 budget 으로 넘어가지 않았다(P1-6 · P1-8 · P1-9).
+- 사용자가 동의한 상한이 워크플로로 넘어가지 않았다(P1-6 · P1-8 · P1-9). 워크플로는 하위 에이전트 총 토큰을 잴 수
+  없어(budget.spent() 는 턴 전체의 출력 토큰) 상한은 에이전트 수로 받는다.
 
 ## 계기
 
-워크플로는 런타임 전역에 기대므로 통째로 못 돌린다 — 순수 함수(`runRules` · 프롬프트 빌더 · `tokenCap`)만 꺼내
-node 로 실제로 부른다(`test_workflow_finder_inputs.py` 와 같은 방식). 글자 존재가 아니라 돌려준 값을 본다.
+1. 순수 함수(`runRules` · 프롬프트 빌더 · `agentCap`)를 꺼내 node 로 부른다.
+2. 워크플로 본문 전체를 런타임 전역(`agent` · `parallel` · `log` · `phase` · `args` · `budget`)을 흉내 낸 채 node 로
+   돌려, 실제로 띄워지는 에이전트마다 브리프 · 폴더 · 상한 동작을 본다 — 호출 자리에서 인자를 빠뜨려도 여기서 걸린다.
 """
 from __future__ import annotations
 
@@ -27,12 +29,12 @@ import pytest
 _WF = Path(__file__).resolve().parents[3] / ".claude" / "workflows" / "retrospective.mjs"
 _F = {"severity": "P1", "title": "T", "domain": "code", "claim": "c", "file": "a.py", "line": 1}
 
-# 분석 에이전트에게 가는 빌더 넷 — (이름, label 자리 `LABEL` 을 둔 호출식)
+# 분석 에이전트에게 가는 빌더 넷 — (이름, 폴더 자리 `FOLDER` 를 둔 호출식)
 _BUILDERS = {
-    "finderPrompt": "finderPrompt({id: 'code', focus: 'f'}, 'ctx', 1, [], LABEL)",
-    "verifyPrompt": f"verifyPrompt({json.dumps(_F)}, 'ctx', LABEL)",
-    "completenessPrompt": "completenessPrompt([{id: 'code'}], [], 'scope', LABEL)",
-    "gapFinderPrompt": "gapFinderPrompt({domain: 'code', modality: 'm', why: 'w'}, 'ctx', LABEL)",
+    "finderPrompt": "finderPrompt({id: 'code', focus: 'f'}, 'ctx', 1, [], FOLDER)",
+    "verifyPrompt": f"verifyPrompt({json.dumps(_F)}, 'ctx', FOLDER)",
+    "completenessPrompt": "completenessPrompt([{id: 'code'}], [], 'scope', FOLDER)",
+    "gapFinderPrompt": "gapFinderPrompt({domain: 'code', modality: 'm', why: 'w'}, 'ctx', FOLDER)",
 }
 
 
@@ -42,37 +44,49 @@ def _function_source(text: str, name: str) -> str:
     return m.group(0)
 
 
-def _js(names: list[str], expr: str):
+def _node(program: str):
     node = shutil.which("node")
     assert node, "node 가 없다 — 최초 설정(`npm install`)을 할 것. 못 잰 것은 통과가 아니다"
-    text = _WF.read_text(encoding="utf-8")
-    src = "\n".join(_function_source(text, n) for n in names)
     # 프로그램은 stdin 으로 — 명령줄(`-e`)은 Windows 길이 한도에 걸린다 / stdin avoids the Windows command-line limit
-    out = subprocess.run([node, "-"], input=f"{src}\nconsole.log(JSON.stringify({expr}))",
-                         capture_output=True, text=True, encoding="utf-8", check=False, timeout=60)
-    assert out.returncode == 0, out.stderr[-800:]
+    out = subprocess.run([node, "-"], input=program, capture_output=True, text=True, encoding="utf-8",
+                         check=False, timeout=120)
+    assert out.returncode == 0, out.stderr[-1500:]
     return json.loads(out.stdout)
 
 
+def _js(names: list[str], expr: str):
+    text = _WF.read_text(encoding="utf-8")
+    src = "\n".join(_function_source(text, n) for n in names)
+    return _node(f"{src}\nconsole.log(JSON.stringify({expr}))")
+
+
+# ── 1. 순수 함수 ──────────────────────────────────────────────────────────────────
+
+
 @pytest.mark.parametrize("builder", sorted(_BUILDERS))
-def test_every_analysis_brief_carries_the_run_rules_for_its_own_label(builder):
-    """🔴 네 빌더가 돌려주는 브리프에 실행 제약 전부가 실제로 들어간다 — 그 에이전트의 label 로 만든 줄까지."""
-    label = "retro:code:r1"
+def test_every_analysis_brief_carries_the_run_rules_for_its_folder(builder):
+    """🔴 네 빌더가 돌려주는 브리프에 실행 제약 전부가 실제로 들어간다 — 넘긴 폴더로 만든 줄까지."""
+    folder = "007-retro:code:r1"
     rules, prompt = _js(["priorList", "runRules", builder],
-                        f"[runRules({json.dumps(label)}), {_BUILDERS[builder].replace('LABEL', json.dumps(label))}]")
+                        f"[runRules({json.dumps(folder)}), {_BUILDERS[builder].replace('FOLDER', json.dumps(folder))}]")
     assert len(rules) >= 5, rules
     missing = [rule for rule in rules if rule not in prompt]
     assert not missing, f"{builder} 브리프에 빠진 실행 제약: {missing}"
 
 
-def test_each_label_gets_its_own_scratch_folder():
-    """두 에이전트가 같은 scratch 폴더를 받으면 계기 파일이 덮인다(P2-20) — label 마다 다르고, 폴더 이름은 안전한 글자만."""
-    folders = _js(["runRules"], "['verify:code:같은 제목 a/b', 'verify:docs:x', 'retro:code:r1']"
-                                ".map((l) => runRules(l).at(-1))")
-    assert len(set(folders)) == 3, folders
-    for line in folders:
-        m = re.search(r"`([^`]*)/`", line)
-        assert m and re.fullmatch(r"[A-Za-z0-9_-]+", m.group(1)), line
+@pytest.mark.parametrize("builder", sorted(_BUILDERS))
+def test_a_brief_without_a_folder_is_refused(builder):
+    """폴더를 빠뜨린 호출은 브리프를 만들지 않는다 — 기본 폴더로 조용히 겹치면 P2-20 이 그대로다."""
+    got = _js(["priorList", "runRules", builder],
+              f"(() => {{ try {{ {_BUILDERS[builder].replace('FOLDER', 'undefined')}; return 'built' }} "
+              "catch (e) { return 'refused' } })()")
+    assert got == "refused"
+
+
+def test_the_folder_name_keeps_only_safe_characters():
+    line = _js(["runRules"], "runRules('012-verify:code:같은 제목 a/b').at(-1)")
+    m = re.search(r"`([^`]*)/`", line)
+    assert m and m.group(1) == "012-verify-code-a-b", line
 
 
 def test_the_probe_rule_redirects_both_hook_logs():
@@ -81,26 +95,129 @@ def test_the_probe_rule_redirects_both_hook_logs():
     assert [("SCAMANAGER_HOOK_LOG" in r, "SCAMANAGER_HOOK_AUDIT_LOG" in r) for r in rules].count((True, True)) == 1, rules
 
 
-@pytest.mark.parametrize("arg_cap, budget_total, want", [
-    (None, None, None),        # 둘 다 없으면 상한 없음 — 라운드 상한만 남는다
-    (2_000_000, None, 2_000_000),
-    ("2000000", None, 2_000_000),  # args 가 JSON 문자열로 와도
-    (2_000_000, 1_500_000, 1_500_000),  # 턴 지시(budget.total)가 더 작으면 그쪽
-    (1_000_000, 1_500_000, 1_000_000),
-    (0, None, None), (-5, None, None), ("abc", None, None),
+@pytest.mark.parametrize("raw, want", [
+    (None, {"cap": None, "unreadable": False}),          # 오지 않았다
+    (80, {"cap": 80, "unreadable": False}),
+    ("80", {"cap": 80, "unreadable": False}),            # args 가 JSON 문자열로 와도
+    (" 90 ", {"cap": 90, "unreadable": False}),
+    (0, {"cap": None, "unreadable": True}), (-5, {"cap": None, "unreadable": True}),
+    (2.5, {"cap": None, "unreadable": True}), (True, {"cap": None, "unreadable": True}),
+    ("1,600만", {"cap": None, "unreadable": True}), ("16M", {"cap": None, "unreadable": True}),
+    ("abc", {"cap": None, "unreadable": True}),
 ])
-def test_the_token_cap_is_the_smaller_of_the_agreed_cap_and_the_turn_budget(arg_cap, budget_total, want):
-    got = _js(["tokenCap"], f"tokenCap({json.dumps(arg_cap)}, {json.dumps(budget_total)})")
-    assert got == want
+def test_the_agent_cap_accepts_only_a_positive_integer_and_says_when_it_could_not_read_one(raw, want):
+    assert _js(["agentCap"], f"agentCap({json.dumps(raw)})") == want
 
 
-def test_the_discover_loop_and_the_gap_round_stop_at_the_cap_and_the_result_reports_it():
-    """배선 — 라운드 루프와 gap 라운드가 상한을 보고, 반환이 상한 · 쓴 토큰을 싣는다(보고서 ROI 표가 옮긴다)."""
+# ── 2. 워크플로 본문 전체 ─────────────────────────────────────────────────────────
+
+# 같은 관점에 제목 앞 24자가 같은 한글 finding 둘 · 다른 관점 · 같은 관점의 gap 둘 — 라벨만으로는 폴더가 겹치는 꼴(패스 반례).
+_SAME_PREFIX = "게시 전 검사의 배선 범위와 이 창에서 더한 "
+_FINDINGS = [
+    {"domain": "code", "severity": "P1", "title": _SAME_PREFIX + "첫째", "claim": "c1"},
+    {"domain": "code", "severity": "P2", "title": _SAME_PREFIX + "둘째", "claim": "c2"},
+    {"domain": "code", "severity": "P2", "title": "README 시드 하나", "claim": "c3"},
+    {"domain": "tooling", "severity": "P2", "title": "훅 기록 하나", "claim": "c4"},
+    {"domain": "docs", "severity": "P2", "title": "문서 하나", "claim": "c5"},
+]
+_ROUND2 = [{"domain": "process", "severity": "P2", "title": "둘째 라운드 하나", "claim": "c6"}]
+_GAPS = [{"domain": "process", "modality": "m1", "why": "w"}, {"domain": "process", "modality": "m2", "why": "w"}]
+
+_HARNESS = r"""
+const SRC = __SRC__
+const S = __SCENARIO__
+__RUN_RULES__
+const AF = Object.getPrototypeOf(async function () {}).constructor
+const body = new AF('agent', 'parallel', 'log', 'phase', 'args', 'budget', SRC.replace(/^export const meta/m, 'const meta'))
+const calls = []
+const logs = []
+let gapN = 0
+async function agent(prompt, o) {
+  const m = /scratchpad 안 `([^`]*)\/`/.exec(prompt)
+  calls.push({ label: o.label, folder: m ? m[1] : null, prompt })
+  if (o.label.startsWith('scope:')) return { ok: true, pr_count: 0, prs: [], head: 'h', raw: '', unmeasured: [] }
+  if (o.label.startsWith('retro:')) {
+    const [, d, r] = o.label.split(':')
+    const pool = r === 'r1' ? S.findings : r === 'r2' ? S.round2 : []
+    return { findings: pool.filter((f) => f.domain === d) }
+  }
+  if (o.label.startsWith('verify:')) {
+    if (S.failFirstVerify && !o.label.includes(':retry')) return null
+    return { verdict: 'CONFIRMED', reason: 'ok' }
+  }
+  if (o.label === 'completeness') return { items: S.gaps }
+  if (o.label.startsWith('gap:')) return { findings: [{ domain: 'process', severity: 'P2', title: 'gap ' + (gapN++), claim: 'g' }] }
+  return null
+}
+const parallel = (fns) => Promise.all(fns.map((f) => f()))
+;(async () => {
+  const result = await body(agent, parallel, (s) => logs.push(String(s)), () => {}, S.args,
+                            { total: null, spent: () => 12345, remaining: () => Infinity })
+  const analysis = calls.filter((c) => !c.label.startsWith('scope:'))
+  const missing = analysis.filter((c) => !c.folder || runRules(c.folder).some((r) => !c.prompt.includes(r))).map((c) => c.label)
+  console.log(JSON.stringify({ calls: calls.map(({ label, folder }) => ({ label, folder })), missing, logs, result }))
+})()
+"""
+
+
+def _run_workflow(**scenario):
     text = _WF.read_text(encoding="utf-8")
-    assert re.search(r"^const TOKEN_CAP = tokenCap\(opts\.token_cap, budget\.total\)$", text, re.M), "상한을 args 에서 안 받는다"
-    loop = re.search(r"^while \((.*)\) \{$", text, re.M)
-    assert loop and "underCap()" in loop.group(1), "라운드 루프가 상한을 안 본다"
-    assert re.search(r"^const capReached = !underCap\(\)$", text, re.M), "gap 라운드 앞에서 상한을 안 잰다"
-    assert re.search(r"capReached \? null : await agent\(completenessPrompt\(", text), "gap 라운드가 상한을 안 본다"
-    ret = text[text.rindex("return {"):]
-    assert re.search(r"budget: \{ token_cap: TOKEN_CAP, spent: budget\.spent\(\)", ret), "반환에 상한 · 쓴 토큰이 없다"
+    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "args": {}, **scenario}
+    program = (_HARNESS.replace("__SRC__", json.dumps(text)).replace("__SCENARIO__", json.dumps(full))
+               .replace("__RUN_RULES__", _function_source(text, "runRules")))
+    return _node(program)
+
+
+def test_every_spawned_analysis_agent_gets_all_rules_and_its_own_folder():
+    """🔴 실제로 띄워지는 분석 에이전트(finder · verify · 재시도 · completeness · gap)마다 실행 제약 전부와 자기 폴더를 받는다.
+    같은 관점의 제목 앞 24자가 같은 한글 finding 둘, 같은 관점의 gap 둘도 폴더가 갈린다. 재시도는 첫 시도의 폴더를 쓴다."""
+    out = _run_workflow(failFirstVerify=True, args={"agent_cap": 500})
+    assert not out["missing"], f"실행 제약이나 폴더가 빠진 에이전트: {out['missing']}"
+    analysis = [c for c in out["calls"] if not c["label"].startswith("scope:")]
+    first = [c for c in analysis if ":retry" not in c["label"]]
+    retries = [c for c in analysis if ":retry" in c["label"]]
+    assert len({c["folder"] for c in first}) == len(first), [c["folder"] for c in first]
+    assert retries and all(r["folder"] in {c["folder"] for c in first} for r in retries), retries
+    gap_folders = [c["folder"] for c in first if c["label"].startswith("gap:")]
+    assert len(gap_folders) == 2 and len(set(gap_folders)) == 2, gap_folders
+    assert out["result"]["budget"]["agents_used"] == len(out["calls"]), out["result"]["budget"]
+
+
+def test_without_an_agreed_cap_the_run_says_so_and_reports_no_cap():
+    out = _run_workflow()
+    budget = out["result"]["budget"]
+    assert budget["agent_cap"] is None and budget["cap_unreadable"] is False and budget["skipped_by_cap"] == [], budget
+    assert any("상한이 넘어오지 않았다" in line for line in out["logs"]), out["logs"]
+
+
+def test_a_cap_stops_later_rounds_the_gap_round_and_the_boost_but_never_round_one():
+    """상한이 첫 라운드보다 작아도 첫 라운드는 돈다(0 라운드 회고는 회고가 아니다) — 그 뒤 단계는 건너뛰고 반환에 남긴다."""
+    out = _run_workflow(failFirstVerify=False, args={"agent_cap": 3})
+    result, budget = out["result"], out["result"]["budget"]
+    assert result["rounds"] == 1 and result["findings_total"] == len(_FINDINGS), result
+    assert budget["cap_reached"] is True and "discover-round-2" in budget["skipped_by_cap"], budget
+    assert "completeness" in budget["skipped_by_cap"], budget
+    assert not any(c["label"] == "completeness" for c in out["calls"]), "상한에 닿았는데 completeness 를 띄웠다"
+    assert any(re.search(r"첫 라운드\(.*\)보다 작다", line) for line in out["logs"]), out["logs"]
+
+
+def test_a_cap_large_enough_lets_the_whole_run_through():
+    """대조군 — 상한이 넉넉하면 2라운드 · gap 라운드까지 돌고 건너뛴 단계가 없다."""
+    out = _run_workflow(args={"agent_cap": 500})
+    budget = out["result"]["budget"]
+    assert budget["skipped_by_cap"] == [] and budget["cap_reached"] is False, budget
+    assert any(c["label"] == "completeness" for c in out["calls"])
+    assert out["result"]["rounds"] >= 2, out["result"]
+
+
+def test_an_unreadable_cap_is_reported_not_silently_dropped():
+    out = _run_workflow(args={"agent_cap": "1,600만"})
+    budget = out["result"]["budget"]
+    assert budget["cap_unreadable"] is True and budget["agent_cap"] is None, budget
+    assert any("상한 값을 읽지 못했다" in line for line in out["logs"]), out["logs"]
+
+
+def test_the_result_names_the_token_figure_for_what_it_is():
+    """반환의 토큰 수는 턴 전체의 출력 토큰이라는 이름을 단다 — 하위 에이전트 총 토큰과 나란히 놓으면 단위가 섞인다."""
+    budget = _run_workflow(args={"agent_cap": 500})["result"]["budget"]
+    assert budget["output_tokens_spent"] == 12345 and "spent" not in budget, budget

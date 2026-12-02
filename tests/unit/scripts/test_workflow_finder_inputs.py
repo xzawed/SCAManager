@@ -28,7 +28,7 @@ import pytest
 _WF = Path(__file__).resolve().parents[3] / ".claude" / "workflows"
 # 워크플로 → (finder 프롬프트 빌더 이름, 그 빌더를 부르는 JS 식 — `PRIOR` · `ROUND` 자리)
 _FINDER = {
-    "retrospective.mjs": ("finderPrompt", "finderPrompt({id: 'code', focus: 'f'}, '', ROUND, PRIOR)"),
+    "retrospective.mjs": ("finderPrompt", "finderPrompt({id: 'code', focus: 'f'}, '', ROUND, PRIOR, '001-f')"),
     "integrity-audit.mjs": ("auditPrompt", "auditPrompt({id: 'gate', focus: 'f', paths: ['src/']}, null, ROUND, PRIOR)"),
 }
 _PRIOR = [{"severity": "P1", "title": "ALREADY-REPORTED-7f3a", "file": "src/a.py", "line": 9, "domain": "code"}]
@@ -111,7 +111,7 @@ def test_the_completeness_critic_sees_what_was_already_covered(wf):
     """+1 비평가가 개수가 아니라 이미 다룬 항목의 제목을 받는다."""
     covered = [{"severity": "P2", "title": "COVERED-TOPIC-91c2", "file": "src/b.py", "line": 1, "domain": "code"}]
     prompt = _js(wf, ["priorList", "completenessPrompt"],
-                 f"completenessPrompt([{{id: 'code'}}], {json.dumps(covered)}, 'scope')")
+                 f"completenessPrompt([{{id: 'code'}}], {json.dumps(covered)}, 'scope', '001-c')")
     assert "COVERED-TOPIC-91c2" in prompt, "비평가가 이미 검증된 주제를 모른다 — 같은 주제를 gap 으로 다시 고른다"
 
 

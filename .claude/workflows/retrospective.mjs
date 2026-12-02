@@ -179,9 +179,13 @@ const GAPS_SCHEMA = {
 // 🔴 실행 제약 — 분석 에이전트 브리프 넷(finder · verify · completeness · gap)에 모두 싣는다(원장 #1963 N03 P1-5 ·
 //    P2-18 · P2-20 · P2-21). 11-30 회고 브리프에 운영 접근 · 비밀값 인용 · 쓰기 금지가 없었고, 분석관이 훅을 실제 셸에서
 //    재현해 실제 거부 기록에 탐침 줄이 쌓였으며, scratchpad 한 곳을 나눠 써서 계기 파일이 덮였다.
-// Run rules carried by every analysis brief; the scratch folder is per agent label.
-function runRules(label) {
-  const folder = String(label).replace(/[^A-Za-z0-9_-]+/g, '-')
+// 폴더는 `nextFolder` 가 에이전트마다 순번을 붙여 만든다 — 라벨만으로는 겹친다(verify 라벨은 제목 24자 · 한글은 `-` 로 접혀
+// 11-30 제목으로 verify 94개가 폴더 73개에 모였다 — 패스 wf_7ebdc174-11f). 폴더가 없으면 브리프를 만들지 않는다(조용히
+// 기본 폴더로 겹치지 않게).
+// Run rules carried by every analysis brief; the folder is unique per agent (nextFolder) and required.
+function runRules(folder) {
+  if (!folder) throw new Error('runRules: scratch 폴더가 없다 — nextFolder(label) 로 만들어 넘긴다')
+  const safe = String(folder).replace(/[^A-Za-z0-9_-]+/g, '-')
   return [
     '🔴 읽기만: 리포 · 다른 워크트리의 파일을 고치지 않고, 커밋 · push · gh 쓰기(Issue · PR 편집 · 댓글 · 머지)를 하지 않는다.',
     '🔴 운영: 배포 · 로그 · 상태 읽기만 한다 — railway ssh · run · 배포 · 변수 변경 · 운영 DB 직접 접속은 하지 않는다.',
@@ -189,12 +193,12 @@ function runRules(label) {
     '🔴 탐침: 훅 판정을 재현하려면 pytest 시험이나 훅 스크립트를 하위 프로세스로 부르고, 그 환경의 SCAMANAGER_HOOK_LOG · ' +
       'SCAMANAGER_HOOK_AUDIT_LOG 를 자기 scratch 폴더의 파일로 돌린다. 막힐 명령을 실제 셸에 그대로 치지 않는다 — 쳤다면 그 ' +
       '시각(UTC)과 명령 sha256 을 evidence 에 «탐침» 으로 적는다(회고가 정밀도 집계에서 뺀다).',
-    `🔴 scratch: scratchpad 안 \`${folder}/\` 하위 폴더에만 쓴다(다른 에이전트의 계기 파일을 덮지 않게). 판정 근거가 된 ` +
+    `🔴 scratch: scratchpad 안 \`${safe}/\` 하위 폴더에만 쓴다(다른 에이전트의 계기 파일을 덮지 않게). 판정 근거가 된 ` +
       '계기 스크립트는 그 경로와 sha256 을 evidence 에 적는다.',
   ]
 }
 
-function finderPrompt(domain, context, round, prior = [], label = 'retro') {
+function finderPrompt(domain, context, round, prior, folder) {
   return [
     `당신은 SCAManager 회고 분석관입니다. 관점 "${domain.id}" 로 직전 작업/사이클을 회고합니다.`,
     `회고 초점: ${domain.focus}`,
@@ -206,11 +210,11 @@ function finderPrompt(domain, context, round, prior = [], label = 'retro') {
     '🔴 정책 6: 코드/문서 인용 시 file:line 을 `grep -n` 실측 후 작성(추정 금지). 프로세스 항목은 사용자 발화·커밋·PR 을 인용.',
     'self-contained: 다른 에이전트 결과에 의존하지 말 것 (병렬성 보호).',
     'false-positive 회피: 추측·취향이 아닌 실제 영향·근거 있는 항목만. findings 배열 반환(없으면 빈 배열).',
-    ...runRules(label),
+    ...runRules(folder),
   ].filter(Boolean).join('\n')
 }
 
-function verifyPrompt(f, context, label = 'verify') {
+function verifyPrompt(f, context, folder) {
   return [
     '당신은 회고 cross-verify 검증관입니다 (5+1 의 +1 역할). 기본 입장은 회의적입니다.',
     `주장된 항목: [${f.severity}] ${f.title} (관점 ${f.domain})` + (f.file ? ` @ ${f.file}:${f.line ?? ''}` : ''),
@@ -220,13 +224,13 @@ function verifyPrompt(f, context, label = 'verify') {
     'FALSE_POSITIVE 는 주장 그 자체를 반증할 때만 낸다 — 인용과 결함이 실재하는데 인접한 다른 질문(누구 탓인가 · 창 안에서 생겼나)에 답해 기각하지 않는다. 그럴 땐 CONFIRMED 나 SEVERITY_ADJUST 다.',
     '인용된 file:line 이 있으면 grep 으로 존재 재확인 후 citation_verified 에 반영.',
     '반드시 verdict 1건 반환 — 모든 finding 은 검증받아야 함 (verdict=finding 강제).',
-    ...runRules(label),
+    ...runRules(folder),
   ].filter(Boolean).join('\n')
 }
 
 // completeness 비평가 — 5+1 의 +1 cross-verify 역할 (미검증 관점/양식 식별).
 // Completeness critic — the +1 of the 5+1 pattern (surface uncovered perspectives/modalities).
-function completenessPrompt(domains, verified, scope, label = 'completeness') {
+function completenessPrompt(domains, verified, scope, folder) {
   return [
     '당신은 회고 완전성 비평가입니다 (5+1 의 +1 역할).',
     `회고 scope: ${scope}. 커버된 관점: ${domains.map((d) => d.id).join(', ')}.`,
@@ -235,26 +239,42 @@ function completenessPrompt(domains, verified, scope, label = 'completeness') {
     '(a) 깊이 점검 안 된 관점',
     '(b) 미검증 양식 — 정책 cross-reference 누락, 시간차 누적 결함, 메모리/docs drift, 회귀 가드 부재 등',
     '각 gap 은 {domain, modality, why}. 진짜 누락만 — 추측 금지. 없으면 빈 배열.',
-    ...runRules(label),
+    ...runRules(folder),
   ].join('\n')
 }
 
-function gapFinderPrompt(gap, context, label = 'gap') {
+function gapFinderPrompt(gap, context, folder) {
   return [
     '당신은 표적 회고 분석관입니다. 다음 gap 을 집중 회고하세요:',
     `관점: ${gap.domain} / 미검증 양식: ${gap.modality} / 사유: ${gap.why}`,
     context ? `세션 컨텍스트: ${context}` : '',
     '🔴 정책 6: file:line 인용 시 `grep -n` 실측. findings 배열 반환(없으면 빈 배열).',
-    ...runRules(label),
+    ...runRules(folder),
   ].filter(Boolean).join('\n')
 }
 
-// 🔴 동의한 토큰 상한 — 착수 질문에서 사용자가 동의한 상한을 `args.token_cap` 으로 받는다(원장 #1963 N03 P1-6 · P1-8 ·
-//    P1-9: 동의한 상한이 budget 으로 넘어가지 않았다). 턴 지시(`budget.total`)도 있으면 둘 중 작은 쪽, 둘 다 없으면 null.
-// The agreed token cap from args.token_cap, or the smaller of it and the turn budget; null when neither is set.
-function tokenCap(argCap, budgetTotal) {
-  const caps = [argCap, budgetTotal].map(Number).filter((n) => Number.isFinite(n) && n > 0)
-  return caps.length ? Math.min(...caps) : null
+// 🔴 동의한 상한 — 에이전트 수로 받는다(`args.agent_cap`, 원장 #1963 N03 P1-6 · P1-8 · P1-9 처방 «대신 쓸 상한(라운드 ·
+//    에이전트 수)»). 워크플로는 하위 에이전트의 총 토큰을 잴 수 없다 — budget.spent() 는 턴 전체의 «출력» 토큰이고, 사용자가
+//    동의하는 비용은 하위 에이전트 총 토큰이다(패스 wf_7ebdc174-11f). 양의 정수(또는 그 글자)만 받고, 왔는데 못 읽으면 그 사실을 남긴다.
+// The agreed cap as an agent count; budget.spent() counts the turn's output tokens only, not subagent totals.
+function agentCap(raw) {
+  if (raw == null) return { cap: null, unreadable: false }
+  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : ''
+  return /^[1-9][0-9]*$/.test(text) ? { cap: Number(text), unreadable: false } : { cap: null, unreadable: true }
+}
+
+// 에이전트마다 scratch 폴더 순번 — 재시도는 같은 폴더를 쓴다 / one numbered scratch folder per agent; retries reuse it
+let briefSeq = 0
+function nextFolder(label) {
+  briefSeq += 1
+  return `${String(briefSeq).padStart(3, '0')}-${label}`
+}
+
+// 띄운 에이전트 수 — 동의한 상한과 견준다 / agents spawned, compared with the agreed cap
+let agentsUsed = 0
+function spawn(prompt, options) {
+  agentsUsed += 1
+  return agent(prompt, options)
 }
 
 // finding 1건을 cross-verify — 고동시성 StructuredOutput 누락(flake) 대비 최대 3회 재시도.
@@ -262,10 +282,11 @@ function tokenCap(argCap, budgetTotal) {
 // Cross-verify one finding — up to 3 retries for high-concurrency StructuredOutput misses.
 // On exhaustion, mark UNVERIFIED explicitly (avoid silent gaps — fixes the 13/8 limitation).
 async function crossVerify(f, context) {
+  const label = `verify:${f.domain}:${String(f.title).slice(0, 24)}`
+  const folder = nextFolder(label)  // 재시도도 같은 폴더 / retries share the folder
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const label = `verify:${f.domain}:${String(f.title).slice(0, 24)}`
-      const v = await agent(verifyPrompt(f, context, label), {
+      const v = await spawn(verifyPrompt(f, context, folder), {
         label: `${label}${attempt ? `:retry${attempt}` : ''}`,
         phase: 'Verify', schema: VERDICT_SCHEMA,
       })
@@ -341,7 +362,7 @@ const SCOPE_SCHEMA = {
   },
 }
 
-const machineScope = await agent(
+const machineScope = await spawn(
   '이 리포에서 아래 한 줄을 **그대로 실행**하고 그 출력을 보고하세요. 다른 조사·수정 금지.\n\n' +
   '```\nPYTHONIOENCODING=utf-8 py -3 scripts/retro_scope.py --json\n```\n\n' +
   '· 출력 JSON 의 `pr_count`·`prs`·`head`·`unmeasured` 를 그대로 옮기고, stdout 전문을 `raw` 에 넣으세요.\n' +
@@ -402,18 +423,27 @@ const verified = []
 let dry = 0
 let round = 0
 const MAX_ROUNDS = budget.total ? MAX_ROUNDS_WITH_BUDGET : MAX_ROUNDS_NO_BUDGET
-// 동의한 상한 — 새 라운드 · gap 라운드는 남은 몫이 BUDGET_FLOOR 를 넘을 때만 띄운다(도는 라운드는 끝까지 돈다).
-// New rounds and the gap round start only while the agreed cap leaves more than BUDGET_FLOOR.
-const TOKEN_CAP = tokenCap(opts.token_cap, budget.total)
-const underCap = () => TOKEN_CAP == null || TOKEN_CAP - budget.spent() > BUDGET_FLOOR
-if (TOKEN_CAP == null) log('🔴 동의한 토큰 상한이 넘어오지 않았다(args.token_cap) — 라운드 상한만 묶는다. 보고서에 그 사실을 적을 것')
+// 동의한 에이전트 상한 — 첫 라운드는 늘 돈다(0 라운드 회고는 회고가 아니다). 그 뒤 새 라운드 · gap 라운드 · coverage 보강은
+// 상한 안일 때만 띄운다. 띄운 라운드의 cross-verify 는 끝까지 돈다(verdict=finding). 건너뛴 단계는 반환 budget 에 남는다.
+// Round 1 always runs; later rounds, the gap round and the coverage boost start only under the agreed agent cap.
+const { cap: AGENT_CAP, unreadable: capUnreadable } = agentCap(opts.agent_cap)
+const underCap = () => AGENT_CAP == null || agentsUsed < AGENT_CAP
+const skippedByCap = []
+if (capUnreadable) log(`🔴 상한 값을 읽지 못했다(agent_cap=${JSON.stringify(opts.agent_cap)}) — 상한 없이 라운드 상한만 묶는다`)
+else if (AGENT_CAP == null) log('🔴 동의한 에이전트 상한이 넘어오지 않았다(args.agent_cap) — 라운드 상한만 묶는다. 보고서에 그 사실을 적을 것')
+else if (agentsUsed + domains.length > AGENT_CAP) log(`🔴 상한 ${AGENT_CAP} 이 첫 라운드(관점 ${domains.length} + 범위 산출)보다 작다 — 첫 라운드만 돌린다`)
 
 phase('Discover')
-while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.remaining() > BUDGET_FLOOR) && underCap()) {
+while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.remaining() > BUDGET_FLOOR)) {
+  if (round > 0 && !underCap()) {
+    skippedByCap.push(`discover-round-${round + 1}`)
+    log(`🔴 에이전트 상한 ${AGENT_CAP} 에 닿아 라운드 ${round + 1} 을 띄우지 않는다 — 띄운 에이전트 ${agentsUsed}`)
+    break
+  }
   round++
   const found = (await parallel(domains.map((d) => () => {
     const label = `retro:${d.id}:r${round}`
-    return agent(finderPrompt(d, scopedContext, round, surfaced, label), { label, phase: 'Discover', schema: FINDINGS_SCHEMA })
+    return spawn(finderPrompt(d, scopedContext, round, surfaced, nextFolder(label)), { label, phase: 'Discover', schema: FINDINGS_SCHEMA })
   }))).filter(Boolean).flatMap((r) => r.findings ?? [])
 
   const fresh = freshOf(found, seen)
@@ -433,15 +463,18 @@ while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.rem
 // Completeness/gap is best-effort — isolate API errors (e.g. a transient 500) so they can't void the
 // already-verified findings or the Report phase (C10: the 2026-06-23 retro lost its gap round to a 500).
 phase('Completeness')
-const capReached = !underCap()
-if (capReached) log(`🔴 토큰 상한 ${TOKEN_CAP} 에 닿아 completeness · gap 라운드를 건너뛴다 — 쓴 토큰 ${budget.spent()}`)
+const gapSkipped = !underCap()
+if (gapSkipped) {
+  skippedByCap.push('completeness')
+  log(`🔴 에이전트 상한 ${AGENT_CAP} 에 닿아 completeness · gap 라운드를 건너뛴다 — 띄운 에이전트 ${agentsUsed}`)
+}
 try {
-  const gaps = capReached ? null : await agent(completenessPrompt(domains, verified, scope, 'completeness'), { label: 'completeness', phase: 'Completeness', schema: GAPS_SCHEMA })
+  const gaps = gapSkipped ? null : await spawn(completenessPrompt(domains, verified, scope, nextFolder('completeness')), { label: 'completeness', phase: 'Completeness', schema: GAPS_SCHEMA })
   if (gaps?.items?.length) {
     log(`completeness: gap ${gaps.items.length}건 → 표적 라운드`)
     const gapFound = freshOf((await parallel(gaps.items.map((g) => () => {
       const label = `gap:${g.domain}`
-      return agent(gapFinderPrompt(g, scopedContext, label), { label, phase: 'Discover', schema: FINDINGS_SCHEMA })
+      return spawn(gapFinderPrompt(g, scopedContext, nextFolder(label)), { label, phase: 'Discover', schema: FINDINGS_SCHEMA })
     }))).filter(Boolean).flatMap((r) => r.findings ?? []), seen)
     gapFound.forEach((f) => seen.add(key(f)))
     if (gapFound.length) verified.push(...(await verifyAll(gapFound, scopedContext)))
@@ -457,7 +490,10 @@ try {
 // One bounded re-verify pass over only the UNVERIFIED findings to raise verdict_coverage toward 1.0
 // (C10-d). Low cost — re-runs just the few StructuredOutput-flake misses, not the whole set.
 const unresolved = verified.filter((v) => v.verdict === 'UNVERIFIED')
-if (unresolved.length) {
+if (unresolved.length && !underCap()) {
+  skippedByCap.push('coverage-boost')
+  log(`🔴 에이전트 상한 ${AGENT_CAP} 에 닿아 UNVERIFIED ${unresolved.length}건의 coverage 보강을 건너뛴다`)
+} else if (unresolved.length) {
   log(`UNVERIFIED ${unresolved.length}건 → coverage 보강 1회 bounded 재검증`)
   const reResolved = new Map(
     (await verifyAll(unresolved, scopedContext))
@@ -492,7 +528,7 @@ phase('Report')
 // and surface the delta as the next retrospective's floor.
 let scopeDriftDuringRun = null
 try {
-  const closing = await agent(
+  const closing = await spawn(
     '이 리포에서 아래를 **그대로 실행**하고 출력을 보고하세요. 다른 조사·수정 금지.\n\n' +
     '```\nPYTHONIOENCODING=utf-8 py -3 scripts/retro_scope.py --json\n```\n\n' +
     '실패하면 `ok: false` + stderr 를 `raw` 에 넣으세요. **추정값을 만들지 마세요.**',
@@ -553,9 +589,15 @@ return {
   //    null 이면 드리프트 없음 또는 재확인 실패(로그에 사유가 남는다).
   // PRs merged *during* this run — outside this retrospective's evidence base.
   scope_drift_during_run: scopeDriftDuringRun,
-  // 동의한 상한 · 실제로 쓴 토큰 — 보고서 ROI 표가 동의한 범위와 나란히 옮긴다. token_cap null = 상한 없이 돌았다.
-  // The agreed cap and the tokens actually spent, for the report's ROI table; null cap = ran uncapped.
-  budget: { token_cap: TOKEN_CAP, spent: budget.spent(), cap_reached: capReached },
+  // 동의한 에이전트 상한 · 띄운 에이전트 · 상한으로 건너뛴 단계 — 보고서 ROI 표가 옮긴다. agent_cap null = 상한 없이 돌았다.
+  // The agreed agent cap, agents spawned and steps skipped by the cap, for the report's ROI table; null = uncapped.
+  budget: {
+    agent_cap: AGENT_CAP, agents_used: agentsUsed, cap_unreadable: capUnreadable,
+    cap_reached: AGENT_CAP != null && agentsUsed >= AGENT_CAP, skipped_by_cap: skippedByCap,
+    // 턴 전체의 출력 토큰 — 하위 에이전트 총 토큰이 아니다(그 값은 Workflow 알림의 usage 가 준다)
+    // the turn's output tokens, not subagent totals (the Workflow notification's usage has those)
+    output_tokens_spent: budget.spent(),
+  },
   roi: {
     fp_blocked: falsePositives.length,
     confirmed: confirmed.length,
