@@ -155,6 +155,43 @@ def pr_of_subject(subject: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# 원장 인용 — squash 제목의 «원장 #N». 원장 수정 PR 은 제목에 그 원장을 적는다(끝의 `(#N)` 은 PR 번호라 다르다).
+# A ledger citation in a squash subject; the trailing `(#N)` is the PR number, not a ledger.
+_LEDGER_CITE = re.compile(r"원장 #([0-9]+)")
+
+
+def ledger_of_subject(subject: str) -> int | None:
+    """제목이 인용한 원장 번호 — 없으면 None."""
+    m = _LEDGER_CITE.search(subject)
+    return int(m.group(1)) if m else None
+
+
+def ledger_fix_prs(scan_from: str, upper: str) -> dict[int, int]:
+    """창 안 squash 머지 중 제목이 원장을 인용한 PR → 그 원장 번호.
+
+    결정 #1917-4: 착수 신호는 열린 원장이 인용하는 수정 PR 을 빼고 센다 — 원장 작업 중에는 새 일만 센다.
+    신호는 네트워크를 쓰지 않아 제목만 본다. 인용한 원장이 정말 열려 있는지는 온라인 실행(`ledger_not_open`)이 잰다.
+    PRs in the window whose subject cites a ledger, mapped to that ledger.
+    """
+    out = _git(["log", "--format=%s", f"{scan_from}..{upper}"])
+    cited = {}
+    for line in out.splitlines():
+        pr, ledger = pr_of_subject(line), ledger_of_subject(line)
+        if pr is not None and ledger is not None:
+            cited[pr] = ledger
+    return cited
+
+
+def open_ledgers() -> set[int] | None:
+    """열린 `[WBS]` 원장 번호 — gh 를 못 쓰면 None."""
+    rows = _gh_json(["issue", "list", "--state", "open", "--search", "WBS in:title",
+                     "--json", "number", "--limit", "100"])
+    if not isinstance(rows, list):
+        return None
+    numbers = {row.get("number") for row in rows if isinstance(row, dict)}
+    return {n for n in numbers if isinstance(n, int)}
+
+
 def _gh_json(args: list[str]) -> object | None:
     """gh 호출 — 부재·실패·비JSON 이면 None. 호출자는 그것을 «안 쟀음» 으로 다룬다."""
     try:
@@ -232,8 +269,13 @@ def report_head(retro_filename: str) -> str | None:
     return None
 
 
-def github_merged_prs(since_iso: str) -> list[int] | None:
+def github_merged_prs(since_iso: str, seen_upto: str | None = None) -> list[int] | None:
     """창 시작 시각(`since_iso`) **뒤에** 머지된 모든 PR 번호 — gh 를 못 쓰면 None.
+
+    🔴 `seen_upto`(스캔 기점)를 주면 머지 커밋이 그 커밋이거나 그 조상인 PR 은 뺀다 — 직전 창이 봤다.
+    GitHub 의 `mergedAt` 은 머지 커밋의 커밋 시각보다 늦을 수 있어, 시각만으로는 직전 분석 head 를 만든
+    PR(#1938)이 다음 창에 다시 들어왔다(원장 #1963 P1-10 · P2-8). 머지 커밋을 모르면(stacked · 여기 없는
+    커밋) 그대로 센다.
 
     🔴 base 로 거르지 않는다(회고 2026-09-16 P0). 예전 판정식 `baseRefName != "main"` 은
     base=main 인 PR 이 git log 에서 빠지는 경우(상한이 main 이 아니었다 · 원격 ref 가 낡았다)를
@@ -259,7 +301,7 @@ def github_merged_prs(since_iso: str) -> list[int] | None:
     day = (start.astimezone(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
     rows = _gh_json([
         "pr", "list", "--state", "merged", "--limit", str(_GH_LIMIT),
-        "--search", f"merged:>={day}", "--json", "number,mergedAt",
+        "--search", f"merged:>={day}", "--json", "number,mergedAt,mergeCommit",
     ])
     # 🔴 상한에 닿은 목록은 잘렸을 수 있다 — 일부만 보고 「차집합 0」을 말하지 않는다(Grok 반증).
     # A list that reached the limit may be truncated — report the axis unmeasured instead.
@@ -274,6 +316,10 @@ def github_merged_prs(since_iso: str) -> list[int] | None:
             # 🔴 형식이 깨진 행을 조용히 버리면 이 축이 일부만 본다 — 축 전체를 «안 쟀다» 로.
             # A malformed row means the gh contract broke — do not silently narrow the axis.
             return None
+        merge = row.get("mergeCommit")
+        oid = merge.get("oid") if isinstance(merge, dict) else None
+        if seen_upto and isinstance(oid, str) and on_main(oid, seen_upto):
+            continue  # 직전 창이 본 머지 / already inside the previous window
         if t > start:
             out.append(number)
     return sorted(set(out))
@@ -500,7 +546,7 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
     since_iso = commit_time(scan_from)
     # `offline` 이면 GitHub 을 부르지 않는다 — 세션 시작 신호가 네트워크로 세션을 막지 않게.
     # Offline skips GitHub so the session-start signal never waits on the network.
-    gh_nums = github_merged_prs(since_iso) if since_iso and not offline else None
+    gh_nums = github_merged_prs(since_iso, seen_upto=scan_from) if since_iso and not offline else None
 
     if gh_nums is None:
         prs, gh_only = prs_git, []
@@ -511,6 +557,20 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         gh_only = sorted(set(gh_nums) - set(prs_git))
         prs = sorted(set(prs_git) | set(gh_only))
         gh_checked = True
+
+    # 착수 신호의 셈 — 원장 수정 PR 을 뺀다(결정 #1917-4). 회고 범위(`prs`)에서는 빼지 않는다.
+    # The start signal's count leaves out ledger-fix PRs; the retro scope keeps them.
+    cited = ledger_fix_prs(scan_from, upper)
+    ledger_fixes = sorted(n for n in prs if n in cited)
+    # 신호가 뺀 원장이 정말 열린 `[WBS]` 인지 — 신호는 제목만 보므로 여기서 잰다. None = 안 쟀다.
+    # Whether each ledger the signal left out is an open [WBS] issue; None = unmeasured.
+    if not ledger_fixes:
+        ledger_not_open: list[int] | None = []
+    elif offline or (opened := open_ledgers()) is None:
+        ledger_not_open = None
+        unmeasured.append("ledger-open-check")
+    else:
+        ledger_not_open = sorted({cited[n] for n in ledger_fixes} - opened)
 
     head = _git(["rev-parse", "--short", "HEAD"]).strip()
     return {
@@ -535,6 +595,11 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         # 세션 기록 보존 기간보다 먼저 머지된 창 안 PR — 원본 대조를 «안 쟀다».
         # PRs in the window merged before the transcript-retention cutoff.
         "records_expired_prs": records_expired,
+        # 착수 신호가 센 수와 뺀 원장 수정 PR · 그중 열린 원장이 아닌 인용(None = 안 쟀다).
+        # The start signal's count, the ledger-fix PRs it left out, and cited ledgers that are not open.
+        "signal_count": len(prs) - len(ledger_fixes),
+        "ledger_fix_prs": ledger_fixes,
+        "ledger_not_open": ledger_not_open,
         # 창의 claim-review 반증률 — 리포트 ROI 표가 옮긴다. None = 안 쟀다(범위 축 아님).
         # The window's claim-review refutation share for the report's ROI table; None = not measured.
         "claim_review": claim_review_tally(since_iso, prs) if since_iso and not offline else None,
@@ -557,10 +622,10 @@ def _signal() -> int:
     if not r.get("ok"):
         print(f"⚠️ 회고 착수 신호를 못 쟀다 — {r.get('reason')}")
         return 0
-    if r["pr_count"] >= RETRO_THRESHOLD:
-        print(f"🔔 회고 착수 신호: 직전 정식 회고({r['prev_retro'] or '명시 경계'}) 뒤 머지 {r['pr_count']} PR"
-              f" ≥ 임계 {RETRO_THRESHOLD} PR — `py -3 scripts/retro_scope.py` 로 범위를 다시 잰 뒤 회고 스킬을 띄울 때다"
-              " (사용자에게 알린다)")
+    if r["signal_count"] >= RETRO_THRESHOLD:
+        print(f"🔔 회고 착수 신호: 직전 정식 회고({r['prev_retro'] or '명시 경계'}) 뒤 새 일 머지 {r['signal_count']} PR"
+              f" ≥ 임계 {RETRO_THRESHOLD} PR(원장 수정 {len(r['ledger_fix_prs'])} PR 은 뺐다)"
+              " — `py -3 scripts/retro_scope.py` 로 범위를 다시 잰 뒤 회고 스킬을 띄울 때다 (사용자에게 알린다)")
     return 0
 
 
@@ -606,6 +671,11 @@ def main() -> int:
     print(f"  작업 트리 HEAD : {r['head']}")
     print(f"  머지 PR        : {r['pr_count']}건  {r['range']}")
     print(f"  전체           : {', '.join('#' + str(n) for n in r['prs'])}")
+    print(f"  착수 신호 셈   : 새 일 {r['signal_count']}건 / 임계 {RETRO_THRESHOLD} — 원장 수정 "
+          f"{len(r['ledger_fix_prs'])}건은 뺐다(결정 #1917-4 · 범위에서는 빼지 않는다)")
+    if r["ledger_not_open"]:
+        print(f"  🔴 열린 원장이 아닌 인용: {', '.join('#' + str(n) for n in r['ledger_not_open'])}"
+              " — 신호가 그 수정 PR 까지 뺐다(결정은 «열린» 원장)")
     if r["gh_checked"]:
         if r["gh_only"]:
             print(f"  🔴 git log 가 못 본 것: {', '.join('#' + str(n) for n in r['gh_only'])}")
