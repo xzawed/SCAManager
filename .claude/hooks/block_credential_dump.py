@@ -2271,8 +2271,6 @@ _PROD_CHANNEL_SCRIPTS = {"observe_db.py": "observe_db", "railway_redeploy.py": "
                          "backfill_repository_user_id.py": "backfill_repository_user_id",
                          "perf_measure.py": "perf_measure"}
 _PROD_SCRIPT_FLAGS = ("--check", "--restart", "--log-errors", "--apply", "--audit", "--prod-only")
-# 운영에 닿지 않는 호출 — 도움말, 로컬만 재는 perf_measure. 감사 기록에 올리지 않는다 / calls that never reach production
-_PROD_SCRIPT_NO_REACH = ("--help", "-h")
 # 값을 받는 python 인터프리터 옵션 — 그 값(`-X utf8` 의 utf8)은 스크립트 이름이 아니다 / interpreter options taking a value
 _PYTHON_VALUE_OPTIONS = ("-X", "-W")
 _PYTHON_HEAD = re.compile(r"py|python(?:3(?:\.\d+)?)?")
@@ -2406,7 +2404,7 @@ def _prod_script_channel(head, rest):
         return None
     flags = _prod_script_flags(args, channel)
     if "--help" in flags:
-        return None
+        return None  # 도움말(`-h` 포함)은 운영에 닿지 않는다 — 감사 기록에 올리지 않는다 / help never reaches production
     if channel == "perf_measure" and "--local-only" in flags:
         return None  # 로컬만 잰다 — 운영에 닿지 않는다 / local only
     return " ".join([channel, *(flag for flag in _PROD_SCRIPT_FLAGS if flag in flags)])
