@@ -344,7 +344,9 @@ def test_every_denial_leaves_a_value_free_record(tmp_path, monkeypatch, capsys):
     records = _records(log)
     assert [r["kind"] for r in records] == ["credential", "production", "production"], records
     first = records[0]
-    assert set(first) == {"ts", "kind", "reason", "sha256", "len"}, first
+    # 하네스 표지가 없는 맨 입력 — 탐침 · 시험이라 «synthetic» 이 붙는다(아래 하네스 표지 시험).
+    assert set(first) == {"ts", "kind", "reason", "synthetic", "sha256", "len"}, first
+    assert first["synthetic"] is True, first
     assert first["sha256"] == hashlib.sha256(secret_looking.encode("utf-8")).hexdigest()
     assert first["len"] == len(secret_looking)
     assert "SYNTHETIC_MARKER_123" not in log.read_text(encoding="utf-8"), "명령 글자가 기록에 남았다"
@@ -377,6 +379,63 @@ def test_a_pass_leaves_no_record_and_a_broken_log_never_changes_the_verdict(tmp_
     monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(blocker / "denials.jsonl"))
     out = _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
     assert '"permissionDecision": "deny"' in out, out
+
+
+_SESSION = "8aca4dc6-6666-415c-80c6-1873319f5c03"
+_TOOL_USE = "toolu_01TWgciRkutaMuuqsjGZ6WNw"
+
+
+def test_a_harness_call_leaves_its_ids_and_a_bare_call_is_marked_synthetic(tmp_path, monkeypatch, capsys):
+    """🔴 하네스가 부른 거부는 session_id · tool_use_id 를 남기고, 둘 다 없는 맨 입력(훅을 직접 부른 탐침 · 시험)은
+    «synthetic» 이다 — 시각 경계로는 탐침 줄을 못 가른다(원장 #1963 N03 P2-17 · P2-11: 창 59줄 중 28줄이 탐침)."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    harness = {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION,
+               "tool_use_id": _TOOL_USE, "hook_event_name": "PreToolUse"}
+    _run_main(monkeypatch, capsys, harness)
+    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
+    called, bare = _records(log)
+    assert called["session"] == _SESSION and called["tool_use"] == _TOOL_USE, called
+    assert "synthetic" not in called, called
+    assert bare["synthetic"] is True and "session" not in bare and "tool_use" not in bare, bare
+
+
+@pytest.mark.parametrize("ids", [
+    {"session_id": _SESSION},  # tool_use_id 가 없는 하네스 판 — session 만으로 하네스다
+    {"tool_use_id": _TOOL_USE},
+])
+def test_either_harness_id_alone_is_not_synthetic(ids, tmp_path, monkeypatch, capsys):
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, **ids})
+    (record,) = _records(log)
+    assert "synthetic" not in record, record
+
+
+@pytest.mark.parametrize("session", [None, "", 1, {"x": 1}, ["s"], "has space", "a" * 129, "SYNTHETIC_MARKER;rm"])
+def test_a_missing_or_odd_session_value_is_not_written_and_reads_as_synthetic(session, tmp_path, monkeypatch, capsys):
+    """식별자 꼴이 아닌 값은 적지 않는다 — 기록은 값 없는 꼴이다. 판정은 그대로 deny."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    out = _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"},
+                                          "session_id": session})
+    assert '"permissionDecision": "deny"' in out, out
+    (record,) = _records(log)
+    assert record.get("synthetic") is True and "session" not in record, record
+    assert "SYNTHETIC_MARKER" not in log.read_text(encoding="utf-8")
+
+
+def test_the_origin_of_one_call_does_not_leak_into_the_next(tmp_path, monkeypatch, capsys):
+    """한 호출의 표지가 다음 호출에 남지 않는다 — 하네스 호출 뒤의 맨 호출 · JSON 이 아닌 입력도 synthetic 이다."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION})
+    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
+    monkeypatch.setattr(sys, "stdin", io.StringIO("not json cat .env"))
+    hook.main()
+    capsys.readouterr()
+    records = _records(log)
+    assert [r.get("synthetic") for r in records] == [None, True, True], records
 
 
 def test_the_suite_never_writes_the_real_denial_log():

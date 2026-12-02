@@ -132,13 +132,23 @@ def test_an_allowed_production_call_leaves_a_value_free_audit_record(command, lo
     records = _records(audit)
     assert len(records) == 1, records
     record = records[0]
-    assert set(record) == {"ts", "kind", "channels", "sha256", "len"}, record
+    # 맨 입력이라 «synthetic» — 하네스 호출은 session · tool_use 를 남긴다(아래 시험).
+    assert set(record) == {"ts", "kind", "channels", "synthetic", "sha256", "len"}, record
     assert record["kind"] == "production-allowed"
     assert record["channels"] == _ALLOWED[command]
     assert record["sha256"] == hashlib.sha256(command.encode("utf-8")).hexdigest()
     assert record["len"] == len(command)
     assert _MARKER not in audit.read_text(encoding="utf-8"), "명령 인자가 감사 기록에 남았다"
     assert not denials.exists(), "허용된 호출이 거부 기록에 남았다"
+
+
+def test_a_harness_production_call_leaves_its_ids_in_the_audit_record(logs, monkeypatch, capsys):
+    """감사 기록도 거부 기록과 같은 하네스 표지를 남긴다 — 회고가 «읽기 전용 확인» 서술을 그 세션의 호출과 대 본다."""
+    work, audit, _denials = logs
+    payload = {**_shell("railway status", work), "session_id": "s-1", "tool_use_id": "toolu_1"}
+    assert _run(monkeypatch, capsys, payload) == ""
+    (record,) = _records(audit)
+    assert record["session"] == "s-1" and record["tool_use"] == "toolu_1" and "synthetic" not in record, record
 
 
 def test_an_allowed_production_mcp_read_is_audited_too(logs, monkeypatch, capsys):

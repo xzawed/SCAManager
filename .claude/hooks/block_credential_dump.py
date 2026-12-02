@@ -4316,13 +4316,35 @@ def _mcp_production_channel(tool_name):
 # Denial records for the retro's precision count: time, kind, reason, command sha256 and length only.
 _DENIAL_LOG_ENV = "SCAMANAGER_HOOK_LOG"
 
+# 하네스 표지 — 하네스가 넣는 session_id · tool_use_id 를 기록에 남긴다. 둘 다 없으면 «synthetic»: 훅을 직접 부른 탐침 ·
+# 시험이다 — 시각 경계로는 그 줄을 못 가른다(원장 #1963 N03 P2-17 · P2-11). 식별자 꼴이 아닌 값은 적지 않는다.
+# 호출마다 main() 이 새로 정한다(한 호출의 표지가 다음 호출에 남지 않게).
+# Harness ids on each record; neither present means a synthetic call (a probe or a test). Reset on every main().
+_HARNESS_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_ORIGIN = {}
+
+
+def _set_origin(payload):
+    """이 호출의 하네스 표지를 정한다 — 어떤 입력에도 예외를 내지 않는다 / never raises."""
+    ids = {}
+    if isinstance(payload, dict):
+        for key, field in (("session_id", "session"), ("tool_use_id", "tool_use")):
+            value = payload.get(key)
+            if isinstance(value, str) and _HARNESS_ID.fullmatch(value):
+                ids[field] = value
+    _ORIGIN.clear()
+    _ORIGIN.update(ids or {"synthetic": True})
+
 
 def _append_record(env_name, file_name, fields, subject):
-    """값 없는 기록 한 줄 — 시각 · fields · 명령 sha256 · 길이. 못 써도 판정은 그대로다(기록은 계기이지 관문이 아니다).
-    Append one value-free record (time, fields, command sha256 and length); a write failure never changes the verdict."""
+    """값 없는 기록 한 줄 — 시각 · fields · 하네스 표지 · 명령 sha256 · 길이. 못 써도 판정은 그대로다(기록은 계기이지
+    관문이 아니다).
+    Append one value-free record (time, fields, harness origin, command sha256 and length); a write failure never
+    changes the verdict."""
     path = os.environ.get(env_name) or os.path.join(os.path.expanduser("~"), ".scamanager", file_name)
     subject = subject or ""
     line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **fields,
+                       **(_ORIGIN or {"synthetic": True}),
                        "sha256": hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest(), "len": len(subject)},
                       ensure_ascii=True)
     try:
@@ -4448,6 +4470,7 @@ def main():
         payload = json.loads(raw)
     except (ValueError, RecursionError):  # JSONDecodeError 포함 · 아주 깊은 중첩은 RecursionError / deep nesting
         payload = None
+    _set_origin(payload)
     if not isinstance(payload, dict):
         return _emit_unjudged(raw, "입력이 JSON 객체가 아니다")
     try:
