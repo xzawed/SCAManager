@@ -47,7 +47,8 @@ def _js(names: list[str], expr: str):
     assert node, "node 가 없다 — 최초 설정(`npm install`)을 할 것. 못 잰 것은 통과가 아니다"
     text = _WF.read_text(encoding="utf-8")
     src = "\n".join(_function_source(text, n) for n in names)
-    out = subprocess.run([node, "-e", f"{src}\nconsole.log(JSON.stringify({expr}))"],
+    # 프로그램은 stdin 으로 — 명령줄(`-e`)은 Windows 길이 한도에 걸린다 / stdin avoids the Windows command-line limit
+    out = subprocess.run([node, "-"], input=f"{src}\nconsole.log(JSON.stringify({expr}))",
                          capture_output=True, text=True, encoding="utf-8", check=False, timeout=60)
     assert out.returncode == 0, out.stderr[-800:]
     return json.loads(out.stdout)
