@@ -1597,15 +1597,31 @@ def _deny(reason: str) -> int:
     return 0
 
 
-# 거부 기록 — credential 훅과 같은 파일 · 같은 꼴(시각 · 종류 · 사유 범주 · 명령 sha256 · 길이, 값 없음). 회고의 훅 정밀도 계기가
+# 거부 기록 — credential 훅과 같은 파일 · 같은 꼴(시각 · 종류 · 사유 범주 · 하네스 표지 · 명령 sha256 · 길이, 값 없음). 회고의 훅 정밀도 계기가
 # 막는 훅 둘을 다 보게 한다(원장 #1940 M03 P2-14). 못 써도 판정은 그대로다 — 기록은 계기이지 관문이 아니다.
 # Value-free denial record shared with the credential hook; a write failure never changes the verdict.
 _DENIAL_LOG_ENV = "SCAMANAGER_HOOK_LOG"
+# 하네스 표지 — credential 훅과 같은 규칙: 하네스의 session_id · tool_use_id 가 식별자 꼴이면 `session` · `tool_use`, 둘 다
+# 없으면 `synthetic`(훅을 직접 부른 탐침 · 시험). 식별자 꼴이 아닌 값은 적지 않는다(원장 #1963 «정할 것» 16). 두 구현이 같은
+# 결과를 내는지는 시험이 같은 말뭉치로 대조한다.
+# Harness origin, same rule as the credential hook; a test checks both against one corpus.
+_HARNESS_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
-def _record_denial(subject: str, category: str) -> None:
+def _harness_origin(payload: object) -> dict:
+    ids = {}
+    if isinstance(payload, dict):
+        for key, field in (("session_id", "session"), ("tool_use_id", "tool_use")):
+            value = payload.get(key)
+            if isinstance(value, str) and _HARNESS_ID.fullmatch(value):
+                ids[field] = value
+    return ids or {"synthetic": True}
+
+
+def _record_denial(subject: str, category: str, payload: object = None) -> None:
     path = os.environ.get(_DENIAL_LOG_ENV) or os.path.join(os.path.expanduser("~"), ".scamanager", "hook-denials.jsonl")
     line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": "publish", "reason": category,
+                       **_harness_origin(payload),
                        "sha256": hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest(), "len": len(subject)},
                       ensure_ascii=True)
     try:
@@ -1622,6 +1638,7 @@ def _hook() -> int:
     raw = getattr(sys.stdin, "buffer", sys.stdin).read()
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", errors="replace")
+    payload = None
     try:
         payload = json.loads(raw)
         tool = payload.get("tool_name") or ""
@@ -1630,7 +1647,7 @@ def _hook() -> int:
         if not isinstance(command, str):
             raise TypeError("command")
     except (ValueError, TypeError, AttributeError, RecursionError):
-        _record_denial(raw, "판정 불가")
+        _record_denial(raw, "판정 불가", payload)
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
     if tool == "Monitor" and not _mentions_gh(command):
         # 이 훅은 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
@@ -1648,7 +1665,7 @@ def _hook() -> int:
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
         lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION) if note in unread)  # 무엇을 하면 풀리는지 / how through
-    _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문")
+    _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문", payload)
     return _deny("\n".join(lines))
 
 

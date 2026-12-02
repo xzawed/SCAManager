@@ -278,3 +278,71 @@ def test_a_pass_writes_no_record(bodies, monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
     assert _hook(monkeypatch, capsys, "gh pr comment 1 --body-file clean.md", bodies) is None
     assert not log.exists()
+
+
+# --- 6. 거부 기록의 하네스 표지 (원장 #1963 «정할 것» 16) ---------------------------------------------------------
+# credential 훅(.claude/hooks/block_credential_dump.py)과 같은 표지 — 하네스의 session_id · tool_use_id 가 식별자 꼴이면
+# `session` · `tool_use`, 둘 다 없으면 `synthetic`. 회고는 synthetic 줄을 훅 정밀도의 분자 · 분모에서 뺀다.
+
+_SESSION = "8aca4dc6-6666-415c-80c6-1873319f5c03"
+_TOOL_USE = "toolu_01TWgciRkutaMuuqsjGZ6WNw"
+
+
+def _hook_with(monkeypatch, capsys, stdin_text):
+    import io
+    import sys
+
+    import scripts.scan_publish as scan
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+    assert scan.main(["--hook"]) == 0
+    return capsys.readouterr().out
+
+
+def _records(log):
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def test_a_harness_publish_denial_carries_its_ids_and_a_bare_one_is_synthetic(bodies, monkeypatch, capsys, tmp_path):
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    command = f"gh issue comment 1 --body '{_EMAIL_TEXT}'"
+    harness = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(bodies),
+               "session_id": _SESSION, "tool_use_id": _TOOL_USE, "transcript_path": "SYNTHETIC_MARKER_t"}
+    _hook_with(monkeypatch, capsys, json.dumps(harness))
+    _hook_with(monkeypatch, capsys, json.dumps({k: v for k, v in harness.items()
+                                                if k not in ("session_id", "tool_use_id")}))
+    _hook_with(monkeypatch, capsys, "not json gh issue comment 1")
+    called, bare, unjudged = _records(log)
+    assert set(called) == {"ts", "kind", "reason", "session", "tool_use", "sha256", "len"}, called
+    assert called["session"] == _SESSION and called["tool_use"] == _TOOL_USE, called
+    assert bare.get("synthetic") is True and "session" not in bare, bare
+    assert unjudged.get("synthetic") is True and unjudged["reason"] == "판정 불가", unjudged
+    assert "SYNTHETIC_MARKER" not in log.read_text(encoding="utf-8")
+
+
+def _hook_module():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[3] / ".claude" / "hooks" / "block_credential_dump.py"
+    spec = importlib.util.spec_from_file_location("block_credential_dump_for_origin", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# 두 기록기에 같은 입력을 넣는다 — 하네스 꼴 · 한쪽만 · 식별자가 아닌 값 · 객체가 아닌 입력.
+_ORIGIN_CORPUS = [
+    {"session_id": _SESSION, "tool_use_id": _TOOL_USE}, {"session_id": _SESSION}, {"tool_use_id": _TOOL_USE}, {},
+    {"session_id": None}, {"session_id": ""}, {"session_id": 1}, {"session_id": "has space"}, {"session_id": "a" * 129},
+    {"session_id": "a/b"}, {"session_id": "a:b"}, {"session_id": "a.b"}, {"session_id": "세션"},
+    {"tool_use_id": ["x"]}, {"session_id": _SESSION, "tool_use_id": "bad id"}, None, [], "text",
+]
+
+
+@pytest.mark.parametrize("payload", _ORIGIN_CORPUS)
+def test_the_publish_scan_marks_origin_exactly_like_the_credential_hook(payload):
+    """같은 거부 기록 파일의 두 기록기는 같은 표지 규칙을 쓴다 — 규칙이 갈리면 회고가 두 훅의 줄을 다르게 센다."""
+    import scripts.scan_publish as scan
+    hook = _hook_module()
+    hook._set_origin(payload)
+    assert scan._harness_origin(payload) == dict(hook._ORIGIN), payload
