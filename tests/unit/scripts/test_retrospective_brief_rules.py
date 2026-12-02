@@ -142,6 +142,7 @@ async function agent(prompt, o) {
     return { findings: pool.filter((f) => f.domain === d) }
   }
   if (o.label.startsWith('verify:')) {
+    if (S.failAllVerify) return null
     if (S.failFirstVerify && !o.label.includes(':retry')) return null
     return { verdict: 'CONFIRMED', reason: 'ok' }
   }
@@ -162,7 +163,7 @@ const parallel = (fns) => Promise.all(fns.map((f) => f()))
 
 def _run_workflow(**scenario):
     text = _WF.read_text(encoding="utf-8")
-    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "args": {}, **scenario}
+    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "failAllVerify": False, "args": {}, **scenario}
     program = (_HARNESS.replace("__SRC__", json.dumps(text)).replace("__SCENARIO__", json.dumps(full))
                .replace("__RUN_RULES__", _function_source(text, "runRules")))
     return _node(program)
@@ -202,7 +203,9 @@ def test_a_cap_stops_later_rounds_the_gap_round_and_the_boost_but_never_round_on
     assert budget["cap_reached"] is True and "discover-round-2" in budget["skipped_by_cap"], budget
     assert "completeness" in budget["skipped_by_cap"], budget
     assert not any(c["label"] == "completeness" for c in out["calls"]), "상한에 닿았는데 completeness 를 띄웠다"
-    assert any(re.search(r"첫 라운드\(.*\)보다 작다", line) for line in out["logs"]), out["logs"]
+    # 첫 라운드는 끝까지 돌아 상한을 넘긴다 — 그 사실을 로그와 반환에 남긴다(상한은 새 단계를 띄울지만 막는다).
+    assert budget["agents_over_cap"] == budget["agents_used"] - cap > 0, budget
+    assert any(re.search(r"라운드 1 이 상한을 넘겼다", line) for line in out["logs"]), out["logs"]
 
 
 def test_a_cap_large_enough_lets_the_whole_run_through():
@@ -210,8 +213,32 @@ def test_a_cap_large_enough_lets_the_whole_run_through():
     out = _run_workflow(args={"agent_cap": 500})
     budget = out["result"]["budget"]
     assert budget["skipped_by_cap"] == [] and budget["cap_reached"] is False, budget
+    assert budget["agents_over_cap"] == 0, budget
     assert any(c["label"] == "completeness" for c in out["calls"])
     assert out["result"]["rounds"] >= 2, out["result"]
+
+
+# 첫 라운드 뒤 띄운 에이전트 = 범위 산출 1 + finder 5 + verify 5(_FINDINGS) = 11.
+_AFTER_ROUND_ONE = 1 + 5 + len(_FINDINGS)
+
+
+@pytest.mark.parametrize("cap, round_two_starts", [(_AFTER_ROUND_ONE, False), (_AFTER_ROUND_ONE + 1, True)])
+def test_the_cap_boundary_is_exact(cap, round_two_starts):
+    """경계 — 띄운 수가 상한과 같으면 새 단계를 띄우지 않고, 하나 모자라면 띄운다(`<` 를 `<=` 로 바꾸면 갈린다)."""
+    out = _run_workflow(args={"agent_cap": cap})
+    started = any(c["label"].endswith(":r2") for c in out["calls"])
+    assert started is round_two_starts, [c["label"] for c in out["calls"]]
+    assert ("discover-round-2" in out["result"]["budget"]["skipped_by_cap"]) is (not round_two_starts)
+
+
+@pytest.mark.parametrize("cap, boost_runs", [(3, False), (1000, True)])
+def test_the_coverage_boost_respects_the_cap_and_says_when_it_was_skipped(cap, boost_runs):
+    """검증이 모두 실패해 UNVERIFIED 가 남으면 보강 재검증이 뜬다 — 상한에 닿았으면 건너뛰고 그 사실을 남긴다."""
+    out = _run_workflow(failAllVerify=True, args={"agent_cap": cap})
+    budget = out["result"]["budget"]
+    assert ("coverage-boost" in budget["skipped_by_cap"]) is (not boost_runs), budget
+    assert any(re.search(r"coverage 보강 1회", line) for line in out["logs"]) is boost_runs, out["logs"]
+    assert out["result"]["verdict_coverage"] == 0, out["result"]
 
 
 def test_an_unreadable_cap_is_reported_not_silently_dropped():

@@ -193,7 +193,8 @@ function runRules(folder) {
     '🔴 탐침: 훅 판정을 재현하려면 pytest 시험이나 훅 스크립트를 하위 프로세스로 부르고, 그 환경의 SCAMANAGER_HOOK_LOG · ' +
       'SCAMANAGER_HOOK_AUDIT_LOG 를 자기 scratch 폴더의 파일로 돌린다. 막힐 명령을 실제 셸에 그대로 치지 않는다 — 쳤다면 그 ' +
       '시각(UTC)과 명령 sha256 을 evidence 에 «탐침» 으로 적는다(회고가 정밀도 집계에서 뺀다).',
-    `🔴 scratch: scratchpad 안 \`${safe}/\` 하위 폴더에만 쓴다(다른 에이전트의 계기 파일을 덮지 않게). 판정 근거가 된 ` +
+    `🔴 scratch: scratchpad 안 \`${safe}/\` 하위 폴더에만 쓴다(다른 에이전트의 계기 파일을 덮지 않게). 그 폴더가 이미 있으면(같은 ` +
+      '세션의 이전 실행) 안에 새 하위 폴더를 만들어 쓰고 있던 파일은 건드리지 않는다. 판정 근거가 된 ' +
       '계기 스크립트는 그 경로와 sha256 을 evidence 에 적는다.',
   ]
 }
@@ -423,15 +424,15 @@ const verified = []
 let dry = 0
 let round = 0
 const MAX_ROUNDS = budget.total ? MAX_ROUNDS_WITH_BUDGET : MAX_ROUNDS_NO_BUDGET
-// 동의한 에이전트 상한 — 첫 라운드는 늘 돈다(0 라운드 회고는 회고가 아니다). 그 뒤 새 라운드 · gap 라운드 · coverage 보강은
-// 상한 안일 때만 띄운다. 띄운 라운드의 cross-verify 는 끝까지 돈다(verdict=finding). 건너뛴 단계는 반환 budget 에 남는다.
-// Round 1 always runs; later rounds, the gap round and the coverage boost start only under the agreed agent cap.
+// 동의한 에이전트 상한 — «새 단계를 띄울지» 만 막는다. 띄운 단계(라운드 · gap · 보강)는 끝까지 돈다 — 찾은 finding 은 모두
+// 검증받는다(verdict=finding). 그래서 실제 수는 마지막에 띄운 단계만큼 상한을 넘을 수 있고, 반환 budget 이 그 수를 그대로 싣는다.
+// agent_cap 과 무관하게 첫 라운드는 돈다(0 라운드 회고는 회고가 아니다 — 턴 지시 budget.total 의 하한은 기존 그대로다).
+// The agent cap only decides whether a NEW step starts; a started step finishes, so the real count may pass the cap.
 const { cap: AGENT_CAP, unreadable: capUnreadable } = agentCap(opts.agent_cap)
 const underCap = () => AGENT_CAP == null || agentsUsed < AGENT_CAP
 const skippedByCap = []
 if (capUnreadable) log(`🔴 상한 값을 읽지 못했다(agent_cap=${JSON.stringify(opts.agent_cap)}) — 상한 없이 라운드 상한만 묶는다`)
 else if (AGENT_CAP == null) log('🔴 동의한 에이전트 상한이 넘어오지 않았다(args.agent_cap) — 라운드 상한만 묶는다. 보고서에 그 사실을 적을 것')
-else if (agentsUsed + domains.length > AGENT_CAP) log(`🔴 상한 ${AGENT_CAP} 이 첫 라운드(관점 ${domains.length} + 범위 산출)보다 작다 — 첫 라운드만 돌린다`)
 
 phase('Discover')
 while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.remaining() > BUDGET_FLOOR)) {
@@ -454,6 +455,9 @@ while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.rem
   log(`라운드 ${round}: 신규 ${fresh.length}건 → cross-verify`)
 
   verified.push(...(await verifyAll(fresh, scopedContext)))
+  if (AGENT_CAP != null && agentsUsed > AGENT_CAP) {
+    log(`🔴 라운드 ${round} 이 상한을 넘겼다 — 띄운 에이전트 ${agentsUsed} / 상한 ${AGENT_CAP}(띄운 라운드의 검증은 끝까지 돈다)`)
+  }
 }
 
 // ── completeness critic + 표적 gap 라운드 ──
@@ -593,7 +597,10 @@ return {
   // The agreed agent cap, agents spawned and steps skipped by the cap, for the report's ROI table; null = uncapped.
   budget: {
     agent_cap: AGENT_CAP, agents_used: agentsUsed, cap_unreadable: capUnreadable,
-    cap_reached: AGENT_CAP != null && agentsUsed >= AGENT_CAP, skipped_by_cap: skippedByCap,
+    // cap_reached = 상한이 실제로 무언가를 멈췄다 · agents_over_cap = 띄운 단계가 끝까지 돌며 넘긴 수
+    // cap_reached = the cap actually stopped a step; agents_over_cap = how far finished steps went past it
+    cap_reached: skippedByCap.length > 0, skipped_by_cap: skippedByCap,
+    agents_over_cap: AGENT_CAP != null ? Math.max(0, agentsUsed - AGENT_CAP) : 0,
     // 턴 전체의 출력 토큰 — 하위 에이전트 총 토큰이 아니다(그 값은 Workflow 알림의 usage 가 준다)
     // the turn's output tokens, not subagent totals (the Workflow notification's usage has those)
     output_tokens_spent: budget.spent(),
