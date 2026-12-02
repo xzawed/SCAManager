@@ -178,6 +178,8 @@ def test_every_spawned_analysis_agent_gets_all_rules_and_its_own_folder():
     first = [c for c in analysis if not retry_label.fullmatch(c["label"])]
     retries = [c for c in analysis if retry_label.fullmatch(c["label"])]
     assert len({c["folder"] for c in first}) == len(first), [c["folder"] for c in first]
+    # 모든 폴더는 순번으로 시작한다 — 라벨만으로 만든 폴더는 지금 유일해도 라벨 꼴이 바뀌면 겹친다.
+    assert all(re.fullmatch(r"[0-9]{3}-[A-Za-z0-9_-]+", c["folder"]) for c in first), [c["folder"] for c in first]
     assert retries and all(r["folder"] in {c["folder"] for c in first} for r in retries), retries
     gap_folders = [c["folder"] for c in first if c["label"].startswith("gap:")]
     assert len(gap_folders) == 2 and len(set(gap_folders)) == 2, gap_folders
@@ -191,9 +193,10 @@ def test_without_an_agreed_cap_the_run_says_so_and_reports_no_cap():
     assert any("상한이 넘어오지 않았다" in line for line in out["logs"]), out["logs"]
 
 
-def test_a_cap_stops_later_rounds_the_gap_round_and_the_boost_but_never_round_one():
+@pytest.mark.parametrize("cap", [1, 3])  # 1 = 범위 산출 에이전트만으로 이미 상한
+def test_a_cap_stops_later_rounds_the_gap_round_and_the_boost_but_never_round_one(cap):
     """상한이 첫 라운드보다 작아도 첫 라운드는 돈다(0 라운드 회고는 회고가 아니다) — 그 뒤 단계는 건너뛰고 반환에 남긴다."""
-    out = _run_workflow(failFirstVerify=False, args={"agent_cap": 3})
+    out = _run_workflow(failFirstVerify=False, args={"agent_cap": cap})
     result, budget = out["result"], out["result"]["budget"]
     assert result["rounds"] == 1 and result["findings_total"] == len(_FINDINGS), result
     assert budget["cap_reached"] is True and "discover-round-2" in budget["skipped_by_cap"], budget
