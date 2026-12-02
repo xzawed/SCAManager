@@ -169,3 +169,75 @@ def test_cross_check_reports_what_git_log_missed(feature_branch_repo, monkeypatc
     assert out["gh_checked"] is True
     assert out["gh_only"] == [14], out
     assert 14 in out["prs"], out["prs"]
+
+
+def _three_commit_repo(tmp_path: Path) -> tuple[Path, list[str]]:
+    """main: A(#100) → B(#101, 직전 회고의 분석 head) → C(#102) — 각 SHA."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"],
+                 ["config", "user.name", "t"], ["config", "commit.gpgsign", "false"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    shas = []
+    for i in range(3):
+        (repo / "f.txt").write_text(f"{i}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-q", "-m", f"fix: {i} (#{100 + i})"], cwd=repo, check=True,
+                       capture_output=True)
+        shas.append(subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                                   text=True).stdout.strip())
+    return repo, shas
+
+
+def test_cross_check_drops_prs_the_previous_window_already_saw(monkeypatch, tmp_path):
+    """🔴 머지 커밋이 스캔 기점이거나 그 조상인 PR 은 직전 창이 봤다 — GitHub 의 mergedAt 이 기점 커밋 시각보다
+    늦어도 다시 세지 않는다. 11-30 회고는 직전 분석 head 를 만든 #1938 을 gh_only 로 다시 셌다(원장 #1963 P1-10 · P2-8).
+    """
+    repo, (a, b, c) = _three_commit_repo(tmp_path)
+    monkeypatch.setattr(rs, "_ROOT", repo)
+    rows = [
+        {"number": 100, "mergedAt": "2026-08-31T05:00:00Z", "mergeCommit": {"oid": a}},  # 기점의 조상
+        {"number": 101, "mergedAt": "2026-08-31T05:00:00Z", "mergeCommit": {"oid": b}},  # 기점 자체
+        {"number": 102, "mergedAt": "2026-08-31T05:00:00Z", "mergeCommit": {"oid": c}},  # 기점 뒤
+        {"number": 103, "mergedAt": "2026-08-31T05:00:00Z", "mergeCommit": {"oid": "f" * 40}},  # 여기 없는 커밋(stacked)
+        {"number": 104, "mergedAt": "2026-08-31T05:00:00Z", "mergeCommit": None},  # 머지 커밋을 모름
+    ]
+    seen = {}
+
+    def fake_gh(args):
+        seen["args"] = args
+        return rows
+    monkeypatch.setattr(rs, "_gh_json", fake_gh)
+    got = rs.github_merged_prs("2026-08-30T10:00:00+09:00", seen_upto=b)
+    assert got == [102, 103, 104], f"직전 창이 본 PR 을 다시 센다 — {got}"
+    assert "mergeCommit" in seen["args"][seen["args"].index("--json") + 1], seen["args"]
+    # 대조군 — 기점을 주지 않으면 시각만으로 자른다(예전 동작).
+    assert rs.github_merged_prs("2026-08-30T10:00:00+09:00") == [100, 101, 102, 103, 104]
+
+
+def test_compute_passes_the_scan_start_to_the_cross_check_and_the_ledger_count(monkeypatch, tmp_path):
+    """배선 — compute 가 «경계» 가 아니라 «스캔 기점» 을 GitHub 대조와 원장 수정 셈에 넘긴다.
+
+    리포트가 분석 head 를 적어 기점이 경계와 다른 창이어야 둘을 가른다(같으면 경계를 넘겨도 초록이다).
+    """
+    monkeypatch.setattr(rs, "_REPORTS", tmp_path)
+    (tmp_path / "2026-01-01-retrospective.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(rs, "boundary_commit", lambda _f: "c" * 40)
+    monkeypatch.setattr(rs, "report_head", lambda _f: "deadbee")
+    monkeypatch.setattr(rs, "on_main", lambda _sha, _upper: True)
+    monkeypatch.setattr(rs, "merged_prs", lambda _b, _upper=None: [31])
+    monkeypatch.setattr(rs, "commit_time", lambda _ref: "2026-08-30T10:00:00+09:00")
+    monkeypatch.setattr(rs, "_gh_json", lambda _a: None)
+    seen = {}
+
+    def fake_cross(since_iso, seen_upto=None):
+        seen["upto"] = seen_upto
+        return [31]
+
+    def fake_ledger(scan_from, upper):
+        seen["ledger_from"] = scan_from
+        return {}
+    monkeypatch.setattr(rs, "github_merged_prs", fake_cross)
+    monkeypatch.setattr(rs, "ledger_fix_prs", fake_ledger)
+    rs.compute()
+    assert seen["upto"] == "deadbee" and seen["ledger_from"] == "deadbee", seen
