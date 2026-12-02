@@ -241,6 +241,14 @@ def test_the_coverage_boost_respects_the_cap_and_says_when_it_was_skipped(cap, b
     assert out["result"]["verdict_coverage"] == 0, out["result"]
 
 
+def test_a_cap_equal_to_the_whole_run_reports_that_nothing_was_stopped():
+    """상한이 끝까지 막은 것이 없으면 cap_reached 는 거짓이다 — 마지막 범위 산출 에이전트로 수가 상한에 닿아도."""
+    whole = _run_workflow()["result"]["budget"]["agents_used"]
+    budget = _run_workflow(args={"agent_cap": whole})["result"]["budget"]
+    assert budget["agents_used"] == whole and budget["skipped_by_cap"] == [], budget
+    assert budget["cap_reached"] is False and budget["agents_over_cap"] == 0, budget
+
+
 def test_an_unreadable_cap_is_reported_not_silently_dropped():
     out = _run_workflow(args={"agent_cap": "1,600만"})
     budget = out["result"]["budget"]
