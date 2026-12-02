@@ -174,8 +174,9 @@ def test_every_spawned_analysis_agent_gets_all_rules_and_its_own_folder():
     out = _run_workflow(failFirstVerify=True, args={"agent_cap": 500})
     assert not out["missing"], f"실행 제약이나 폴더가 빠진 에이전트: {out['missing']}"
     analysis = [c for c in out["calls"] if not c["label"].startswith("scope:")]
-    first = [c for c in analysis if ":retry" not in c["label"]]
-    retries = [c for c in analysis if ":retry" in c["label"]]
+    retry_label = re.compile(r".*:retry[0-9]+")  # crossVerify 가 재시도 라벨 끝에 붙이는 꼴 / the retry suffix crossVerify adds
+    first = [c for c in analysis if not retry_label.fullmatch(c["label"])]
+    retries = [c for c in analysis if retry_label.fullmatch(c["label"])]
     assert len({c["folder"] for c in first}) == len(first), [c["folder"] for c in first]
     assert retries and all(r["folder"] in {c["folder"] for c in first} for r in retries), retries
     gap_folders = [c["folder"] for c in first if c["label"].startswith("gap:")]
