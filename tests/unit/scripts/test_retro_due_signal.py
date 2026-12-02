@@ -172,11 +172,43 @@ def test_an_online_run_names_cited_ledgers_that_are_not_open(tmp_path, monkeypat
     assert rs.compute()["ledger_not_open"] == [], "대조군 — 인용한 원장이 열려 있으면 비어야 한다"
 
 
-def test_an_unmeasured_open_check_is_reported(tmp_path, monkeypatch):
-    """못 재면 «안 쟀다» — 빈 목록(«모두 열림»)과 구별한다."""
+def test_an_unmeasured_open_check_is_none_and_not_a_scope_axis(tmp_path, monkeypatch):
+    """못 재면 None — 빈 목록(«모두 열림» · «뺀 것 없음»)과 구별한다. 범위 축이 아니라 `unmeasured` 에는 싣지 않는다."""
     repo = _repo_with_prs(tmp_path, 2, ledger=1)
     monkeypatch.setattr(rs, "_ROOT", repo)
     monkeypatch.setattr(rs, "_REPORTS", repo / "docs" / "reports")
     monkeypatch.setattr(rs, "_gh_json", lambda _a: None)
     r = rs.compute()
-    assert r["ledger_not_open"] is None and "ledger-open-check" in r["unmeasured"], r
+    assert r["ledger_not_open"] is None, r
+    assert not any("ledger" in axis for axis in r["unmeasured"]), r["unmeasured"]
+    (tmp_path / "b").mkdir()
+    no_fix = _repo_with_prs(tmp_path / "b", 2)
+    monkeypatch.setattr(rs, "_ROOT", no_fix)
+    monkeypatch.setattr(rs, "_REPORTS", no_fix / "docs" / "reports")
+    assert rs.compute(offline=True)["ledger_not_open"] == [], "뺀 원장 수정이 없으면 잴 것도 없다 — None 이 아니다"
+
+
+def test_the_open_ledger_lookup_asks_for_open_wbs_issues_and_treats_the_cap_as_unmeasured(monkeypatch):
+    """조회 인자가 결정의 «열린 [WBS] 원장» 이다 — 다른 상태를 물으면 닫힌 원장을 «열림» 으로 읽는다."""
+    seen = {}
+
+    def _gh(args):
+        seen["args"] = args
+        return [{"number": 7}]
+    monkeypatch.setattr(rs, "_gh_json", _gh)
+    assert rs.open_ledgers() == {7}
+    args = seen["args"]
+    assert args[args.index("--state") + 1] == "open", args
+    assert args[args.index("--search") + 1] == "WBS in:title", args
+    monkeypatch.setattr(rs, "_gh_json", lambda _a: [{"number": n} for n in range(rs._LEDGER_LIMIT)])
+    assert rs.open_ledgers() is None, "상한에 닿은 목록은 잘렸을 수 있다"
+
+
+def test_ledger_fixes_are_read_up_to_origin_main_not_up_to_head(tmp_path):
+    """주 체크아웃이 origin/main 보다 뒤처져도 그 사이의 원장 수정 PR 을 센다 — 범위 상한과 같은 `upper` 를 쓴다."""
+    repo = _repo_with_prs(tmp_path, 4, ledger=4)
+    first = _run(repo, "rev-list", "--max-parents=0", "HEAD")
+    _run(repo, "checkout", "-q", "HEAD~2")  # HEAD 가 origin/main 보다 둘 뒤
+    loaded = _load()
+    loaded._ROOT = repo
+    assert sorted(loaded.ledger_fix_prs(first, "origin/main")) == [101, 102, 103, 104]

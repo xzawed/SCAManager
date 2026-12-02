@@ -215,12 +215,16 @@ def test_cross_check_drops_prs_the_previous_window_already_saw(monkeypatch, tmp_
     assert rs.github_merged_prs("2026-08-30T10:00:00+09:00") == [100, 101, 102, 103, 104]
 
 
-def test_compute_passes_the_scan_start_to_the_cross_check(monkeypatch, tmp_path):
-    """배선 — compute 가 스캔 기점을 GitHub 대조에 넘긴다(넘기지 않으면 위 판정이 공허하다)."""
+def test_compute_passes_the_scan_start_to_the_cross_check_and_the_ledger_count(monkeypatch, tmp_path):
+    """배선 — compute 가 «경계» 가 아니라 «스캔 기점» 을 GitHub 대조와 원장 수정 셈에 넘긴다.
+
+    리포트가 분석 head 를 적어 기점이 경계와 다른 창이어야 둘을 가른다(같으면 경계를 넘겨도 초록이다).
+    """
     monkeypatch.setattr(rs, "_REPORTS", tmp_path)
     (tmp_path / "2026-01-01-retrospective.md").write_text("x", encoding="utf-8")
     monkeypatch.setattr(rs, "boundary_commit", lambda _f: "c" * 40)
-    monkeypatch.setattr(rs, "report_head", lambda _f: None)
+    monkeypatch.setattr(rs, "report_head", lambda _f: "deadbee")
+    monkeypatch.setattr(rs, "on_main", lambda _sha, _upper: True)
     monkeypatch.setattr(rs, "merged_prs", lambda _b, _upper=None: [31])
     monkeypatch.setattr(rs, "commit_time", lambda _ref: "2026-08-30T10:00:00+09:00")
     monkeypatch.setattr(rs, "_gh_json", lambda _a: None)
@@ -229,6 +233,11 @@ def test_compute_passes_the_scan_start_to_the_cross_check(monkeypatch, tmp_path)
     def fake_cross(since_iso, seen_upto=None):
         seen["upto"] = seen_upto
         return [31]
+
+    def fake_ledger(scan_from, upper):
+        seen["ledger_from"] = scan_from
+        return {}
     monkeypatch.setattr(rs, "github_merged_prs", fake_cross)
+    monkeypatch.setattr(rs, "ledger_fix_prs", fake_ledger)
     rs.compute()
-    assert seen["upto"] == "c" * 40, seen
+    assert seen["upto"] == "deadbee" and seen["ledger_from"] == "deadbee", seen

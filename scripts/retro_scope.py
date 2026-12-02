@@ -73,6 +73,9 @@ _MAIN_REF = "origin/main"
 # GitHub 대조가 한 번에 받는 머지 PR 상한 — 여기에 닿으면 목록이 잘렸다고 본다.
 # Cap on merged PRs fetched for the cross-check; reaching it means the list may be truncated.
 _GH_LIMIT = 500
+# 열린 원장 조회 상한 — 닿으면 잘렸을 수 있어 «안 쟀다» 로 본다.
+# Cap on the open-ledger lookup; reaching it reads as unmeasured.
+_LEDGER_LIMIT = 100
 # 대화 기록 보존 기본값(Claude Code `cleanupPeriodDays`) — 설정 파일에 값이 없을 때.
 # Default transcript retention (Claude Code `cleanupPeriodDays`) when the settings file has none.
 _DEFAULT_RETENTION_DAYS = 30
@@ -155,8 +158,9 @@ def pr_of_subject(subject: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-# 원장 인용 — squash 제목의 «원장 #N». 원장 수정 PR 은 제목에 그 원장을 적는다(끝의 `(#N)` 은 PR 번호라 다르다).
-# A ledger citation in a squash subject; the trailing `(#N)` is the PR number, not a ledger.
+# 원장 인용 — squash 제목의 «원장 #N»(끝의 `(#N)` 은 PR 번호라 다르다). 원장 수정 PR 이 제목에 그 원장을 적는 것은
+# 이 리포의 관행이지 가드가 아니다 — 적지 않은 수정 PR 은 새 일로 세어진다.
+# A ledger citation in a squash subject (a repo convention, not enforced); the trailing `(#N)` is the PR number.
 _LEDGER_CITE = re.compile(r"원장 #([0-9]+)")
 
 
@@ -183,10 +187,10 @@ def ledger_fix_prs(scan_from: str, upper: str) -> dict[int, int]:
 
 
 def open_ledgers() -> set[int] | None:
-    """열린 `[WBS]` 원장 번호 — gh 를 못 쓰면 None."""
+    """열린 `[WBS]` 원장 번호 — gh 를 못 쓰거나 목록이 상한에 닿으면(잘렸을 수 있다) None."""
     rows = _gh_json(["issue", "list", "--state", "open", "--search", "WBS in:title",
-                     "--json", "number", "--limit", "100"])
-    if not isinstance(rows, list):
+                     "--json", "number", "--limit", str(_LEDGER_LIMIT)])
+    if not isinstance(rows, list) or len(rows) >= _LEDGER_LIMIT:
         return None
     numbers = {row.get("number") for row in rows if isinstance(row, dict)}
     return {n for n in numbers if isinstance(n, int)}
@@ -563,12 +567,12 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
     cited = ledger_fix_prs(scan_from, upper)
     ledger_fixes = sorted(n for n in prs if n in cited)
     # 신호가 뺀 원장이 정말 열린 `[WBS]` 인지 — 신호는 제목만 보므로 여기서 잰다. None = 안 쟀다.
-    # Whether each ledger the signal left out is an open [WBS] issue; None = unmeasured.
+    # 🔴 범위 축이 아니다 — None 이어도 PR 목록을 가리지 않으므로 `unmeasured` 에 싣지 않는다(claim_review 와 같다).
+    # Whether each ledger the signal left out is an open [WBS] issue; None = unmeasured (not a scope axis).
     if not ledger_fixes:
         ledger_not_open: list[int] | None = []
     elif offline or (opened := open_ledgers()) is None:
         ledger_not_open = None
-        unmeasured.append("ledger-open-check")
     else:
         ledger_not_open = sorted({cited[n] for n in ledger_fixes} - opened)
 
@@ -672,8 +676,10 @@ def main() -> int:
     print(f"  머지 PR        : {r['pr_count']}건  {r['range']}")
     print(f"  전체           : {', '.join('#' + str(n) for n in r['prs'])}")
     print(f"  착수 신호 셈   : 새 일 {r['signal_count']}건 / 임계 {RETRO_THRESHOLD} — 원장 수정 "
-          f"{len(r['ledger_fix_prs'])}건은 뺐다(결정 #1917-4 · 범위에서는 빼지 않는다)")
-    if r["ledger_not_open"]:
+          f"{len(r['ledger_fix_prs'])}건은 뺐다(결정 #1917-4 · 범위에서는 빼지 않는다 · GitHub 대조분은 신호가 못 본다)")
+    if r["ledger_not_open"] is None:
+        print("  열린 원장 대조 : 안 쟀다 — `gh` 를 쓸 수 없거나 목록이 상한에 닿았다")
+    elif r["ledger_not_open"]:
         print(f"  🔴 열린 원장이 아닌 인용: {', '.join('#' + str(n) for n in r['ledger_not_open'])}"
               " — 신호가 그 수정 PR 까지 뺐다(결정은 «열린» 원장)")
     if r["gh_checked"]:
