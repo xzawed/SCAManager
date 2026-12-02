@@ -405,7 +405,7 @@ jobs:
         #    새 예외가 정말 필요하면 근거 · 제거 조건을 여기 적고, `tests/unit/scripts/test_semgrep_own_venv.py`
         #    의 «앱 감사 예외 0» 단언도 같은 PR 에서 고친다(습관적으로 ID 를 더하지 않게).
         # Scan the app requirements directly; no exceptions here (they were all semgrep transitives).
-        run: python -m pip_audit -r requirements.txt -r requirements-dev.txt --desc on
+        run: python -m pip_audit -r requirements.txt -r requirements-dev.txt -r requirements-probe-missing.txt --desc on
 
       - name: Audit semgrep's own venv requirements
         # semgrep 은 앱과 다른 venv 다(requirements-semgrep.txt · Dockerfile `/opt/semgrep`). 그 정확 전이 핀에 상류 권고가
