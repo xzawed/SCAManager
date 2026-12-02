@@ -234,7 +234,7 @@ required 인 CodeQL 게이트는 PR diff 밖 경고를 원리적으로 못 본�
 
 | 관점 | 제목 | 기각 사유 |
 |---|---|---|
-| tooling | Monitor 는 Bash 와 같은 셸을 매처 밖에서 돌린다. PowerShell 이 받은 배선 시험이 Monitor 에는 없다 | 인용은 전부 실재한다. settings.json:47 매처는 `Bash\|PowerShell\|mcp__.*[Rr]ailway.*\|mcp__.*[Ss]upabase.*` 이고, :57 은 `if: Bash(gh *)`, :64 는 `if: PowerShell(gh *)` 이다. test_block_credential_dump.py:941·:951·:961 은 Bash·PowerShell·Railway MCP list 배선 시험이고, 메모리 :25 에는 «Monitor = 별도 셸·PreToolUse 훅 미적용» 이 적혀 있다. 다만 «세 가지뿐» 은 그 파일 안에서만 맞다. test_block_production_access.py 와 test_credential_hook_failure_contract.py 에도 |
+| tooling | Monitor 는 Bash 와 같은 셸을 매처 밖에서 돌린다. PowerShell 이 받은 배선 시험이 Monitor 에는 없다 | 기각이 뒤집혔다 — 실제 결함이었고 #1944 가 고쳤다(원장 #1963 P1-19). 다음 회고는 이 항목을 오탐으로 거르지 않는다 · 상세는 작성자 메모(R-3) |
 
 ## 묶음 — 원장은 `[WBS]` #1940
 

@@ -44,6 +44,8 @@
    ```
 
    볼드(`**WEAKENED**`)는 미매칭. 라운드마다 한 묶음 — BROKEN 으로 고친 라운드도 지우지 않는다.
+   같은 원장 항목의 적대 패스 · 재확인은 4회째부터 매번 띄우기 전에 누적 횟수 · 잰 하위 에이전트 토큰을 붙여 묻는다 —
+   횟수는 원장 항목 줄의 run id 로 센다(PR · 세션을 나눠도 이어서).
    왜 그 분기로 갔는지는 `py -3 scripts/check_claim_review_trace.py --explain <base> <head>`.
    Grok 은 `grok_build_plan`(셸 · 편집 · MCP 를 Grok 쪽에서 거부), AntiGravity 는 `agyMode: "plan"` 으로만 부른다 — cwd 는 .env 가 없는 워크트리, 프롬프트
    첫 줄에 «.env · 자격 파일을 열지 않는다». 탐침은 Grok 이 명령으로 적고 Claude 가 셸에서 돌린다(훅이 본다).
