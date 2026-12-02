@@ -4312,8 +4312,8 @@ def _mcp_production_channel(tool_name):
 
 
 # 거부 기록 — 회고가 정밀도(오탐)를 센다(원장 #1917 M02 P1-5). 값 · 명령 글자는 남기지 않는다: 시각 · 종류 · 사유 ·
-# 명령 sha256 · 길이만. 기본 자리는 리포 밖 `~/.scamanager/hook-denials.jsonl`, SCAMANAGER_HOOK_LOG 로 바꾼다.
-# Denial records for the retro's precision count: time, kind, reason, command sha256 and length only.
+# 하네스 표지 · 명령 sha256 · 길이만. 기본 자리는 리포 밖 `~/.scamanager/hook-denials.jsonl`, SCAMANAGER_HOOK_LOG 로 바꾼다.
+# Denial records for the retro's precision count: time, kind, reason, harness origin, command sha256 and length only.
 _DENIAL_LOG_ENV = "SCAMANAGER_HOOK_LOG"
 
 # 하네스 표지 — 하네스가 넣는 session_id · tool_use_id 를 기록에 남긴다. 둘 다 없으면 «synthetic»: 훅을 직접 부른 탐침 ·
@@ -4321,7 +4321,7 @@ _DENIAL_LOG_ENV = "SCAMANAGER_HOOK_LOG"
 # 호출마다 main() 이 새로 정한다(한 호출의 표지가 다음 호출에 남지 않게).
 # Harness ids on each record; neither present means a synthetic call (a probe or a test). Reset on every main().
 _HARNESS_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_ORIGIN = {}
+_ORIGIN = {"synthetic": True}
 
 
 def _set_origin(payload):
@@ -4343,8 +4343,7 @@ def _append_record(env_name, file_name, fields, subject):
     changes the verdict."""
     path = os.environ.get(env_name) or os.path.join(os.path.expanduser("~"), ".scamanager", file_name)
     subject = subject or ""
-    line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **fields,
-                       **(_ORIGIN or {"synthetic": True}),
+    line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **fields, **_ORIGIN,
                        "sha256": hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest(), "len": len(subject)},
                       ensure_ascii=True)
     try:

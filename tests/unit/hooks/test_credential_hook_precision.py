@@ -412,30 +412,55 @@ def test_either_harness_id_alone_is_not_synthetic(ids, tmp_path, monkeypatch, ca
     assert "synthetic" not in record, record
 
 
-@pytest.mark.parametrize("session", [None, "", 1, {"x": 1}, ["s"], "has space", "a" * 129, "SYNTHETIC_MARKER;rm"])
-def test_a_missing_or_odd_session_value_is_not_written_and_reads_as_synthetic(session, tmp_path, monkeypatch, capsys):
-    """식별자 꼴이 아닌 값은 적지 않는다 — 기록은 값 없는 꼴이다. 판정은 그대로 deny."""
+# 식별자 꼴이 아닌 값 — 공백 · 셸 기호 · 경로 · 콜론 · 점 · 비-ASCII · 길이 초과 · 문자열이 아닌 값.
+_ODD_IDS = [None, "", 1, {"x": 1}, ["s"], "has space", "a" * 129, "SYNTHETIC_MARKER;rm", "SYNTHETIC/MARKER",
+            "SYNTHETIC:MARKER", "SYNTHETIC.MARKER", "세션SYNTHETIC_MARKER"]
+
+
+@pytest.mark.parametrize("key", ["session_id", "tool_use_id"])
+@pytest.mark.parametrize("value", _ODD_IDS)
+def test_a_missing_or_odd_id_is_not_written_and_reads_as_synthetic(key, value, tmp_path, monkeypatch, capsys):
+    """식별자 꼴이 아닌 값은 두 표지 어느 쪽에도 적지 않는다 — 기록은 값 없는 꼴이다. 판정은 그대로 deny."""
     log = tmp_path / "denials.jsonl"
     monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
-    out = _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"},
-                                          "session_id": session})
+    out = _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, key: value})
     assert '"permissionDecision": "deny"' in out, out
     (record,) = _records(log)
-    assert record.get("synthetic") is True and "session" not in record, record
+    assert record.get("synthetic") is True and "session" not in record and "tool_use" not in record, record
+    assert "SYNTHETIC" not in log.read_text(encoding="utf-8"), "식별자가 아닌 값이 기록에 남았다"
+
+
+def test_a_full_harness_payload_writes_only_the_two_ids(tmp_path, monkeypatch, capsys):
+    """하네스가 실제로 보내는 다른 필드(대화 기록 경로 · cwd · 권한 모드)는 기록에 들지 않는다 — 키 집합을 고정한다."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    _run_main(monkeypatch, capsys, {
+        "tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION, "tool_use_id": _TOOL_USE,
+        "transcript_path": str(tmp_path / "SYNTHETIC_MARKER.jsonl"), "cwd": str(tmp_path),
+        "permission_mode": "default", "hook_event_name": "PreToolUse"})
+    (record,) = _records(log)
+    assert set(record) == {"ts", "kind", "reason", "session", "tool_use", "sha256", "len"}, record
     assert "SYNTHETIC_MARKER" not in log.read_text(encoding="utf-8")
 
 
 def test_the_origin_of_one_call_does_not_leak_into_the_next(tmp_path, monkeypatch, capsys):
-    """한 호출의 표지가 다음 호출에 남지 않는다 — 하네스 호출 뒤의 맨 호출 · JSON 이 아닌 입력도 synthetic 이다."""
+    """한 호출의 표지가 다음 호출에 남지 않는다 — 하네스 호출 바로 뒤의 JSON 이 아닌 입력 · 맨 호출도 synthetic 이다."""
     log = tmp_path / "denials.jsonl"
     monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
-    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION})
-    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
+    harness = {"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "session_id": _SESSION}
+    _run_main(monkeypatch, capsys, harness)
     monkeypatch.setattr(sys, "stdin", io.StringIO("not json cat .env"))
     hook.main()
     capsys.readouterr()
+    _run_main(monkeypatch, capsys, harness)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('["cat .env"]'))
+    hook.main()
+    capsys.readouterr()
+    _run_main(monkeypatch, capsys, harness)
+    _run_main(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": "cat .env"}})
     records = _records(log)
-    assert [r.get("synthetic") for r in records] == [None, True, True], records
+    assert [r.get("session") for r in records] == [_SESSION, None, _SESSION, None, _SESSION, None], records
+    assert [r.get("synthetic") for r in records] == [None, True, None, True, None, True], records
 
 
 def test_the_suite_never_writes_the_real_denial_log():
