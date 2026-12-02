@@ -313,11 +313,30 @@ def test_a_harness_publish_denial_carries_its_ids_and_a_bare_one_is_synthetic(bo
                                                 if k not in ("session_id", "tool_use_id")}))
     _hook_with(monkeypatch, capsys, "not json gh issue comment 1")
     called, bare, unjudged = _records(log)
-    assert set(called) == {"ts", "kind", "reason", "session", "tool_use", "sha256", "len"}, called
+    # 키 순서까지 credential 훅과 같다 — 두 기록기의 줄이 한 파일에 섞인다.
+    assert list(called) == ["ts", "kind", "reason", "session", "tool_use", "sha256", "len"], called
     assert called["session"] == _SESSION and called["tool_use"] == _TOOL_USE, called
     assert bare.get("synthetic") is True and "session" not in bare, bare
     assert unjudged.get("synthetic") is True and unjudged["reason"] == "판정 불가", unjudged
     assert "SYNTHETIC_MARKER" not in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("odd", [
+    {"tool_input": ["gh issue comment 1"]},          # tool_input 이 객체가 아니다
+    {"tool_input": "gh issue comment 1"},
+    {"tool_input": {"command": 1}},                    # command 가 글자가 아니다
+    {"tool_input": {"command": ["gh", "issue"]}},
+])
+def test_an_unjudged_harness_call_still_carries_its_ids(odd, monkeypatch, capsys, tmp_path):
+    """판정 불가 길도 하네스 호출이면 표지를 남긴다 — synthetic 으로 찍히면 회고가 그 거부를 아무 신호 없이 뺀다."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    out = _hook_with(monkeypatch, capsys, json.dumps({"tool_name": "Bash", "session_id": _SESSION,
+                                                      "tool_use_id": _TOOL_USE, **odd}))
+    assert '"deny"' in out, out
+    (record,) = _records(log)
+    assert record["reason"] == "판정 불가" and record.get("session") == _SESSION, record
+    assert record.get("tool_use") == _TOOL_USE and "synthetic" not in record, record
 
 
 def _hook_module():
@@ -336,6 +355,9 @@ _ORIGIN_CORPUS = [
     {"session_id": None}, {"session_id": ""}, {"session_id": 1}, {"session_id": "has space"}, {"session_id": "a" * 129},
     {"session_id": "a/b"}, {"session_id": "a:b"}, {"session_id": "a.b"}, {"session_id": "세션"},
     {"tool_use_id": ["x"]}, {"session_id": _SESSION, "tool_use_id": "bad id"}, None, [], "text",
+    # 끝 개행 · 앞뒤 공백 · ASCII 가 아닌 숫자 — `$` 앵커 · strip · `\d` 로 규칙이 한쪽만 갈리면 여기서 걸린다(패스 wf_c4ef3d00-aa6).
+    {"session_id": "abc\n"}, {"session_id": " abc"}, {"session_id": "abc "}, {"session_id": "١٢٣"},
+    {"tool_use_id": "toolu_1\n"}, {"session_id": "ａｂｃ"},
 ]
 
 
