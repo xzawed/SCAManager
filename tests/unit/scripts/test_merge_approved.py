@@ -960,6 +960,13 @@ def test_record_goes_up_pending_and_is_marked_merged_after_the_merge():
     assert sum(line.startswith("- 상태:") for line in final.split("\n")) == 1, final
 
 
+def test_a_merge_points_at_the_deploy_check_with_the_full_commit():
+    """«다음은 배포 확인» 이 무엇을 돌릴지까지 말한다 — 상태만 보고 «배포 확인» 이라 보고한 일(원장 #1963 N05 P1-17)."""
+    code, out = _main(_Fake())
+    assert code == 0, out
+    assert f"py -3 scripts/verify_deploy.py {_MERGE}" in out, out
+
+
 def test_a_failed_merge_leaves_the_record_pending_and_says_where_it_is():
     fake = _Fake(fail=["gh", "pr", "merge"])
     code, out = _main(fake)
