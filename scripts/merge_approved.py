@@ -3,12 +3,13 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
 
     py -3 scripts/merge_approved.py 1836 --head 9c01d5c2 --approval "머지 승인합니다"
     py -3 scripts/merge_approved.py 1836 --head 9c01d5c2 --approval "…" --visual "화면 확인했습니다"
-    py -3 scripts/merge_approved.py 1836 --head 9c01d5c2 --approval "…" --check   # 조건만 본다
+    py -3 scripts/merge_approved.py 1836 --head 9c01d5c2 --approval "…" --check   # 조건 · 리뷰 상태만 본다
 
 하나라도 못 재면 막는다(fail-closed):
   1. PR 이 열려 있고 초안이 아니며 base 가 main 이다 · --head 는 지금 head 의 앞자리일 뿐이다. 승인은 PR 댓글·리뷰의
      기록이다. 본문의 CRLF 를 LF 로 바꾸고 앞뒤를 뺀 뒤 첫 줄이 `**사용자 승인**` 이고, `- head:` 줄이 지금 head
-     40자리, `- 발화:` 줄이 --approval 발화와 정확히 같아야 한다. `**머지 승인 기록**` 이 있으면 세지 않는다.
+     40자리, `- 발화:` 줄이 --approval 발화와 정확히 같고, `- 옮겨 적음 · 응답 시각: YYYY-MM-DDTHH:MMZ` 줄이 꼭 하나
+     있어 그 시각(UTC · 사용자가 답한 때)이 기록을 올린 시각보다 늦지 않아야 한다. `**머지 승인 기록**` 이 있으면 세지 않는다.
      리뷰는 state 가 APPROVED 또는 COMMENTED 일 때만 센다. 승인 뒤 head 가 바뀌었으면 그 40자리로 다시 받는다.
   2. 그 head 의 검사가 모두 끝났고 실패 · 취소가 없다 · main 의 required 검사가 모두 그 안에서 통과했다.
   3. `src/templates/` · `src/static/` · `src/i18n/` 를 바꾼 PR 은 사용자가 화면을 본 발화(`--visual`)가 있다 — 정적
@@ -17,14 +18,18 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
   5. 리뷰 스레드가 모두 resolved 다 — 판정 때와 기록 댓글 직전에 두 번 읽는다. 지난 head 에 단 스레드(outdated)도 센다.
      resolve 여부만 본다 — 답을 달았는지, 리뷰 본문 · 이슈 댓글로 단 지적은 보지 않는다. 다음 쪽이 있어(100개 넘음) 다 못
      읽었거나 꼴을 못 읽으면 막는다. 발화에 줄바꿈이 있으면 막는다(기록 댓글의 줄을 위조할 수 있다).
-건 뒤에는 PR 에 승인 기록 댓글(발화 인용 · 근거 댓글 · head · 화면 확인 · 트리)을 남기고 `--match-head-commit` 으로 머지한 다음,
-머지 커밋의 트리가 시험한 트리인지 다시 본다. 발화는 사용자가 한 말을 그대로 옮긴다 — 지어내지 않는다.
+건 뒤에는 PR 에 승인 기록 댓글(상태 «머지 확인 전» · 발화 인용 · 근거 댓글 · 응답 시각 · head · 화면 확인 · 트리)을 남기고
+`--match-head-commit` 으로 머지한 다음, 머지 커밋의 트리가 시험한 트리인지 다시 보고 그 댓글의 상태 줄만 «머지됨 <커밋>» 으로
+고친다 — 어디서 끊겨도 기록이 거짓을 말하지 않는다. 발화는 사용자가 한 말을 그대로 옮긴다 — 지어내지 않는다.
+종료: 0 머지 · 기록 완료 / 1 막음 / 2 못 읽음 · 머지 단계 실패(기록은 «확인 전») / 3 머지 커밋 트리 ≠ 시험한 트리 /
+4 머지됐지만 기록 상태 줄을 못 고침(알린 주소의 댓글을 직접 고친다).
 """
 import argparse
 import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 # 머지 기록 댓글도 공개 쓰기다 — 게시 전 검사 훅은 도구 호출만 보고 이 스크립트의 subprocess 는 못 보므로, 올리기 전에 같은 꼴로 잰다(원장 #1940 M03 P2-16).
@@ -48,6 +53,23 @@ _TREE = re.compile(r"^[0-9a-f]{40}$")
 _MARKER = "**머지 승인 기록**"
 # 사용자가 PR 에 올리는 승인 기록의 첫 줄 / the first line of the user's approval record.
 _USER_APPROVAL = "**사용자 승인**"
+# 옮겨 적은 승인의 표기 — 사용자가 답한 시각(UTC · 분). 에이전트가 사용자 계정으로 옮겨 적으므로 사람이 단 글과 이 줄로
+# 가른다(#1940 결정 3(B) · 원장 #1963 N05 P2-45 · P2-46). 올린 시각보다 늦을 수 없다.
+# The transcription mark: the user's reply time (UTC, minutes); it cannot be later than the posting.
+_TIME_LABEL = "- 옮겨 적음 · 응답 시각: "
+_TIME_LINE = re.compile(r"- 옮겨 적음 · 응답 시각: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z")
+_TIME_VALUE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z")
+_TIME_PLACEHOLDER = "<YYYY-MM-DDTHH:MMZ — 사용자가 답한 시각(UTC) · 지금 시각이 아니다>"
+# 기록 댓글의 상태 줄 — 처음엔 «확인 전», 머지 커밋을 확인한 뒤에만 «머지됨» 으로 고친다. 어디서 끊겨도(머지 실패 ·
+# Ctrl+C · 터미널 종료) 기록이 거짓을 말하지 않는다(원장 #1963 N05 P2-47 · Grok 46f60a78).
+# The record starts as pending and is marked merged only after the merge commit is confirmed.
+_STATUS_PREFIX = "- 상태: "
+_PENDING = _STATUS_PREFIX + "머지 확인 전 — 이 줄이 남아 있으면 머지되지 않았거나 머지 확인을 기록하지 못했다"
+# gh pr comment 가 표준 출력 끝에 찍는 댓글 주소 / the comment URL gh prints last
+_COMMENT_ID = re.compile(r"#issuecomment-(\d+)$")
+# 외부 리뷰가 돌 틈 — 이보다 새 PR 은 승인 질문 전에 다시 본다(경고만 · #1944 는 연 지 16초에 물었다 · N05 P2-51)
+# External reviews need time to run; a younger PR gets a warning before the approval question.
+_REVIEW_SETTLE_MINUTES = 10
 # 세는 리뷰 state — 이 둘만. 빠짐 · 빈 값 · 대소문자 · 공백은 제출이 아니다
 # Review states that count. Missing, empty, case, and padding do not.
 _COUNTED_REVIEW_STATES = frozenset({"APPROVED", "COMMENTED"})
@@ -76,6 +98,9 @@ class CommandFailed(RuntimeError):
 
 # 사실을 못 읽은 것 — 막는다(종료 2). 너무 깊은 JSON 도 여기다 / facts that could not be read; refuse with exit 2
 _UNREADABLE = (CommandFailed, ValueError, AttributeError, TypeError, RecursionError)
+# 올리기 · 머지 단계에서 잡는 실패 — Ctrl+C 같은 중단은 잡지 않는다(기록은 «확인 전» 이라 참으로 남는다)
+# Failures caught while sending; interrupts are not caught (the record stays truthfully pending).
+_SEND_ERRORS = (CommandFailed, ValueError, KeyError, TypeError, OSError)
 
 
 def _run(args, ok_codes=frozenset({0})):
@@ -180,7 +205,7 @@ def _review_threads(run, pr: int) -> list:
 def gather(pr: int, run=_run) -> dict:
     """판정에 쓸 사실을 모은다 — 값만, 판정은 `decide` 가 한다 / collect the facts; `decide` judges them."""
     view = _json(run, ["gh", "pr", "view", str(pr), "--json",
-                       "state,isDraft,baseRefName,headRefOid,changedFiles,files"])
+                       "state,isDraft,baseRefName,headRefOid,changedFiles,files,createdAt"])
     head = view.get("headRefOid") or ""
     checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket"], _CHECKS_EXIT_OK)
     required = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/branches/{_BASE}/protection/required_status_checks",
@@ -202,6 +227,7 @@ def gather(pr: int, run=_run) -> dict:
         "changed_files": view.get("changedFiles"), "checks": checks, "required": required,
         "head_tree": head_tree, "merged_tree": merged_tree,
         "comments": comments, "reviews": reviews, "threads": threads,
+        "created_at": view.get("createdAt"),
     }
 
 
@@ -250,65 +276,135 @@ def _when_key(rec: dict) -> tuple:
     return (when if isinstance(when, str) else "", ident if isinstance(ident, int) else 0)
 
 
-def _user_approval_text(head: str, utterance: str) -> str:
-    """올릴 승인 기록 세 줄 / the three-line approval record to post."""
-    return "\n".join([_USER_APPROVAL, f"- head: `{head}`", f"- 발화: «{utterance}»"])
+def _user_approval_text(head: str, utterance: str, responded_at: str | None = None) -> str:
+    """올릴 승인 기록 네 줄 — 응답 시각을 모르면 자리표시 / the four-line approval record to post."""
+    return "\n".join([_USER_APPROVAL, f"- head: `{head}`", f"- 발화: «{utterance}»",
+                      _TIME_LABEL + (responded_at or _TIME_PLACEHOLDER)])
 
 
-def _is_user_approval(body: str, head: str, utterance: str) -> bool:
-    """CRLF 를 LF 로 바꾸고 strip 한 기록이 지금 head · 발화와 정확히 맞는가.
-    Whether the normalized lines match this head and utterance exactly.
+def _parse_utc(value, fmt: str) -> datetime | None:
+    """글자 시각을 UTC(시간대 없는 값)로 — 꼴이 다르거나 없는 날이면 None / None when the shape or date is invalid."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, fmt)
+    except ValueError:
+        return None
+
+
+def _posted_at(value) -> datetime | None:
+    """GitHub 의 created_at · submitted_at(`2026-12-03T14:05:07Z`) / GitHub's ISO-8601 posting time."""
+    return _parse_utc(value, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalized_lines(body: str) -> list[str]:
+    """CRLF · CR 을 LF 로 바꾸고 앞뒤를 벗긴 줄들 — 판정과 기록이 같은 줄을 본다(Cursor #1981).
+    Lines after CRLF/CR → LF and an outer strip; the gate and the record read the same lines."""
+    return body.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+
+
+def _approval_lines(body: str, head: str, utterance: str) -> list[str] | None:
+    """CRLF 를 LF 로 바꾸고 strip 한 기록이 지금 head · 발화와 정확히 맞으면 그 줄들, 아니면 None.
+    The normalized lines when they match this head and utterance exactly, else None.
     """
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    if _MARKER in normalized:
-        return False
-    lines = normalized.strip().split("\n")
+    if _MARKER in body.replace("\r\n", "\n").replace("\r", "\n"):
+        return None
+    lines = _normalized_lines(body)
     if not lines or lines[0] != _USER_APPROVAL:
-        return False
-    return f"- head: `{head}`" in lines and f"- 발화: «{utterance}»" in lines
+        return None
+    if f"- head: `{head}`" in lines and f"- 발화: «{utterance}»" in lines:
+        return lines
+    return None
+
+
+def _time_problem(lines: list[str], posted_at) -> str | None:
+    """«옮겨 적음 · 응답 시각» 줄이 꼭 하나 · 꼴이 맞고 · 올린 시각보다 늦지 않은가 — 아니면 그 이유.
+    Exactly one well-formed transcription-time line, not later than the posting; otherwise why not.
+    """
+    found = [line for line in lines if line.startswith("- 옮겨 적음")]
+    if len(found) != 1:
+        return "«옮겨 적음 · 응답 시각» 줄이 없거나 둘 이상이다"
+    match = _TIME_LINE.fullmatch(found[0])
+    responded = _parse_utc(match.group(1), "%Y-%m-%dT%H:%M") if match else None
+    if responded is None:
+        return "응답 시각이 YYYY-MM-DDTHH:MMZ(UTC · 분) 꼴이 아니다"
+    posted = _posted_at(posted_at)
+    if posted is None:
+        return "기록을 올린 시각을 못 읽어 응답 시각이 그보다 늦지 않은지 못 잰다"
+    if responded > posted:
+        return "응답 시각이 기록을 올린 시각보다 늦다"
+    return None
+
+
+def _candidates(state: dict, head: str, text: str) -> list[tuple[dict, list[str], object]]:
+    """head · 발화가 맞는 기록과 그 줄 · 올린 시각. 리뷰는 state 가 APPROVED · COMMENTED 일 때만.
+    Records matching head and utterance, with their lines and posting time.
+    """
+    out = []
+    # 댓글과 리뷰는 어느 목록에 있었는지로 가른다 — 항목 안의 필드로 추정하지 않는다
+    # Comments and reviews are told apart by which list they came from, not by a field.
+    for rec in state["comments"]:
+        lines = _approval_lines(rec["body"], head, text)
+        if lines is not None:
+            out.append((rec, lines, rec.get("created_at")))
+    for rec in state["reviews"]:
+        lines = _approval_lines(rec["body"], head, text) if rec.get("state") in _COUNTED_REVIEW_STATES else None
+        if lines is not None:
+            out.append((rec, lines, rec.get("submitted_at")))
+    return out
 
 
 def matching_approval(state: dict, approval: str) -> dict | None:
-    """사용자 승인 기록 중 가장 이른 것. 리뷰는 state 가 APPROVED · COMMENTED 일 때만 센다.
-    Earliest record. A review counts only when its state is APPROVED or COMMENTED.
+    """사용자 승인 기록 중 가장 이른 것 — head · 발화 · 응답 시각이 모두 맞아야 한다.
+    Earliest record whose head, utterance and transcription time all hold.
     """
-    comments, reviews = state.get("comments"), state.get("reviews")
     text = approval.strip()
     head = state.get("head") if isinstance(state.get("head"), str) else ""
     if _note_records(state) is None or len(head) != 40 or not text:
         return None
-    # 댓글과 리뷰는 어느 목록에 있었는지로 가른다 — 항목 안의 필드로 추정하지 않는다
-    # Comments and reviews are told apart by which list they came from, not by a field.
-    found = [rec for rec in comments if _is_user_approval(rec["body"], head, text)]
-    found += [rec for rec in reviews
-              if rec.get("state") in _COUNTED_REVIEW_STATES and _is_user_approval(rec["body"], head, text)]
+    found = [rec for rec, lines, posted in _candidates(state, head, text) if _time_problem(lines, posted) is None]
     return min(found, key=_when_key) if found else None
 
 
-def _approval_refusal(state: dict, approval: str) -> str | None:
+def _approval_refusal(state: dict, approval: str, responded_at: str | None = None) -> str | None:
     """사용자 승인이 PR 에 없으면 막을 이유 / why the PR has no usable user approval."""
     if _note_records(state) is None:
         return "PR 댓글·리뷰를 못 읽었다 — 못 읽으면 머지하지 않는다"
     if matching_approval(state, approval) is not None:
         return None
+    text = approval.strip()
+    if any(mark in text for mark in "\r\n"):
+        # 여러 줄 발화로 만든 양식은 이 관문을 통과할 수 없다 — 양식을 내밀지 않는다(원장 #1963 N05 P2-52)
+        # A record built from a multi-line utterance can never pass; offer none.
+        return "PR 에 쓸 수 있는 사용자 승인이 없다 — 발화에 줄바꿈이 있어 승인 기록을 만들 수 없다 · 사용자에게 한 줄 발화로 다시 받는다"
     head = state.get("head") if isinstance(state.get("head"), str) else ""
     shown = head if len(head) == 40 else (head[:12] or "?")
-    record = _user_approval_text(shown, approval.strip())
+    record = _user_approval_text(shown, text, responded_at)
+    issues = ([_time_problem(lines, posted) for _rec, lines, posted in _candidates(state, head, text)]
+              if len(head) == 40 and text else [])
+    if issues:
+        return (f"PR 의 사용자 승인 기록을 쓸 수 없다 — {issues[0]}. 같은 head · 발화로 고친 기록을 올린다"
+                "(응답 시각은 사용자가 답한 시각이다).\n" + record)
     return (
         "PR 에 사용자 승인이 없다 — 사용자가 이 head 에 대해 그 발화를 한 뒤에만 "
-        "`gh pr comment <PR> --body-file <파일>` 로 올린다. "
+        "`gh pr comment <PR> --body-file <파일>` 로 올린다. 응답 시각은 사용자가 답한 시각(UTC · 분)이다. "
         "승인 뒤에 head 가 바뀌었으면 사용자에게 다시 받는다.\n"
         + record
     )
 
 
-def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_tree: str | None) -> list[str]:
+def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_tree: str | None,
+           responded_at: str | None = None) -> list[str]:
     """막을 이유 목록 — 비면 머지해도 된다 / reasons to refuse; empty means the merge may go ahead."""
     problems = []
     if not approval.strip():
         problems.append("승인 발화(--approval)가 비었다")
     if any(mark in (text or "") for text in (approval, visual) for mark in "\r\n"):
         problems.append("발화(--approval · --visual)에 줄바꿈이 있다 — 기록 댓글은 줄 단위라 줄을 위조할 수 있다 · 한 줄로 받는다")
+    if responded_at is not None and not (_TIME_VALUE.fullmatch(responded_at)
+                                         and _parse_utc(responded_at, "%Y-%m-%dT%H:%MZ")):
+        problems.append("--responded-at 은 사용자가 답한 시각 YYYY-MM-DDTHH:MMZ(UTC · 분)다")
+        responded_at = None
     # fullmatch — `$` 는 끝 줄바꿈 앞에서도 맞는다(Grok da1b75aa) / `$` also matches before a trailing newline
     if not _HEX.fullmatch(head):
         problems.append("--head 는 7~40자리 16진수다")
@@ -318,7 +414,7 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
         problems.append(f"base 가 {_BASE} 가 아니다({state['base']})")
     if not state["head"] or not state["head"].startswith(head):
         problems.append(f"지금 head {state['head'][:12] or '?'} ≠ 승인한 head {head[:12]} — 승인 뒤 바뀌었다, 다시 받는다")
-    refusal = _approval_refusal(state, approval)
+    refusal = _approval_refusal(state, approval, responded_at)
     if refusal:
         problems.append(refusal)
     problems += _check_problems(state)
@@ -345,19 +441,48 @@ def _evidence_label(evidence: dict) -> str:
     return str(evidence.get("id"))
 
 
-def comment_body(state: dict, *, approval: str, visual: str | None, evidence=None) -> str:
+def _responded_label(evidence: dict) -> str | None:
+    """근거 기록의 «옮겨 적음 · 응답 시각» 값 / the transcription time on the cited record."""
+    body = evidence.get("body")
+    for line in _normalized_lines(body if isinstance(body, str) else ""):
+        match = _TIME_LINE.fullmatch(line)
+        if match:
+            return match.group(1) + "Z"
+    return None
+
+
+# 화면 확인을 받지 않은 머지가 잰 것 — 세 접두 밖의 시각 변경(README · 스크린샷 등)은 재지 않았다(원장 #1963 N05 P2-49)
+# What a merge without --visual measured: only the three prefixes.
+_SCREEN_FILES_UNCHANGED = (
+    f"- 화면 확인: 화면 파일({' · '.join(p.rstrip('/') for p in _VISUAL_PREFIXES)}) 변경 없음 — 그 밖의 시각 변경은 재지 않았다"
+)
+
+
+def merged_status(merge_commit: str, merged_tree: str, expected_tree: str) -> str:
+    """머지 커밋을 확인한 뒤의 상태 줄 / the status line once the merge commit is confirmed."""
+    if merged_tree == expected_tree:
+        return f"{_STATUS_PREFIX}머지됨 `{merge_commit}` · 머지 커밋 트리 = 시험한 트리"
+    return (f"{_STATUS_PREFIX}머지됨 `{merge_commit}` — 🔴 머지 커밋 트리 {merged_tree[:8]} ≠ 시험한 트리 "
+            f"{expected_tree[:8]} · main 을 다시 시험한다")
+
+
+def comment_body(state: dict, *, approval: str, visual: str | None, evidence=None, status: str = _PENDING) -> str:
     """승인 기록 댓글 — GitHub 에서 승인 주체 · 범위를 되짚을 수 있게 / an approval record on the PR."""
     checks = state["checks"]
     lines = [
         f"{_MARKER} (`scripts/merge_approved.py`)",
         "",
+        status,
         f"- 승인: «{approval.strip()}»",
     ]
     if evidence is not None:
         lines.append(f"- 근거 댓글: {_evidence_label(evidence)}")
+        responded = _responded_label(evidence)
+        if responded:
+            lines.append(f"- 응답 시각: {responded}")
     lines += [
         f"- head: `{state['head']}` — 승인한 head 로만 머지한다(`--match-head-commit`)",
-        f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else "- 화면 확인: 시각 변경 없음",
+        f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else _SCREEN_FILES_UNCHANGED,
         f"- 검사: {len(checks)}개 통과(required {len(state['required'])}개 포함)",
         (f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved(기록 직전에 다시 읽음)" if state["threads"]
          else "- 리뷰 스레드: 없음 — 외부 리뷰가 스레드를 달지 않았거나 돌지 않았다"),
@@ -366,45 +491,121 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
     return "\n".join(lines) + "\n"
 
 
+_PULL = "`git switch main && git pull --ff-only`"
+# 세션에 먹히는 파일마다 잰 것만 말한다 — settings.json 의 훅 · permissions 는 당기면 다음 호출부터 돌았다(관측 3회).
+# 그 밖의 키와 CLAUDE.md 가 지금 세션을 이끄는지는 재지 않았다(원장 #1963 N05 P2-53 · N06 P2-59 · Grok e0459854 WEAKENED).
+# Per file, say only what was measured: hooks and permissions applied on the next call; the rest is unmeasured.
+_SESSION_NOTES = {
+    ".claude/settings.json": (
+        f"설정(.claude/settings.json)이 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 훅 matcher · permissions.deny 는 당긴 뒤 "
+        "다음 호출부터 돌았다(관측 3회 — 실행되지 않는 미끼 한 번으로 확인한다). 그 밖의 키(permissions.allow · model · env · "
+        "plugins 등)는 재지 않았다 — 그 키가 바뀌었으면 세션을 다시 시작한다"
+    ),
+    "CLAUDE.md": (
+        f"CLAUDE.md 가 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 하네스가 디스크 변경을 알린 관측은 있지만 새 규칙이 "
+        "지금 세션을 이끄는지는 재지 않았다 — 확실히 하려면 세션을 다시 시작한다"
+    ),
+}
+
+
 def after_merge_notes(files: list[str]) -> list[str]:
-    """머지 뒤 할 일 — 훅 표면을 바꾼 머지는 주 체크아웃을 당겨야, 등록을 바꿨으면 세션까지 다시 열어야 적용된다.
+    """머지 뒤 할 일 — 훅 표면을 바꾼 머지는 주 체크아웃을 당겨야 적용된다. 세션에 먹히는 파일은 파일마다 잰 것만 말한다.
 
     11-15 ~ 11-21 주 체크아웃이 기능 브랜치에 있어 머지된 훅 · 설정 10 PR 이 4~6일 꺼져 있었다(원장 #1917 P1-2 · P1-3).
-    After-merge steps: pull the main checkout for hook-surface changes; restart the session if registration changed.
+    After-merge steps: pull the main checkout for hook-surface changes; per session file, only what was measured.
     """
-    loaded = [f for f in _SESSION_LOADED if f in files]
-    if loaded:
-        return [f"🔴 세션 시작 때 읽히는 것({' · '.join(loaded)})이 바뀌었다 — 주 체크아웃을 "
-                "`git switch main && git pull --ff-only` 로 당긴 뒤 세션을 다시 시작해야 적용된다"]
+    notes = [_SESSION_NOTES[f] for f in _SESSION_LOADED if f in files]
+    if notes:
+        return notes
     if any(f.startswith(_HOOK_SURFACE) for f in files):
-        return ["훅 · 스크립트(.claude · scripts)가 바뀌었다 — 주 체크아웃을 `git pull --ff-only` 로 당겨야 다음 호출부터 적용된다"]
+        # 관측된 것은 «당기기 전엔 옛 판이 돈다»(11-15~21) 쪽이다 — «다음 호출부터 적용» 은 재지 않았다(Grok e0459854 2차).
+        # 그때 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다, switch 부터(3차).
+        # Observed: the old version runs until the pull. The checkout sat on a feature branch then, so switch first.
+        return [f"훅 · 스크립트(.claude · scripts)가 바뀌었다 — 리포 훅은 주 체크아웃의 파일로 돈다. 주 체크아웃을 "
+                f"{_PULL} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
     return []
 
 
-def main(argv=None, *, run=_run, out=print) -> int:
+def review_summary(state: dict, now: datetime) -> list[str]:
+    """승인 질문에 실을 외부 리뷰 상태 — 판정이 아니라 묻는 쪽에 주는 사실이다(원장 #1963 N05 P2-51).
+
+    #1941 은 이미 달린 외부 리뷰 지적을 빼고 물었고, #1944 는 PR 을 연 지 16초 만에 물었다.
+    The external review state to carry into the approval question: facts for the asker, not a verdict.
+    """
+    lines = ["승인 질문에 싣는 리뷰 상태:"]
+    threads = state.get("threads")
+    if isinstance(threads, list) and all(isinstance(t, dict) for t in threads):
+        still_open = sum(1 for t in threads if t.get("resolved") is not True)
+        lines.append(f"  - 리뷰 스레드 {len(threads)}개 · 열림 {still_open}개")
+    else:
+        lines.append("  - 리뷰 스레드를 못 읽었다")
+    reviews = state.get("reviews")
+    if isinstance(reviews, list) and all(isinstance(r, dict) for r in reviews):
+        named = [f"{r.get('author') or '?'}:{r.get('state') or '?'}" for r in reviews]
+        lines.append(f"  - 리뷰 {len(named)}개" + (f" — {' · '.join(named)}" if named else ""))
+    else:
+        lines.append("  - 리뷰를 못 읽었다")
+    opened = _posted_at(state.get("created_at"))
+    if opened is None:
+        lines.append("  - PR 연 시각을 못 읽었다 — 외부 리뷰가 돌 틈이 있었는지 직접 본다")
+        return lines
+    minutes = int((now.astimezone(timezone.utc).replace(tzinfo=None) - opened).total_seconds() // 60)
+    lines.append(f"  - PR 연 지 {minutes}분")
+    if minutes < _REVIEW_SETTLE_MINUTES:
+        lines.append(f"  - ⚠️ 연 지 {_REVIEW_SETTLE_MINUTES}분이 안 됐다 — 외부 리뷰가 아직 돌지 않았을 수 있다 · 묻기 전에 다시 본다")
+    return lines
+
+
+def _mark_merged(run, out, url: str, final_body: str) -> bool:
+    """기록 댓글의 상태 줄을 «머지됨» 으로 고친다 — 못 고치면 어디를 고칠지 알리고 False.
+    Mark the record merged; on any failure say where it is and return False.
+    """
+    match = _COMMENT_ID.search(url)
+    if not match:
+        out("⚠️ 머지됐지만 기록 댓글 주소를 못 읽어 상태 줄을 못 고쳤다 — PR 의 «머지 승인 기록» 상태 줄을 직접 고친다")
+        return False
+    if count_kinds(final_body):
+        out(f"⚠️ 머지됐지만 고친 기록에 비밀값 · 개인정보 꼴이 있어 올리지 않았다(값은 열지 않는다) — 상태 줄을 직접 고친다: {url}")
+        return False
+    try:
+        run(["gh", "api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{match.group(1)}",
+             "-f", f"body={final_body}"])
+    except _SEND_ERRORS as exc:
+        out(f"⚠️ 머지됐지만 기록 상태 줄을 못 고쳤다 — 직접 고친다: {url} ({exc})")
+        return False
+    return True
+
+
+def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pr", type=int)
     parser.add_argument("--head", required=True, help="지금 head 의 앞자리(7~40) — 승인은 PR 에 올린 기록")
     parser.add_argument("--approval", required=True, help="사용자의 승인 발화 그대로")
+    parser.add_argument("--responded-at", help="사용자가 답한 시각 YYYY-MM-DDTHH:MMZ(UTC) — 승인 기록이 없을 때 내미는 양식에 넣는다")
     parser.add_argument("--visual", help="시각 변경 PR — 사용자가 화면을 본 발화 그대로")
     parser.add_argument("--tested-tree", help="합친 트리를 따로 돌렸을 때 그 트리(40자리)")
-    parser.add_argument("--check", action="store_true", help="조건만 본다(댓글 · 머지 없음)")
+    parser.add_argument("--check", action="store_true", help="조건과 승인 질문에 실을 리뷰 상태만 본다(댓글 · 머지 없음)")
     args = parser.parse_args(argv)
     head = args.head.strip().lower()
     tested_tree = (args.tested_tree or "").strip() or None
+    responded_at = (args.responded_at or "").strip() or None
     try:
         state = gather(args.pr, run)
     except _UNREADABLE as exc:
         out(f"⛔ 사실을 다 못 모았다 — 머지하지 않는다: {exc}")
         return 2
     evidence = matching_approval(state, args.approval)
-    problems = decide(state, head=head, approval=args.approval, visual=args.visual, tested_tree=tested_tree)
+    problems = decide(state, head=head, approval=args.approval, visual=args.visual, tested_tree=tested_tree,
+                      responded_at=responded_at)
     body = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence)
     found = count_kinds(body)
     if found:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(found.items()))
         problems.append(f"머지 기록 댓글에 비밀값 · 개인정보 꼴 {shapes}(값은 열지 않는다) — 발화 · 화면 확인 글에서 "
                         "그 부분을 뺀 발화를 다시 받는다")
+    if args.check:
+        for line in review_summary(state, now or datetime.now(timezone.utc)):
+            out(line)
     if problems:
         out(f"⛔ PR #{args.pr} 머지하지 않는다:")
         for problem in problems:
@@ -431,21 +632,36 @@ def main(argv=None, *, run=_run, out=print) -> int:
         out("⛔ 머지 기록 댓글에 비밀값 · 개인정보 꼴 — 머지하지 않는다(값은 열지 않는다)")
         return 1
     expected = tested_tree or state["head_tree"]
+    # 기록은 «머지 확인 전» 으로 먼저 올린다 — 머지 · 확인이 어디서 끊겨도 기록이 거짓을 말하지 않는다(N05 P2-47)
+    # Post the record as pending first, so an interruption anywhere leaves it truthful.
     try:
-        run(["gh", "pr", "comment", str(args.pr), "--body", body])
+        posted = run(["gh", "pr", "comment", str(args.pr), "--body", body])
+    except _SEND_ERRORS as exc:
+        out(f"⛔ 머지 단계 실패 — 기록 댓글을 못 올려 머지하지 않았다 · PR 상태를 직접 본다: {exc}")
+        return 2
+    url = (posted or "").strip().splitlines()[-1].strip() if (posted or "").strip() else ""
+    try:
         run(["gh", "pr", "merge", str(args.pr), "--squash", "--match-head-commit", state["head"]])
         merge_commit = _json(run, ["gh", "pr", "view", str(args.pr), "--json", "mergeCommit"])["mergeCommit"]["oid"]
         run(["git", "fetch", "-q", "origin", _BASE])
         merged = run(["git", "rev-parse", f"{merge_commit}^{{tree}}"]).strip()
-    except (CommandFailed, ValueError, KeyError, TypeError, OSError) as exc:
-        out(f"⛔ 머지 단계 실패 — PR 상태를 직접 본다: {exc}")
+    except _SEND_ERRORS as exc:
+        out(f"⛔ 머지 단계 실패 — PR 상태를 직접 본다. 기록 댓글은 «머지 확인 전» 으로 남는다({url or '주소 모름'}): {exc}")
         return 2
+    final = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence,
+                         status=merged_status(merge_commit, merged, expected))
+    recorded = _mark_merged(run, out, url, final)
     if merged != expected:
         out(f"🔴 머지됐지만 머지 커밋 트리 {merged[:8]} ≠ 시험한 트리 {expected[:8]} — main 을 다시 시험한다")
         return 3
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인")
     for note in after_merge_notes(state["files"]):
         out(note)
+    if not recorded:
+        # 끝난 것처럼 보이지 않게 마지막 줄은 남은 일이다(Cursor #1981) / end on the unfinished step, not the banner
+        out(f"⚠️ 끝나지 않았다(종료 4) — 머지 기록의 상태 줄이 «머지 확인 전» 으로 남았다. "
+            f"{url or 'PR 의 «머지 승인 기록» 댓글'} 을 «머지됨 `{merge_commit}`» 으로 직접 고친 뒤 배포를 확인한다")
+        return 4
     return 0
 
 

@@ -1040,8 +1040,10 @@ _PUBLISH_WORDS = {"comment", "create", "edit", "review", "--body", "--body-file"
                   "-f", "-F", "--field", "--raw-field", "--input", "POST", "PATCH", "PUT"}
 # 파일마다 공개 쓰기 자리 수 — 같은 파일에 둘째 자리가 생겨도 붉어진다(Grok M03 1차 반례) / site count per file
 # merge_approved.py 의 둘째 자리는 리뷰 스레드 GraphQL 읽기 질의다(`-f query=` · 글을 올리지 않는다 — 질의에 mutation 이
-# 없음은 test_merge_approved 가 잰다 · 원장 #1963 N01 P1-2). / its second site is a read-only GraphQL query.
-_KNOWN_PUBLISH_SITES = {"merge_approved.py": 2, "semgrep_audit.py": 2}
+# 없음은 test_merge_approved 가 잰다 · 원장 #1963 N01 P1-2). 셋째는 머지를 확인한 뒤 기록 댓글의 상태 줄을 «머지됨» 으로
+# 고치는 PATCH 다 — 고친 본문도 올리기 전에 count_kinds 로 잰다(test_the_updated_record_is_scanned_before_it_is_sent · N05 P2-47).
+# Second site: a read-only GraphQL query. Third: the PATCH that marks the record merged, scanned first.
+_KNOWN_PUBLISH_SITES = {"merge_approved.py": 3, "semgrep_audit.py": 2}
 
 
 def _publish_sites():
