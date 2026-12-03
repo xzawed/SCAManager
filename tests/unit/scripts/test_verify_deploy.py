@@ -162,6 +162,8 @@ def test_one_problem_line_makes_the_deploy_not_confirmed(message, level):
 @pytest.mark.parametrize("message", [
     '2026-12-03 12:00:01 INFO    [uvicorn.access] 10.0.0.8:443 - "POST /api HTTP/1.1" 500',
     '2026-12-03 12:00:01 INFO    [src.webhook] upstream said "GET /repos/x HTTP/1.1" 503 Service Unavailable',
+    # Grok ffef91f2 3차(EXOTIC) — 한 줄에 요청 줄이 둘이고 뒤쪽이 5xx
+    '2026-12-03 12:00:00 INFO    [proxy] "GET /a HTTP/1.1" 200 upstream "GET /b HTTP/1.1" 502',
 ])
 def test_a_server_error_status_counts_whatever_shape_carries_it(message):
     """Grok ffef91f2 2차 반례 — 접근 줄이 앱 포매터를 타면 앱 INFO 로 읽혀 500 이 빠졌다. 상태 코드는 꼴과 따로 찾는다."""

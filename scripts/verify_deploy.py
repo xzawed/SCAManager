@@ -98,8 +98,8 @@ def judge_logs(rows: list[dict]) -> dict:
         if _STARTUP in message:
             result["started"] = True
         result["shapes"].update(count_kinds(message))
-        status = _HTTP_STATUS.search(message)
-        if status and int(status.group(1)) >= 500:
+        # 한 줄에 요청 줄이 여럿이어도 모두 본다(Grok ffef91f2 3차) / every request line in the row
+        if any(int(code) >= 500 for code in _HTTP_STATUS.findall(message)):
             result["server_errors"] += 1
         kind, detail = classify(message)
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
