@@ -136,8 +136,7 @@ make run             # uvicorn on :8000, database migrations run at boot
 ```
 
 If `make` is not available — on Windows, for instance — each of those targets is a few plain
-commands. Open the [Makefile](Makefile), run them in order, substitute `py -3` for `python`, and
-read `.venv-semgrep/bin` as `.venv-semgrep\Scripts`.
+commands. Open the [Makefile](Makefile), run them in order, and substitute `py -3` for `python`.
 
 ### Filling in `.env`
 

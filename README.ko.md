@@ -134,7 +134,7 @@ make run             # uvicorn :8000, 부팅 시 DB 마이그레이션 실행
 ```
 
 Windows 처럼 `make` 가 없는 환경이라면, 위 타깃은 각각 몇 줄짜리 명령입니다.
-[Makefile](Makefile) 을 열어 순서대로 실행하시고, `python` 은 `py -3` 으로, `.venv-semgrep/bin` 은 `.venv-semgrep\Scripts` 로 바꿔 주세요.
+[Makefile](Makefile) 을 열어 순서대로 실행하시고, `python` 은 `py -3` 으로 바꿔 주세요.
 
 ### `.env` 채우기
 
