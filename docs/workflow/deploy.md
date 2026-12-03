@@ -35,8 +35,9 @@
 
 ## 머지 뒤 배포 확인
 
-1. `railway deployment list --json` 에서 머지 커밋(`meta.commitHash`)의 배포가 `SUCCESS` 인지 본다(`WAITING` = CI 대기 · `SKIPPED` = `meta.skippedReason`).
-2. 로그 = `railway logs <전체 배포 id> --deployment --json`(짧은 id 는 «not found» 한 줄 — 거짓 0). 비밀값 꼴부터 세고 그 줄은 열지 않는다. `Application startup complete` 와 앱 로거의 WARNING · ERROR · Traceback 을 본다 — Railway 가 error 로 표시하는 uvicorn · alembic INFO(stderr)와 starlette `Config file '' not found` 는 잡음이다. 이상이 있으면 아래로.
+1. 주 체크아웃(railway 가 링크된 폴더)에서 `py -3 scripts/verify_deploy.py <머지 커밋 40자리>` — 상태와 로그(기동 줄 · 앱 오류 · 5xx · 처음 보는 꼴)를 함께 잰다. 5 면 몇 분 뒤 다시, 1 · 2 면 출력이 가리키는 곳을 아래 2 · 3 으로 본다. «배포 확인» 은 0 일 때만 보고한다 — 그 마지막 줄을 옮긴다.
+2. 상태를 직접 볼 때 = `railway deployment list --json` 의 머지 커밋(`meta.commitHash`) 배포(`WAITING` = CI 대기 · `SKIPPED` = `meta.skippedReason`).
+3. 로그를 직접 볼 때 = `railway logs <전체 배포 id> --deployment --lines 4000 --json`(짧은 id 는 «not found» 한 줄 — 거짓 0). 비밀값 꼴부터 세고 그 줄은 열지 않는다. 이상이 있으면 아래로.
 
 ## 배포 실패 시
 

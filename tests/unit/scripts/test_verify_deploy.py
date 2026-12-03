@@ -1,0 +1,280 @@
+"""머지 커밋의 운영 배포를 상태 · 로그까지 확인하는 스크립트 (원장 #1963 N05 P1-17 · P2-48).
+Verify a merge commit's production deploy by status and logs (ledger #1963 N05 P1-17 · P2-48).
+
+가짜 실행기로 railway · gh 를 흉내 낸다 — 실제 명령은 부르지 않는다. 로그 줄은 모두 어떤 꼴로 분류되고, 분류 못 한
+줄은 문제로 센다(fail-closed). 줄 본문은 출력하지 않는다.
+A fake runner stands in for railway and gh. Every log row is classified; an unclassified row counts as a problem.
+"""
+import json
+import logging
+from datetime import datetime, timezone
+
+import pytest
+
+from scripts import verify_deploy as vd
+
+_SHA = "c6d2eea8" + "2" * 32
+_ID = "04d658bc-0000-4000-8000-000000000001"
+_NOW = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
+_MERGED_AT = "2026-12-03T14:40:00Z"          # 20분 전 / 20 minutes before _NOW
+_LONG_AGO = "2026-12-03T13:30:00Z"           # 90분 전 / 90 minutes before _NOW
+
+# witness-corpus: 2026-12-03 운영 배포 12개의 로그에서 잰 꼴(본문은 바꿨다) — 정상 배포는 이 꼴만 냈다(분류 못 한 줄 0)
+_STARTUP = "INFO:     Application startup complete."
+_HEALTHY = [
+    "Starting Container",
+    "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.",
+    "INFO  [alembic.runtime.migration] Will assume transactional DDL.",
+    "INFO:     Started server process [1]",
+    "INFO:     Waiting for application startup.",
+    "/opt/venv/lib/python3.12/site-packages/starlette/config.py:57: UserWarning: Config file '' not found.",
+    "  warnings.warn(f\"Config file '{env_file}' not found.\")",
+    "2026-12-03 14:45:01 INFO    [src.main] startup: scheduler on",
+    _STARTUP,
+    "INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)",
+    'INFO:     100.64.0.2:41234 - "GET /health HTTP/1.1" 200 OK',
+    'INFO:     100.64.0.3:41235 - "GET /favicon.ico HTTP/1.1" 404 Not Found',
+    'INFO:     100.64.0.3:41236 - "GET /login HTTP/1.1" 307 Temporary Redirect',
+    "2026-12-03 14:46:10 WARNING [src.auth.github] oauth state mismatch",
+    "sending signal SIGTERM to container",
+    "Stopping Container",
+]
+
+
+def _row(message, level="info"):
+    return {"timestamp": "2026-12-03T14:45:00.000Z", "message": message, "level": level}
+
+
+def _jsonl(messages, level="info"):
+    return "\n".join(json.dumps(_row(m, level)) for m in messages) + "\n"
+
+
+def _deployment(status="SUCCESS", *, sha=_SHA, ident=_ID, created="2026-12-03T14:42:00.000Z", skipped=None):
+    meta = {"commitHash": sha, "branch": "main"}
+    if skipped is not None:
+        meta["skippedReason"] = skipped
+    return {"id": ident, "status": status, "createdAt": created, "meta": meta}
+
+
+class _Fake:
+    """명령 꼴로 답을 고르는 가짜 실행기 — 부른 명령을 모두 적는다 / a fake runner that records every call."""
+
+    def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None):
+        self.deployments = [_deployment()] if deployments is None else deployments
+        self.logs = _jsonl(_HEALTHY) if logs is None else logs
+        self.merged_at, self.fail = merged_at, fail
+        self.calls = []
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        if self.fail and self.fail in args:
+            raise vd.CommandFailed(args, 1)
+        if args[1:3] == ["deployment", "list"]:
+            return json.dumps(self.deployments)
+        if args[1] == "logs":
+            return self.logs
+        if args[:2] == ["gh", "api"]:
+            return (self.merged_at or "") + "\n"
+        raise AssertionError(f"모르는 명령: {args}")
+
+
+def _main(fake, *extra, sha=_SHA):
+    lines = []
+    code = vd.main([sha, *extra], run=fake, out=lines.append, now=_NOW, railway_exe="railway")
+    return code, "\n".join(lines)
+
+
+# --- 1. 줄 분류 — 정상 배포의 꼴은 모두 알려진 꼴이다 ------------------------------------------
+
+
+@pytest.mark.parametrize("message", _HEALTHY)
+def test_every_measured_healthy_line_is_classified(message):
+    kind, _detail = vd.classify(message)
+    assert kind != "unclassified", message
+
+
+def _app_lines():
+    """앱의 실제 포매터(src.logging_config)로 만든 줄 — 정규식을 손으로 맞춘 줄이 아니다."""
+    from src import logging_config  # pylint: disable=import-outside-toplevel
+    formatter = logging.Formatter(logging_config._FORMAT, datefmt=logging_config._DATEFMT)  # pylint: disable=protected-access
+    out = {}
+    for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        record = logging.LogRecord("src.worker.pipeline", getattr(logging, level), __file__, 1, "본문", None, None)
+        out[level] = formatter.format(record)
+    return out
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
+def test_the_apps_own_formatter_output_is_read_with_its_level_and_logger(level):
+    """계약 시험 — 앱 포매터(%(levelname)-7s 의 공백 채움 포함)가 낸 줄을 그 수준 · 로거로 읽는다."""
+    assert vd.classify(_app_lines()[level]) == ("app", (level, "src.worker.pipeline"))
+
+
+# witness-corpus: 분류 못 하면 문제로 세야 하는 꼴 — Grok ffef91f2 반례(점 소수 초 ERROR) · uvicorn 의 오류 · 스택 · 처음 보는 줄
+_PROBLEM_LINES = [
+    ("2026-12-03 01:02:03.123456 ERROR [app.main] db down", ("app", ("ERROR", "app.main"))),
+    ("2026-12-03T01:02:03,123 CRITICAL [src.database] pool exhausted", ("app", ("CRITICAL", "src.database"))),
+    ("ERROR:    Exception in ASGI application", ("unclassified", None)),
+    ("Traceback (most recent call last):", ("unclassified", None)),
+    ('  File "/app/src/main.py", line 10, in lifespan', ("unclassified", None)),
+    ("WARNING:  Invalid HTTP request received.", ("unclassified", None)),
+    ("ERROR [alembic.util.messaging] Can't locate revision", ("unclassified", None)),
+    ("something new", ("unclassified", None)),
+]
+
+
+@pytest.mark.parametrize(("message", "expected"), _PROBLEM_LINES)
+def test_problem_shapes_are_read_as_errors_or_unclassified(message, expected):
+    assert vd.classify(message) == expected
+
+
+def test_a_server_error_access_line_is_read_with_its_status():
+    assert vd.classify('INFO:     100.64.0.2:1 - "POST /webhooks/github HTTP/1.1" 500 Internal Server Error') == \
+        ("access", 500)
+
+
+# --- 2. 로그 판정 — 기동 줄을 보고, 오류 · 분류 못 한 줄이 없을 때만 0 ------------------------------
+
+
+def test_a_clean_deploy_with_its_startup_line_is_confirmed():
+    code, out = _main(_Fake())
+    assert code == 0, out
+    assert "기동 완료" in out and "WARNING 1" in out, out
+
+
+def test_no_message_body_is_printed():
+    """줄 본문은 출력하지 않는다 — 운영 로그에는 주소 · 쿼리 · 개인 정보가 섞인다."""
+    code, out = _main(_Fake())
+    assert code == 0 and "oauth state mismatch" not in out and "100.64.0.2" not in out, out
+
+
+@pytest.mark.parametrize(("message", "level"), [(m, "info") for m, _ in _PROBLEM_LINES] + [
+    ('INFO:     100.64.0.2:1 - "GET /x HTTP/1.1" 502 Bad Gateway', "info"),
+    ("ERROR:    Exception in ASGI application", "error"),
+])
+def test_one_problem_line_makes_the_deploy_not_confirmed(message, level):
+    """Grok ffef91f2 1차 반례 — info 수준으로 온 점 소수 초 ERROR 줄이 0 을 냈다. 모든 줄을 분류하고 못 하면 문제다."""
+    logs = _jsonl(_HEALTHY) + json.dumps(_row(message, level)) + "\n"
+    code, out = _main(_Fake(logs=logs))
+    assert code == 1, out
+
+
+def test_a_missing_startup_line_in_a_short_log_is_a_problem():
+    logs = _jsonl([m for m in _HEALTHY if m != _STARTUP])
+    code, out = _main(_Fake(logs=logs))
+    assert code == 1 and "기동 완료" in out, out
+
+
+def test_a_missing_startup_line_in_a_full_log_cannot_be_judged():
+    """요청한 줄 수를 다 채웠는데 기동 줄이 없으면 밀려난 것이다 — 거짓 «문제 없음» 도, 거짓 «문제» 도 아니다."""
+    logs = _jsonl(['INFO:     100.64.0.2:1 - "GET /health HTTP/1.1" 200 OK'] * vd.LOG_LINES)
+    code, out = _main(_Fake(logs=logs))
+    assert code == 2 and "밀려" in out, out
+
+
+@pytest.mark.parametrize("logs", ["", "\n", "Deployment not found\n", _jsonl(_HEALTHY) + "not json\n",
+                                  json.dumps(["not", "an", "object"]) + "\n"])
+def test_unreadable_logs_cannot_be_judged(logs):
+    """짧은 id 의 «Deployment not found» 한 줄 · 빈 출력은 «오류 0» 이 아니다(11-04 거짓 0)."""
+    code, out = _main(_Fake(logs=logs))
+    assert code == 2, out
+
+
+def test_logs_are_read_by_the_full_id_with_enough_lines():
+    fake = _Fake()
+    _main(fake)
+    log_call = next(c for c in fake.calls if c[1] == "logs")
+    assert log_call == ["railway", "logs", _ID, "--deployment", "--lines", str(vd.LOG_LINES), "--json"], log_call
+
+
+def test_secret_shaped_lines_are_counted_never_printed():
+    email = "someone.private" + "@" + "mailhost.io"
+    logs = _jsonl(_HEALTHY + [f"2026-12-03 14:47:00 INFO    [src.auth] login {email}"])
+    code, out = _main(_Fake(logs=logs))
+    assert "email 1" in out and "mailhost" not in out, out
+    assert code == 0, out
+
+
+# --- 3. 배포 찾기 · 상태 — 아직(5) 과 판정 불가(2) 가 영원히 머물지 않는다 -----------------------------
+
+
+@pytest.mark.parametrize("status", ["WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"])
+def test_an_unfinished_deploy_is_not_yet(status):
+    code, out = _main(_Fake(deployments=[_deployment(status)]))
+    assert code == 5, out
+
+
+@pytest.mark.parametrize("status", ["WAITING", "BUILDING"])
+def test_an_unfinished_deploy_past_the_wait_is_a_problem(status):
+    code, out = _main(_Fake(deployments=[_deployment(status)], merged_at=_LONG_AGO))
+    assert code == 1 and "분" in out, out
+
+
+def test_a_skipped_deploy_is_a_problem_and_says_why():
+    code, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="CI check suite failed")]))
+    assert code == 1 and "CI check suite failed" in out, out
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CRASHED"])
+def test_a_failed_deploy_is_a_problem(status):
+    code, out = _main(_Fake(deployments=[_deployment(status)]))
+    assert code == 1 and "--build" in out, out
+
+
+def test_an_unknown_status_cannot_be_judged():
+    code, out = _main(_Fake(deployments=[_deployment("SLEEPING")]))
+    assert code == 2, out
+
+
+def test_a_replaced_deploy_is_still_judged_by_its_logs():
+    code, out = _main(_Fake(deployments=[_deployment("REMOVED")]))
+    assert code == 0, out
+
+
+def test_no_deploy_yet_for_a_fresh_merge_is_not_yet():
+    code, out = _main(_Fake(deployments=[_deployment(sha="a" * 40)]))
+    assert code == 5, out
+
+
+def test_no_deploy_long_after_the_merge_is_a_problem():
+    """«아직» 이 영원히 머물지 않는다 — 머지 뒤 기다릴 만큼 지났는데 배포가 없으면 문제다."""
+    code, out = _main(_Fake(deployments=[_deployment(sha="a" * 40)], merged_at=_LONG_AGO))
+    assert code == 1, out
+
+
+def test_a_deploy_pushed_out_of_a_full_list_cannot_be_judged():
+    """Grok ffef91f2 2차 반례 — 새 배포가 목록을 채우면 그 커밋은 영원히 «아직» 이었다. 꽉 찬 목록에 없으면 판정 불가다."""
+    others = [_deployment(sha="a" * 40, ident=f"id-{n}") for n in range(vd.LIST_LIMIT)]
+    code, out = _main(_Fake(deployments=others, merged_at=_LONG_AGO))
+    assert code == 2 and "밀려" in out, out
+
+
+def test_an_unreadable_merge_time_cannot_be_judged_when_it_is_needed():
+    code, out = _main(_Fake(deployments=[_deployment("WAITING")], merged_at=""))
+    assert code == 2, out
+    code, out = _main(_Fake(deployments=[_deployment("WAITING")], fail="api"))
+    assert code == 2, out
+
+
+def test_the_newest_deploy_of_the_commit_is_judged():
+    old = _deployment("FAILED", ident="old-id", created="2026-12-03T14:41:00.000Z")
+    new = _deployment("SUCCESS", ident=_ID, created="2026-12-03T14:50:00.000Z")
+    code, out = _main(_Fake(deployments=[old, new]))
+    assert code == 0, out
+
+
+def test_the_list_is_read_wide_enough():
+    fake = _Fake()
+    _main(fake)
+    assert ["railway", "deployment", "list", "--limit", str(vd.LIST_LIMIT), "--json"] in fake.calls, fake.calls
+
+
+@pytest.mark.parametrize("sha", ["c6d2eea8", "z" * 40, ""])
+def test_only_a_full_commit_sha_is_accepted(sha):
+    code, out = _main(_Fake(), sha=sha)
+    assert code == 2, out
+
+
+def test_an_unreadable_deployment_list_cannot_be_judged():
+    code, out = _main(_Fake(fail="list"))
+    assert code == 2, out
