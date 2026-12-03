@@ -203,7 +203,14 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")
         return 1
     if status in _FAILED:
-        out(f"🔴 배포 {dep_id[:8]} {status} — 원인은 `railway logs {dep_id} --build --lines 3000` 끝 줄")
+        # 크래시는 실행 중 — 스택은 배포 로그에 있다. FAILED 는 빌드 실패일 수도, 헬스체크 실패일 수도 있다(Cursor #1982)
+        # A crash happens at runtime (deployment logs); FAILED may be the build or the health check.
+        deployment_logs = f"`railway logs {dep_id} --deployment --lines {LOG_LINES} --json`"
+        if status == "CRASHED":
+            out(f"🔴 배포 {dep_id[:8]} CRASHED — 원인은 배포 로그 {deployment_logs}")
+        else:
+            out(f"🔴 배포 {dep_id[:8]} FAILED — 빌드 실패면 `railway logs {dep_id} --build --lines 3000` 끝 줄, "
+                f"빌드가 됐는데 헬스체크에서 졌으면 배포 로그 {deployment_logs}")
         return 1
     if status not in _JUDGED_BY_LOGS:
         out(f"⛔ 배포 {dep_id[:8]} 상태 «{status}» 를 모른다(판정 불가)")

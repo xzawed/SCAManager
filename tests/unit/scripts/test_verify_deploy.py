@@ -233,10 +233,17 @@ def test_a_skipped_deploy_is_a_problem_and_says_why():
     assert code == 1 and "CI check suite failed" in out, out
 
 
-@pytest.mark.parametrize("status", ["FAILED", "CRASHED"])
-def test_a_failed_deploy_is_a_problem(status):
+@pytest.mark.parametrize(("status", "needles"), [
+    # 빌드 실패면 빌드 로그, 빌드가 됐는데 헬스체크에서 졌으면 배포 로그 — 둘 다 가리킨다
+    ("FAILED", ("--build", "--deployment")),
+    # 크래시는 실행 중에 났다 — 스택은 배포 로그에 있다(Cursor #1982: 빌드 로그를 가리켰다)
+    ("CRASHED", ("--deployment",)),
+])
+def test_a_failed_deploy_is_a_problem_and_points_at_the_right_logs(status, needles):
     code, out = _main(_Fake(deployments=[_deployment(status)]))
-    assert code == 1 and "--build" in out, out
+    assert code == 1 and all(needle in out for needle in needles), out
+    if status == "CRASHED":
+        assert "--build" not in out, out
 
 
 def test_an_unknown_status_cannot_be_judged():
