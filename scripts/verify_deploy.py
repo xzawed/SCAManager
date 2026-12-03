@@ -43,6 +43,9 @@ _STARTUP = "Application startup complete"
 # The app line; padding after the level, optional fractional seconds and a T separator are accepted.
 _APP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)? +(DEBUG|INFO|WARNING|ERROR|CRITICAL) +\[([\w.]+)\] ")
 _ACCESS = re.compile(r'INFO: +\S+ - "[A-Z]+ \S+ HTTP/[\d.]+" (\d{3})\b')
+# HTTP 상태 코드는 줄의 꼴과 따로 찾는다 — 접근 줄이 앱 포매터를 타면 앱 INFO 로 읽혀 5xx 가 빠졌다(Grok ffef91f2 2차)
+# The HTTP status is searched apart from the row's shape; an access row through the app formatter hid a 5xx.
+_HTTP_STATUS = re.compile(r'"[A-Z]+ \S+ HTTP/[\d.]+" (\d{3})\b')
 _STARLETTE = re.compile(r"\S*starlette/config\.py:\d+: UserWarning: Config file '' not found\.")
 _STARLETTE_SOURCE = "warnings.warn(f\"Config file '{env_file}' not found.\")"
 _PLATFORM = frozenset({"Starting Container", "Stopping Container", "sending signal SIGTERM to container"})
@@ -95,13 +98,14 @@ def judge_logs(rows: list[dict]) -> dict:
         if _STARTUP in message:
             result["started"] = True
         result["shapes"].update(count_kinds(message))
+        status = _HTTP_STATUS.search(message)
+        if status and int(status.group(1)) >= 500:
+            result["server_errors"] += 1
         kind, detail = classify(message)
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
             result["errors"][detail] += 1
         elif kind == "app" and detail[0] == "WARNING":
             result["warnings"][detail[1]] += 1
-        elif kind == "access" and detail >= 500:
-            result["server_errors"] += 1
         elif kind == "unclassified":
             result["unclassified"] += 1
     return result
