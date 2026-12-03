@@ -342,6 +342,17 @@ def test_claude_md_note_claims_nothing_it_did_not_measure():
     assert "적용된다" not in note, note
 
 
+def test_hook_and_script_note_claims_only_the_observed_staleness():
+    """관측된 것은 «당기기 전엔 옛 판이 돈다» 다 — «다음 호출부터 적용» 은 재지 않았다(Grok e0459854 2차 WEAKENED).
+    settings.json 쪽도 관측한 키(훅 matcher · permissions.deny)만 «돌았다» 고 말한다."""
+    note = ma.after_merge_notes(["scripts/merge_approved.py"])[0]
+    assert "옛 판" in note and "다음 호출부터" not in note and "적용된다" not in note, note
+    # 11-15~21 에 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다(Grok e0459854 3차)
+    assert "git switch main && git pull --ff-only" in note, note
+    settings = ma.after_merge_notes([".claude/settings.json"])[0]
+    assert "permissions.deny" in settings and "permissions.allow" in settings, settings
+
+
 def test_both_session_files_get_one_note_each():
     notes = ma.after_merge_notes([".claude/settings.json", "CLAUDE.md", "scripts/x.py"])
     assert len(notes) == 2 and "settings.json" in notes[0] and "CLAUDE.md" in notes[1], notes

@@ -492,9 +492,9 @@ _PULL = "`git switch main && git pull --ff-only`"
 # Per file, say only what was measured: hooks and permissions applied on the next call; the rest is unmeasured.
 _SESSION_NOTES = {
     ".claude/settings.json": (
-        f"설정(.claude/settings.json)이 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 훅 · permissions 는 당긴 뒤 다음 호출부터 "
-        "돌았다(관측 3회 — 실행되지 않는 미끼 한 번으로 확인한다). 그 밖의 키(model · env · plugins 등)는 재지 않았다 — "
-        "그 키가 바뀌었으면 세션을 다시 시작한다"
+        f"설정(.claude/settings.json)이 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 훅 matcher · permissions.deny 는 당긴 뒤 "
+        "다음 호출부터 돌았다(관측 3회 — 실행되지 않는 미끼 한 번으로 확인한다). 그 밖의 키(permissions.allow · model · env · "
+        "plugins 등)는 재지 않았다 — 그 키가 바뀌었으면 세션을 다시 시작한다"
     ),
     "CLAUDE.md": (
         f"CLAUDE.md 가 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 하네스가 디스크 변경을 알린 관측은 있지만 새 규칙이 "
@@ -513,7 +513,11 @@ def after_merge_notes(files: list[str]) -> list[str]:
     if notes:
         return notes
     if any(f.startswith(_HOOK_SURFACE) for f in files):
-        return ["훅 · 스크립트(.claude · scripts)가 바뀌었다 — 주 체크아웃을 `git pull --ff-only` 로 당겨야 다음 호출부터 적용된다"]
+        # 관측된 것은 «당기기 전엔 옛 판이 돈다»(11-15~21) 쪽이다 — «다음 호출부터 적용» 은 재지 않았다(Grok e0459854 2차).
+        # 그때 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다, switch 부터(3차).
+        # Observed: the old version runs until the pull. The checkout sat on a feature branch then, so switch first.
+        return [f"훅 · 스크립트(.claude · scripts)가 바뀌었다 — 리포 훅은 주 체크아웃의 파일로 돈다. 주 체크아웃을 "
+                f"{_PULL} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
     return []
 
 
