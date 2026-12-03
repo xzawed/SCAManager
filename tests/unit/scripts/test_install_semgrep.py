@@ -213,6 +213,36 @@ def test_a_refused_launcher_ends_non_zero(tmp_path):
     assert any("semgrep-script.py" in line for line in lines)
 
 
+@pytest.mark.parametrize("key", ["version", "version_info"])
+def test_a_venv_made_by_another_python_is_refused_before_touching_it(tmp_path, key):
+    """다른 판 파이썬의 venv 에 `-m venv` 를 다시 돌리면 그 판의 확장 모듈 위에 이 판을 얹는다(Windows 는 site-packages
+    경로에 판이 없다) — 손대기 전에 거부한다."""
+    venv = tmp_path / ".venv-semgrep"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text(f"home = /x\n{key} = 2.7.18\n", encoding="utf-8")
+    runs = _Runs()
+    lines: list[str] = []
+
+    code = inst.main([], run=runs, windows=False, venv=venv, home=tmp_path, which=lambda _name: None, out=lines.append)
+
+    assert code == 1
+    assert runs.calls == []
+    assert any("2.7" in line for line in lines)
+
+
+def test_a_venv_made_by_this_python_is_reused(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv-semgrep"
+    venv.mkdir()
+    here = ".".join(map(str, sys.version_info[:3]))
+    (venv / "pyvenv.cfg").write_text(f"home = /x\nversion = {here}\n", encoding="utf-8")
+    monkeypatch.setattr(inst, "link", lambda bin_dir, dest, *, windows: [])
+    runs = _Runs()
+
+    assert inst.main([], run=runs, windows=False, venv=venv, home=tmp_path, which=lambda _name: None,
+                     out=lambda _s: None) == 0
+    assert runs.calls[0] == [sys.executable, "-m", "venv", str(venv)]
+
+
 def _make_install_recipe() -> list[str]:
     lines = (_ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
     start = lines.index("install:")

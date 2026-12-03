@@ -88,10 +88,30 @@ def shadow_warnings(installed: list[Path], which: Callable[[str], str | None] = 
     return warnings
 
 
+def _venv_python_mismatch(venv: Path) -> str | None:
+    """이미 있는 venv 를 만든 파이썬이 지금 것과 판(major.minor)이 다르면 그 판 — 거기에 `-m venv` 를 다시 돌리면 다른 판의
+    확장 모듈 위에 이 판을 얹는다(Windows 는 site-packages 경로에 판이 없다). / The existing venv's other Python version."""
+    try:
+        text = (venv / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    here = f"{sys.version_info.major}.{sys.version_info.minor}"
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() in ("version", "version_info"):
+            made = ".".join(value.strip().split(".")[:2])
+            return made if made != here else None
+    return None
+
+
 def main(argv: list[str] | None = None, *, run: Callable[[list[str]], int] = subprocess.call,
          windows: bool = os.name == "nt", venv: Path = VENV, home: Path | None = None,
          which: Callable[[str], str | None] = shutil.which, out: Callable[[str], None] = print) -> int:
     del argv  # 인자를 받지 않는다 / takes no arguments
+    made = _venv_python_mismatch(venv)
+    if made:
+        out(f"❌ {venv} 는 파이썬 {made} 로 만들었다 — 그 판으로 이 스크립트를 돌리거나, venv 를 지우고 다시 돌린다")
+        return 1
     bin_dir = venv / ("Scripts" if windows else "bin")
     steps = [("venv", [sys.executable, "-m", "venv", str(venv)]),
              ("pip", [str(bin_dir / ("pip.exe" if windows else "pip")), "install", "-r", str(REQUIREMENTS)])]
@@ -112,5 +132,14 @@ def main(argv: list[str] | None = None, *, run: Callable[[list[str]], int] = sub
     return 0
 
 
+def _make_stdout_safe() -> None:
+    """Windows 콘솔(cp949)에서 ✅ · ⚠️ 를 찍다 죽지 않게 / Do not die printing ✅ or ⚠️ on a cp949 console."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        return  # 캡처된 stream — reconfigure 미지원 / captured stream
+
+
 if __name__ == "__main__":
+    _make_stdout_safe()
     sys.exit(main(sys.argv[1:]))
