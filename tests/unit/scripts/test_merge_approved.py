@@ -9,6 +9,7 @@ decide() is table-tested; main() is wired against a fake runner (no real gh/git 
 """
 import json
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -24,11 +25,17 @@ _GREEN = [{"name": "E2E (Playwright)", "bucket": "pass"},
 _APPROVAL = "머지 승인합니다"
 _COMMENT_URL = "https://github.com/example/repo/pull/1836#issuecomment-1917"
 _REVIEW_URL = "https://github.com/example/repo/pull/1836#pullrequestreview-1918"
+# 사용자가 답한 시각 — 이 파일의 어떤 기록 시각보다 이르다 / earlier than every posting time in this file
+_RESPONDED = "2026-10-31T23:59Z"
+# 스크립트가 올린 기록 댓글의 주소 — gh pr comment 가 표준 출력에 찍는다 / printed by gh pr comment
+_POSTED_URL = "https://github.com/example/repo/pull/1836#issuecomment-5555"
+_NOW = datetime(2026, 11, 27, 1, 30, tzinfo=timezone.utc)
 
 
-def _approval_body(head=_HEAD, approval=_APPROVAL):
-    """사용자 승인 기록 — 첫 줄 · head 줄 · 발화 줄."""
-    return "\n".join(["**사용자 승인**", f"- head: `{head}`", f"- 발화: «{approval}»"])
+def _approval_body(head=_HEAD, approval=_APPROVAL, responded=_RESPONDED):
+    """사용자 승인 기록 — 첫 줄 · head 줄 · 발화 줄 · 옮겨 적음 · 응답 시각 줄."""
+    return "\n".join(["**사용자 승인**", f"- head: `{head}`", f"- 발화: «{approval}»",
+                      f"- 옮겨 적음 · 응답 시각: {responded}"])
 
 
 def _record(body, *, kind="comment", ident=1917, author="owner",
@@ -70,8 +77,9 @@ def _state(**over):
     return state
 
 
-def _decide(state, *, head=_HEAD[:8], approval=_APPROVAL, visual=None, tested_tree=None):
-    return ma.decide(state, head=head, approval=approval, visual=visual, tested_tree=tested_tree)
+def _decide(state, *, head=_HEAD[:8], approval=_APPROVAL, visual=None, tested_tree=None, responded_at=None):
+    return ma.decide(state, head=head, approval=approval, visual=visual, tested_tree=tested_tree,
+                     responded_at=responded_at)
 
 
 def _with_bucket(name, bucket):
@@ -213,7 +221,7 @@ class _Fake:
 
     def __init__(self, *, view=None, checks=None, merged_tree=_TREE, merge_commit_tree=_TREE, fail=None,
                  comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None,
-                 thread_payloads=None, raise_on=None):
+                 thread_payloads=None, raise_on=None, posted_url=_POSTED_URL):
         self.view = view or {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
                              "changedFiles": 1, "files": [{"path": "src/services/x.py"}]}
         self.checks = _GREEN if checks is None else checks
@@ -226,6 +234,7 @@ class _Fake:
         self.thread_payloads = list(thread_payloads) if thread_payloads is not None else None
         # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
         self.raise_on = raise_on
+        self.posted_url = posted_url
         self.calls = []
 
     def _comment_json(self):
@@ -251,6 +260,10 @@ class _Fake:
         if head == ["gh", "pr", "checks"]:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
+        if head == ["gh", "pr", "comment"]:
+            return self.posted_url + "\n"
+        if args[:4] == ["gh", "api", "-X", "PATCH"]:
+            return "{}"
         if head == ["gh", "api", "graphql"]:
             if self.thread_payloads:
                 return json.dumps(self.thread_payloads.pop(0))
@@ -274,14 +287,15 @@ class _Fake:
         return [c for c in self.calls if c[:3] == ["gh", "pr", verb]]
 
 
-def _main(fake, *extra, approval=_APPROVAL):
+def _main(fake, *extra, approval=_APPROVAL, now=_NOW):
     lines = []
-    code = ma.main(["1836", "--head", _HEAD[:8], "--approval", approval, *extra], run=fake, out=lines.append)
+    code = ma.main(["1836", "--head", _HEAD[:8], "--approval", approval, *extra], run=fake, out=lines.append,
+                   now=now)
     return code, "\n".join(lines)
 
 
 @pytest.mark.parametrize(("files", "needle"), [
-    ([".claude/settings.json", "src/x.py"], "세션을 다시 시작"),
+    ([".claude/settings.json", "src/x.py"], "다음 호출부터"),
     ([".claude/hooks/block_credential_dump.py"], "git pull --ff-only"),
     (["scripts/check_main_red.py"], "git pull --ff-only"),
 ])
@@ -311,9 +325,26 @@ def test_window_paths_get_a_note_exactly_when_they_feed_the_session(path, needs_
     assert bool(ma.after_merge_notes([path])) is needs_note, path
 
 
-def test_claude_md_needs_a_restart_not_only_a_pull():
-    """CLAUDE.md 는 세션 시작 때 읽힌다 — 당기기만으로는 지금 세션에 안 들어온다."""
-    assert "세션을 다시 시작" in ma.after_merge_notes(["CLAUDE.md"])[0]
+def test_settings_note_says_hooks_apply_from_the_next_call_not_after_a_restart():
+    """settings.json 의 훅 · permissions 는 당기면 다음 호출부터 돌았다(관측 3회 — 원장 #1963 N05 P2-53 · N06 P2-59).
+    «재시작해야 적용» 은 그 관측과 어긋난 거짓 🔴 였다. 그 밖의 키(model · env · plugins)는 재지 않았다고 말한다(Grok e0459854 WEAKENED).
+    Hooks and permissions applied on the next call; other keys are stated as unmeasured."""
+    note = ma.after_merge_notes([".claude/settings.json"])[0]
+    assert "다음 호출부터" in note and "미끼" in note, note
+    assert "재지 않았다" in note, note
+    assert "다시 시작해야 적용" not in note and "🔴" not in note, note
+
+
+def test_claude_md_note_claims_nothing_it_did_not_measure():
+    """CLAUDE.md — 하네스가 디스크 변경을 알린 관측은 있지만 규칙이 지금 세션에 적용되는지는 재지 않았다(Grok e0459854)."""
+    note = ma.after_merge_notes(["CLAUDE.md"])[0]
+    assert "재지 않았다" in note and "git pull --ff-only" in note, note
+    assert "적용된다" not in note, note
+
+
+def test_both_session_files_get_one_note_each():
+    notes = ma.after_merge_notes([".claude/settings.json", "CLAUDE.md", "scripts/x.py"])
+    assert len(notes) == 2 and "settings.json" in notes[0] and "CLAUDE.md" in notes[1], notes
 
 
 def test_after_merge_notes_are_silent_outside_the_hook_surface():
@@ -326,7 +357,7 @@ def test_main_prints_the_restart_note_after_merging_a_hook_registration_change()
                        "changedFiles": 1, "files": [{"path": ".claude/settings.json"}]})
     code, out = _main(fake)
     assert code == 0, out
-    assert out.index("✅") < out.index("세션을 다시 시작"), "머지 성공 줄 뒤에 와야 한다"
+    assert out.index("✅") < out.index("다음 호출부터"), "머지 성공 줄 뒤에 와야 한다"
 
 
 def test_main_comments_then_merges_once_at_the_approved_head():
@@ -339,7 +370,7 @@ def test_main_comments_then_merges_once_at_the_approved_head():
     assert merges[0][merges[0].index("--match-head-commit") + 1] == _HEAD, "승인한 head 전체로 묶지 않았다"
     assert "--squash" in merges[0]
     body = comments[0][comments[0].index("--body") + 1]
-    assert "«머지 승인합니다»" in body and _HEAD in body and "시각 변경 없음" in body
+    assert "«머지 승인합니다»" in body and _HEAD in body and _SCREEN_FILES_UNCHANGED in body
 
 
 def test_main_does_not_post_an_approval_record_with_a_secret_or_personal_shape():
@@ -409,6 +440,21 @@ def _posted(fake):
     sent = fake.sent("comment")
     assert len(sent) == 1, fake.calls
     return sent[0][sent[0].index("--body") + 1]
+
+
+# 화면 확인 줄 — 관문이 잰 것(세 접두의 파일 변경 없음)만 말한다(원장 #1963 N05 P2-49 · Grok e0459854 SURVIVES)
+_SCREEN_FILES_UNCHANGED = "화면 파일(src/templates · src/static · src/i18n) 변경 없음 — 그 밖의 시각 변경은 재지 않았다"
+
+
+def test_record_does_not_claim_no_visual_change_for_a_docs_and_screenshot_pr():
+    """README · 스크린샷만 바꾼 PR(#1954)에도 «시각 변경 없음» 이 남았다 — 잰 것은 세 접두뿐이다."""
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+            "changedFiles": 2, "files": [{"path": "README.md"}, {"path": "docs/screenshots/overview.png"}]}
+    fake = _Fake(view=view)
+    code, out = _main(fake)
+    assert code == 0, out
+    body = _posted(fake)
+    assert _SCREEN_FILES_UNCHANGED in body and "시각 변경 없음" not in body, body
 
 
 # --- 4a. 리뷰 스레드 — 열린 지적을 읽지 않고 머지하지 않는다 (원장 #1963 N01 P1-2) ------------
@@ -561,8 +607,8 @@ def test_thread_query_failure_refuses_before_anything_is_sent():
 
 
 def test_decide_refuses_when_the_pr_has_no_approval_comment():
-    """댓글·리뷰가 없으면 --head 가 지금 head 와 맞아도 막히고, 올릴 기록 세 줄을 보여 준다."""
-    problems = _decide(_state(comments=[], reviews=[]))
+    """댓글·리뷰가 없으면 --head 가 지금 head 와 맞아도 막히고, 올릴 기록 네 줄을 보여 준다."""
+    problems = _decide(_state(comments=[], reviews=[]), responded_at=_RESPONDED)
     assert len(problems) == 1, problems
     reason = problems[0]
     assert _approval_body() in reason
@@ -572,7 +618,7 @@ def test_decide_refuses_when_the_pr_has_no_approval_comment():
 
 def test_main_sends_nothing_when_the_pr_has_no_approval():
     fake = _Fake(comments=[], reviews=[])
-    code, out = _main(fake)
+    code, out = _main(fake, "--responded-at", _RESPONDED)
     assert code == 1, out
     assert not fake.sent("comment") and not fake.sent("merge"), fake.calls
     assert _approval_body() in out
@@ -596,7 +642,7 @@ def test_main_merges_when_the_approval_record_matches():
     assert len(fake.sent("merge")) == 1
     body = _posted(fake)
     assert _COMMENT_URL in body
-    assert f"«{_APPROVAL}»" in body and _HEAD in body and "시각 변경 없음" in body
+    assert f"«{_APPROVAL}»" in body and _HEAD in body and _SCREEN_FILES_UNCHANGED in body
 
 
 def test_decide_refuses_when_the_comment_names_an_older_head():
@@ -781,6 +827,213 @@ def test_visual_confirmation_is_recorded_in_the_comment():
     assert code == 0, out
     body = fake.sent("comment")[0][fake.sent("comment")[0].index("--body") + 1]
     assert "화면 확인: «스크린샷 확인했습니다»" in body
+
+
+# --- 4c. 응답 시각 — 옮겨 적은 승인은 «옮겨 적음 · 응답 시각» 을 단다 (#1940 결정 3(B) · 원장 #1963 N05 P2-45 · P2-46) ---
+
+
+def _without_time_line(body):
+    return "\n".join(line for line in body.split("\n") if not line.startswith("- 옮겨 적음"))
+
+
+def test_approval_record_without_the_transcription_time_is_refused():
+    """결정 3(B) 가 의무로 정한 줄 — 관문이 안 봐서 위임 머지 16건이 그 줄 없이 지나갔다."""
+    body = _without_time_line(_approval_body())
+    assert "응답 시각" not in body
+    problems = _decide(_state(comments=[_record(body)], reviews=[]))
+    assert len(problems) == 1 and "응답 시각" in problems[0], problems
+
+
+# witness-corpus: 옮겨 적는 손이 실제로 낼 꼴 — 초까지 · 공백 구분 · Z 빠짐 · 없는 달 · 빈 값 · 오프셋 · 한 자리 시
+_BAD_TIMES = ["2026-11-27T01:00:00Z", "2026-11-27 01:00Z", "2026-11-27T01:00", "2026-13-27T01:00Z", "",
+              "2026-11-27T01:00+09:00", "2026-11-27T1:00Z"]
+
+
+@pytest.mark.parametrize("value", _BAD_TIMES)
+def test_a_malformed_transcription_time_is_refused(value):
+    problems = _decide(_state(comments=[_record(_approval_body(responded=value))], reviews=[]))
+    assert len(problems) == 1 and "응답 시각" in problems[0], problems
+
+
+def test_a_transcription_time_after_the_posting_is_refused():
+    """올린 뒤의 시각으로 옮겨 적을 수는 없다 — 기록 시각 01:02:03 보다 늦은 01:03 은 막는다."""
+    problems = _decide(_state(comments=[_record(_approval_body(responded="2026-11-27T01:03Z"))], reviews=[]))
+    assert len(problems) == 1 and "응답 시각" in problems[0], problems
+
+
+def test_a_transcription_time_in_the_posting_minute_counts():
+    """분 단위로 적으므로 올린 그 분은 받는다(경계)."""
+    assert _decide(_state(comments=[_record(_approval_body(responded="2026-11-27T01:02Z"))], reviews=[])) == []
+
+
+def test_two_transcription_time_lines_are_refused():
+    body = _approval_body() + "\n- 옮겨 적음 · 응답 시각: 2026-10-30T00:00Z"
+    problems = _decide(_state(comments=[_record(body)], reviews=[]))
+    assert len(problems) == 1 and "응답 시각" in problems[0], problems
+
+
+@pytest.mark.parametrize("when", ["", "어제", "2026-11-27"])
+def test_an_unreadable_posting_time_is_refused(when):
+    """올린 시각을 못 읽으면 «늦지 않다» 를 못 잰다 — 막는다."""
+    assert _decide(_state(comments=[_record(_approval_body(), when=when)], reviews=[]))
+
+
+def test_a_review_record_is_timed_by_its_submission():
+    late = _record(_approval_body(responded="2026-11-27T02:04Z"), kind="review", when="2026-11-27T02:03:04Z")
+    ok = _record(_approval_body(responded="2026-11-27T02:03Z"), kind="review", when="2026-11-27T02:03:04Z")
+    assert _decide(_state(comments=[], reviews=[late]))
+    assert _decide(_state(comments=[], reviews=[ok])) == []
+
+
+def test_the_offered_record_passes_the_gate_that_offered_it():
+    """관문이 내미는 양식은 관문 자신을 통과해야 한다(원장 #1963 N05 P2-52)."""
+    problems = _decide(_state(comments=[], reviews=[]), responded_at=_RESPONDED)
+    template = problems[0][problems[0].index("**사용자 승인**"):]
+    assert _decide(_state(comments=[_record(template)], reviews=[])) == []
+
+
+def test_without_responded_at_the_offered_record_marks_where_the_time_goes():
+    reason = _decide(_state(comments=[], reviews=[]))[0]
+    assert "- 옮겨 적음 · 응답 시각: <" in reason, reason
+
+
+def test_a_multiline_utterance_is_offered_no_record():
+    """여러 줄 발화로 만든 양식은 관문을 통과할 수 없다 — 양식 대신 «한 줄로 받는다» 만 말한다(P2-52)."""
+    problems = _decide(_state(comments=[], reviews=[]), approval="머지\n승인합니다", responded_at=_RESPONDED)
+    joined = "\n".join(problems)
+    assert "**사용자 승인**" not in joined and "한 줄" in joined, problems
+
+
+def test_a_malformed_responded_at_argument_is_refused():
+    problems = _decide(_state(), responded_at="어제 저녁")
+    assert any("--responded-at" in p for p in problems), problems
+
+
+def test_merge_record_carries_the_transcription_time():
+    fake = _Fake()
+    code, out = _main(fake)
+    assert code == 0, out
+    assert f"- 응답 시각: {_RESPONDED}" in _posted(fake)
+
+
+# --- 4d. 기록의 상태 — «머지 확인 전» 으로 올리고, 머지를 확인한 뒤에만 «머지됨» 으로 고친다 (원장 #1963 N05 P2-47) ---
+# 기록이 머지보다 먼저 나가야 한다(기록 직전 스레드 재확인 · #1952 고아 기록). 어디서 끊겨도 기록이 거짓을 말하지 않게
+# 처음 상태를 «확인 전» 으로 둔다 — 잡힌 실패만 고치는 안은 Ctrl+C · 터미널 종료를 못 덮었다(Grok 46f60a78 WEAKENED).
+
+
+def _patches(fake):
+    return [c for c in fake.calls if c[:4] == ["gh", "api", "-X", "PATCH"]]
+
+
+def _patched_body(call):
+    field = next(part for part in call if part.startswith("body="))
+    return field[len("body="):]
+
+
+def test_record_goes_up_pending_and_is_marked_merged_after_the_merge():
+    fake = _Fake()
+    code, out = _main(fake)
+    assert code == 0, out
+    posted = _posted(fake)
+    assert "머지 확인 전" in posted and "머지됨" not in posted, posted
+    patches = _patches(fake)
+    assert len(patches) == 1, fake.calls
+    assert patches[0][4].endswith("/issues/comments/5555"), patches[0]
+    assert fake.calls.index(fake.sent("merge")[0]) < fake.calls.index(patches[0]), "머지 전에 «머지됨» 을 적었다"
+    final = _patched_body(patches[0])
+    assert f"머지됨 `{_MERGE}`" in final and "머지 확인 전" not in final, final
+
+    def without_status(text):
+        return [line for line in text.split("\n") if not line.startswith("- 상태:")]
+    assert without_status(posted) == without_status(final), "상태 줄 밖의 기록이 바뀌었다"
+    assert sum(line.startswith("- 상태:") for line in final.split("\n")) == 1, final
+
+
+def test_a_failed_merge_leaves_the_record_pending_and_says_where_it_is():
+    fake = _Fake(fail=["gh", "pr", "merge"])
+    code, out = _main(fake)
+    assert code == 2, out
+    assert "머지 확인 전" in _posted(fake) and not _patches(fake), fake.calls
+    assert _POSTED_URL in out, out
+
+
+def test_an_interrupted_merge_leaves_a_truthful_record():
+    """Grok 46f60a78 반례 — 머지가 멈춘 사이 Ctrl+C 로 끊어도 기록은 «확인 전» 그대로다(참)."""
+    fake = _Fake(raise_on=(["gh", "pr", "merge"], KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        _main(fake)
+    assert "머지 확인 전" in _posted(fake) and not _patches(fake), fake.calls
+
+
+def test_a_tree_mismatch_is_written_into_the_record():
+    fake = _Fake(merge_commit_tree="3" * 40)
+    code, out = _main(fake)
+    assert code == 3, out
+    final = _patched_body(_patches(fake)[0])
+    assert f"머지됨 `{_MERGE}`" in final and "≠ 시험한 트리" in final, final
+
+
+def test_a_failed_record_update_after_the_merge_says_where_the_record_is():
+    fake = _Fake(fail=["gh", "api", "-X"])
+    code, out = _main(fake)
+    assert code == 4, out
+    assert len(fake.sent("merge")) == 1 and _POSTED_URL in out, out
+
+
+def test_an_unreadable_comment_url_skips_the_update_and_says_so():
+    fake = _Fake(posted_url="")
+    code, out = _main(fake)
+    assert code == 4 and not _patches(fake), (out, fake.calls)
+    assert len(fake.sent("merge")) == 1
+
+
+def test_the_updated_record_is_scanned_before_it_is_sent(monkeypatch):
+    """고친 본문도 공개 쓰기다 — 올리기 전에 같은 꼴 검사를 탄다(test_scan_publish 의 알려진 자리 3)."""
+    real = ma.count_kinds
+    monkeypatch.setattr(ma, "count_kinds", lambda body: {"email": 1} if "머지됨" in body else real(body))
+    fake = _Fake()
+    code, out = _main(fake)
+    assert code == 4 and not _patches(fake), (out, fake.calls)
+
+
+# --- 4e. --check 는 승인 질문에 실을 리뷰 상태를 찍는다 (원장 #1963 N05 P2-51) ---------------------
+# #1941 은 이미 달린 외부 리뷰 지적을 빼고 물었고, #1944 는 PR 을 연 지 16초 만에 물었다.
+
+
+def _view(**over):
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+            "changedFiles": 1, "files": [{"path": "src/services/x.py"}], "createdAt": "2026-11-27T01:00:00Z"}
+    view.update(over)
+    return view
+
+
+def test_check_mode_prints_the_review_state_even_without_an_approval():
+    review = _raw_review("지적 두 건", author="cursor[bot]", state="COMMENTED")
+    fake = _Fake(view=_view(), comments=[], reviews=[review], threads=[_raw_thread(True)])
+    code, out = _main(fake, "--check")
+    assert code == 1, out
+    assert "cursor[bot]:COMMENTED" in out and "스레드 1개 · 열림 0개" in out and "30분" in out, out
+
+
+def test_check_mode_warns_when_the_pr_is_too_new_for_external_review():
+    fake = _Fake(view=_view(createdAt="2026-11-27T01:29:44Z"))
+    code, out = _main(fake, "--check")
+    assert code == 0, out
+    assert "⚠️" in out and "외부 리뷰" in out, out
+
+
+def test_check_mode_says_when_the_open_time_is_unreadable():
+    view = _view()
+    del view["createdAt"]
+    code, out = _main(_Fake(view=view), "--check")
+    assert code == 0 and "PR 연 시각을 못 읽었다" in out, out
+
+
+def test_gather_reads_when_the_pr_was_opened():
+    fake = _Fake(view=_view())
+    state = ma.gather(1836, fake)
+    view_call = next(c for c in fake.calls if c[:3] == ["gh", "pr", "view"])
+    assert "createdAt" in view_call[-1] and state["created_at"] == "2026-11-27T01:00:00Z"
 
 
 # --- 5. 반례 코퍼스 — gh 문서가 적은 값 중 검사 목록 밖의 것 ------------------------------------
