@@ -40,18 +40,47 @@ def wrapper_text(bin_dir: PurePath) -> str:
             f"exec {shlex.quote(str(bin_dir / 'semgrep'))} \"$@\"\n")
 
 
-def _put(target: Path, fill: Callable[[Path], None]) -> Path:
-    """옆 임시 파일을 채운 뒤 `os.replace` 로 바꿔 놓는다 — 이름(링크 포함)만 바뀌어 옛 링크를 따라 venv 파일을 덮어쓰지 않고,
-    바꿔 놓기가 실패하면(Windows 에서 실행 중인 런처는 잠겨 있다) 옛 런처가 그대로 남는다.
-    Fill a sibling temp file, then os.replace: an old symlink is replaced, not followed; on failure the old file stays."""
-    temp = target.with_name(f".{target.name}.installing")
+def _put_all(fills: dict[Path, Callable[[Path], None]]) -> list[Path]:
+    """모두 바꿔 놓거나 하나도 바꾸지 않는다 — 옆 임시 파일을 다 채운 뒤, 파일마다 옛 것을 비켜 두고(`.previous`) 새 것을
+    `os.replace` 로 놓는다. 이름(링크 포함)만 옮겨 옛 링크를 따라 venv 파일을 덮어쓰지 않는다. 어느 단계든 실패하면 이미
+    바꾼 것을 옛 것으로 되돌린다 — 새 semgrep 과 옛 pysemgrep 이 섞여 남지 않는다(Cursor #1983).
+    Replace every file or none: stage temps, move each old file aside, move the new one in; roll back on any failure."""
+    staged = [(target.with_name(f".{target.name}.installing"), target) for target in fills]
+    done: list[tuple[Path, Path | None]] = []
+    current: Path | None = None
     try:
-        fill(temp)
-        os.replace(temp, target)
+        for temp, target in staged:
+            fills[target](temp)
+        for temp, target in staged:
+            current = target
+            backup = None
+            if target.exists() or target.is_symlink():
+                backup = target.with_name(f".{target.name}.previous")
+                os.replace(target, backup)
+            done.append((target, backup))
+            os.replace(temp, target)
     except OSError as exc:
-        temp.unlink(missing_ok=True)
-        raise InstallError(f"{target} 를 바꾸지 못했다({type(exc).__name__}) — 그 semgrep 이 돌고 있으면 닫고 다시 돌린다") from exc
-    return target
+        stuck = []
+        for target, backup in reversed(done):
+            try:
+                if backup is not None:
+                    os.replace(backup, target)  # 새 것(있으면)을 옛 것으로 덮는다 / the old file goes back over the new one
+                else:
+                    target.unlink(missing_ok=True)  # 옛 것이 없었다 — 새 것을 걷는다 / there was none: remove the new one
+            except OSError:
+                stuck.append(str(target))
+        for temp, _target in staged:
+            temp.unlink(missing_ok=True)
+        undone = f"되돌리지 못했다: {' · '.join(stuck)}" if stuck else "옛 런처로 되돌렸다"
+        raise InstallError(f"{current} 를 바꾸지 못했다({type(exc).__name__}) — {undone}. "
+                           "그 semgrep 이 돌고 있으면 닫고 다시 돌린다") from exc
+    for _target, backup in done:
+        if backup is not None:
+            try:
+                backup.unlink()
+            except OSError:
+                pass  # Windows 에서 도는 옛 런처는 지금 못 지운다 — 다음 설치가 덮는다 / a running old launcher stays
+    return [target for _temp, target in staged]
 
 
 def _write_wrapper(bin_dir: Path) -> Callable[[Path], None]:
@@ -71,10 +100,10 @@ def link(bin_dir: Path, dest_dir: Path, *, windows: bool) -> list[Path]:
             if sibling.exists():
                 raise InstallError(f"{sibling} 가 있다 — 옛 꼴 런처라 복사하면 못 돈다. venv 를 지우고 최신 pip 으로 다시 만든다")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        return [_put(dest_dir / name, lambda temp, src=bin_dir / name: shutil.copy2(src, temp))
-                for name in _WINDOWS_LAUNCHERS]
+        return _put_all({dest_dir / name: (lambda temp, src=bin_dir / name: shutil.copy2(src, temp))
+                         for name in _WINDOWS_LAUNCHERS})
     dest_dir.mkdir(parents=True, exist_ok=True)
-    return [_put(dest_dir / "semgrep", _write_wrapper(bin_dir))]
+    return _put_all({dest_dir / "semgrep": _write_wrapper(bin_dir)})
 
 
 def _same_file(found: str, target: Path) -> bool:

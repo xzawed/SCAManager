@@ -160,6 +160,57 @@ def test_a_replace_that_fails_keeps_the_old_launcher_and_says_why(tmp_path, monk
     assert sorted(p.name for p in dest.iterdir()) == [name], "임시 파일이 남았다"
 
 
+def test_windows_replaces_both_launchers_or_neither(tmp_path, monkeypatch):
+    """둘째 런처를 바꾸다 실패하면 첫째도 옛 것으로 되돌린다 — 새 semgrep 과 옛 pysemgrep 이 섞여 남지 않는다(Cursor #1983)."""
+    scripts = _fake_scripts(tmp_path)
+    dest = tmp_path / "local-bin"
+    dest.mkdir()
+    (dest / "semgrep.exe").write_bytes(b"old semgrep")
+    (dest / "pysemgrep.exe").write_bytes(b"old pysemgrep")
+    real_replace = os.replace
+
+    def second_fails(src, dst):
+        if Path(dst).name == "pysemgrep.exe" and Path(src).name.endswith(".installing"):
+            raise PermissionError("in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(inst.os, "replace", second_fails)
+    with pytest.raises(inst.InstallError, match="pysemgrep.exe"):
+        inst.link(scripts, dest, windows=True)
+    assert (dest / "semgrep.exe").read_bytes() == b"old semgrep", "첫째 런처만 바뀐 채 남았다"
+    assert (dest / "pysemgrep.exe").read_bytes() == b"old pysemgrep"
+    assert sorted(p.name for p in dest.iterdir()) == ["pysemgrep.exe", "semgrep.exe"], "임시 · 비켜 둔 파일이 남았다"
+
+
+def test_a_failed_first_install_leaves_nothing_behind(tmp_path, monkeypatch):
+    """옛 런처가 없던 자리 — 둘째가 실패하면 새로 놓은 첫째도 걷는다(반쪽 설치가 PATH 에 남지 않는다)."""
+    scripts = _fake_scripts(tmp_path)
+    dest = tmp_path / "local-bin"
+    real_replace = os.replace
+
+    def second_fails(src, dst):
+        if Path(dst).name == "pysemgrep.exe":
+            raise PermissionError("in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(inst.os, "replace", second_fails)
+    with pytest.raises(inst.InstallError):
+        inst.link(scripts, dest, windows=True)
+    assert list(dest.iterdir()) == []
+
+
+def test_a_successful_install_leaves_no_temporary_files(tmp_path):
+    scripts = _fake_scripts(tmp_path)
+    dest = tmp_path / "local-bin"
+    dest.mkdir()
+    (dest / "semgrep.exe").write_bytes(b"old semgrep")
+
+    inst.link(scripts, dest, windows=True)
+
+    assert sorted(p.name for p in dest.iterdir()) == ["pysemgrep.exe", "semgrep.exe"]
+    assert (dest / "semgrep.exe").read_bytes() == b"MZ semgrep"
+
+
 def test_the_success_line_says_how_to_check_from_a_new_shell(tmp_path, monkeypatch):
     """설치 셸의 PATH 만 볼 수 있다 — 별칭 · 함수 · 다른 셸의 PATH 는 사람이 새 셸에서 확인한다(Grok b91ef81e)."""
     monkeypatch.setattr(inst, "link", lambda bin_dir, dest, *, windows: [])
