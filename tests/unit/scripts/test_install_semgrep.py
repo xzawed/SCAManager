@@ -140,6 +140,36 @@ def test_windows_refuses_a_launcher_that_needs_a_sibling_script(tmp_path, name):
     assert not (dest / "semgrep.exe").exists(), "거부하기 전에 하나라도 복사했다"
 
 
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_replace_that_fails_keeps_the_old_launcher_and_says_why(tmp_path, monkeypatch, windows):
+    """바꿔 놓기가 실패하면(Windows 에서 실행 중인 런처는 잠겨 있다) 옛 런처가 그대로 남고, 사람이 읽는 사유로 끝난다 —
+    먼저 지우고 복사하면 실패 때 옛 런처까지 사라진다(Grok b91ef81e 반례)."""
+    bin_dir = _fake_scripts(tmp_path) if windows else _fake_venv_bin(tmp_path)
+    dest = tmp_path / "local-bin"
+    dest.mkdir()
+    name = "semgrep.exe" if windows else "semgrep"
+    (dest / name).write_bytes(b"old launcher")
+
+    def locked(_src, _dst):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(inst.os, "replace", locked)
+    with pytest.raises(inst.InstallError, match=name):
+        inst.link(bin_dir, dest, windows=windows)
+    assert (dest / name).read_bytes() == b"old launcher"
+    assert sorted(p.name for p in dest.iterdir()) == [name], "임시 파일이 남았다"
+
+
+def test_the_success_line_says_how_to_check_from_a_new_shell(tmp_path, monkeypatch):
+    """설치 셸의 PATH 만 볼 수 있다 — 별칭 · 함수 · 다른 셸의 PATH 는 사람이 새 셸에서 확인한다(Grok b91ef81e)."""
+    monkeypatch.setattr(inst, "link", lambda bin_dir, dest, *, windows: [])
+    lines: list[str] = []
+
+    assert inst.main([], run=_Runs(), windows=False, venv=tmp_path / "v", home=tmp_path, which=lambda _name: None,
+                     out=lines.append) == 0
+    assert "semgrep --version" in lines[-1]
+
+
 # ── 3. PATH 에서 지면 경고 ────────────────────────────────────────────────────────────────────────────────────
 
 

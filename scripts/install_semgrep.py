@@ -40,6 +40,27 @@ def wrapper_text(bin_dir: PurePath) -> str:
             f"exec {shlex.quote(str(bin_dir / 'semgrep'))} \"$@\"\n")
 
 
+def _put(target: Path, fill: Callable[[Path], None]) -> Path:
+    """옆 임시 파일을 채운 뒤 `os.replace` 로 바꿔 놓는다 — 이름(링크 포함)만 바뀌어 옛 링크를 따라 venv 파일을 덮어쓰지 않고,
+    바꿔 놓기가 실패하면(Windows 에서 실행 중인 런처는 잠겨 있다) 옛 런처가 그대로 남는다.
+    Fill a sibling temp file, then os.replace: an old symlink is replaced, not followed; on failure the old file stays."""
+    temp = target.with_name(f".{target.name}.installing")
+    try:
+        fill(temp)
+        os.replace(temp, target)
+    except OSError as exc:
+        temp.unlink(missing_ok=True)
+        raise InstallError(f"{target} 를 바꾸지 못했다({type(exc).__name__}) — 그 semgrep 이 돌고 있으면 닫고 다시 돌린다") from exc
+    return target
+
+
+def _write_wrapper(bin_dir: Path) -> Callable[[Path], None]:
+    def fill(temp: Path) -> None:
+        temp.write_bytes(wrapper_text(bin_dir).encode("utf-8"))
+        temp.chmod(0o755)
+    return fill
+
+
 def link(bin_dir: Path, dest_dir: Path, *, windows: bool) -> list[Path]:
     """venv 의 semgrep 을 `dest_dir` 에 잇고 놓은 파일들을 돌려준다 / Put semgrep into `dest_dir`; return what was installed."""
     if windows:
@@ -50,22 +71,10 @@ def link(bin_dir: Path, dest_dir: Path, *, windows: bool) -> list[Path]:
             if sibling.exists():
                 raise InstallError(f"{sibling} 가 있다 — 옛 꼴 런처라 복사하면 못 돈다. venv 를 지우고 최신 pip 으로 다시 만든다")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        installed = []
-        for name in _WINDOWS_LAUNCHERS:
-            target = dest_dir / name
-            target.unlink(missing_ok=True)
-            shutil.copy2(bin_dir / name, target)
-            installed.append(target)
-        return installed
+        return [_put(dest_dir / name, lambda temp, src=bin_dir / name: shutil.copy2(src, temp))
+                for name in _WINDOWS_LAUNCHERS]
     dest_dir.mkdir(parents=True, exist_ok=True)
-    target = dest_dir / "semgrep"
-    # 옛 Makefile 의 링크(→ venv 의 semgrep)를 따라 쓰면 venv 의 진입점을 덮어쓴다 — 먼저 지운다
-    # Writing through the old symlink would overwrite the venv's entry point; remove it first.
-    if target.is_symlink() or target.exists():
-        target.unlink()
-    target.write_bytes(wrapper_text(bin_dir).encode("utf-8"))
-    target.chmod(0o755)
-    return [target]
+    return [_put(dest_dir / "semgrep", _write_wrapper(bin_dir))]
 
 
 def _same_file(found: str, target: Path) -> bool:
@@ -128,7 +137,10 @@ def main(argv: list[str] | None = None, *, run: Callable[[list[str]], int] = sub
         return 1
     for line in shadow_warnings(installed, which):
         out(line)
-    out("✅ semgrep 설치 · 연결: " + " · ".join(str(path) for path in installed))
+    # 이 스크립트는 자기 셸의 PATH 만 본다 — 별칭 · 함수 · 다른 셸의 PATH 는 새 셸에서 사람이 확인한다
+    # Only this process's PATH is visible here; aliases, functions and other shells are checked from a new shell.
+    out("✅ semgrep 설치 · 연결: " + " · ".join(str(path) for path in installed)
+        + " — 새 셸에서 `semgrep --version` 이 핀 판인지 본다")
     return 0
 
 
