@@ -297,14 +297,19 @@ def _posted_at(value) -> datetime | None:
     return _parse_utc(value, "%Y-%m-%dT%H:%M:%SZ")
 
 
+def _normalized_lines(body: str) -> list[str]:
+    """CRLF · CR 을 LF 로 바꾸고 앞뒤를 벗긴 줄들 — 판정과 기록이 같은 줄을 본다(Cursor #1981).
+    Lines after CRLF/CR → LF and an outer strip; the gate and the record read the same lines."""
+    return body.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+
+
 def _approval_lines(body: str, head: str, utterance: str) -> list[str] | None:
     """CRLF 를 LF 로 바꾸고 strip 한 기록이 지금 head · 발화와 정확히 맞으면 그 줄들, 아니면 None.
     The normalized lines when they match this head and utterance exactly, else None.
     """
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    if _MARKER in normalized:
+    if _MARKER in body.replace("\r\n", "\n").replace("\r", "\n"):
         return None
-    lines = normalized.strip().split("\n")
+    lines = _normalized_lines(body)
     if not lines or lines[0] != _USER_APPROVAL:
         return None
     if f"- head: `{head}`" in lines and f"- 발화: «{utterance}»" in lines:
@@ -439,7 +444,7 @@ def _evidence_label(evidence: dict) -> str:
 def _responded_label(evidence: dict) -> str | None:
     """근거 기록의 «옮겨 적음 · 응답 시각» 값 / the transcription time on the cited record."""
     body = evidence.get("body")
-    for line in (body if isinstance(body, str) else "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for line in _normalized_lines(body if isinstance(body, str) else ""):
         match = _TIME_LINE.fullmatch(line)
         if match:
             return match.group(1) + "Z"
@@ -652,7 +657,12 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인")
     for note in after_merge_notes(state["files"]):
         out(note)
-    return 0 if recorded else 4
+    if not recorded:
+        # 끝난 것처럼 보이지 않게 마지막 줄은 남은 일이다(Cursor #1981) / end on the unfinished step, not the banner
+        out(f"⚠️ 끝나지 않았다(종료 4) — 머지 기록의 상태 줄이 «머지 확인 전» 으로 남았다. "
+            f"{url or 'PR 의 «머지 승인 기록» 댓글'} 을 «머지됨 `{merge_commit}`» 으로 직접 고친 뒤 배포를 확인한다")
+        return 4
+    return 0
 
 
 def _make_stdout_safe() -> None:

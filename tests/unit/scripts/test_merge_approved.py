@@ -991,6 +991,24 @@ def test_a_failed_record_update_after_the_merge_says_where_the_record_is():
     assert len(fake.sent("merge")) == 1 and _POSTED_URL in out, out
 
 
+def test_a_failed_record_update_does_not_end_on_the_success_banner():
+    """Cursor(#1981) — 상태 줄을 못 고쳤는데 마지막 줄이 «✅ … 다음은 배포 확인» 이면 끝난 것처럼 보인다.
+    The run must end on the unfinished step, not on the success banner."""
+    fake = _Fake(fail=["gh", "api", "-X"])
+    lines = []
+    code = ma.main(["1836", "--head", _HEAD[:8], "--approval", _APPROVAL], run=fake, out=lines.append, now=_NOW)
+    assert code == 4, lines
+    assert "✅" not in lines[-1] and "머지 확인 전" in lines[-1] and _POSTED_URL in lines[-1], lines
+
+
+def test_the_transcription_time_survives_a_trailing_space_on_the_record():
+    """Cursor(#1981) — 관문은 본문 끝 공백을 벗기고 통과시키는데 머지 기록은 벗기지 않아 응답 시각 줄이 조용히 빠졌다."""
+    fake = _Fake(comments=[_raw_comment(_approval_body() + " \r\n")])
+    code, out = _main(fake)
+    assert code == 0, out
+    assert f"- 응답 시각: {_RESPONDED}" in _posted(fake)
+
+
 def test_an_unreadable_comment_url_skips_the_update_and_says_so():
     fake = _Fake(posted_url="")
     code, out = _main(fake)
