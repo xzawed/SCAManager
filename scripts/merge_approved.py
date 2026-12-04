@@ -421,14 +421,33 @@ _VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN
 _BROKEN_ACCEPTED = re.compile(r"- BROKEN 수락: «[^»\n]+» · 옮겨 적음 · 응답 시각: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z")
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def _visible_lines(text: str) -> list[str]:
+    """렌더되는 줄만 — HTML 주석 · 코드 울타리 안은 뺀다(템플릿 주석 속 머리가 진짜 절을 가리지 않게 · Cursor #1985).
+    Only rendered lines: HTML comments and fenced code blocks are dropped."""
+    text = _HTML_COMMENT.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if not fenced:
+            lines.append(line)
+    return lines
+
+
 def _section_lines(text: str, header: re.Pattern) -> list[str] | None:
-    """`header` 줄 뒤부터 다음 `#`/`##` 머리 앞까지의 줄 — 그 머리가 없으면 None.
-    Lines after the `header` line up to the next level-1/2 heading; None when the header is absent."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    """`header` 줄 뒤부터 다음 `#`/`##` 머리 앞까지의 줄 — 같은 머리가 여럿이면 모두 잇는다 · 머리가 없으면 None.
+    Lines under every `header` up to the next level-1/2 heading; None when the header is absent."""
+    lines = _visible_lines(text)
+    found = None
     for i, line in enumerate(lines):
         if header.match(line.strip()):
-            return list(itertools.takewhile(lambda nxt: not _HEADING.match(nxt), lines[i + 1:]))
-    return None
+            found = (found or []) + list(itertools.takewhile(lambda nxt: not _HEADING.match(nxt), lines[i + 1:]))
+    return found
 
 
 def _squash(text: str) -> str:
@@ -511,6 +530,8 @@ def _last_external_verdict(body: str) -> str | None:
         verdict = _VERDICT_LINE.match(text)
         if verdict and kind:
             last[kind] = verdict.group(1)
+        if verdict:
+            kind = None  # 판정 하나에 session 하나 — 이어 붙인 verdict 는 출처를 물려받지 않는다(Cursor #1985)
     return last["grok"] or last["workflow"]
 
 

@@ -1211,6 +1211,31 @@ def test_a_last_external_verdict_of_broken_refuses_without_the_users_acceptance(
     assert any("BROKEN" in p for p in problems) is refused, problems
 
 
+@pytest.mark.parametrize("wrap", [
+    pytest.param(("<!--", "-->"), id="html-comment"),
+    pytest.param(("```", "```"), id="code-fence"),
+])
+def test_a_commented_or_fenced_heading_does_not_hide_the_real_section(wrap):
+    """템플릿 주석 · 코드 울타리 안의 `## Grok claim-review` 가 첫 절이 되어 보이는 BROKEN 을 가리지 않는다(Cursor #1985 High)."""
+    hidden = "\n".join([wrap[0], "## Grok claim-review", f"- session: {_UUID}", "- claim: 예시", "- verdict: SURVIVES",
+                        wrap[1], ""])
+    body = hidden + _pr_body(verdicts=("BROKEN",))
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+def test_a_commented_checks_heading_does_not_hide_the_real_items():
+    hidden = "<!--\n## 사람이 눈으로 확인할 것\n\n1. 첫째 확인 항목\n-->\n"
+    body = hidden + _pr_body(checks=("1. 다섯째 확인 항목",))
+    problems = _decide(_ledger_state(body=body))
+    assert any("다섯째 확인 항목" in p for p in problems), problems
+
+
+def test_a_verdict_line_without_its_own_session_does_not_count():
+    """session 줄 없이 이어진 verdict 는 앞 항목의 출처를 물려받지 않는다(Cursor #1985 Medium)."""
+    body = _pr_body(verdicts=("BROKEN",)) + "- verdict: SURVIVES — 이어 붙인 줄\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
 def test_the_users_acceptance_line_lets_a_broken_verdict_merge():
     accepted = "\n".join([_approval_body(), "- BROKEN 수락: «범위 밖으로 두고 머지합니다» · 옮겨 적음 · 응답 시각: 2026-10-31T23:59Z"])
     state = _state(comments=[_record(accepted)], title="fix(x)", body=_pr_body(verdicts=("BROKEN",)))
