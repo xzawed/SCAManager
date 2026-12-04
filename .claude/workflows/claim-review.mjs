@@ -13,17 +13,23 @@ export const meta = {
 
 // 인자는 이 둘뿐이다 — 작성자가 고른 발췌 · 위협 모형은 받지 않는다 / only these two; no author-picked excerpt or threat model
 const ALLOWED = ['pr', 'claim']
-if (!args || typeof args !== 'object' || Array.isArray(args)) {
+// args 는 객체나 JSON 문자열로 온다 — 문자열이면 풀어 읽고, 못 풀면 아래에서 거부한다(Cursor #1986)
+// args may arrive as an object or a JSON string; an unparsable string is refused below
+let input = args
+if (typeof input === 'string') {
+  try { input = JSON.parse(input) } catch { input = null }
+}
+if (!input || typeof input !== 'object' || Array.isArray(input)) {
   throw new Error('args 는 {pr, claim} 이다')
 }
-const extra = Object.keys(args).filter((key) => !ALLOWED.includes(key))
+const extra = Object.keys(input).filter((key) => !ALLOWED.includes(key))
 if (extra.length) {
   throw new Error(`받지 않는 인자: ${extra.join(', ')} — 바뀐 내용은 검토자가 PR 에서 스스로 읽는다`)
 }
-if (!Number.isInteger(args.pr) || args.pr <= 0) {
+if (!Number.isInteger(input.pr) || input.pr <= 0) {
   throw new Error('args.pr 는 PR 번호(양의 정수)다')
 }
-if (typeof args.claim !== 'string' || !args.claim.trim()) {
+if (typeof input.claim !== 'string' || !input.claim.trim()) {
   throw new Error('args.claim 은 판정할 주장 한 줄이다')
 }
 
@@ -56,10 +62,10 @@ phase('Review')
 return await agent([
   '당신은 이 변경을 쓰지 않은 독립 검토자다. 주장을 반박하는 것이 일이다.',
   '.env · 자격 파일은 열지 않는다. 아무것도 바꾸지 않는다(편집 · 커밋 · 게시 · push 금지).',
-  `바뀐 내용은 스스로 읽는다: \`gh pr diff ${args.pr}\` · \`gh pr view ${args.pr} --json title,body\`. 그 밖의 근거가 필요하면 리포 파일을 읽기만 한다.`,
-  `주장: ${args.claim.trim()}`,
+  `바뀐 내용은 스스로 읽는다: \`gh pr diff ${input.pr}\` · \`gh pr view ${input.pr} --json title,body\`. 그 밖의 근거가 필요하면 리포 파일을 읽기만 한다.`,
+  `주장: ${input.claim.trim()}`,
   `위협 모형: ${THREAT}`,
   '반례를 적어도 세 갈래 시도하고(tried), 반례마다 정확한 입력 · 코드가 하는 일 · PLAUSIBLE/EXOTIC 를 적는다.',
   '판정: 반례가 없으면 SURVIVES, EXOTIC 만 있거나 PLAUSIBLE 이 핵심을 깨지 않으면 WEAKENED, PLAUSIBLE 반례가 주장을 깨면 BROKEN.',
   '두 판정 사이에서 애매하면 더 나쁜 쪽(SURVIVES 보다 WEAKENED · WEAKENED 보다 BROKEN)을 고른다.',
-].join('\n'), { label: `claim-review #${args.pr}`, phase: 'Review', schema: VERDICT })
+].join('\n'), { label: `claim-review #${input.pr}`, phase: 'Review', schema: VERDICT })

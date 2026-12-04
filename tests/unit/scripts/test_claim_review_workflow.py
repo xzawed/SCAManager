@@ -57,7 +57,16 @@ def test_a_valid_call_spawns_one_reviewer_that_reads_the_pr_itself(tmp_path):
     assert out["calls"][0]["opts"]["schema"]["properties"]["verdict"]["enum"] == ["SURVIVES", "WEAKENED", "BROKEN"]
 
 
+def test_args_given_as_a_json_string_are_read(tmp_path):
+    """런타임은 args 를 JSON 문자열로도 넘긴다 — 다른 워크플로처럼 풀어 읽는다(Cursor #1986)."""
+    out = _result(json.dumps({"pr": 1985, "claim": "위임 머지는 원장 항목 없이는 막힌다"}), tmp_path)
+    assert out["ok"], out
+    assert len(out["calls"]) == 1 and "gh pr diff 1985" in out["calls"][0]["prompt"]
+
+
 @pytest.mark.parametrize("args", [
+    pytest.param("{pr: 1985", id="broken-json-string"),
+    pytest.param(json.dumps([1985, "주장"]), id="json-array-string"),
     pytest.param({"pr": 1985, "claim": "주장", "excerpt": "작성자가 고른 발췌"}, id="author-picked-excerpt"),
     pytest.param({"pr": 1985, "claim": "주장", "threat": "EXOTIC 만"}, id="author-picked-threat-model"),
     pytest.param({"claim": "주장"}, id="no-pr"),
