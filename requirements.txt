@@ -3,6 +3,12 @@
 # fastapi>=0.138.1 — first release supporting starlette 1.0 (include_router → lazy _IncludedRouter).
 #   Prior CVE-2024-47874 / CVE-2025-54121 (starlette) fixes are carried by starlette>=1.3.1 below.
 fastapi==0.165.0
+# opentelemetry-api — 앱이 import 하지 않는 전이 의존이지만 fastapi 0.165 의 telemetry 가 요청마다
+#   `_logs.get_logger(이름, 판, provider, schema_url=…)` 를 부른다. 1.46.0 은 그 호출 꼴을 받지 않아 모든 요청이 500 이 됐다
+#   (2026-12-04 CI — pytest · E2E 의 /health). 고정은 fastapi 를 올릴 때 그 telemetry 와 함께 다시 본다.
+# opentelemetry-api — transitive (not imported by the app), but fastapi 0.165's telemetry calls
+#   _logs.get_logger(name, version, provider, schema_url=…) per request; 1.46.0 rejects that call (every request 500).
+opentelemetry-api==1.45.3
 slowapi==0.1.10
 uvicorn[standard]==0.54.0
 pydantic-settings==2.16.3
