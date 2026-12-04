@@ -145,6 +145,27 @@ def _deny_output(file_path: str, reason: str) -> dict:
     }
 
 
+# 사용자 범위 Claude 설정(MCP 서버 등록이 사는 곳) — 환경과 무관하게 막는다. 바꾸기는 사용자가 `!` 로
+# (원장 #1963 N04 P2-41 · 12-04 결정). 셸의 쓰기 · `claude mcp add|remove` 는 운영 접근 훅이 막는다.
+# The user-scope Claude settings file (where MCP registrations live): denied in every environment.
+_USER_CONFIG = re.compile(r"(?:^|/)\.claude\.json$", re.IGNORECASE)
+
+
+def _user_config_deny(file_path: str) -> dict:
+    """~/.claude.json 쓰기 차단 JSON / the deny JSON for an edit of ~/.claude.json."""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"[사용자 설정] 수정 차단: {file_path}\n\n"
+                "사유: 사용자 범위 Claude 설정(MCP 서버 등록) — 이 PC 의 모든 프로젝트가 쓰는 접속 채널을 바꾼다.\n\n"
+                "→ 사용자에게 바꿀 내용과 목적을 보여 주고 `! claude mcp …` 처럼 직접 실행해 달라고 요청하세요."
+            ),
+        }
+    }
+
+
 def _parse_failure_output() -> dict:
     """stdin 파싱 실패 = **loud fail-open** (R31) — 관측 가능하되 차단하지 않는다.
 
@@ -184,6 +205,8 @@ def decide(payload: dict | None) -> dict | None:
     file_path = (tool_input.get("file_path", "") or "").replace("\\", "/")
     if not file_path:
         return None
+    if _USER_CONFIG.search(file_path):
+        return _user_config_deny(file_path)
     reason = protected_reason(file_path)
     if reason is None:
         return None

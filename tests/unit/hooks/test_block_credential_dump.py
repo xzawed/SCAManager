@@ -840,8 +840,8 @@ def test_recursive_search_deny_reason_points_to_safe_search(repo_like):
 
 # --- 6-2. Railway MCP 의 변수 목록 도구 --------------------------------------
 # 🔴 `list_variables` 는 설명 그대로 «KEY=VALUE 쌍을 반환» 한다 — 셸을 거치지 않는 같은 덤프다.
-#    값 개수만 내는 `get_service_config` 는 통과(과잉 차단 대조군).
-# Railway MCP `list_variables` returns KEY=VALUE pairs; `get_service_config` (variable count only) stays.
+#    값을 내지 않는 `list_services` · `get_logs` 는 통과(과잉 차단 대조군).
+# Railway MCP `list_variables` returns KEY=VALUE pairs; tools without values stay.
 
 _MCP_LIST = "mcp__railway__list_variables"
 
@@ -854,7 +854,6 @@ def test_railway_mcp_variable_listing_is_denied():
 
 
 @pytest.mark.parametrize("tool_name", [
-    "mcp__railway__get_service_config",
     "mcp__railway__list_services",
     "mcp__railway__get_logs",
 ])

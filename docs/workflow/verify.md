@@ -104,6 +104,7 @@
    출력을 JSON 으로 파싱해 채널까지 단언한다.
 3. 운영 MCP 허용 목록(`.claude/hooks/block_credential_dump.py::_PROD_RAILWAY_READS =` — 로컬 MCP · 커넥터 두 목록의 합 · 그
    Supabase 짝)을 바꾸면 문서가 처방한 MCP 도구 이름을 `git grep -n "MCP" -- docs/` 로 모아 목록과 대조한다.
+   설정 · 변수 · staged patch 가 섞일 수 있는 읽기는 사용자 `!` 실측(응답 키만)으로 값이 없음을 본 뒤에만 넣는다 — 서버를 바꾸면 다시 잰다.
 4. 공개 쓰기(gh 의 Issue · PR 본문 · 댓글 · 릴리스 노트)는 `scripts/scan_publish.py` 가 셸 호출마다 훅으로 먼저 잰다 — 꼴이
    있으면 막고 종류 · 개수만 알린다. 본문은 앞선 호출(Write)에서 만들고 게시 명령에는 글자 경로를 준다. 변수는 큰따옴표로 감싸
    값을 받는 플래그 뒤나 api 경로 낱말 안에만 둔다 — 따옴표 밖 변수 · 명령 치환은 못 재서 막는다.

@@ -120,14 +120,19 @@ def _is_railway_cli(tok):
 
 
 _SAFE_IDIOM = ('railway variables --kv | cut -d= -f1 | grep -i CRON\n'
-               "  무해 이름(PYTHON* · LANG · LC_* · CLAUDE_PROJECT_* · MSYS* · TEMP/TMP · TERM · SHELL · PATH)의 값은 줄 머리에 "
+               "  무해 이름(PYTHON* · LANG · LC_* · CLAUDE_PROJECT_* · MSYS* · TEMP/TMP/TMPDIR · TERM · SHELL · PATH)의 값은 줄 머리에 "
                "고정해 고르면 된다: env | grep '^PYTHON' · env | grep '^LANG=' · printenv PYTHONUTF8")
 _SAFE_CONFIG = "py -3 scripts/railway_config.py"
-_SAFE_ENV = "$env:NAME  (YAML 의 env: 키를 찾는 grep 이면 콜론을 빼고: grep -n 'env' <파일>)"
+_SAFE_ENV = "$env:NAME  (YAML 의 env: 키를 찾는 grep 이면 콜론을 빼고 개수 · 파일만: grep -c 'env' <파일>)"
 # settings 의 Read 거부가 .env 를 이름으로 적은 셸 읽기(cat · grep · ls)도 막는다 — 남는 확인은 존재뿐이다(11-28 실측).
 # The settings Read deny also blocks shell reads that name .env (cat, grep, ls); only existence checks remain.
 _SAFE_DOTENV = "test -f .env  (있는지만 본다 — 이름 · 개수는 사용자에게 `! grep -c NAME .env` 를 부탁한다)"
-_SAFE_SEARCH = "Grep 도구 · git grep KEY · grep -rn --exclude='.env*' --exclude='*.env' KEY <폴더>"
+# 검색 안내는 개수 · 파일 목록 꼴만 — 줄을 찍는 꼴을 권하지 않는다(사용자 결정 #1917-7 · 원장 #1963 N04 P2-42)
+# Search guidance names count/file-list forms only, never line-printing ones.
+_SAFE_SEARCH = ("Grep 도구(files_with_matches · count) · git grep -l KEY · "
+                "grep -rl --exclude='.env*' --exclude='*.env' KEY <폴더>")
+_SAFE_VALUE_SEARCH = ("grep -c · grep -l · git grep -l <패턴> · git log -G<패턴> --format=%H "
+                      "(커밋 목록에서 멈춘다 — git show <해시> 는 그 값을 다시 낸다)")
 
 # ── 무엇이 덤프를 «중화» 하는가 ─────────────────────────────────────────────
 # What neutralizes a dump.
@@ -140,6 +145,12 @@ _NAMES, _WRITE = "names", "write"
 # 무해 이름만 고르는 grep 이 다음 단계면 중화 — 셸 env 나열 항목만 이 표지를 가진다(railway 변수는 아니다 · 사용자 결정 11-28)
 # Neutralized by a next-stage grep selecting only harmless names; only the shell env listing carries this tag.
 _SAFE_NAMES = "safe-names"
+# 개수만 내는 다음 단계(wc · grep -c · Measure-Object)만 중화 — 값을 내는 검색 항목만 이 표지를 가진다
+# Neutralized by a count-only next stage; only the value-producing search carries this tag.
+_COUNT = "count"
+# PowerShell 의 개수 — 맨 Measure-Object(줄 수 `-Line` 까지)만. `-Maximum` 은 글자 최댓값 = 값을 낸다.
+# PowerShell's count: a bare Measure-Object (or -Line); -Maximum returns the largest string, a value.
+_MEASURE_COUNT = re.compile(r"\s*(?:measure-object|measure)(?:\s+-line)?\s*", re.IGNORECASE)
 
 # 🔴 파이프라인 단계 **전체**가 정확히 이 관용구일 때만 — `-f1-` · `-f1,2` · `--complement` 는 값을 그대로
 #    낸다(Grok G1 반례). 구분자 `=` 의 따옴표 변형과 -d/-f 순서 바꿈만 허용한다.
@@ -321,7 +332,8 @@ def _lists_environment(stage):
 _DATA_ARGUMENT_COMMANDS = frozenset({"grep", "egrep", "fgrep", "findstr", "echo", "printf", "ls", "dir", "cat", "head",
                                      "tail", "wc", "uniq", "cut", "tr"})
 # 사용자 결정(11-28 «무해 이름 목록만 허용») — 값이 비밀이 아닌 이름 · 접두사. 정확한 이름은 그 이름만, 접두사는 그 아래 전부.
-# User decision 2026-11-28: names and prefixes whose values are not secret.
+# `TMPDIR` 은 결정 목록 밖이다 — (에이전트 추가 · TEMP/TMP 의 POSIX 이름, 원장 #1963 N04 P2-43).
+# User decision 2026-11-28: names and prefixes whose values are not secret; TMPDIR was added by the agent.
 _HARMLESS_ENV_NAMES = frozenset({"LANG", "TEMP", "TMP", "TMPDIR", "TERM", "SHELL", "PATH"})
 _HARMLESS_ENV_PREFIXES = ("PYTHON", "LC_", "CLAUDE_PROJECT_", "MSYS")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1321,6 +1333,154 @@ def _count_only_grep(stage):
     return _count_only_words(head, words)
 
 
+# ── 값을 내는 검색 (원장 #1963 N04 P2-42 · 사용자 결정 #1917-7) ────────────────────────────────────────────────────────
+# 패턴이 비밀값 꼴이면 일치한 글자가 곧 비밀값이다 — 개수 · 파일 · 커밋 목록만 내는 꼴만 통과시킨다. 비밀값 꼴 = 알려진 토큰
+# 머리(글자 · 숫자 뒤가 아닌 자리 — `^` · `\b` · `=` 뒤 포함) 또는 16자 이상 반복(`{16,}` · BRE `\{40\}`). 16진도 면제하지 않는다
+# (커밋 SHA 찾기도 막힌다 — 비밀값도 16진이 많다). `-f 파일` 의 패턴 · 변수로 넘긴 패턴은 못 본다(한계).
+# A search whose pattern is shaped like a secret value prints the secret; only count/list/commit-id outputs pass.
+_VALUE_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "sk_live_", "sk_test_", "rk_live_",
+                   "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xox[", "glpat-", "-----begin")
+# 대소문자를 가리는 머리 — `Asia/Seoul` 같은 낱말과 가른다 / case-sensitive heads, apart from words such as Asia/Seoul
+_VALUE_PREFIXES_EXACT = ("AKIA", "ASIA", "AIza")
+_LONG_REPEAT = re.compile(r"\\?\{\s*(\d+)\s*(?:,\s*\d*\s*)?\\?\}")
+_REGEX_ESCAPE_BOUNDARY = re.compile(r"\\[bB<>AzZ]|\(\?(?:[:=!]|<[=!])")
+_VALUE_MIN_REPEAT = 16
+_GIT_LOG_FAMILY = frozenset({"log", "show", "whatchanged", "reflog"})
+_GIT_DIFF_FAMILY = frozenset({"diff", "diff-tree", "diff-index", "diff-files"})
+_GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"})
+# 패치(값 줄)를 내는 git 플래그 / git flags that print patches
+# `-L` 줄 로그 · `--remerge-diff` · `--dd` 도 패치를 켠다, 짧은 플래그 묶음(`-up`)도 그 글자로 본다(Cursor #1987)
+# line log, remerge-diff and --dd turn patches on too; a short-flag cluster counts by its letters
+_GIT_PATCH_FLAG = re.compile(r"-p|-u|-c|-m|-W|--cc|--dd|--patch|--patch-with-stat|--patch-with-raw|--full-diff|-U\d*"
+                             r"|-L.*|--remerge-diff|--function-context|--unified(?:=.*)?|--word-diff(?:=.*)?"
+                             r"|--word-diff-regex(?:=.*)?|--color-words(?:=.*)?|-(?=[A-Za-z]*[puW])[A-Za-z]{2,}")
+# Select-String 의 켜진 Quiet — 매개변수 앞부분(`-q` · `-Qui`)과 `:$true` · `:1` 만. `:$false` · `:0` 은 줄을 낸다(Cursor #1987)
+# Quiet turned on: a prefix of -Quiet, optionally `:$true`/`:1`; `:$false`/`:0` prints the lines
+_PS_QUIET_ON = re.compile(r"-q(?:u(?:i(?:e(?:t)?)?)?)?(?::(?:\$true|1))?", re.IGNORECASE)
+# 파일 이름 · 통계만 내는 git 플래그 / git flags that print file names or stats only
+_GIT_NAME_ONLY = frozenset({"--name-only", "--name-status", "--stat", "--numstat", "--shortstat", "--dirstat", "--raw",
+                            "--quiet", "-s", "--no-patch", "--summary", "--compact-summary"})
+# 해시 · 날짜 · 이름만 내는 형식 자리표 / format placeholders carrying hashes, dates and names only
+_GIT_FORMAT_PIECE = re.compile(r"%(x[0-9a-fA-F]{2}|C\([^)]*\)|C(?:red|green|blue|reset)|\([^)]*\)|[ac][a-zA-Z]|.)")
+_GIT_SAFE_PIECE = re.compile(r"[HhTtPpnmdD%]|[ac][nNeElLdDrtiIsh]|x[0-9a-fA-F]{2}|C\([^)]*\)|C(?:red|green|blue|reset)")
+
+
+def _value_shaped(pattern):
+    """패턴이 비밀값 꼴인가 — 16자 이상 반복 또는 낱말 경계의 알려진 토큰 머리.
+    Is the pattern shaped like a secret value: a repeat of 16+ or a known token head at a word boundary?"""
+    if any(int(m.group(1)) >= _VALUE_MIN_REPEAT for m in _LONG_REPEAT.finditer(pattern)):
+        return True
+    text = _REGEX_ESCAPE_BOUNDARY.sub(" ", pattern)
+    lower = text.lower()
+    return (any(re.search(r"(?<![a-z0-9])" + re.escape(prefix), lower) for prefix in _VALUE_PREFIXES)
+            or any(re.search(r"(?<![A-Za-z0-9])" + prefix, text) for prefix in _VALUE_PREFIXES_EXACT))
+
+
+def _pattern_candidates(words):
+    """패턴일 수 있는 글자 — 낱말마다, 짧은 플래그 묶음은 붙여 쓴 값(`-eghp_…` · `-oe…`)까지.
+    Words that may carry a pattern, including values attached to a short-flag cluster."""
+    for word in words:
+        yield word
+        if word.startswith("-") and not word.startswith("--"):
+            for k in range(2, len(word)):
+                if not word[1:k].isalpha():
+                    break
+                yield word[k:]
+
+
+def _git_subcommand(words):
+    """git 의 하위 명령과 그 뒤 낱말 — 전역 옵션(`-C 폴더` · `-c 키=값`)을 건너뛴다 / the git subcommand after global options."""
+    k = 0
+    while k < len(words):
+        word = words[k]
+        if word in _GIT_GLOBAL_VALUED:
+            k += 2
+        elif word.startswith("-"):
+            k += 1
+        else:
+            return word.lower(), words[k + 1:]
+    return "", []
+
+
+def _git_pickaxe_values(words):
+    """git log · diff 의 찾는 패턴(-G · -S · --grep, 붙여 쓴 꼴 포함) / pickaxe and grep values, attached forms included."""
+    for k, word in enumerate(words):
+        if word in ("-G", "-S", "--grep", "--grep-reflog") and k + 1 < len(words):
+            yield words[k + 1]
+        elif word.startswith(("--grep=", "--grep-reflog=")):
+            yield word.split("=", 1)[1]
+        elif word.startswith(("-G", "-S")) and len(word) > 2:
+            yield word[2:]
+
+
+def _git_format_safe(words):
+    """--format · --pretty 가 해시 · 날짜 · 이름만 내는가 — 이름 붙은 형식(oneline 등)은 메시지를 낸다.
+    Does --format/--pretty carry hashes, dates and names only? Named formats print messages."""
+    fmt = None
+    for word in words:
+        if word.startswith(("--format=", "--pretty=")):
+            fmt = word.split("=", 1)[1]
+        elif word == "--oneline":
+            fmt = "oneline"
+    if fmt is None:
+        return False
+    for prefix in ("format:", "tformat:"):
+        if fmt.startswith(prefix):
+            fmt = fmt[len(prefix):]
+            break
+    else:
+        if "%" not in fmt:
+            return False
+    return all(_GIT_SAFE_PIECE.fullmatch(piece) for piece in _GIT_FORMAT_PIECE.findall(fmt))
+
+
+def _git_lists_only(sub, words):
+    """git log · diff 가 커밋 id · 파일 이름 · 통계만 내는가 / commit ids, file names or stats only?"""
+    if any(_GIT_PATCH_FLAG.fullmatch(word) for word in words):
+        return False
+    flags = {word.split("=", 1)[0] for word in words if word.startswith("-")}
+    if sub in _GIT_DIFF_FAMILY:
+        return bool(flags & _GIT_NAME_ONLY)
+    if not _git_format_safe(words):
+        return False
+    return sub != "show" or bool(flags & _GIT_NAME_ONLY)
+
+
+def _raw_words(stage):
+    """패턴을 볼 낱말 — 따옴표만 벗긴다. 판정용 낱말(`_command_words` · `_plain_words`)은 끝 중괄호를 떼고 백슬래시를
+    `/` 로 바꿔 `{40}` · `\\bAKIA` 를 바꾼다. Words with quotes removed only; the verdict tokenizers alter braces and
+    backslashes."""
+    try:
+        return shlex.split(stage, posix=True)
+    except ValueError:
+        return stage.split()
+
+
+def _value_search(stage):
+    """단계가 비밀값 꼴 패턴의 일치 글자를 내는 검색인가 — grep 계열 · rg · findstr · git grep · git log/diff 의 -G · -S ·
+    --grep · PowerShell Select-String(sls). 개수 · 파일 · 커밋 목록만 내면 아니다.
+    Does the stage print the matches of a secret-shaped pattern? Count, file-list and commit-id outputs do not."""
+    head, _words = _command_words(stage)
+    raw = _raw_words(stage)
+    if head in ("select-string", "sls"):
+        return (any(_value_shaped(w) for w in _pattern_candidates(raw))
+                and not any(_PS_QUIET_ON.fullmatch(w) for w in raw))
+    if head == "git":
+        at = next((k for k, w in enumerate(raw) if _command_name(w.replace("\\", "/")) == "git"), None)
+        sub, rest = _git_subcommand(raw[at + 1:] if at is not None else [])
+        if sub in _GIT_LOG_FAMILY or sub in _GIT_DIFF_FAMILY:
+            return any(_value_shaped(p) for p in _git_pickaxe_values(rest)) and not _git_lists_only(sub, rest)
+    call = _search_call(stage)
+    if call is None:
+        return False
+    name, args, _before = call
+    if not any(_value_shaped(w) for w in _pattern_candidates(raw)):
+        return False
+    if name == "findstr":
+        return not any(re.fullmatch(r"/[a-z]*m[a-z]*", w, re.IGNORECASE) for w in args)
+    return not _count_only_words(name, args)
+
+
 def _findstr_reads_dotenv(args):
     """findstr /s 는 «파일 패턴» 을 그 폴더 아래 전부에 적용한다 — 실제 .env 꼴 파일 이름이 패턴에 맞으면 읽기.
     Windows 의 `*` 는 점 파일도 집는다. /m(파일 이름만)은 통과. 스위치를 붙여 써도(`/si`) 재귀다.
@@ -1602,6 +1762,10 @@ _BLOCKED = (
      ".env 읽기 — 시크릿 파일 직접 열람", (_NAMES,), _SAFE_DOTENV),
     (_recursive_search_reads_dotenv,
      "재귀 검색 — .gitignore 를 무시해 .env 까지 읽는다", (), _SAFE_SEARCH),
+    # 값을 내는 검색 — 다음 단계가 개수만 내면(wc · grep -c · Measure-Object) 값이 나오지 않는다(원장 #1963 N04 P2-42)
+    # a value-producing search; a next stage printing counts only prints no value
+    (_value_search,
+     "값을 내는 검색 — 비밀값 꼴 패턴의 일치 글자를 낸다", (_COUNT,), _SAFE_VALUE_SEARCH),
     # PowerShell 의 printenv — env: 드라이브 경로는 **정확히 변수 이름 하나 + 구분자** 일 때만 통과한다.
     # 그 밖은 전부 덤프로 본다: 빈 경로 · 구분자 · 와일드카드 · 따옴표로 쪼갠 와일드카드(`env:A'*'`) ·
     # 변수 전개(`env:$p`). 덤프 꼴을 열거하는 판정은 세 번 뚫렸다(보안 리뷰 지적 3회).
@@ -1742,6 +1906,12 @@ def _neutralized(stages, i, neutralizers):
         # 통과했다(검증 검토). 비키지 않으면 아래 개수만 · 이름만 중화로 내려간다(main 처럼 — 넷째 워크플로 패스).
         # A write is excused only when main's reading sees the same write; otherwise fall through as main did.
         return True
+    if _COUNT in neutralizers:
+        # 값을 내는 검색은 개수만 내는 다음 단계로만 — 이름만 자르기(cut · grep -o)는 값 조각을 남긴다
+        # a value-producing search is neutralized by a count-only next stage only
+        nxt = stages[i + 1] if i + 1 < len(stages) else ""
+        return bool(_COUNT_ONLY_GREP_STAGE.fullmatch(nxt) or _WC_COUNT_ONLY.fullmatch(nxt)
+                    or _MEASURE_COUNT.fullmatch(nxt))
     if _NAMES not in neutralizers or i + 1 >= len(stages):
         return False
     nxt = stages[i + 1]
@@ -2238,18 +2408,21 @@ _PROD_MAX_DEPTH = 4
 # 읽기 MCP 도구 — Railway 는 이것만 통과(허용 목록). Supabase 는 SQL · 마이그레이션 · 배포 · 브랜치 조작을 막는다
 # (어느 프로젝트를 가리키는지 훅은 모른다 — DB 를 바꾸거나 SQL 을 도는 도구는 운영 DB 접근으로 본다).
 # Read-only MCP tools (allowlists); the hook cannot tell which project a server points at.
+# 🔴 설정 · 변수가 섞일 수 있는 읽기는 값이 없음을 사용자 `!` 로 잰 뒤에만 넣는다(원장 #1940 이관 #1917-6 · 사용자 결정
+#    11-28). 로컬 서버를 CLI 내장 서버로 바꾼 뒤 다시 재지 않은 `get_service_config`(시작 명령 · 빌드 설정), staged patch
+#    (`pendingWork`)를 내는 커넥터 `get-status` · `environment-status` 는 그래서 뺐다(원장 #1963 N04 P2-40 · P2-43).
+# Reads that may carry settings or variables enter only after a user `!` measurement shows no values.
 _PROD_RAILWAY_MCP_READS = frozenset({
     "list_deployments", "get_logs", "environment_status", "list_services", "list_projects", "list_workspaces",
     "whoami", "docs_search", "docs_fetch", "http_error_rate", "http_requests", "http_response_time",
-    "service_metrics", "get_service_config", "domain_status", "list_domains", "list_tcp_proxies",
+    "service_metrics", "domain_status", "list_domains", "list_tcp_proxies",
     "get_tcp_proxy", "private_network_status", "search_templates", "authenticate", "complete_authentication",
 })
-# claude.ai Railway 커넥터의 하이픈 이름 읽기 — CLI 의 자율 읽기(status · whoami · list · logs · metrics · docs ·
-# deployment/domain list)와 같은 것만이다. 설정 · 변수가 섞일 수 있는 도구(`describe-service` · `get-service-config` 등)는
-# 값이 없음을 확인하기 전까지 넣지 않는다(원장 #1940 이관 #1917-6 · 사용자 결정 11-28 권장안).
+# claude.ai Railway 커넥터의 하이픈 이름 읽기 — CLI 의 자율 읽기(whoami · list · logs · metrics · docs · deployment/domain
+# list)와 같은 것만이다. 설정 · 변수가 섞일 수 있는 도구(`describe-service` · `get-service-config` 등)는 위와 같다.
 # The claude.ai Railway connector's hyphenated reads, limited to those matching the autonomous CLI reads.
 _PROD_RAILWAY_CONNECTOR_READS = frozenset({
-    "list-deployments", "get-logs", "get-status", "environment-status", "list-projects", "list-workspaces",
+    "list-deployments", "get-logs", "list-projects", "list-workspaces",
     "list-services", "get-service-metrics", "http-error-rate", "http-requests", "http-response-time", "search-docs",
     "fetch-docs", "list-domains", "domain-status",
 })
@@ -3005,6 +3178,9 @@ def _command_stage(stage, earlier, depth, channels):
         # `이름 = 1` · `이름 =1` 해시 테이블 키, `이름 { … }` switch 라벨 — 머리가 railway 든 스크립트 이름이든 호출이 아니다
         # (워크플로 패스 wf_f44bc84a-458 · wf_b8f2f206-703) / a hashtable key or a switch label is never a call
         return None
+    reason = _user_config_change(head, rest, stage)
+    if reason:
+        return reason
     args = _prod_railway_args(head, rest)
     if args is not None:
         return _prod_classify(args, channels)
@@ -3020,6 +3196,62 @@ def _command_stage(stage, earlier, depth, channels):
         return None
     inner = _audit_unwrap(head, rest)
     return _walk_as(_inner_shell(head), inner, depth + 1, channels) if inner else None
+
+
+# ── MCP 서버 등록 · 사용자 범위 Claude 설정 변경 (원장 #1963 N04 P2-41 · 12-04 사용자 결정 «세 가지 모두») ──────────────
+# `claude mcp add|remove …` 와 `~/.claude.json` 쓰기는 이 PC 의 모든 프로젝트가 쓰는 운영 접속 채널을 바꾼다 — 사용자가 `!` 로
+# 한다. 서버 이름은 자유 글자라 운영 서버인지 가를 수 없어 모든 서버의 등록 변경을 막는다. 읽기(`claude mcp list|get` · cat ·
+# jq)는 결정 범위 밖이라 통과한다. 파일 도구의 쓰기는 편집 훅(`check_edit_allowed.py`)이 막는다.
+# MCP registration changes and ~/.claude.json writes are the user's to run with `!`; reads pass.
+_MCP_REGISTRATION_VERBS = frozenset({"add", "add-json", "add-from-claude-desktop", "remove", "reset-project-choices"})
+_CLAUDE_CONFIG_WRITE_VERBS = frozenset({"set", "add", "remove", "rm"})
+_USER_CONFIG_PATH = re.compile(r"(?:^|[/\\~}:]|\$home|\$env:userprofile)\.claude\.json$", re.IGNORECASE)
+_USER_CONFIG_READERS = frozenset({
+    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "findstr", "jq", "type", "get-content", "gc",
+    "select-string", "sls", "ls", "dir", "get-item", "gi", "get-childitem", "gci", "test-path", "test", "[", "stat",
+    "wc", "file", "diff", "cmp", "sha256sum", "md5sum", "get-filehash", "du",
+})
+_INLINE_INTERPRETERS = frozenset({"python", "python3", "py", "node", "ruby", "perl", "php", "deno", "bun"})
+_REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
+
+
+def _redirects_to_user_config(stage):
+    """단계가 ~/.claude.json 으로 출력을 돌리는가 — 따옴표 안의 `>` 는 글자다. 따옴표가 깨졌으면 `>` 뒤 언급을 쓰기로 본다.
+    Does the stage redirect output into ~/.claude.json? A quoted `>` is text; broken quoting fails closed."""
+    try:
+        lexer = shlex.shlex(stage, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return bool(re.search(r">[^>]*\.claude\.json", stage, re.IGNORECASE))
+    return any(_REDIRECT_TOKEN.fullmatch(tok) and k + 1 < len(tokens) and ".claude.json" in tokens[k + 1].lower()
+               for k, tok in enumerate(tokens))
+
+
+def _user_config_change(head, rest, stage):
+    """MCP 서버 등록 변경 · ~/.claude.json 쓰기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일 때만 본다.
+    The reason for an MCP registration change or a ~/.claude.json write, else None."""
+    if head == "claude":
+        # 전역 옵션 값(`--model haiku`)이 앞에 와도 — `mcp` · `config` 낱말을 찾아 그 뒤 첫 비옵션 낱말을 동사로 본다(Cursor #1987)
+        # find the subcommand word itself; a global option value may stand before it
+        words = [w.lower() for w in rest]
+        for k, word in enumerate(words):
+            verb = next((w for w in words[k + 1:] if not w.startswith("-")), "") if word in ("mcp", "config") else ""
+            if word == "mcp" and verb in _MCP_REGISTRATION_VERBS:
+                return f"claude mcp {verb} — MCP 서버 등록 변경(사용자 범위 설정)"
+            if word == "config" and verb in _CLAUDE_CONFIG_WRITE_VERBS:
+                return f"claude config {verb} — 사용자 범위 Claude 설정 변경"
+    if _redirects_to_user_config(stage):
+        return "~/.claude.json 으로 출력 — 사용자 범위 Claude 설정 변경"
+    if head in _USER_CONFIG_READERS:
+        return None
+    if any(_USER_CONFIG_PATH.search(w) for w in rest):
+        return f"`{head}` 가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+    # 판 붙은 python(`python3.12`)도 — 같은 파일의 python 머리 판정을 쓴다(Cursor #1987) / versioned python heads too
+    interpreter = head in _INLINE_INTERPRETERS or _PYTHON_HEAD.fullmatch(head)
+    if interpreter and any(".claude.json" in w.lower() for w in rest):
+        return f"`{head}` 인라인 코드가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+    return None
 
 
 def _inner_shell(head):
@@ -4520,7 +4752,9 @@ def _judge(payload):
     elif hint == _SAFE_DOTENV:
         safe = f".env 는 값 없이 확인하세요:\n  {_SAFE_DOTENV}\n\n"
     elif hint == _SAFE_SEARCH:
-        safe = f"재귀 검색은 .env 를 건너뛰는 방법으로:\n  {_SAFE_SEARCH}\n\n"
+        safe = f"재귀 검색은 .env 를 건너뛰고 개수 · 파일 목록만:\n  {_SAFE_SEARCH}\n\n"
+    elif hint == _SAFE_VALUE_SEARCH:
+        safe = f"비밀값 꼴 검색은 개수 · 파일 · 커밋 목록만 내는 꼴로:\n  {_SAFE_VALUE_SEARCH}\n\n"
     else:
         safe = f"이름만 필요하면 값을 먼저 잘라내세요:\n  {hint}\n\n"
 
