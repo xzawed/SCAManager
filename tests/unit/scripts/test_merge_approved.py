@@ -1133,6 +1133,12 @@ def test_a_delegated_merge_outside_the_ledger_scope_is_refused(approval_body, ne
     assert any(needle in p for p in problems), problems
 
 
+def test_a_prefix_of_an_existing_id_is_not_in_the_ledger_even_when_the_pr_names_it():
+    """PR 이 `P1-1` 을 적어도 원장에는 `**P1-12**` 뿐이다 — 굵은 표지까지 맞춰야 한다."""
+    problems = _decide(_ledger_state(approval_body=_delegated(items="P1-1"), title="fix(x) (원장 #1963 P1-1)"))
+    assert any("«P1-1» 이 원장에 없다" in p for p in problems), problems
+
+
 def test_a_decided_question_is_scope():
     assert _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"),
                                  title="fix(x) (원장 #1963 «정할 것» 17)")) == []
