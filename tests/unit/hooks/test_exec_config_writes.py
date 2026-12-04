@@ -46,6 +46,18 @@ _SHELL_WRITES = [
     ("cp -rt .git/hooks hook.sh", "bash"),
     ("'x' > .git\\hooks\\pre-commit", "powershell"),
     ("'x' >> .git\\config", "powershell"),
+    # Grok 8387e349 — 경로 표기 · git 폴더 펼침 · 폴더 목적지 · 이름 바꾸기 · 그 밖의 쓰는 명령
+    ("echo x > ./.git//config", "bash"),
+    ("echo x > .git/./config", "bash"),
+    ("echo x >> \"$(git rev-parse --git-dir)/config\"", "bash"),
+    ("echo x > \"$GIT_DIR/hooks/pre-commit\"", "bash"),
+    ("cp hook.sh \"$(git rev-parse --git-path hooks)/pre-commit\"", "bash"),
+    ("Copy-Item -Path config -Destination .git", "powershell"),
+    ("cp /tmp/.pre-commit-config.yaml .", "bash"),
+    ("Rename-Item .pre-commit-config.yaml.new .pre-commit-config.yaml", "powershell"),
+    ("truncate -s 0 .git/config", "bash"),
+    ("tar -C .git/hooks -xf hooks.tar", "bash"),
+    ("unzip -o hooks.zip -d .git/hooks", "bash"),
 ]
 
 
@@ -78,6 +90,9 @@ _GIT_CONFIG_EXEC = [
     "GIT_CONFIG_PARAMETERS=\"'alias.x=!echo hi'\" git x",
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!echo hi' git x",
     "export GIT_CONFIG_GLOBAL=/tmp/evil.ini",
+    # Grok 0d49ad8b — alias 밖의 `!` 값 · 도구 실행 경로 / `!` outside aliases, tool executable paths
+    "git config submodule.plugins.update '!git fetch --all'",
+    "git config --global mergetool.nvim.path /usr/bin/nvim",
 ]
 
 
@@ -100,6 +115,10 @@ _HONEST = [
     ("git config --unset-all alias.zz '^!'", "bash"),
     ("git -c color.ui=never log --oneline -5", "bash"),
     ("GIT_EDITOR=true git rebase --continue", "bash"),
+    # Grok 0d49ad8b 오탐 — `!` 가 앞이 아닌 alias · 실행하지 않는 환경 설정 · 맨 이름 credential helper
+    ("git config alias.wip \"commit -m 'WIP!'\"", "bash"),
+    ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0='Ada' git status", "bash"),
+    ("git config --global credential.helper manager", "bash"),
     ("cat .git/config", "bash"),
     ("grep -n hooks .claude/settings.json", "bash"),
     ("cp .pre-commit-config.yaml /tmp/backup.yaml", "bash"),
@@ -111,6 +130,13 @@ _HONEST = [
     ("py -3 -m pre_commit install", "bash"),
     ("git commit -m \"fix: .git/config 쓰기는 사용자 몫\"", "bash"),
     ("Get-Content .claude\\settings.json", "powershell"),
+    # Grok 8387e349 — 읽기만 하는 인라인 코드 · .NET 읽기 · git 폴더 펼침 읽기 / reads stay open
+    ("python -c \"print(open('.pre-commit-config.yaml').read())\"", "bash"),
+    ("[IO.File]::OpenRead('.claude/settings.json')", "powershell"),
+    ("cat \"$(git rev-parse --git-dir)/config\"", "bash"),
+    ("ls \"$(git rev-parse --git-path hooks)\"", "bash"),
+    ("tar -czf /tmp/settings.tgz .claude/settings.json", "bash"),
+    ("Rename-Item notes.txt notes.md", "powershell"),
 ]
 
 

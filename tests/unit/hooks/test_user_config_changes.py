@@ -43,6 +43,7 @@ _CHANGES = [
     ("jq '.x=1' ~/.claude.json > /tmp/c.json && mv /tmp/c.json ~/.claude.json", "bash"),
     ("python -c \"import os; open(os.path.expanduser('~/.claude.json'), 'w')\"", "bash"),
     ("Set-Content -Path $HOME\\.claude.json -Value '{}'", "powershell"),
+    ("Set-Content -Path $HOME\\.claude.json* -Value '{}'", "powershell"),  # Grok a6ca80da — 와일드카드 쓰기
 ]
 
 
@@ -68,6 +69,13 @@ _CONTENT_READS = [
     # Claude Code 가 남기는 백업도 같은 내용이다 / the backups Claude Code keeps hold the same content
     ("cat ~/.claude.json.backup", "bash"),
     ("cat ~/.claude/backups/.claude.json.backup.1733000000000", "bash"),
+    # Grok a6ca80da — 끝 와일드카드 · 메타데이터를 읽기로 넘기는 파이프 · 변수에 담은 .NET 호출
+    ("cat ~/.claude.json*", "bash"),
+    ("cat ~/.claude*", "bash"),
+    ("Get-Content $HOME\\.claude.json*", "powershell"),
+    ("Get-Item $HOME\\.claude.json | Get-Content", "powershell"),
+    ("ls ~/.claude.json | xargs cat", "bash"),
+    ("$p = \"$HOME\\.claude.json\"; [IO.File]::ReadAllText($p)", "powershell"),
 ]
 
 
@@ -86,6 +94,9 @@ _METADATA_AND_MENTIONS = [
     ("ls -la ~/.claude.json", "bash"),
     ("Test-Path $HOME\\.claude.json", "powershell"),
     ("git commit -m \"docs: ~/.claude.json 바꾸기는 사용자 몫\"", "bash"),
+    ("ls ~/.claude.json* | wc -l", "bash"),  # bash 파이프 뒤는 이름 글자를 받는다 / bash pipes pass the names
+    ("Get-Item $HOME\\.claude.json | Select-Object Length", "powershell"),
+    ("cat *.json", "bash"),  # bash 의 `*` 는 점 파일을 고르지 않는다 / bash globs skip dotfiles
 ]
 
 
