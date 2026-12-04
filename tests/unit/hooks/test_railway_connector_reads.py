@@ -44,7 +44,7 @@ def _run(tool_name):
 
 # 커넥터의 읽기 — CLI 의 자율 읽기(status · whoami · list · logs · metrics · docs · deployment/domain list)와 같은 것
 # connector reads matching the CLI reads that are already autonomous
-_CONNECTOR_READS = ["list-deployments", "get-logs", "get-status", "environment-status", "whoami", "list-projects",
+_CONNECTOR_READS = ["list-deployments", "get-logs", "whoami", "list-projects",
                     "list-workspaces", "list-services", "get-service-metrics", "http-error-rate", "http-requests",
                     "http-response-time", "search-docs", "fetch-docs", "list-domains", "domain-status"]
 
@@ -91,5 +91,18 @@ def test_the_connector_variable_listing_is_a_value_dump():
 def test_a_hyphen_read_name_is_not_read_through_underscores():
     """🔴 대조군 — 로컬 MCP 의 밑줄 읽기 이름과 섞지 않는다: 커넥터의 `get-service-config` 는 로컬의 `get_service_config`
     가 허용이어도 막는다(값 확인 전)."""
-    assert _MOD.decide_mcp_production_access("mcp__railway__get_service_config") is None
+    assert _MOD.decide_mcp_production_access("mcp__railway__environment_status") is None
     assert _MOD.decide_mcp_production_access(_CONNECTOR + "get-service-config")
+
+
+# 설정 · 변수가 섞일 수 있는데 값이 없음을 재지 않은 읽기 — 사용자 `!` 실측 전까지 막는다(원장 #1963 N04 P2-40 · P2-43):
+# 로컬 서버를 CLI 내장 서버로 바꾼 뒤 다시 재지 않은 설정 읽기, staged patch(`pendingWork`)를 내는 커넥터 상태 둘.
+# Reads that may carry settings or staged variables and were never measured value-free: denied until measured.
+_UNMEASURED = ["mcp__railway__get_service_config", _CONNECTOR + "get-status", _CONNECTOR + "environment-status",
+               "mcp__plugin_railway_railway__get-status", "mcp__plugin_railway_railway__environment-status"]
+
+
+@pytest.mark.parametrize("tool", _UNMEASURED)
+def test_an_unmeasured_settings_read_is_denied(tool):
+    """값이 없음을 재지 않은 설정 · 상태 읽기는 막는다 — 표의 이름 하나라도 남으면 red."""
+    assert _MOD.decide_mcp_production_access(tool), tool

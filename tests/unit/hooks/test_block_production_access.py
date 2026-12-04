@@ -348,7 +348,6 @@ def test_powershell_call_operator_is_denied(command):
 _ALLOWED_MCP = [
     "mcp__railway__list_deployments",
     "mcp__railway__get_logs",
-    "mcp__railway__get_service_config",
     "mcp__railway__list_services",
     "mcp__railway__environment_status",
     "mcp__railway__whoami",
@@ -364,6 +363,8 @@ _ALLOWED_MCP = [
 ]
 
 _DENIED_MCP = [
+    # 설정 읽기 — 값이 없음을 사용자 `!` 로 재기 전까지 막는다(원장 #1963 N04 P2-40) / until measured value-free
+    "mcp__railway__get_service_config",
     "mcp__railway__deploy",
     "mcp__railway__set_variables",
     "mcp__railway__update_service",

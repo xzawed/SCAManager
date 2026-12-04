@@ -120,7 +120,7 @@ def _is_railway_cli(tok):
 
 
 _SAFE_IDIOM = ('railway variables --kv | cut -d= -f1 | grep -i CRON\n'
-               "  무해 이름(PYTHON* · LANG · LC_* · CLAUDE_PROJECT_* · MSYS* · TEMP/TMP · TERM · SHELL · PATH)의 값은 줄 머리에 "
+               "  무해 이름(PYTHON* · LANG · LC_* · CLAUDE_PROJECT_* · MSYS* · TEMP/TMP/TMPDIR · TERM · SHELL · PATH)의 값은 줄 머리에 "
                "고정해 고르면 된다: env | grep '^PYTHON' · env | grep '^LANG=' · printenv PYTHONUTF8")
 _SAFE_CONFIG = "py -3 scripts/railway_config.py"
 _SAFE_ENV = "$env:NAME  (YAML 의 env: 키를 찾는 grep 이면 콜론을 빼고 개수 · 파일만: grep -c 'env' <파일>)"
@@ -332,7 +332,8 @@ def _lists_environment(stage):
 _DATA_ARGUMENT_COMMANDS = frozenset({"grep", "egrep", "fgrep", "findstr", "echo", "printf", "ls", "dir", "cat", "head",
                                      "tail", "wc", "uniq", "cut", "tr"})
 # 사용자 결정(11-28 «무해 이름 목록만 허용») — 값이 비밀이 아닌 이름 · 접두사. 정확한 이름은 그 이름만, 접두사는 그 아래 전부.
-# User decision 2026-11-28: names and prefixes whose values are not secret.
+# `TMPDIR` 은 결정 목록 밖이다 — (에이전트 추가 · TEMP/TMP 의 POSIX 이름, 원장 #1963 N04 P2-43).
+# User decision 2026-11-28: names and prefixes whose values are not secret; TMPDIR was added by the agent.
 _HARMLESS_ENV_NAMES = frozenset({"LANG", "TEMP", "TMP", "TMPDIR", "TERM", "SHELL", "PATH"})
 _HARMLESS_ENV_PREFIXES = ("PYTHON", "LC_", "CLAUDE_PROJECT_", "MSYS")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -2401,18 +2402,21 @@ _PROD_MAX_DEPTH = 4
 # 읽기 MCP 도구 — Railway 는 이것만 통과(허용 목록). Supabase 는 SQL · 마이그레이션 · 배포 · 브랜치 조작을 막는다
 # (어느 프로젝트를 가리키는지 훅은 모른다 — DB 를 바꾸거나 SQL 을 도는 도구는 운영 DB 접근으로 본다).
 # Read-only MCP tools (allowlists); the hook cannot tell which project a server points at.
+# 🔴 설정 · 변수가 섞일 수 있는 읽기는 값이 없음을 사용자 `!` 로 잰 뒤에만 넣는다(원장 #1940 이관 #1917-6 · 사용자 결정
+#    11-28). 로컬 서버를 CLI 내장 서버로 바꾼 뒤 다시 재지 않은 `get_service_config`(시작 명령 · 빌드 설정), staged patch
+#    (`pendingWork`)를 내는 커넥터 `get-status` · `environment-status` 는 그래서 뺐다(원장 #1963 N04 P2-40 · P2-43).
+# Reads that may carry settings or variables enter only after a user `!` measurement shows no values.
 _PROD_RAILWAY_MCP_READS = frozenset({
     "list_deployments", "get_logs", "environment_status", "list_services", "list_projects", "list_workspaces",
     "whoami", "docs_search", "docs_fetch", "http_error_rate", "http_requests", "http_response_time",
-    "service_metrics", "get_service_config", "domain_status", "list_domains", "list_tcp_proxies",
+    "service_metrics", "domain_status", "list_domains", "list_tcp_proxies",
     "get_tcp_proxy", "private_network_status", "search_templates", "authenticate", "complete_authentication",
 })
-# claude.ai Railway 커넥터의 하이픈 이름 읽기 — CLI 의 자율 읽기(status · whoami · list · logs · metrics · docs ·
-# deployment/domain list)와 같은 것만이다. 설정 · 변수가 섞일 수 있는 도구(`describe-service` · `get-service-config` 등)는
-# 값이 없음을 확인하기 전까지 넣지 않는다(원장 #1940 이관 #1917-6 · 사용자 결정 11-28 권장안).
+# claude.ai Railway 커넥터의 하이픈 이름 읽기 — CLI 의 자율 읽기(whoami · list · logs · metrics · docs · deployment/domain
+# list)와 같은 것만이다. 설정 · 변수가 섞일 수 있는 도구(`describe-service` · `get-service-config` 등)는 위와 같다.
 # The claude.ai Railway connector's hyphenated reads, limited to those matching the autonomous CLI reads.
 _PROD_RAILWAY_CONNECTOR_READS = frozenset({
-    "list-deployments", "get-logs", "get-status", "environment-status", "list-projects", "list-workspaces",
+    "list-deployments", "get-logs", "list-projects", "list-workspaces",
     "list-services", "get-service-metrics", "http-error-rate", "http-requests", "http-response-time", "search-docs",
     "fetch-docs", "list-domains", "domain-status",
 })
