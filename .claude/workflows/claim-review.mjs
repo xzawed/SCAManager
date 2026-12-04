@@ -61,5 +61,5 @@ return await agent([
   `위협 모형: ${THREAT}`,
   '반례를 적어도 세 갈래 시도하고(tried), 반례마다 정확한 입력 · 코드가 하는 일 · PLAUSIBLE/EXOTIC 를 적는다.',
   '판정: 반례가 없으면 SURVIVES, EXOTIC 만 있거나 PLAUSIBLE 이 핵심을 깨지 않으면 WEAKENED, PLAUSIBLE 반례가 주장을 깨면 BROKEN.',
-  '애매하면 SURVIVES 보다 WEAKENED 쪽을 고른다.',
+  '두 판정 사이에서 애매하면 더 나쁜 쪽(SURVIVES 보다 WEAKENED · WEAKENED 보다 BROKEN)을 고른다.',
 ].join('\n'), { label: `claim-review #${args.pr}`, phase: 'Review', schema: VERDICT })
