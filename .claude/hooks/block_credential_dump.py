@@ -3573,12 +3573,13 @@ def _executing_git_setting(key, value):
 def _git_alias_config(text):
     """`config …` 별칭이 실행하는 설정을 넣는가 — 열린 래퍼(키 없음)이거나, 키가 실행 키면 호출 때 값이 붙는다.
     Does a `config …` alias set an executing value? An open wrapper or an executing key takes its value at call time."""
+    head = text.split(maxsplit=1)
+    if not head or head[0].lower() != "config":
+        return False  # 따옴표를 풀기 전에 — `commit -m it's …` 같은 별칭은 config 가 아니다(Grok 0d49ad8b 확인 판)
     try:
         words = shlex.split(text)
     except ValueError:
-        return True
-    if not words or words[0].lower() != "config":
-        return False
+        return True  # 따옴표가 깨진 config 별칭은 읽을 수 없다 — 막는 쪽 / an unreadable config alias fails closed
     args = words[1:]
     if _git_config_args(args):
         return True

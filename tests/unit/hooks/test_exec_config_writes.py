@@ -165,6 +165,7 @@ _HONEST = [
     # Grok 0d49ad8b 마지막 재판정 오탐 — 인자 붙은 표준 helper · 읽기만 하는 config 별칭
     ("git config --global credential.helper 'cache --timeout=300'", "bash"),
     ("git config alias.email \"config user.email\"", "bash"),
+    ("git config alias.wip \"commit -m it's a wip\"", "bash"),  # Grok 0d49ad8b 확인 판 — 짝 없는 따옴표 / unbalanced quote
     ("git config --global init.defaultBranch main", "bash"),
 ]
 
