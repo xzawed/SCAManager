@@ -688,9 +688,11 @@ def _command_words(text: str) -> list[str]:
         values = _PASS_THROUGH_OPTIONS.get(_command_name(word))
         if values is not None:
             i += 1
-            while i < len(words) and words[i].startswith("-"):  # `--` 도 여기서 건너뛴다 / `--` is skipped here too
+            while i < len(words) and words[i].startswith("-"):
                 flag = words[i]
                 i += 1
+                if flag == "--":
+                    break  # 옵션 끝 — 다음 낱말은 `-` 로 시작해도 프로그램이다 / options end; the next word is the program
                 if flag in values:
                     i += 1  # 그 옵션의 값 / that option's value
             continue

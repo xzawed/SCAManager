@@ -96,6 +96,8 @@ _STAYS_ALLOWED = [
     pytest.param(_script("bash -sc 'cat > run.sh' <<'EOF'", _POST_DIRTY), id="dash-c-wins-over-dash-s"),
     pytest.param(_script("bash -e run.sh <<'EOF'", _POST_DIRTY), id="script-file-operand-gets-stdin-as-data"),
     pytest.param(_script("bash -- run.sh <<'EOF'", _POST_DIRTY), id="script-file-after-double-dash"),
+    # 앞붙임의 `--` 뒤 낱말은 `-` 로 시작해도 실행할 프로그램이다 — 그 프로그램의 stdin 은 데이터(Grok aac95f30)
+    pytest.param(_script("sudo -- -x bash <<'EOF'", _POST_DIRTY), id="program-named-like-an-option-after-double-dash"),
     pytest.param(_script("bash 3<<'EOF'", _POST_DIRTY), id="heredoc-on-another-fd-is-not-stdin"),
     pytest.param(_script("gh pr comment 1 --body-file - <<'EOF'", "use gh pr comment --body-file dirty.md"),
                  id="published-text-mentioning-gh"),
