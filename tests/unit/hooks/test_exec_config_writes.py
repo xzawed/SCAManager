@@ -110,6 +110,7 @@ _GIT_CONFIG_EXEC = [
     "git config --global init.templateDir ~/.config/git/templates",
     "git config alias.c config",
     "git config alias.p 'config core.pager'",
+    "git config alias.z \"config alias.x '!echo hi'\"",
     "git config imap.tunnel 'ssh -q host /usr/bin/imapd'",
 ]
 
