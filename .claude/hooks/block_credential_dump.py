@@ -2910,7 +2910,7 @@ def decide_production_access(command, shell=None, channels=None):
     verdict: honest shapes are covered; calls inside script files or encoded commands are out of reach."""
     if shell is not None:
         _CONTEXT["shell"] = shell
-    reason = _prod_decide_text(command or "", 0)
+    reason = _dotnet_file_access(command or "") or _prod_decide_text(command or "", 0)
     if reason is None:
         # 명령 자리 순회는 판정이다 — 죽으면 main 순회처럼 main() 의 «판정 불가»(표지 있는 호출만 막음)로 간다.
         # The command-position walk is part of the verdict; a crash is unjudged, like one in main's walk.
@@ -3178,7 +3178,7 @@ def _command_stage(stage, earlier, depth, channels):
         # `이름 = 1` · `이름 =1` 해시 테이블 키, `이름 { … }` switch 라벨 — 머리가 railway 든 스크립트 이름이든 호출이 아니다
         # (워크플로 패스 wf_f44bc84a-458 · wf_b8f2f206-703) / a hashtable key or a switch label is never a call
         return None
-    reason = _user_config_change(head, rest, stage)
+    reason = _user_config_change(head, rest, stage) or _exec_config_change(head, rest, stage)
     if reason:
         return reason
     args = _prod_railway_args(head, rest)
@@ -3198,39 +3198,46 @@ def _command_stage(stage, earlier, depth, channels):
     return _walk_as(_inner_shell(head), inner, depth + 1, channels) if inner else None
 
 
-# ── MCP 서버 등록 · 사용자 범위 Claude 설정 변경 (원장 #1963 N04 P2-41 · 12-04 사용자 결정 «세 가지 모두») ──────────────
+# ── MCP 서버 등록 · 사용자 범위 Claude 설정 변경 · 내용 읽기 (원장 #1963 N04 P2-41 · N06 P2-85 · 12-04 사용자 결정) ────────
 # `claude mcp add|remove …` 와 `~/.claude.json` 쓰기는 이 PC 의 모든 프로젝트가 쓰는 운영 접속 채널을 바꾼다 — 사용자가 `!` 로
-# 한다. 서버 이름은 자유 글자라 운영 서버인지 가를 수 없어 모든 서버의 등록 변경을 막는다. 읽기(`claude mcp list|get` · cat ·
-# jq)는 결정 범위 밖이라 통과한다. 파일 도구의 쓰기는 편집 훅(`check_edit_allowed.py`)이 막는다.
-# MCP registration changes and ~/.claude.json writes are the user's to run with `!`; reads pass.
+# 한다. 서버 이름은 자유 글자라 운영 서버인지 가를 수 없어 모든 서버의 등록 변경을 막는다. 그 파일에는 MCP 서버의 env · 헤더
+# 값이 실릴 수 있어 내용을 내는 읽기(cat · jq · `claude mcp get`)도 막는다 — 있는지 · 크기 같은 메타데이터와 `claude mcp list`
+# 는 통과한다. 파일 도구의 쓰기는 편집 훅(`check_edit_allowed.py`)이, 읽기는 settings.json 의 Read 거부가 막는다.
+# MCP registration changes, ~/.claude.json writes and content reads are the user's to run with `!`; metadata passes.
 _MCP_REGISTRATION_VERBS = frozenset({"add", "add-json", "add-from-claude-desktop", "remove", "reset-project-choices"})
 _CLAUDE_CONFIG_WRITE_VERBS = frozenset({"set", "add", "remove", "rm"})
 _USER_CONFIG_PATH = re.compile(r"(?:^|[/\\~}:]|\$home|\$env:userprofile)\.claude\.json$", re.IGNORECASE)
-_USER_CONFIG_READERS = frozenset({
-    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "findstr", "jq", "type", "get-content", "gc",
-    "select-string", "sls", "ls", "dir", "get-item", "gi", "get-childitem", "gci", "test-path", "test", "[", "stat",
-    "wc", "file", "diff", "cmp", "sha256sum", "md5sum", "get-filehash", "du",
+# 내용을 내지 않는 머리 — 있는지 · 크기 · 해시 · 이름만 / heads that never print the file's content
+_USER_CONFIG_METADATA = frozenset({
+    "ls", "dir", "get-item", "gi", "get-childitem", "gci", "test-path", "test", "[", "stat", "wc", "file", "du",
+    "sha256sum", "md5sum", "get-filehash",
 })
 _INLINE_INTERPRETERS = frozenset({"python", "python3", "py", "node", "ruby", "perl", "php", "deno", "bun"})
 _REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
 
 
-def _redirects_to_user_config(stage):
-    """단계가 ~/.claude.json 으로 출력을 돌리는가 — 따옴표 안의 `>` 는 글자다. 따옴표가 깨졌으면 `>` 뒤 언급을 쓰기로 본다.
-    Does the stage redirect output into ~/.claude.json? A quoted `>` is text; broken quoting fails closed."""
+def _redirect_targets(stage):
+    """단계의 (출력 대상, 입력 대상) — 따옴표 안의 `>` · `<` 는 글자다. 따옴표가 깨졌으면 기호 뒤 낱말을 대상으로 본다.
+    `2>&1` 같은 fd 복제는 대상이 아니다. (output targets, input targets); a quoted `>` is text, broken quoting fails closed."""
     try:
         lexer = shlex.shlex(stage, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
-        return bool(re.search(r">[^>]*\.claude\.json", stage, re.IGNORECASE))
-    return any(_REDIRECT_TOKEN.fullmatch(tok) and k + 1 < len(tokens) and ".claude.json" in tokens[k + 1].lower()
-               for k, tok in enumerate(tokens))
+        return re.findall(r">+\|?\s*([^\s>]+)", stage), re.findall(r"(?<!<)<(?![<(])\s*([^\s<]+)", stage)
+    outputs, inputs = [], []
+    for k, tok in enumerate(tokens[:-1]):
+        target = tokens[k + 1]
+        if _REDIRECT_TOKEN.fullmatch(tok) and not (tok.endswith("&") and target.isdigit()):
+            outputs.append(target)
+        elif tok == "<":
+            inputs.append(target)
+    return outputs, inputs
 
 
 def _user_config_change(head, rest, stage):
-    """MCP 서버 등록 변경 · ~/.claude.json 쓰기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일 때만 본다.
-    The reason for an MCP registration change or a ~/.claude.json write, else None."""
+    """MCP 서버 등록 변경 · ~/.claude.json 쓰기 · 내용 읽기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일
+    때만 본다. The reason for an MCP registration change, a ~/.claude.json write or content read, else None."""
     if head == "claude":
         # 전역 옵션 값(`--model haiku`)이 앞에 와도 — `mcp` · `config` 낱말을 찾아 그 뒤 첫 비옵션 낱말을 동사로 본다(Cursor #1987)
         # find the subcommand word itself; a global option value may stand before it
@@ -3239,18 +3246,244 @@ def _user_config_change(head, rest, stage):
             verb = next((w for w in words[k + 1:] if not w.startswith("-")), "") if word in ("mcp", "config") else ""
             if word == "mcp" and verb in _MCP_REGISTRATION_VERBS:
                 return f"claude mcp {verb} — MCP 서버 등록 변경(사용자 범위 설정)"
+            if word == "mcp" and verb == "get":
+                return "claude mcp get — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
             if word == "config" and verb in _CLAUDE_CONFIG_WRITE_VERBS:
                 return f"claude config {verb} — 사용자 범위 Claude 설정 변경"
-    if _redirects_to_user_config(stage):
+    outputs, inputs = _redirect_targets(stage)
+    if any(".claude.json" in target.lower() for target in outputs):
         return "~/.claude.json 으로 출력 — 사용자 범위 Claude 설정 변경"
-    if head in _USER_CONFIG_READERS:
+    if any(_USER_CONFIG_PATH.search(target) for target in inputs):
+        return f"`{head}` 가 ~/.claude.json 을 입력으로 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
+    if head in _USER_CONFIG_METADATA:
         return None
     if any(_USER_CONFIG_PATH.search(w) for w in rest):
-        return f"`{head}` 가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+        return f"`{head}` 가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 읽기 · 변경"
     # 판 붙은 python(`python3.12`)도 — 같은 파일의 python 머리 판정을 쓴다(Cursor #1987) / versioned python heads too
     interpreter = head in _INLINE_INTERPRETERS or _PYTHON_HEAD.fullmatch(head)
     if interpreter and any(".claude.json" in w.lower() for w in rest):
-        return f"`{head}` 인라인 코드가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+        return f"`{head}` 인라인 코드가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 읽기 · 변경"
+    return None
+
+
+# ── 실행을 정의하는 설정 쓰기 (원장 #1963 N06 P2-84 · 12-04 사용자 결정 «셸 쓰기 + 실행 값 둘 다») ────────────────────────
+# git 설정 · git 훅 · pre-commit 설정 · Claude 설정은 뒤에 오는 평범한 명령(`git x` · 커밋 · 세션)이 무엇을 돌릴지 정한다 —
+# 거기에 셸로 쓰면 이 훅이 못 보는 곳에서 명령이 돈다. 셸 쓰기는 목적지만 본다(읽기 · 밖으로 복사는 통과). git config ·
+# `git -c` 는 실행하는 값(`!` alias · 명령을 받는 키)만 막는다. 상세는 작성자 메모.
+# Shell writes into files that define what later runs, and git settings whose values execute, are the user's.
+_EXEC_CONFIG_FILE = re.compile(
+    r"(?:^|[/\\~}:])(?:\.git[/\\](?:worktrees[/\\][^/\\]+[/\\])?config(?:\.worktree)?|\.git[/\\]hooks(?:[/\\][^/\\]*)?"
+    r"|\.gitconfig|\.config[/\\]git[/\\]config|\.pre-commit-config\.ya?ml|\.claude[/\\]settings(?:\.local)?\.json)$",
+    re.IGNORECASE)
+# 목적지가 폴더면 그 안에 원본 이름으로 쓴다 — `cp config .git` / a directory destination keeps the source's name
+_EXEC_CONFIG_DIR = re.compile(
+    r"(?:(?:^|[/\\~}:])(?:\.git|\.git[/\\]hooks|\.claude|\.config[/\\]git)|^(?:~|\$home|\$\{home\}|\$env:userprofile))"
+    r"[/\\]?$", re.IGNORECASE)
+# 인라인 코드 · .NET 호출 인자 안의 언급(따옴표 · 이스케이프가 붙는다) / a mention inside code text
+_EXEC_CONFIG_MENTION = re.compile(
+    r"\.git[/\\]+(?:worktrees[/\\]+[^/\\'\"]+[/\\]+)?config|\.git[/\\]+hooks|\.gitconfig|\.config[/\\]+git[/\\]+config"
+    r"|\.pre-commit-config\.ya?ml|\.claude[/\\]+settings(?:\.local)?\.json", re.IGNORECASE)
+_COPY_HEADS = frozenset({"cp", "mv", "install", "ln", "rsync", "copy-item", "cpi", "copy", "move-item", "mi", "move"})
+_TEE_HEADS = frozenset({"tee", "tee-object"})
+_INPLACE_HEADS = frozenset({"sed", "perl"})
+_DOWNLOAD_HEADS = frozenset({"curl", "wget", "invoke-webrequest", "iwr"})
+_PS_WRITE_HEADS = frozenset({"set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni"})
+_PS_PATH_OPTIONS = frozenset({"-path", "-filepath", "-literalpath", "-pspath", "-lp", "-outfile"})
+_COPY_VALUE_OPTIONS = frozenset({"-m", "-o", "-g", "-e", "--mode", "--owner", "--group", "-path", "-literalpath"})
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})
+_DOTNET_FILE_CALL = re.compile(r"\[(?:system\.)?io\.file\]::(\w+)", re.IGNORECASE)
+_DOTNET_WRITE_METHODS = ("write", "append", "create", "copy", "move", "replace", "open")
+
+
+def _exec_config_target(path):
+    """이 목적지가 실행을 정의하는 파일인가 / is this destination an execution-defining file?"""
+    return bool(path) and bool(_EXEC_CONFIG_FILE.search(path))
+
+
+def _copy_destinations(rest):
+    """복사 · 이동 · 링크의 실제 목적지들 — `-t`/`-Destination` 값이나 마지막 위치 인자, 폴더면 그 안의 원본 이름.
+    The effective destinations of a copy/move/link: the target option or the last positional, joined if a folder."""
+    positional, target, k = [], None, 0
+    while k < len(rest):
+        word, low = rest[k], rest[k].lower()
+        if low in ("-t", "--target-directory", "-destination") and k + 1 < len(rest):
+            target = rest[k + 1]
+            k += 2
+            continue
+        if low.startswith("--target-directory="):
+            target = word.split("=", 1)[1]
+        elif low in _COPY_VALUE_OPTIONS:
+            k += 2
+            continue
+        elif not word.startswith("-"):
+            positional.append(word)
+        k += 1
+    if target is None:
+        if len(positional) < 2:
+            return positional  # 인자 하나면 그 이름으로 지금 폴더에 — 목적지 자체로 본다 / one argument: judge it as is
+        target, positional = positional[-1], positional[:-1]
+    if _EXEC_CONFIG_DIR.search(target):
+        sep = "\\" if "\\" in target else "/"
+        return [target.rstrip("/\\") + sep + re.split(r"[/\\]", src.rstrip("/\\"))[-1] for src in positional] or [target]
+    return [target]
+
+
+def _ps_write_paths(rest):
+    """PowerShell 쓰기 명령의 경로 — 경로 옵션 값, 없으면 첫 위치 인자 / the path option values, else the first positional."""
+    paths, positional, k = [], [], 0
+    while k < len(rest):
+        low = rest[k].lower()
+        if low in _PS_PATH_OPTIONS and k + 1 < len(rest):
+            paths.append(rest[k + 1])
+            k += 2
+            continue
+        if low.startswith("-") and k + 1 < len(rest) and not rest[k + 1].startswith("-"):
+            k += 2  # 다른 옵션의 값(-Value · -Encoding …)은 경로가 아니다 / other options' values are not paths
+            continue
+        if not low.startswith("-"):
+            positional.append(rest[k])
+        k += 1
+    return paths or positional[:1]
+
+
+def _exec_config_write(head, rest, stage):
+    """실행을 정의하는 파일로의 셸 쓰기 사유 — 아니면 None / the reason for a shell write into an execution-defining file."""
+    outputs, _ = _redirect_targets(stage)
+    targets = list(outputs)
+    if head in _TEE_HEADS:
+        targets += [w for w in rest if not w.startswith("-")]
+    elif head in _COPY_HEADS:
+        targets += _copy_destinations(rest)
+    elif head in _INPLACE_HEADS and any(re.fullmatch(r"-[a-z]*i\S*|--in-place\S*", w) for w in rest):
+        targets += [w for w in rest if not w.startswith("-")]
+    elif head == "dd":
+        targets += [w[3:] for w in rest if w.lower().startswith("of=")]
+    elif head in _DOWNLOAD_HEADS:
+        targets += [w for w in rest if not re.match(r"[a-z][\w+.-]*://", w, re.IGNORECASE)]
+    elif head in _PS_WRITE_HEADS:
+        targets += _ps_write_paths(rest)
+    hit = next((t for t in targets if _exec_config_target(t)), None)
+    if hit:
+        return f"`{head}` 가 {hit} 에 쓴다 — 실행을 정의하는 설정 쓰기"
+    interpreter = head in _INLINE_INTERPRETERS or _PYTHON_HEAD.fullmatch(head)
+    if interpreter:
+        code = [rest[k + 1] for k, w in enumerate(rest[:-1]) if w in _INLINE_CODE_FLAGS]
+        if any(_EXEC_CONFIG_MENTION.search(c) for c in code):
+            return f"`{head}` 인라인 코드가 실행을 정의하는 설정 파일을 다룬다 — 실행을 정의하는 설정 쓰기"
+    return None
+
+
+# git 설정 중 값이 명령으로 도는 키 — 마지막 마디 / keys whose value runs as a command (last segment)
+_GIT_EXEC_LAST = frozenset({
+    "hookspath", "sshcommand", "editor", "pager", "fsmonitor", "askpass", "gitproxy", "external", "textconv", "driver",
+    "command", "cmd", "program", "alternaterefscommand", "difffilter", "packobjectshook", "uploadpack", "receivepack",
+    "defaultkeycommand",
+})
+_GIT_FILTER_LAST = frozenset({"clean", "smudge", "process"})
+_GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
+_GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c|--config-env\S*|config)(?:\s|=|$)", re.IGNORECASE)
+_GIT_GLOBAL_VALUE_OPTIONS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
+                                       "--list-cmds", "--attr-source"})
+_GIT_CONFIG_VALUE_OPTIONS = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"})
+_GIT_CONFIG_READ_FLAGS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                                    "--get-colorbool", "-l", "--list", "--unset", "--unset-all", "--remove-section"})
+_GIT_CONFIG_READ_VERBS = frozenset({"get", "list", "unset", "remove-section"})
+_GIT_CONFIG_EDIT = frozenset({"-e", "--edit", "edit", "--rename-section", "rename-section"})
+
+
+def _executing_git_setting(key, value):
+    """이 git 설정 값이 명령으로 도는가 / does this git setting's value run as a command?"""
+    parts = key.lower().split(".")
+    if len(parts) < 2:
+        return False
+    first, last, text = parts[0], parts[-1], value.strip()
+    if first == "alias":
+        # `!` 는 셸 실행, `-c` · `config` 를 품은 별칭은 다른 실행 설정을 거쳐 돈다 / shell or a detour via settings
+        return "!" in text or bool(_GIT_ALIAS_REDIRECT.search(text))
+    if first in ("include", "includeif") and last == "path":
+        return True  # 다른 파일의 설정을 끌어온다 — 그 파일은 이 판정 밖 / pulls in settings this hook never sees
+    if text.lower() in _GIT_BOOL_VALUES:
+        return False
+    if first == "pager" or (first == "filter" and last in _GIT_FILTER_LAST):
+        return True
+    if last == "helper":
+        return text.startswith("!") or bool(re.search(r"[/\\\s]", text))
+    return last in _GIT_EXEC_LAST
+
+
+def _git_config_args(args):
+    """`git config …` 인자의 실행 설정 사유 — 아니면 None / the reason when `git config` sets an executing value."""
+    positional, flags, k = [], set(), 0
+    while k < len(args):
+        low = args[k].lower()
+        if len(positional) > (1 if positional and positional[0].lower() == "set" else 0):
+            positional.append(args[k])  # 키 뒤는 값 — `-` 로 시작해도 / after the key comes the value, even `-c …`
+            k += 1
+            continue
+        if low in _GIT_CONFIG_VALUE_OPTIONS:
+            k += 2
+            continue
+        if low.startswith("-"):
+            if not (low.startswith("--") and "=" in low):
+                flags.add(low)
+        else:
+            positional.append(args[k])
+        k += 1
+    verb = positional[0].lower() if positional else ""
+    if flags & _GIT_CONFIG_EDIT or verb in _GIT_CONFIG_EDIT:
+        return "git config 편집 — 실행하는 git 설정 변경"
+    if flags & _GIT_CONFIG_READ_FLAGS or verb in _GIT_CONFIG_READ_VERBS:
+        return None
+    if verb == "set":
+        positional = positional[1:]
+    if len(positional) >= 2 and _executing_git_setting(positional[0], positional[1]):
+        return f"git config {positional[0]} — 실행하는 git 설정 변경"
+    return None
+
+
+def _git_exec_config(rest):
+    """git 의 전역 `-c` · `--config-env` 와 `git config` 가 실행하는 값을 넣는가 — 사유 또는 None.
+    The reason when git's `-c` / `--config-env` or `git config` sets a value that executes."""
+    k = 0
+    while k < len(rest):
+        word, low = rest[k], rest[k].lower()
+        if low.startswith("--config-env"):
+            spec = word.split("=", 1)[1] if "=" in word else (rest[k + 1] if k + 1 < len(rest) else "")
+            key = spec.split("=", 1)[0]
+            if _executing_git_setting(key, "!값은 환경 변수"):  # 값을 모른다 — 실행으로 본다 / unknown value: fail closed
+                return f"git --config-env {key} — 실행하는 git 설정 변경"
+        elif word == "-c" and k + 1 < len(rest):  # `-C <폴더>` 는 작업 폴더다 — 대소문자를 가른다 / -C is a directory
+            key, _, value = rest[k + 1].partition("=")
+            if _executing_git_setting(key, value):
+                return f"git -c {key} — 실행하는 git 설정 변경"
+        if low in _GIT_GLOBAL_VALUE_OPTIONS or word == "-C":
+            k += 1 if "=" in word else 2
+            continue
+        if word.startswith("-"):
+            k += 1
+            continue
+        return _git_config_args(rest[k + 1:]) if low == "config" else None
+    return None
+
+
+def _exec_config_change(head, rest, stage):
+    """실행을 정의하는 설정 변경의 사유 — 셸 쓰기 또는 git 의 실행 값 / shell write or executing git setting, else None."""
+    if head == "git":
+        reason = _git_exec_config(rest)
+        if reason:
+            return reason
+    return _exec_config_write(head, rest, stage)
+
+
+def _dotnet_file_access(command):
+    """`[IO.File]::…` 호출 — 단계의 인자 글자가 가려져 원래 명령 글자에서 본다(~/.claude.json 은 읽기 · 쓰기, 실행 설정 파일은
+    쓰기). The .NET file calls are judged on the raw text, since the stage masks their arguments."""
+    for match in _DOTNET_FILE_CALL.finditer(command):
+        method, tail = match.group(1), command[match.end(): match.end() + 400]
+        if ".claude.json" in tail.lower():
+            return f"[IO.File]::{method} — 사용자 범위 Claude 설정 읽기 · 변경"
+        if method.lower().startswith(_DOTNET_WRITE_METHODS) and _EXEC_CONFIG_MENTION.search(tail):
+            return f"[IO.File]::{method} — 실행을 정의하는 설정 쓰기"
     return None
 
 
