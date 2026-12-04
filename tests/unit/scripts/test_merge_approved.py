@@ -1244,8 +1244,10 @@ def test_a_comment_marker_inside_inline_code_is_text():
     prose = "\n## 메모\n\n- 닫히지 않은 `<!--` 는 막는다 · 뒤의 `-->` 가 앞의 `<!--` 를 닫는 꼴\n"
     body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
     assert _decide(_state(title="fix(x)", body=body)) == []
-    body = "- 첫 줄 `<!--` 언급\n" + _pr_body(verdicts=("WEAKENED", "SURVIVES")) + "- 끝 줄 `-->` 언급\n"
-    assert _decide(_state(title="fix(x)", body=body)) == []
+    # 코드 속 `<!--` ~ `-->` 사이의 BROKEN 절은 걷히지 않는다 — 보이는 판정이라 막는다
+    body = "- 첫 줄 `<!--` 언급\n" + _pr_body(verdicts=("BROKEN",)) + "- 끝 줄 `-->` 언급\n"
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("BROKEN" in p for p in problems) and not any("닫히지 않은" in p for p in problems), problems
     # 줄 중간의 ``` 는 같은 길이의 백틱으로만 닫힌다 — 뒤의 `x` 들과 짝을 어긋나게 맞추지 않는다(CommonMark 코드 구간)
     prose = "\n## 메모\n\n- ``` 와 ~~~ 를 한 짝으로 센다(`6c949414`) · 뒤의 `-->` 가 앞의 `<!--` 를 닫는다\n"
     body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
