@@ -1349,8 +1349,14 @@ _GIT_LOG_FAMILY = frozenset({"log", "show", "whatchanged", "reflog"})
 _GIT_DIFF_FAMILY = frozenset({"diff", "diff-tree", "diff-index", "diff-files"})
 _GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"})
 # 패치(값 줄)를 내는 git 플래그 / git flags that print patches
-_GIT_PATCH_FLAG = re.compile(r"-p|-u|-c|-m|--cc|--patch|--patch-with-stat|--patch-with-raw|--full-diff|-U\d*"
-                             r"|--unified(?:=.*)?|--word-diff(?:=.*)?|--word-diff-regex=.*|--color-words(?:=.*)?")
+# `-L` 줄 로그 · `--remerge-diff` · `--dd` 도 패치를 켠다, 짧은 플래그 묶음(`-up`)도 그 글자로 본다(Cursor #1987)
+# line log, remerge-diff and --dd turn patches on too; a short-flag cluster counts by its letters
+_GIT_PATCH_FLAG = re.compile(r"-p|-u|-c|-m|-W|--cc|--dd|--patch|--patch-with-stat|--patch-with-raw|--full-diff|-U\d*"
+                             r"|-L.*|--remerge-diff|--function-context|--unified(?:=.*)?|--word-diff(?:=.*)?"
+                             r"|--word-diff-regex(?:=.*)?|--color-words(?:=.*)?|-(?=[A-Za-z]*[puW])[A-Za-z]{2,}")
+# Select-String 의 켜진 Quiet — 매개변수 앞부분(`-q` · `-Qui`)과 `:$true` · `:1` 만. `:$false` · `:0` 은 줄을 낸다(Cursor #1987)
+# Quiet turned on: a prefix of -Quiet, optionally `:$true`/`:1`; `:$false`/`:0` prints the lines
+_PS_QUIET_ON = re.compile(r"-q(?:u(?:i(?:e(?:t)?)?)?)?(?::(?:\$true|1))?", re.IGNORECASE)
 # 파일 이름 · 통계만 내는 git 플래그 / git flags that print file names or stats only
 _GIT_NAME_ONLY = frozenset({"--name-only", "--name-status", "--stat", "--numstat", "--shortstat", "--dirstat", "--raw",
                             "--quiet", "-s", "--no-patch", "--summary", "--compact-summary"})
@@ -1458,7 +1464,7 @@ def _value_search(stage):
     raw = _raw_words(stage)
     if head in ("select-string", "sls"):
         return (any(_value_shaped(w) for w in _pattern_candidates(raw))
-                and not any(w.lower().startswith("-q") for w in raw))
+                and not any(_PS_QUIET_ON.fullmatch(w) for w in raw))
     if head == "git":
         at = next((k for k, w in enumerate(raw) if _command_name(w.replace("\\", "/")) == "git"), None)
         sub, rest = _git_subcommand(raw[at + 1:] if at is not None else [])
@@ -3226,18 +3232,24 @@ def _user_config_change(head, rest, stage):
     """MCP 서버 등록 변경 · ~/.claude.json 쓰기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일 때만 본다.
     The reason for an MCP registration change or a ~/.claude.json write, else None."""
     if head == "claude":
-        words = [w.lower() for w in rest if not w.startswith("-")]
-        if words[:1] == ["mcp"] and len(words) > 1 and words[1] in _MCP_REGISTRATION_VERBS:
-            return f"claude mcp {words[1]} — MCP 서버 등록 변경(사용자 범위 설정)"
-        if words[:1] == ["config"] and len(words) > 1 and words[1] in _CLAUDE_CONFIG_WRITE_VERBS:
-            return f"claude config {words[1]} — 사용자 범위 Claude 설정 변경"
+        # 전역 옵션 값(`--model haiku`)이 앞에 와도 — `mcp` · `config` 낱말을 찾아 그 뒤 첫 비옵션 낱말을 동사로 본다(Cursor #1987)
+        # find the subcommand word itself; a global option value may stand before it
+        words = [w.lower() for w in rest]
+        for k, word in enumerate(words):
+            verb = next((w for w in words[k + 1:] if not w.startswith("-")), "") if word in ("mcp", "config") else ""
+            if word == "mcp" and verb in _MCP_REGISTRATION_VERBS:
+                return f"claude mcp {verb} — MCP 서버 등록 변경(사용자 범위 설정)"
+            if word == "config" and verb in _CLAUDE_CONFIG_WRITE_VERBS:
+                return f"claude config {verb} — 사용자 범위 Claude 설정 변경"
     if _redirects_to_user_config(stage):
         return "~/.claude.json 으로 출력 — 사용자 범위 Claude 설정 변경"
     if head in _USER_CONFIG_READERS:
         return None
     if any(_USER_CONFIG_PATH.search(w) for w in rest):
         return f"`{head}` 가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
-    if head in _INLINE_INTERPRETERS and any(".claude.json" in w.lower() for w in rest):
+    # 판 붙은 python(`python3.12`)도 — 같은 파일의 python 머리 판정을 쓴다(Cursor #1987) / versioned python heads too
+    interpreter = head in _INLINE_INTERPRETERS or _PYTHON_HEAD.fullmatch(head)
+    if interpreter and any(".claude.json" in w.lower() for w in rest):
         return f"`{head}` 인라인 코드가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
     return None
 

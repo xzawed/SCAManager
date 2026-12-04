@@ -71,6 +71,14 @@ _VALUE_SEARCHES = [
     ("git log -S 'ghp_' --format='%h %s'", "bash"),
     ("git show -G'xoxp-' --format=%H HEAD", "bash"),
     ("Select-String 'AKIA[0-9A-Z]{16}' notes.md | Measure-Object -Maximum", "powershell"),
+    # Cursor #1987 — 꺼진 Quiet · 패치를 켜는 git 옵션 / Quiet turned off, git options that turn patches on
+    ("sls -Quiet:$false 'ghp_' notes.md", "powershell"),
+    ("Select-String -q:0 -Pattern 'AKIA[0-9A-Z]{16}' notes.md", "powershell"),
+    ("git log -L1,9:config.py -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
+    ("git log --word-diff-regex . -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
+    ("git log -up -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
+    ("git log --remerge-diff -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
+    ("git log --dd -S 'ghp_' --format=%H", "bash"),
 ]
 
 
@@ -96,6 +104,8 @@ _COUNT_OR_LIST = [
     ("gh api repos/o/r/commits/abc --jq .commit.message | grep -cE '[0-9]{8,12}:[A-Za-z0-9_-]{30,}'", "bash"),
     ("findstr /m /r \"ghp_[A-Za-z0-9]*\" notes.md", "powershell"),
     ("sls -Quiet 'ghp_' notes.md", "powershell"),
+    ("Select-String -Qui:$true 'ghp_' notes.md", "powershell"),
+    ("git log -n5 -iE -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
     ("Select-String 'AKIA[0-9A-Z]{16}' notes.md | Measure-Object", "powershell"),
 ]
 
