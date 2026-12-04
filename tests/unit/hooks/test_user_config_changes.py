@@ -65,6 +65,16 @@ def test_reads_and_mentions_pass(command, shell):
     assert _CRED.decide_production_access(command, shell=shell) is None, command
 
 
+# witness-corpus: 읽기 목록에도 등록 동사에도 없는 파일 쓰기 명령 — 경로 인자로 사용자 설정 파일을 받으면 막혀야 한다
+_OTHER_WRITERS = ["install", "rsync", "tee"]
+
+
+@pytest.mark.parametrize("head", _OTHER_WRITERS)
+def test_other_writer_heads_are_denied(head):
+    """목록에 없는 쓰기 명령도 ~/.claude.json 을 경로 인자로 받으면 막는다 — 읽기 목록 밖은 쓰기로 본다."""
+    assert _CRED.decide_production_access(f"{head} backup.json ~/.claude.json", shell="bash"), head
+
+
 @pytest.mark.parametrize("path", ["C:/Users/someone/.claude.json", "C:\\Users\\someone\\.claude.json",
                                   "/home/someone/.claude.json"])
 @pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit"])

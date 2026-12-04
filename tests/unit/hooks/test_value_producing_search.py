@@ -124,6 +124,17 @@ def test_ordinary_search_still_passes(command, shell, tmp_path):
     assert _verdict(command, tmp_path, shell) is None, command
 
 
+# witness-corpus: 머리 목록에 없는 공급자 토큰 꼴 — 길이 반복으로 써도 비밀값 꼴로 잡혀야 한다(npm · Hugging Face · DigitalOcean · SendGrid 발급 형식)
+_OTHER_PROVIDER_PATTERNS = [r"npm_\w{36}", r"hf_\w{34}", r"dop_v1_\w{64}", r"SG\.\w{22}\.\w{43}"]
+
+
+@pytest.mark.parametrize("pattern", _OTHER_PROVIDER_PATTERNS)
+def test_other_provider_token_search_is_denied(pattern, tmp_path):
+    """머리 목록 밖 공급자의 토큰 꼴도 길이 반복으로 비밀값 꼴이다 — 목록에 맞춘 판정이 아님을 잰다."""
+    found = _verdict(f"grep -oE '{pattern}' notes.md", tmp_path)
+    assert found and found[0].startswith("값을 내는 검색"), (pattern, found)
+
+
 def test_rg_value_search_is_judged():
     """rg — 파일 하나를 주는 rg 는 이미 재귀 검색 규칙이 먼저 막아(main 과 같다) 이 판정을 직접 잰다."""
     assert _MOD._value_search("rg -o 'glpat-[A-Za-z0-9_-]{20}' notes.md")
