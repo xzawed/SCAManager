@@ -25,6 +25,7 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
 4 머지됐지만 기록 상태 줄을 못 고침(알린 주소의 댓글을 직접 고친다).
 """
 import argparse
+import itertools
 import json
 import re
 import subprocess
@@ -205,7 +206,7 @@ def _review_threads(run, pr: int) -> list:
 def gather(pr: int, run=_run) -> dict:
     """판정에 쓸 사실을 모은다 — 값만, 판정은 `decide` 가 한다 / collect the facts; `decide` judges them."""
     view = _json(run, ["gh", "pr", "view", str(pr), "--json",
-                       "state,isDraft,baseRefName,headRefOid,changedFiles,files,createdAt"])
+                       "state,isDraft,baseRefName,headRefOid,changedFiles,files,createdAt,title,body"])
     head = view.get("headRefOid") or ""
     checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket"], _CHECKS_EXIT_OK)
     required = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/branches/{_BASE}/protection/required_status_checks",
@@ -227,7 +228,7 @@ def gather(pr: int, run=_run) -> dict:
         "changed_files": view.get("changedFiles"), "checks": checks, "required": required,
         "head_tree": head_tree, "merged_tree": merged_tree,
         "comments": comments, "reviews": reviews, "threads": threads,
-        "created_at": view.get("createdAt"),
+        "created_at": view.get("createdAt"), "number": pr, "title": view.get("title"), "body": view.get("body"),
     }
 
 
@@ -393,6 +394,233 @@ def _approval_refusal(state: dict, approval: str, responded_at: str | None = Non
     )
 
 
+# 위임 범위 · 사용자 몫 · 마지막 외부 판정(원장 #1963 N04 P1-12 · P1-14 · P2-22 · P2-26 · P2-29) — 승인 기록이 위임이면
+# (`- 위임:` 줄) 그 원장의 실재 항목 id 를 `- 원장 항목:` 줄로 적어야 하고, PR 의 사용자 확인 항목이 원장 «사용자 몫» 에 먼저
+# 올라 있어야 한다. 이 관문은 기록의 «꼴» 을 잴 뿐 누가 썼는지는 모른다(에이전트가 사용자 계정으로 일한다 — 알려진 한계).
+# Delegated merges name existing ledger item ids and carry the PR's human checks into the ledger share first.
+_DELEGATION_PREFIX = "- 위임:"
+_LEDGER_REF = re.compile(r"원장 #(\d+)")
+_ITEMS_PREFIX = "- 원장 항목:"
+_FINDING_ID = re.compile(r"P\d-\d+")
+_QUESTION_ID = re.compile(r"«정할 것» (\d+)")
+_AGENT_ADDED = "(에이전트 추가)"
+_HEADING = re.compile(r"^#{1,2}\s")
+_CHECKS_HEADER = re.compile(r"^##+\s*(?:🔍\s*)?(?:사용자 검증 필요|사람이 (?:눈으로 )?확인할 것)\s*$")
+_SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
+# CommonMark 목록 표지 — 글머리 `-` · `*` · `+`(체크 상자 포함) · 번호 `1.` · `1)` / CommonMark list markers
+_CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
+# 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
+# External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
+_REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
+_SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
+_GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}")
+_WORKFLOW_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}")
+_DECISIONS_HEADER = re.compile(r"^##\s*정할 것")
+_VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN|CONFIRMED|REFUTED|HOLDS)\b")
+# 사용자 수락 — 승인 기록처럼 발화와 응답 시각을 옮겨 적는다 / the user's acceptance, transcribed with its time
+_BROKEN_ACCEPTED = re.compile(r"- BROKEN 수락: «[^»\n]+» · 옮겨 적음 · 응답 시각: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z")
+
+
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+_FENCE = re.compile(r"^\s*(```|~~~)")
+# 인라인 코드 — 그 안의 `<!--` · `-->` 는 글이다(GitHub 렌더링 · 자기 PR 본문에서 실측) / inline code text, never a comment
+# CommonMark 코드 구간 — 길이 n 의 백틱은 같은 길이 n 의 백틱으로만 닫힌다 / a run of n backticks closes only with n
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+
+
+def _without_comments(text: str) -> str:
+    """HTML 주석을 걷는다 — 인라인 코드 안의 표지는 주석으로 세지 않는다(같은 길이로 가린 사본에서 자리를 찾는다).
+    Strip HTML comments; markers inside inline code spans are text (found on a same-length masked copy)."""
+    masked = _INLINE_CODE.sub(lambda m: "\0" * len(m.group()), text)
+    spans = [m.span() for m in _HTML_COMMENT.finditer(masked)]
+    for start, end in reversed(spans):
+        text = text[:start] + text[end:]
+    return text
+
+
+def _visible_lines(text: str) -> list[str]:
+    """렌더되는 줄만 — HTML 주석 · 코드 울타리 안은 뺀다(템플릿 주석 속 머리가 진짜 절을 가리지 않게 · Cursor #1985).
+    Only rendered lines: HTML comments and fenced code blocks are dropped."""
+    lines, _open = _walk_fences(_without_comments(text.replace("\r\n", "\n").replace("\r", "\n")))
+    return lines
+
+
+def _walk_fences(text: str) -> tuple[list[str], str | None]:
+    """울타리 밖의 줄과, 끝까지 닫히지 않은 울타리 기호 — 울타리는 같은 기호로만 닫힌다(CommonMark · ``` 는 ~~~ 로 안 닫힌다).
+    Lines outside fences, and the marker of a fence left open; a fence closes only with its own marker."""
+    lines, opened = [], None
+    for line in text.split("\n"):
+        fence = _FENCE.match(line)
+        if fence and opened is None:
+            opened = fence.group(1)
+            continue
+        if fence and fence.group(1) == opened:
+            opened = None
+            continue
+        if opened is None:
+            lines.append(line)
+    return lines, opened
+
+
+def _unclosed_markup(text: str) -> str | None:
+    """닫히지 않은 HTML 주석 · 코드 울타리 — 그 뒤를 통째로 숨겨 판정 절을 못 읽는다(Grok c0a9bef4) / an unclosed block hides the rest."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if re.search(r"<!--(?![\s\S]*?-->)", _INLINE_CODE.sub(lambda m: "\0" * len(m.group()), text)):
+        return "HTML 주석(`<!--`)"
+    _lines, opened = _walk_fences(_without_comments(text))
+    return f"코드 울타리({opened})" if opened else None
+
+
+def _section_lines(text: str, header: re.Pattern) -> list[str] | None:
+    """`header` 줄 뒤부터 다음 `#`/`##` 머리 앞까지의 줄 — 같은 머리가 여럿이면 모두 잇는다 · 머리가 없으면 None.
+    Lines under every `header` up to the next level-1/2 heading; None when the header is absent."""
+    lines = _visible_lines(text)
+    found = None
+    for i, line in enumerate(lines):
+        if header.match(line.strip()):
+            found = (found or []) + list(itertools.takewhile(lambda nxt: not _HEADING.match(nxt), lines[i + 1:]))
+    return found
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _check_items(body: str) -> list[str]:
+    """PR 본문의 사용자 확인 절 항목(체크 여부와 상관없이) — 절이 없으면 빈 목록 / the human-check items, checked or not."""
+    items = []
+    for line in _section_lines(body, _CHECKS_HEADER) or []:
+        match = _CHECK_ITEM.match(line.strip())
+        if match:
+            items.append(_squash(match.group("text")))
+    return items
+
+
+def _scope_problems(items: list[str] | None, ledger: str) -> list[str]:
+    """위임 범위 — 적은 항목 id 마다 원장에 있고, 에이전트가 덧붙인 줄이 아니며, «정할 것» 은 결정이 났다.
+    Each named id exists in the ledger, is not agent-added, and a «정할 것» question is decided."""
+    if not items:
+        return ["위임 승인 기록에 «- 원장 항목: P1-12 · «정할 것» 17» 꼴 줄이 없다 — 위임 범위는 원장 항목 id 로 적는다"]
+    lines = ledger.replace("\r\n", "\n").split("\n")
+    decisions = _section_lines(ledger, _DECISIONS_HEADER) or []
+    problems = []
+    for item in items:
+        if _FINDING_ID.fullmatch(item):
+            hits = [line for line in lines if f"**{item}**" in line]  # 굵은 표지까지 — P1-1 은 P1-12 가 아니다
+        elif question := _QUESTION_ID.fullmatch(item):
+            # «정할 것» 절 안의 번호 줄만 — 다른 절의 같은 번호는 그 질문이 아니다 / only numbered lines of that section
+            hits = [line for line in decisions if re.match(rf"{question.group(1)}\.\s+\*\*", line)]
+            if hits and not all("✅ 결정" in line for line in hits):
+                problems.append(f"원장 항목 «{item}» 은 아직 결정되지 않았다 — 사용자가 정한 뒤에만 위임 범위다")
+                continue
+        else:
+            problems.append(f"원장 항목 «{item}» 은 항목 id(P1-12 · «정할 것» 17)가 아니다 — 묶음 머리 · 산문은 범위가 아니다")
+            continue
+        if not hits:
+            problems.append(f"원장 항목 «{item}» 이 원장에 없다")
+        elif any(_AGENT_ADDED in line for line in hits):
+            problems.append(f"원장 항목 «{item}» 은 «{_AGENT_ADDED}» 줄이다 — 사용자가 정하기 전에는 위임 범위가 아니다")
+    return problems
+
+
+def _share_problems(number, body: str, ledger: str) -> list[str]:
+    """PR 의 사용자 확인 항목이 원장 «사용자 몫» 의 `#PR` 줄에 원문으로 있는가 — 없으면 붙일 줄을 찍는다(게시하지 않는다).
+    The PR's human checks must already sit verbatim on a `#PR` line of the ledger share; otherwise print the line."""
+    items = _check_items(body)
+    if not items:
+        return ["위임 머지 PR 본문에 «사람이 눈으로 확인할 것» 항목 1~3개가 없다(CLAUDE.md 협업 규칙) — 넣은 뒤 원장에 옮긴다"]
+    share = _section_lines(ledger, _SHARE_HEADER)
+    if share is None:
+        return ["원장에 «## 사용자 몫» 절이 없다 — 못 찾으면 머지하지 않는다"]
+    token = re.compile(rf"#{number}(?!\d)")
+    carried = [_squash(line) for line in share if token.search(line)]
+    # 항목은 ` · ` 로 나뉜 한 조각이어야 한다 — 더 긴 글의 일부로 맞는 것은 옮긴 것이 아니다. 앞 경계는 줄 머리 · ` · ` ·
+    # `(#PR …)` 표지의 닫는 괄호뿐이다(글 속 `) ` 뒤는 조각이 아니다 · Grok c0a9bef4)
+    # each item must be a whole ` · `-separated piece; a piece starts only at the line head, ` · ` or the `(#PR …) ` label
+    start = rf"(?:^|\(#{number}(?!\d)[^)]*\) | · )"
+    missing = [item for item in items
+               if not any(re.search(start + re.escape(item) + r"(?: · |$)", line) for line in carried)]
+    if not missing:
+        return []
+    line = f"- (#{number} · 위임 머지) " + " · ".join(items)
+    return [f"원장 «사용자 몫» 에 이 PR 의 사용자 확인 항목 {len(missing)}개가 없다 — 머지 전에 이 줄을 원장에 올린다"
+            f"(우회 꼴 · 비밀은 «상세는 작성자 메모» 로 바꿔 적는다):\n{line}"]
+
+
+def _last_external_verdict(body: str) -> str | None:
+    """`## Grok claim-review` 절의 마지막 외부 판정 — Grok 판정이 있으면 Grok 판정의 마지막, 없을 때만 워크플로 판정의
+    마지막(고정 검토 워크플로가 생기기 전에는 워크플로 판정이 Grok 의 BROKEN 을 지우지 못한다 · Grok c0a9bef4). 다른 자리 ·
+    외부 id 없는 항목은 세지 않는다.
+    The last Grok verdict of the claim-review section, else the last workflow verdict; other entries never count."""
+    last: dict[str, str | None] = {"grok": None, "workflow": None}
+    kind = None
+    for line in _section_lines(body, _REVIEW_HEADER) or []:
+        text = line.strip()
+        if _SESSION_LINE.match(text):
+            kind = ("grok" if _GROK_SESSION.match(text) else "workflow" if _WORKFLOW_SESSION.match(text) else None)
+            continue
+        verdict = _VERDICT_LINE.match(text)
+        if verdict and kind:
+            last[kind] = verdict.group(1)
+        if verdict:
+            kind = None  # 판정 하나에 session 하나 — 이어 붙인 verdict 는 출처를 물려받지 않는다(Cursor #1985)
+    return last["grok"] or last["workflow"]
+
+
+def _delegation(record: dict | None) -> tuple[bool, int | None, list[str] | None]:
+    """(위임인가, 원장 번호, 원장 항목 id) — 승인 기록의 `- 위임:` · `- 원장 항목:` 줄에서.
+    (delegated?, ledger number, item ids) from the approval record."""
+    lines = _normalized_lines((record or {}).get("body") or "")
+    delegation = next((line for line in lines if line.startswith(_DELEGATION_PREFIX)), None)
+    if delegation is None:
+        return False, None, None
+    ledger = _LEDGER_REF.search(delegation)
+    named = next((line for line in lines if line.startswith(_ITEMS_PREFIX)), None)
+    items = None if named is None else [part.strip() for part in re.split(r"[·,]", named[len(_ITEMS_PREFIX):])
+                                        if part.strip()]
+    return True, int(ledger.group(1)) if ledger else None, items
+
+
+def _ledger_problems(state: dict, record: dict | None) -> list[str]:
+    delegated, ledger_no, items = _delegation(record)
+    if not delegated:
+        return []
+    if ledger_no is None:
+        return ["위임 승인 기록의 «- 위임:» 줄에 원장 #N 이 없다 — 위임 범위는 원장 하나의 항목이다"]
+    ledger = state.get("ledger")
+    if not isinstance(ledger, str):
+        return [f"원장 #{ledger_no} 본문을 못 읽었다 — 위임 머지는 원장을 읽은 뒤에만 한다"]
+    named = f"{state.get('title') or ''}\n{state.get('body') or ''}"
+    # 승인 기록에 적은 항목은 PR 에도 적혀 있어야 한다 — 범위를 승인 기록만 말하면 무관한 PR 도 그 이름을 빌린다(Grok c0a9bef4)
+    # every listed item must also be named on the PR itself
+    unnamed = [f"원장 항목 «{item}» 이 PR 제목 · 본문에 없다 — 이 PR 이 그 항목을 고친다고 PR 에 적는다"
+               for item in items or [] if not re.search(rf"(?<![\w-]){re.escape(item)}(?![\w-])", named)]
+    return (_scope_problems(items, ledger) + unnamed
+            + _share_problems(state.get("number"), state.get("body") or "", ledger))
+
+
+def _read_ledger(run, record: dict | None) -> str | None:
+    """위임 승인일 때만 그 원장 본문을 읽는다 — 못 읽으면 None(판정이 막는다) · 위임이 아니면 읽지 않는다.
+    Read the ledger body only for a delegated approval; None when unreadable or not needed."""
+    delegated, ledger_no, _items = _delegation(record)
+    if not delegated or ledger_no is None:
+        return None
+    try:
+        body = _json(run, ["gh", "issue", "view", str(ledger_no), "--json", "body"]).get("body")
+    except _UNREADABLE:
+        return None
+    return body if isinstance(body, str) else None
+
+
+def _broken_problem(state: dict, record: dict | None) -> str | None:
+    if _last_external_verdict(state.get("body") or "") != "BROKEN":
+        return None
+    if any(_BROKEN_ACCEPTED.fullmatch(line) for line in _normalized_lines((record or {}).get("body") or "")):
+        return None
+    return ("마지막 외부 판정(## Grok claim-review 에서 session id 가 있는 마지막 항목)이 BROKEN 이다 — 고친 뒤 다시 판정받거나, "
+            "사용자의 수락을 승인 기록에 «- BROKEN 수락: «발화» · 옮겨 적음 · 응답 시각: …» 으로 남긴다(작성자의 반박은 세지 않는다)")
+
+
 def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_tree: str | None,
            responded_at: str | None = None) -> list[str]:
     """막을 이유 목록 — 비면 머지해도 된다 / reasons to refuse; empty means the merge may go ahead."""
@@ -417,6 +645,14 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
     refusal = _approval_refusal(state, approval, responded_at)
     if refusal:
         problems.append(refusal)
+    record = None if refusal else matching_approval(state, approval)
+    unclosed = _unclosed_markup(state.get("body") or "")
+    if unclosed:
+        problems.append(f"PR 본문에 닫히지 않은 {unclosed} 이 있다 — 그 뒤를 숨겨 판정 · 확인 절을 못 읽는다 · 닫은 뒤 다시 돌린다")
+    problems += _ledger_problems(state, record)
+    broken = _broken_problem(state, record)
+    if broken:
+        problems.append(broken)
     problems += _check_problems(state)
     problems += _thread_problems(state)
     files_seen = type(state["changed_files"]) is int and state["changed_files"] == len(state["files"])
@@ -595,6 +831,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         out(f"⛔ 사실을 다 못 모았다 — 머지하지 않는다: {exc}")
         return 2
     evidence = matching_approval(state, args.approval)
+    state["ledger"] = _read_ledger(run, evidence)
     problems = decide(state, head=head, approval=args.approval, visual=args.visual, tested_tree=tested_tree,
                       responded_at=responded_at)
     body = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence)

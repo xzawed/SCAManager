@@ -18,7 +18,8 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 5. **검증** — [verify.md](docs/workflow/verify.md) 의 절차를 그대로 따른다.
 6. **PR** — `gh pr create --body-file <임시파일>`(URL 안내 금지).
 7. **머지** — 승인 발화 · 응답 시각 · head 40자리를 PR 댓글로 남기고 `py -3 scripts/merge_approved.py <PR> --head <SHA> --approval "<발화>"`. 승인(위임 포함)은
-   그 head 에 묶인다 — 뒤에 push 했으면 다시 받는다. 시각 변경(`templates/`·`static/`·`i18n/`)은 화면을 본
+   그 head 에 묶인다 — 뒤에 push 했으면 다시 받는다. 위임이면 그 댓글에 `- 위임: 원장 #N …` · `- 원장 항목: <id>` 를 적고
+   PR 의 사용자 확인 항목을 원장 «사용자 몫» 에 먼저 옮긴다 · 마지막 외부 판정이 BROKEN 이면 사용자 수락 없이 막힌다(관문이 잰다). 시각 변경(`templates/`·`static/`·`i18n/`)은 화면을 본
    발화(`--visual`)까지 받는다 — 위임으로 덮지 않고, 정적 테스트 통과는 근거가 아니다. 머지 뒤 배포를 확인한다([deploy.md](docs/workflow/deploy.md)).
 
 ## 영역 문서
