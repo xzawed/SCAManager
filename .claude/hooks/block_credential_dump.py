@@ -123,11 +123,16 @@ _SAFE_IDIOM = ('railway variables --kv | cut -d= -f1 | grep -i CRON\n'
                "  무해 이름(PYTHON* · LANG · LC_* · CLAUDE_PROJECT_* · MSYS* · TEMP/TMP · TERM · SHELL · PATH)의 값은 줄 머리에 "
                "고정해 고르면 된다: env | grep '^PYTHON' · env | grep '^LANG=' · printenv PYTHONUTF8")
 _SAFE_CONFIG = "py -3 scripts/railway_config.py"
-_SAFE_ENV = "$env:NAME  (YAML 의 env: 키를 찾는 grep 이면 콜론을 빼고: grep -n 'env' <파일>)"
+_SAFE_ENV = "$env:NAME  (YAML 의 env: 키를 찾는 grep 이면 콜론을 빼고 개수 · 파일만: grep -c 'env' <파일>)"
 # settings 의 Read 거부가 .env 를 이름으로 적은 셸 읽기(cat · grep · ls)도 막는다 — 남는 확인은 존재뿐이다(11-28 실측).
 # The settings Read deny also blocks shell reads that name .env (cat, grep, ls); only existence checks remain.
 _SAFE_DOTENV = "test -f .env  (있는지만 본다 — 이름 · 개수는 사용자에게 `! grep -c NAME .env` 를 부탁한다)"
-_SAFE_SEARCH = "Grep 도구 · git grep KEY · grep -rn --exclude='.env*' --exclude='*.env' KEY <폴더>"
+# 검색 안내는 개수 · 파일 목록 꼴만 — 줄을 찍는 꼴을 권하지 않는다(사용자 결정 #1917-7 · 원장 #1963 N04 P2-42)
+# Search guidance names count/file-list forms only, never line-printing ones.
+_SAFE_SEARCH = ("Grep 도구(files_with_matches · count) · git grep -l KEY · "
+                "grep -rl --exclude='.env*' --exclude='*.env' KEY <폴더>")
+_SAFE_VALUE_SEARCH = ("grep -c · grep -l · git grep -l <패턴> · git log -G<패턴> --format=%H "
+                      "(커밋 목록에서 멈춘다 — git show <해시> 는 그 값을 다시 낸다)")
 
 # ── 무엇이 덤프를 «중화» 하는가 ─────────────────────────────────────────────
 # What neutralizes a dump.
@@ -140,6 +145,12 @@ _NAMES, _WRITE = "names", "write"
 # 무해 이름만 고르는 grep 이 다음 단계면 중화 — 셸 env 나열 항목만 이 표지를 가진다(railway 변수는 아니다 · 사용자 결정 11-28)
 # Neutralized by a next-stage grep selecting only harmless names; only the shell env listing carries this tag.
 _SAFE_NAMES = "safe-names"
+# 개수만 내는 다음 단계(wc · grep -c · Measure-Object)만 중화 — 값을 내는 검색 항목만 이 표지를 가진다
+# Neutralized by a count-only next stage; only the value-producing search carries this tag.
+_COUNT = "count"
+# PowerShell 의 개수 — 맨 Measure-Object(줄 수 `-Line` 까지)만. `-Maximum` 은 글자 최댓값 = 값을 낸다.
+# PowerShell's count: a bare Measure-Object (or -Line); -Maximum returns the largest string, a value.
+_MEASURE_COUNT = re.compile(r"\s*(?:measure-object|measure)(?:\s+-line)?\s*", re.IGNORECASE)
 
 # 🔴 파이프라인 단계 **전체**가 정확히 이 관용구일 때만 — `-f1-` · `-f1,2` · `--complement` 는 값을 그대로
 #    낸다(Grok G1 반례). 구분자 `=` 의 따옴표 변형과 -d/-f 순서 바꿈만 허용한다.
@@ -1321,6 +1332,148 @@ def _count_only_grep(stage):
     return _count_only_words(head, words)
 
 
+# ── 값을 내는 검색 (원장 #1963 N04 P2-42 · 사용자 결정 #1917-7) ────────────────────────────────────────────────────────
+# 패턴이 비밀값 꼴이면 일치한 글자가 곧 비밀값이다 — 개수 · 파일 · 커밋 목록만 내는 꼴만 통과시킨다. 비밀값 꼴 = 알려진 토큰
+# 머리(글자 · 숫자 뒤가 아닌 자리 — `^` · `\b` · `=` 뒤 포함) 또는 16자 이상 반복(`{16,}` · BRE `\{40\}`). 16진도 면제하지 않는다
+# (커밋 SHA 찾기도 막힌다 — 비밀값도 16진이 많다). `-f 파일` 의 패턴 · 변수로 넘긴 패턴은 못 본다(한계).
+# A search whose pattern is shaped like a secret value prints the secret; only count/list/commit-id outputs pass.
+_VALUE_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "sk_live_", "sk_test_", "rk_live_",
+                   "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xox[", "glpat-", "-----begin")
+# 대소문자를 가리는 머리 — `Asia/Seoul` 같은 낱말과 가른다 / case-sensitive heads, apart from words such as Asia/Seoul
+_VALUE_PREFIXES_EXACT = ("AKIA", "ASIA", "AIza")
+_LONG_REPEAT = re.compile(r"\\?\{\s*(\d+)\s*(?:,\s*\d*\s*)?\\?\}")
+_REGEX_ESCAPE_BOUNDARY = re.compile(r"\\[bB<>AzZ]|\(\?(?:[:=!]|<[=!])")
+_VALUE_MIN_REPEAT = 16
+_GIT_LOG_FAMILY = frozenset({"log", "show", "whatchanged", "reflog"})
+_GIT_DIFF_FAMILY = frozenset({"diff", "diff-tree", "diff-index", "diff-files"})
+_GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"})
+# 패치(값 줄)를 내는 git 플래그 / git flags that print patches
+_GIT_PATCH_FLAG = re.compile(r"-p|-u|-c|-m|--cc|--patch|--patch-with-stat|--patch-with-raw|--full-diff|-U\d*"
+                             r"|--unified(?:=.*)?|--word-diff(?:=.*)?|--word-diff-regex=.*|--color-words(?:=.*)?")
+# 파일 이름 · 통계만 내는 git 플래그 / git flags that print file names or stats only
+_GIT_NAME_ONLY = frozenset({"--name-only", "--name-status", "--stat", "--numstat", "--shortstat", "--dirstat", "--raw",
+                            "--quiet", "-s", "--no-patch", "--summary", "--compact-summary"})
+# 해시 · 날짜 · 이름만 내는 형식 자리표 / format placeholders carrying hashes, dates and names only
+_GIT_FORMAT_PIECE = re.compile(r"%(x[0-9a-fA-F]{2}|C\([^)]*\)|C(?:red|green|blue|reset)|\([^)]*\)|[ac][a-zA-Z]|.)")
+_GIT_SAFE_PIECE = re.compile(r"[HhTtPpnmdD%]|[ac][nNeElLdDrtiIsh]|x[0-9a-fA-F]{2}|C\([^)]*\)|C(?:red|green|blue|reset)")
+
+
+def _value_shaped(pattern):
+    """패턴이 비밀값 꼴인가 — 16자 이상 반복 또는 낱말 경계의 알려진 토큰 머리.
+    Is the pattern shaped like a secret value: a repeat of 16+ or a known token head at a word boundary?"""
+    if any(int(m.group(1)) >= _VALUE_MIN_REPEAT for m in _LONG_REPEAT.finditer(pattern)):
+        return True
+    text = _REGEX_ESCAPE_BOUNDARY.sub(" ", pattern)
+    lower = text.lower()
+    return (any(re.search(r"(?<![a-z0-9])" + re.escape(prefix), lower) for prefix in _VALUE_PREFIXES)
+            or any(re.search(r"(?<![A-Za-z0-9])" + prefix, text) for prefix in _VALUE_PREFIXES_EXACT))
+
+
+def _pattern_candidates(words):
+    """패턴일 수 있는 글자 — 낱말마다, 짧은 플래그 묶음은 붙여 쓴 값(`-eghp_…` · `-oe…`)까지.
+    Words that may carry a pattern, including values attached to a short-flag cluster."""
+    for word in words:
+        yield word
+        if word.startswith("-") and not word.startswith("--"):
+            for k in range(2, len(word)):
+                if not word[1:k].isalpha():
+                    break
+                yield word[k:]
+
+
+def _git_subcommand(words):
+    """git 의 하위 명령과 그 뒤 낱말 — 전역 옵션(`-C 폴더` · `-c 키=값`)을 건너뛴다 / the git subcommand after global options."""
+    k = 0
+    while k < len(words):
+        word = words[k]
+        if word in _GIT_GLOBAL_VALUED:
+            k += 2
+        elif word.startswith("-"):
+            k += 1
+        else:
+            return word.lower(), words[k + 1:]
+    return "", []
+
+
+def _git_pickaxe_values(words):
+    """git log · diff 의 찾는 패턴(-G · -S · --grep, 붙여 쓴 꼴 포함) / pickaxe and grep values, attached forms included."""
+    for k, word in enumerate(words):
+        if word in ("-G", "-S", "--grep", "--grep-reflog") and k + 1 < len(words):
+            yield words[k + 1]
+        elif word.startswith(("--grep=", "--grep-reflog=")):
+            yield word.split("=", 1)[1]
+        elif word.startswith(("-G", "-S")) and len(word) > 2:
+            yield word[2:]
+
+
+def _git_format_safe(words):
+    """--format · --pretty 가 해시 · 날짜 · 이름만 내는가 — 이름 붙은 형식(oneline 등)은 메시지를 낸다.
+    Does --format/--pretty carry hashes, dates and names only? Named formats print messages."""
+    fmt = None
+    for word in words:
+        if word.startswith(("--format=", "--pretty=")):
+            fmt = word.split("=", 1)[1]
+        elif word == "--oneline":
+            fmt = "oneline"
+    if fmt is None:
+        return False
+    for prefix in ("format:", "tformat:"):
+        if fmt.startswith(prefix):
+            fmt = fmt[len(prefix):]
+            break
+    else:
+        if "%" not in fmt:
+            return False
+    return all(_GIT_SAFE_PIECE.fullmatch(piece) for piece in _GIT_FORMAT_PIECE.findall(fmt))
+
+
+def _git_lists_only(sub, words):
+    """git log · diff 가 커밋 id · 파일 이름 · 통계만 내는가 / commit ids, file names or stats only?"""
+    if any(_GIT_PATCH_FLAG.fullmatch(word) for word in words):
+        return False
+    flags = {word.split("=", 1)[0] for word in words if word.startswith("-")}
+    if sub in _GIT_DIFF_FAMILY:
+        return bool(flags & _GIT_NAME_ONLY)
+    if not _git_format_safe(words):
+        return False
+    return sub != "show" or bool(flags & _GIT_NAME_ONLY)
+
+
+def _raw_words(stage):
+    """패턴을 볼 낱말 — 따옴표만 벗긴다. 판정용 낱말(`_command_words` · `_plain_words`)은 끝 중괄호를 떼고 백슬래시를
+    `/` 로 바꿔 `{40}` · `\\bAKIA` 를 바꾼다. Words with quotes removed only; the verdict tokenizers alter braces and
+    backslashes."""
+    try:
+        return shlex.split(stage, posix=True)
+    except ValueError:
+        return stage.split()
+
+
+def _value_search(stage):
+    """단계가 비밀값 꼴 패턴의 일치 글자를 내는 검색인가 — grep 계열 · rg · findstr · git grep · git log/diff 의 -G · -S ·
+    --grep · PowerShell Select-String(sls). 개수 · 파일 · 커밋 목록만 내면 아니다.
+    Does the stage print the matches of a secret-shaped pattern? Count, file-list and commit-id outputs do not."""
+    head, _words = _command_words(stage)
+    raw = _raw_words(stage)
+    if head in ("select-string", "sls"):
+        return (any(_value_shaped(w) for w in _pattern_candidates(raw))
+                and not any(w.lower().startswith("-q") for w in raw))
+    if head == "git":
+        at = next((k for k, w in enumerate(raw) if _command_name(w.replace("\\", "/")) == "git"), None)
+        sub, rest = _git_subcommand(raw[at + 1:] if at is not None else [])
+        if sub in _GIT_LOG_FAMILY or sub in _GIT_DIFF_FAMILY:
+            return any(_value_shaped(p) for p in _git_pickaxe_values(rest)) and not _git_lists_only(sub, rest)
+    call = _search_call(stage)
+    if call is None:
+        return False
+    name, args, _before = call
+    if not any(_value_shaped(w) for w in _pattern_candidates(raw)):
+        return False
+    if name == "findstr":
+        return not any(re.fullmatch(r"/[a-z]*m[a-z]*", w, re.IGNORECASE) for w in args)
+    return not _count_only_words(name, args)
+
+
 def _findstr_reads_dotenv(args):
     """findstr /s 는 «파일 패턴» 을 그 폴더 아래 전부에 적용한다 — 실제 .env 꼴 파일 이름이 패턴에 맞으면 읽기.
     Windows 의 `*` 는 점 파일도 집는다. /m(파일 이름만)은 통과. 스위치를 붙여 써도(`/si`) 재귀다.
@@ -1602,6 +1755,10 @@ _BLOCKED = (
      ".env 읽기 — 시크릿 파일 직접 열람", (_NAMES,), _SAFE_DOTENV),
     (_recursive_search_reads_dotenv,
      "재귀 검색 — .gitignore 를 무시해 .env 까지 읽는다", (), _SAFE_SEARCH),
+    # 값을 내는 검색 — 다음 단계가 개수만 내면(wc · grep -c · Measure-Object) 값이 나오지 않는다(원장 #1963 N04 P2-42)
+    # a value-producing search; a next stage printing counts only prints no value
+    (_value_search,
+     "값을 내는 검색 — 비밀값 꼴 패턴의 일치 글자를 낸다", (_COUNT,), _SAFE_VALUE_SEARCH),
     # PowerShell 의 printenv — env: 드라이브 경로는 **정확히 변수 이름 하나 + 구분자** 일 때만 통과한다.
     # 그 밖은 전부 덤프로 본다: 빈 경로 · 구분자 · 와일드카드 · 따옴표로 쪼갠 와일드카드(`env:A'*'`) ·
     # 변수 전개(`env:$p`). 덤프 꼴을 열거하는 판정은 세 번 뚫렸다(보안 리뷰 지적 3회).
@@ -1742,6 +1899,12 @@ def _neutralized(stages, i, neutralizers):
         # 통과했다(검증 검토). 비키지 않으면 아래 개수만 · 이름만 중화로 내려간다(main 처럼 — 넷째 워크플로 패스).
         # A write is excused only when main's reading sees the same write; otherwise fall through as main did.
         return True
+    if _COUNT in neutralizers:
+        # 값을 내는 검색은 개수만 내는 다음 단계로만 — 이름만 자르기(cut · grep -o)는 값 조각을 남긴다
+        # a value-producing search is neutralized by a count-only next stage only
+        nxt = stages[i + 1] if i + 1 < len(stages) else ""
+        return bool(_COUNT_ONLY_GREP_STAGE.fullmatch(nxt) or _WC_COUNT_ONLY.fullmatch(nxt)
+                    or _MEASURE_COUNT.fullmatch(nxt))
     if _NAMES not in neutralizers or i + 1 >= len(stages):
         return False
     nxt = stages[i + 1]
@@ -4520,7 +4683,9 @@ def _judge(payload):
     elif hint == _SAFE_DOTENV:
         safe = f".env 는 값 없이 확인하세요:\n  {_SAFE_DOTENV}\n\n"
     elif hint == _SAFE_SEARCH:
-        safe = f"재귀 검색은 .env 를 건너뛰는 방법으로:\n  {_SAFE_SEARCH}\n\n"
+        safe = f"재귀 검색은 .env 를 건너뛰고 개수 · 파일 목록만:\n  {_SAFE_SEARCH}\n\n"
+    elif hint == _SAFE_VALUE_SEARCH:
+        safe = f"비밀값 꼴 검색은 개수 · 파일 · 커밋 목록만 내는 꼴로:\n  {_SAFE_VALUE_SEARCH}\n\n"
     else:
         safe = f"이름만 필요하면 값을 먼저 잘라내세요:\n  {hint}\n\n"
 
