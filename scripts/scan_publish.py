@@ -270,6 +270,13 @@ _ASSIGNMENT_WORD = re.compile(r"(?P<name>[A-Za-z_]\w*)(?P<append>\+?)=(?P<value>
 # 대입(`(B=x; …)`)은 명령 낱말 뒤가 되어 값을 모르는 쪽으로 간다(막는다).
 # Simple-command breaks; `( ) { }` are left out so `$(…)` / `${…}` are never cut (subshell assignments become unknown).
 _COMMAND_BREAK = re.compile(r"&&|\|\||[;&|\n]")
+# 단순 명령 머리의 예약어 · 복합 명령을 여는 · 닫는 낱말 — 대입 추적이 복합 명령 안인지 센다(원장 #1963 «정할 것» 17)
+# Reserved words that may lead a simple command, and the words that open and close compound commands.
+_RESERVED_LEADS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "time", "for",
+                             "case", "select"})
+_CLOSER_OF = {"if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac",
+              "{": "}", "(": ")"}
+_COMPOUND_OPENERS = frozenset(_CLOSER_OF)
 # gh 앞(같은 단순 명령 안)에 와도 인자를 그대로 넘기는 낱말 — 대입과 이 앞붙임 · 키워드뿐이면 gh 가 명령 자리에 있다. 그 밖
 # (`xargs` · `find -exec` · 목록 밖 감싸기)이면 다른 명령이 gh 를 돌리며 인자를 바꿀 수 있다.
 # Words that pass arguments through unchanged before gh; anything else means another command runs gh.
@@ -541,6 +548,21 @@ def _expand_text(text: str, assigned: dict[str, str | None]) -> str | None:
     return expanded
 
 
+def _without_trailing_redirections(words: list[str]) -> list[str]:
+    """끝에 붙은 재지정 낱말(`>f` · `2>&1` · `> f`)을 뗀다 / Drop trailing redirection words (and a spaced target)."""
+    while words:
+        spaced = len(words) > 1 and _REDIRECT_WORD.fullmatch(words[-2])
+        if spaced and not spaced.group("target"):
+            words = words[:-2]
+            continue
+        glued = _REDIRECT_WORD.fullmatch(words[-1])
+        if glued and glued.group("target"):
+            words = words[:-1]
+            continue
+        break
+    return words
+
+
 def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
     """`text`(gh 호출 앞 글자)에서 셸 변수를 바꾼 글자 대입 — 이름 → 값, 값을 모르면 None. 구분자로 끝나지 않은 마지막
     단순 명령은 뒤따르는 명령의 앞붙임이다. 값은 그때까지의 대입으로 푼다(`A=x; B="$A y"`).
@@ -552,12 +574,43 @@ def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
     masked = _mask_quoted(text)
     assigned: dict[str, str | None] = {}
     start = 0
-    for brk in [*_COMMAND_BREAK.finditer(masked), None]:
+    opened: list[str] = []  # 열린 복합 명령의 여는 낱말 / openers of the compound commands still open
+    # 경계는 다른 판정과 같다 — 재지정 속 `&`(`2>&1`)는 경계가 아니다 / the same breaks as the rest: `2>&1` does not split
+    for brk in [*_SIMPLE_COMMAND_BREAK.finditer(masked), None]:
         end = brk.start() if brk else len(text)
         words = [text[start + m.start():start + m.end()] for m in re.finditer(r"\S+", masked[start:end])]
         start = brk.end() if brk else len(text)
         # `#` 로 시작하는 낱말부터 줄 끝까지는 주석이다 / from a word starting with `#` to the line end is a comment
         words = list(itertools.takewhile(lambda w: not w.startswith("#"), words))
+        if not words:
+            continue
+        # 복합 명령(`if … fi` · `{ … }` · `while … done` · `( … )`) 안의 대입은 돌았는지(갈래 · 반복) · 남는지(서브셸)
+        # 모른다 — 그 이름은 값을 모르는 것으로 둔다. 같은 줄(`then F=x`)이든 제 줄이든 같다(원장 #1963 «정할 것» 17).
+        # Inside a compound command an assignment may not run or may not survive: its name becomes unknown.
+        # 여는 낱말을 쌓고 짝이 맞는 닫는 낱말에서 꺼낸다 — case 갈래의 `패턴 )` 는 서브셸을 닫지 않는다(Grok aac95f30)
+        # Openers are stacked and popped by their own closer; a case pattern's `)` closes nothing.
+        while words and words[0] in _RESERVED_LEADS:
+            if words[0] in _COMPOUND_OPENERS:
+                opened.append(words[0])
+            words = words[1:]
+        if words and opened and words[0] == _CLOSER_OF[opened[-1]]:
+            opened.pop()
+            words = words[1:]
+        if opened:
+            for word in words:
+                match = _ASSIGNMENT_WORD.fullmatch(word)
+                if not match:
+                    break
+                assigned[match.group("name")] = None
+            if forget and brk is not None and any(not _ASSIGNMENT_WORD.fullmatch(word) for word in words):
+                assigned = dict.fromkeys(assigned)
+            # 한 줄에서 닫히는 묶음 · 서브셸(`( F=x )` · `( ( true ) )`) — 닫는 괄호 뒤의 재지정(`) >/dev/null`)은 그 묶음에
+            # 붙으니 건너뛴다 / groups and subshells closing on the same line; trailing redirections belong to them
+            words = _without_trailing_redirections(words)
+            while words and opened and opened[-1] in ("(", "{") and words[-1] == _CLOSER_OF[opened[-1]]:
+                opened.pop()
+                words = _without_trailing_redirections(words[:-1])
+            continue
         if not words:
             continue
         leading = list(itertools.takewhile(bool, (_ASSIGNMENT_WORD.fullmatch(w) for w in words)))
@@ -592,6 +645,155 @@ def _runs_gh_directly(before: str) -> bool:
     start = breaks[-1].end() if breaks else floor
     words = [before[start + m.start():start + m.end()] for m in re.finditer(r"\S+", masked[start:])]
     return all(w in _TRANSPARENT_PREFIXES or _ASSIGNMENT_WORD.fullmatch(w) for w in words)
+
+
+# stdin 을 스크립트로 실행하는 셸 · 그 경로를 읽어 실행하는 내장(`source /dev/stdin`) — 그 heredoc 본문은 글이 아니라
+# 명령이다(원장 #1963 «정할 것» 17). 다른 언어(python · node)의 heredoc 은 이 검사가 읽지 못한다(알려진 한계).
+# Shells that run stdin as a script, and the builtins that run a stdin path; other languages stay a known limit.
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "mksh", "ash"})
+_SOURCE_BUILTINS = frozenset({"source", "."})
+_MAX_SCRIPT_DEPTH = 3  # 셸 heredoc 을 다시 판정하는 깊이 / how deep executed heredocs are re-judged
+_SCRIPT_TOO_DEEP = "(셸이 실행하는 heredoc 이 너무 깊이 겹쳤다 — 안쪽 명령을 못 잰다 · 스크립트를 파일로 만들어 따로 부른다)"
+_UNKNOWN_CWD = "\0unknown-cwd"  # 안쪽 판정에 «기준 폴더를 모른다» 를 넘긴다 / tells a nested judge the base is unknown
+
+
+def _command_name(word: str) -> str:
+    """명령 낱말의 이름 — 따옴표 · 경로 · 대소문자 · `.exe` 를 걷는다 / A command word's bare name."""
+    return _unquote(word).replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+
+
+# 뒤 명령을 그대로 실행하는 앞붙임과 그 옵션 가운데 값을 받는 것 — 그 값도 명령 이름이 아니다(Cursor #1984 · Grok aac95f30).
+# 셸 heredoc 판별에만 쓴다 — gh 를 바로 부르는지(`_runs_gh_directly`)는 `_TRANSPARENT_PREFIXES` 그대로다.
+# Prefixes that run the following command, with their value-taking options; used only to spot a heredoc-running shell.
+_PASS_THROUGH_OPTIONS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
+    "exec": frozenset({"-a"}),
+    "command": frozenset(),
+    "nohup": frozenset(),
+    "time": frozenset({"-o", "--output", "-f", "--format"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p",
+                       "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"}),
+    "doas": frozenset({"-u", "-C"}),
+}
+
+
+def _command_words(text: str) -> list[str]:
+    """`text` 의 단순 명령 하나의 낱말 — 예약어 · 대입 · 앞붙임과 그 옵션(`command -p` · `env -i` · `exec -a 이름` ·
+    `sudo -u 이름`)을 뺀다. / A simple command's words: reserved words, assignments and prefixes with options dropped."""
+    masked = _mask_quoted(text)
+    words = [text[m.start():m.end()] for m in re.finditer(r"\S+", masked)]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        values = _PASS_THROUGH_OPTIONS.get(_command_name(word))
+        if values is not None:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                flag = words[i]
+                i += 1
+                if flag == "--":
+                    break  # 옵션 끝 — 다음 낱말은 `-` 로 시작해도 프로그램이다 / options end; the next word is the program
+                if flag in values:
+                    i += 1  # 그 옵션의 값 / that option's value
+            continue
+        if word in _RESERVED_LEADS or word in _TRANSPARENT_PREFIXES or _ASSIGNMENT_WORD.fullmatch(word):
+            i += 1
+            continue
+        return words[i:]
+    return []
+
+
+def _runs_stdin(words: list[str]) -> bool:
+    """이 단순 명령이 stdin 을 스크립트로 실행하는가 — 셸은 `-c` 도 스크립트 파일 인자도 없을 때(`-s` 면 인자가 있어도,
+    스크립트 파일이 stdin 경로여도), `source` · `.` 는 stdin 경로를 받을 때. 재지정 낱말은 인자가 아니다.
+    Does this simple command run stdin as a script?"""
+    if not words:
+        return False
+    name = _command_name(words[0])
+    if name in _SOURCE_BUILTINS:
+        operands = words[2:] if len(words) > 1 and _unquote(words[1]) == "--" else words[1:]
+        return bool(operands) and _unquote(operands[0]) in _STDIN_PATHS
+    if name not in _SHELLS:
+        return False
+    reads_stdin, skip, options_done = False, False, False
+    for raw in words[1:]:
+        if skip:
+            skip = False
+            continue
+        redirect = _REDIRECT_WORD.fullmatch(raw)
+        if redirect:
+            skip = not redirect.group("target")  # `2> f` — 대상은 다음 낱말 / the target is the next word
+            continue
+        word = _unquote(raw)
+        if not options_done:
+            if word in ("--", "-"):
+                options_done = True  # bash 는 `-` 도 `--` 처럼 옵션 끝으로 읽는다 / bash reads `-` like `--`
+                continue
+            if word.startswith("--"):
+                skip = word in ("--rcfile", "--init-file")
+                continue
+            if word[:1] in "-+" and len(word) > 1:
+                if "c" in word[1:]:
+                    return False  # `-c 글` 이 스크립트다 — stdin 은 데이터 / the -c string is the script; stdin is data
+                reads_stdin = reads_stdin or "s" in word[1:]
+                skip = word[-1] in "oO"  # `-o 이름` · `+O 이름` 은 값을 받는다 / takes a value
+                continue
+        # 첫 인자는 스크립트 파일이다 — `-s` 이거나 그 파일이 stdin 경로(`bash /dev/stdin`)면 stdin 을 실행한다(Cursor #1984)
+        # the first operand is a script file; stdin still runs with -s or when that file is a stdin path
+        return reads_stdin or word in _STDIN_PATHS
+    return True
+
+
+def _pipes_into_a_shell(tail: str) -> bool:
+    """heredoc 연산자 줄의 나머지에서, 파이프로 이어진 뒤 단계 가운데 stdin 을 실행하는 셸이 있는가(`cat <<EOF | bash` ·
+    `|& bash`). 경계 정규식은 `|&` 를 `|` 와 `&` 둘로 내므로 붙어 있으면 하나로 읽는다(Cursor #1984).
+    Does a later stage of this pipeline run stdin as a script? An adjacent `|` and `&` is one `|&`."""
+    masked = _mask_quoted(tail)
+    breaks: list[tuple[int, int, str]] = []
+    for brk in _SIMPLE_COMMAND_BREAK.finditer(masked):
+        if brk.group() == "&" and breaks and breaks[-1][2] == "|" and breaks[-1][1] == brk.start():
+            breaks[-1] = (breaks[-1][0], brk.end(), "|&")
+        else:
+            breaks.append((brk.start(), brk.end(), brk.group()))
+    for (_start, end, kind), nxt in zip(breaks, [*breaks[1:], None]):
+        if kind not in ("|", "|&"):
+            return False
+        if _runs_stdin(_command_words(tail[end:nxt[0] if nxt else len(tail)])):
+            return True
+    return False
+
+
+def _heredoc_runs_as_script(prefix: str, tail: str) -> bool:
+    """이 stdin heredoc 을 셸이 실행하는가 — `prefix` 는 연산자 앞 글자(앞선 heredoc 본문은 표지), `tail` 은 그 줄의 나머지.
+    heredoc 을 받는 명령이 stdin 을 실행하거나(`bash <<EOF`), 파이프 뒤 단계가 실행하거나(`cat <<EOF | bash`), 그 heredoc 이 든
+    치환의 결과를 셸 · eval 이 받는다(`bash -c "$(cat <<EOF`). / Does a shell execute this stdin heredoc?"""
+    events = list(_substitution_events(prefix))
+    if events and events[-1][0] == "unclosed":
+        _kind, open_at, inner_at, _arithmetic = events[-1]
+        if _command_name((_command_words(_last_simple_command(prefix[:open_at])) or [""])[0]) in _SHELLS | {"eval"}:
+            return True
+        prefix = prefix[inner_at:]
+    head = _UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()
+    owner = _command_words(_last_simple_command(prefix) + " " + tail[:head])
+    return _runs_stdin(owner) or _pipes_into_a_shell(tail[head:])
+
+
+def _last_simple_command(text: str) -> str:
+    """`text` 의 마지막 단순 명령 글자 / The last simple command of `text`."""
+    breaks = list(_SIMPLE_COMMAND_BREAK.finditer(_mask_quoted(text)))
+    return text[breaks[-1].end():] if breaks else text
+
+
+def _base_after(before: str, cwd: str | None, path_assigned: dict[str, str | None], shell: str) -> Path | None:
+    """`before` 뒤의 기준 폴더 — cd 를 따라가고, 따라가지 못하는 디렉터리 바꾸기 · 모르는 기준이면 None.
+    The base directory after `before`: follows cd; None when unknown."""
+    if cwd == _UNKNOWN_CWD or _UNMODELLED_DIR_CHANGE.search(before):
+        return None
+    base: Path | None = Path(cwd or os.getcwd())
+    cds = [_unquote(m.group(1)) for m in _CD.finditer(before)]
+    if cds:
+        base = _resolve(cds[-1], path_assigned, base, shell)
+    return base
 
 
 # 같은 명령 안에서 게시하는 gh 앞에 와도 파일을 쓰지도 변수를 다시 묶지도 않는 명령 — 이 밖의 명령(대입을 바꾸는 내장 · 스크립트 ·
@@ -1418,7 +1620,22 @@ _API_EXPANSION = ("(gh api 호출 안에서 변수 · 명령 치환이 인자로
                   "낱말은 감싸도 막힌다)")
 
 
-def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, int], list[str]]:
+def _judge_script(text: str, prefix: str, cwd: str | None, counts: dict[str, int], unread: list[str],
+                  depth: int) -> None:
+    """셸이 실행하는 heredoc 본문을 명령으로 다시 판정해 더한다 — 기준 폴더는 heredoc 앞의 cd 를 따른다(모르면 상대 경로를
+    못 잰다). 다시 판정하는 깊이가 상한에 닿으면 못 잰 것이다.
+    Judge an executed heredoc body as a command (base follows the outer cd); too deep → unread."""
+    if depth + 1 >= _MAX_SCRIPT_DEPTH:
+        unread.append(_SCRIPT_TOO_DEEP)
+        return
+    base = _base_after(prefix, cwd, _assignments(prefix, forget=False), "bash")
+    inner_counts, inner_unread = judge_command(text, _UNKNOWN_CWD if base is None else str(base), "bash",
+                                               _depth=depth + 1)
+    _add(counts, inner_counts)
+    unread.extend(inner_unread)
+
+
+def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0) -> tuple[dict[str, int], list[str]]:
     """gh 명령 → (꼴별 개수, 못 잰 것들). 명령 글자 · heredoc · 인라인 본문 · 본문 파일을 잰다.
 
     heredoc 본문은 걷어 따로 모든 꼴로 재고, 남은 명령 글자는 bash 처럼 줄 이음(`\\`+줄바꿈)을 이은 뒤 잰다 — 명령 글자에서는
@@ -1472,23 +1689,33 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         # before the read-only shortcut: a hidden `-F` turns a read-looking api call into a write
         unread.append("(gh 인자에 낱말 나누기가 모르는 꼴 — `$'…'` · `$\"…\"` · 중괄호 확장이 숨은 플래그 · 파일이 될 수 있다 · "
                       "글자로 적는다)")
+    # 셸이 실행하는 heredoc 의 본문은 명령이다 — 그 안의 gh 가 읽는 본문 파일 · 치환까지 다시 판정한다(원장 #1963 «정할 것» 17).
+    # 읽기 지름길보다 먼저 가른다 — 바깥의 읽기만 하는 gh 가 안쪽 게시를 덮지 않게(Cursor #1984)
+    # A heredoc a shell executes is a script; decided before the read-only shortcut so an outer read cannot hide it.
+    heredocs = []
+    for heredoc in _HEREDOC.finditer(command):
+        body = heredoc.group("body") or ""
+        prefix = _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
+        script = (_is_stdin_fd(heredoc.group("fd")) and _mentions_gh(body)
+                  and _heredoc_runs_as_script(prefix, heredoc.group("tail")))
+        heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
     elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
-          and _every_gh_word_is_a_call(stripped, segments)):
-        # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh 가 없다 — 게시가 아니다(P2-12)
-        # Only read-only gh calls and no gh word outside them: nothing is published.
+          and _every_gh_word_is_a_call(stripped, segments) and not any(script for *_rest, script in heredocs)):
+        # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh · 셸이 실행하는 gh 가 없다 — 게시가 아니다(P2-12)
+        # Only read-only gh calls, no gh word outside them and no executed script: nothing is published.
         return counts, unread
-    for heredoc in _HEREDOC.finditer(command):
-        body = heredoc.group("body") or ""
+    for heredoc, body, prefix, script in heredocs:
         if heredoc.group("quote"):
             _add(counts, count_kinds(body))  # 글자 그대로 게시된다 / published verbatim
+            if script:
+                _judge_script(body, prefix, cwd, counts, unread, _depth)
             continue
         # 따옴표 없는 끝 표시 — bash 가 `\`+줄바꿈을 지운 뒤 펼친다. 그 앞의 글자 대입으로만 풀고, 못 풀면 못 잰 것이다.
         # Unquoted delimiter: bash joins line continuations, then expands; resolve only from earlier literal assignments.
         body = re.sub(r"\\([\\\n])", lambda m: "" if m.group(1) == "\n" else "\\\\", body)
-        earlier = _assignments(_join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"),
-                                                                command[:heredoc.start()])))
+        earlier = _assignments(prefix)
         # 넘겨받은 인자(`$1` · `$@` · `$_`)는 대입으로 풀 수 없다 — 글자로 두면 펼친 값을 놓친다(Cursor #1957)
         # forwarded arguments cannot be resolved from assignments
         value = (None if ("$(" in body or "`" in body or _forwards_parameters(body, "heredoc"))
@@ -1497,6 +1724,8 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
             unread.append("(따옴표 없는 heredoc 본문이 펼쳐진다 — 펼친 값을 못 잰다)")
             continue
         _add(counts, count_kinds(value))
+        if script:
+            _judge_script(value, prefix, cwd, counts, unread, _depth)
     _add(counts, count_kinds(stripped, skip=("local-home-path",)))
     for seg_start, _seg_end, rest, words in segments:
         if words is None:
@@ -1537,13 +1766,7 @@ def judge_command(command: str, cwd: str | None, shell: str) -> tuple[dict[str, 
         before = stripped[:seg_start]
         assigned = _assignments(before)  # 게시될 글 — 사이 명령에서 잊는다 / published text: forgets on commands
         path_assigned = _assignments(before, forget=False)  # 경로 — 마지막 글자 대입 / paths: last literal value
-        base: Path | None = Path(cwd or os.getcwd())
-        if _UNMODELLED_DIR_CHANGE.search(before):
-            base = None
-        else:
-            cds = [_unquote(m.group(1)) for m in _CD.finditer(before)]
-            if cds:
-                base = _resolve(cds[-1], path_assigned, base, shell)
+        base = _base_after(before, cwd, path_assigned, shell)
         paths, texts = _targets(words)
         if (paths or texts) and not _runs_gh_directly(before):
             # 게시하는 gh 를 다른 명령(`xargs` · `find -exec` · 목록 밖 감싸기)이 돌린다 — 인자가 바뀌어 실행될 수 있다
@@ -1664,7 +1887,8 @@ def _hook() -> int:
         lines.append(f"못 읽은 본문 {len(unread)}개 — 경로 · 인라인 글의 변수를 못 풀었거나(명령 치환 · 같은 명령 안에서 대입하지 "
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
-        lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION) if note in unread)  # 무엇을 하면 풀리는지 / how through
+        lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION, _SCRIPT_TOO_DEEP)
+                     if note in unread)  # 무엇을 하면 풀리는지 / how through
     _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문", payload)
     return _deny("\n".join(lines))
 
