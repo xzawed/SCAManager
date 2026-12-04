@@ -82,6 +82,9 @@ _CONTENT_READS = [
     ("cat ~/.claude.json.backup.*", "bash"),
     ("cd ~ && cat ./.claude.json*", "bash"),
     ("Get-Item $HOME\\.claude.json | ForEach-Object { Get-Content $_.FullName }", "powershell"),
+    # Grok a6ca80da 마지막 재판정 — Join-Path 로 만든 경로 · 중괄호 환경 변수 홈
+    ("$p = Join-Path $HOME '.claude.json'; Get-Content $p", "powershell"),
+    ("Get-Content ${env:USERPROFILE}\\.claude.json*", "powershell"),
 ]
 
 

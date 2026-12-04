@@ -3219,8 +3219,8 @@ _USER_CONFIG_METADATA = frozenset({
 })
 _INLINE_INTERPRETERS = frozenset({"python", "python3", "py", "node", "ruby", "perl", "php", "deno", "bun"})
 _REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
-_HOME_FOLDER = re.compile(r"^(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|[a-z]:/users/[^/]+|/c/users/[^/]+"
-                          r"|/home/[^/]+|/users/[^/]+|/root)$", re.IGNORECASE)
+_HOME_FOLDER = re.compile(r"^(?:~|\$home|\$\{home\}|\$env:(?:userprofile|home)|\$\{env:(?:userprofile|home)\}|%userprofile%"
+                          r"|[a-z]:/users/[^/]+|/c/users/[^/]+|/home/[^/]+|/users/[^/]+|/root)$", re.IGNORECASE)
 # 앞 단계가 고른 경로를 받아 읽는 머리 — bash 는 xargs, PowerShell 은 PSPath 를 받는 cmdlet · 항목마다 블록을 도는 cmdlet
 # (Grok a6ca80da) / heads that read the path an earlier pipeline stage picked
 _PIPE_PATH_READERS = frozenset({"get-content", "gc", "cat", "type", "format-hex", "fhx", "select-string", "sls",
@@ -3333,15 +3333,22 @@ _EXEC_CONFIG_MENTION = re.compile(
 # the git dir the shell will expand to; in a linked worktree this is the canonical spelling
 _REV_PARSE = r"\$\(\s*git\s+(?:-C\s+\S+\s+)?rev-parse\s+(?:--[\w-]+=\S+\s+)*"  # `--path-format=absolute` 같은 옵션
 _GIT_DIR_EXPANSION = re.compile(
-    _REV_PARSE + r"(?:--git-(?:common-)?dir|--absolute-git-dir)\s*\)|\$(?:env:)?\{?GIT_(?:COMMON_)?DIR\}?", re.IGNORECASE)
+    _REV_PARSE + r"(?:--git-(?:common-)?dir|--absolute-git-dir)\s*\)|\$(?:env:|\{(?:env:)?)?GIT_(?:COMMON_)?DIR\}?",
+    re.IGNORECASE)
 _GIT_PATH_EXPANSION = re.compile(_REV_PARSE + r"--git-path\s+['\"]?([\w./-]+)['\"]?\s*\)", re.IGNORECASE)
 # 명령 치환 안 글자는 단계에서 가려진다 — 쓰는 연산 뒤의 git 폴더 펼침 + config · hooks 를 원래 글자에서 본다
 # substitution text is masked in stages; judge «write operator … git-dir expansion /config|/hooks» on the raw text
+_WRITE_OPS = (r"(?:>{1,2}|\b(?:tee|cp|mv|install|ln|rsync|dd|truncate|set-content|add-content|out-file|copy-item"
+              r"|move-item|new-item|curl|wget|invoke-webrequest|iwr)\b|\b(?:sed|perl)\b[^;&|\n]*?\s-[a-zA-Z]*i)")
+# git 폴더 뒤 — config · hooks, 또는 폴더 자체가 목적지(`cp config "$(…)/"`) / config, hooks, or the folder itself
+_GIT_DIR_TAIL = r"[\"']?(?:[/\\]+(?:config|hooks)\b|[/\\]*[\"']?(?=\s|$))"
 _GIT_DIR_WRITE = re.compile(
-    r"(?:>{1,2}|\b(?:tee|cp|mv|install|ln|rsync|dd|truncate|set-content|add-content|out-file|copy-item|move-item|new-item"
-    r"|curl|wget|invoke-webrequest|iwr)\b|\b(?:sed|perl)\b[^;&|\n]*?\s-[a-zA-Z]*i)"
-    r"[^;&|\n]*?(?:(?:" + _GIT_DIR_EXPANSION.pattern + r")[\"']?[/\\]+(?:config|hooks)\b"
-    r"|" + _REV_PARSE + r"--git-path\s+['\"]?(?:hooks|config)\b)", re.IGNORECASE)
+    _WRITE_OPS + r"[^;&|\n]*?(?:(?:" + _GIT_DIR_EXPANSION.pattern + r")" + _GIT_DIR_TAIL
+    + r"|" + _REV_PARSE + r"--git-path\s+['\"]?(?:hooks|config)\b)", re.IGNORECASE)
+# git 폴더를 변수에 담는 대입 — 뒤의 쓰기는 그 변수만 보인다(Grok 8387e349) / assigning the git dir to a variable
+_GIT_DIR_ASSIGN = re.compile(
+    r"(?:^|[;&|(\n])\s*(?:export\s+|local\s+)?\$?(\w+)\s*=\s*[\"']?(?:" + _GIT_DIR_EXPANSION.pattern
+    + r"|git\s+(?:-C\s+\S+\s+)?rev-parse\s+(?:--[\w-]+=\S+\s+)*--git-(?:common-)?dir)", re.IGNORECASE)
 _COPY_HEADS = frozenset({"cp", "mv", "install", "ln", "rsync", "copy-item", "cpi", "copy", "move-item", "mi", "move"})
 _RENAME_HEADS = frozenset({"rename-item", "rni", "ren"})
 _TEE_HEADS = frozenset({"tee", "tee-object"})
@@ -3516,13 +3523,13 @@ def _exec_config_write(head, rest, stage):
 _GIT_EXEC_LAST = frozenset({
     "hookspath", "sshcommand", "editor", "pager", "fsmonitor", "askpass", "gitproxy", "external", "textconv", "driver",
     "command", "cmd", "program", "alternaterefscommand", "difffilter", "packobjectshook", "uploadpack", "receivepack",
-    "defaultkeycommand",
+    "defaultkeycommand", "templatedir", "tunnel", "httpd",
 })
 _GIT_FILTER_LAST = frozenset({"clean", "smudge", "process"})
 _GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
-# 별칭이 다른 설정을 거쳐 도는 꼴 — `-c 키=값` · `--config-env` · `config` 하위 명령(`log -c` 의 `-c` 는 diff 옵션이다)
-# an alias detouring through settings; `log -c` is a diff option, not `-c key=value`
-_GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c\s+\S+=|--config-env\S*|config(?:\s|$))", re.IGNORECASE)
+# 별칭이 다른 설정을 거쳐 도는 꼴 — `-c 키=값` · `--config-env`(`log -c` 의 `-c` 는 diff 옵션이다). `config` 하위 명령은
+# `_git_alias_config` 가 따로 본다. An alias detouring through settings; the `config` subcommand is judged separately.
+_GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c\s+\S+=|--config-env\S*)", re.IGNORECASE)
 _GIT_GLOBAL_VALUE_OPTIONS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
                                        "--list-cmds", "--attr-source"})
 _GIT_CONFIG_VALUE_OPTIONS = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"})
@@ -3541,7 +3548,7 @@ def _executing_git_setting(key, value):
     if first == "alias":
         # 맨 앞 `!` 는 셸 실행, `-c` · `config` 를 품은 별칭은 다른 실행 설정을 거쳐 돈다(Grok 0d49ad8b — 가운데 `!` 는 글자)
         # a leading `!` runs a shell; -c/config detour through settings; a `!` elsewhere is text
-        return text.startswith("!") or bool(_GIT_ALIAS_REDIRECT.search(text))
+        return text.startswith("!") or bool(_GIT_ALIAS_REDIRECT.search(text)) or _git_alias_config(text)
     if text.startswith("!"):
         return True  # `submodule.*.update` 같은 다른 키의 `!` 값도 셸로 돈다 / `!` values of other keys run a shell too
     if first in ("include", "includeif") and last == "path":
@@ -3555,8 +3562,26 @@ def _executing_git_setting(key, value):
     if first == "pager" or (first == "filter" and last in _GIT_FILTER_LAST):
         return True
     if last == "helper":
-        return text.startswith("!") or bool(re.search(r"[/\\\s]", text))
+        # 맨 이름(`cache --timeout=300` · `manager`)은 PATH 의 git-credential-<이름> — 경로로 부르는 프로그램만 막는다
+        # a bare helper name runs git-credential-<name>; only a program named by path is denied
+        return bool(re.search(r"[/\\]", text.split()[0])) if text.split() else False
     return last in _GIT_EXEC_LAST
+
+
+def _git_alias_config(text):
+    """`config …` 별칭이 실행하는 설정을 넣는가 — 열린 래퍼(키 없음)이거나, 키가 실행 키면 호출 때 값이 붙는다.
+    Does a `config …` alias set an executing value? An open wrapper or an executing key takes its value at call time."""
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return True
+    if not words or words[0].lower() != "config":
+        return False
+    args = words[1:]
+    if _git_config_args(args):
+        return True
+    keys = [w for w in args if not w.startswith("-") and w.lower() != "set"]
+    return not keys or _executing_git_setting(keys[0], "/값은 호출 때")
 
 
 def _git_config_args(args):
@@ -3688,6 +3713,11 @@ def _raw_config_access(command):
         return "변수에 ~/.claude.json 을 담는다 — 사용자 범위 Claude 설정 읽기 · 변경(뒤의 읽기는 변수만 보인다)"
     if _GIT_DIR_WRITE.search(command):
         return "git 폴더 펼침의 config · hooks 에 쓴다 — 실행을 정의하는 설정 쓰기"
+    for match in _GIT_DIR_ASSIGN.finditer(command):
+        variable = re.compile(_WRITE_OPS + r"[^;&|\n]*?\$\{?" + re.escape(match.group(1)) + r"\}?" + _GIT_DIR_TAIL,
+                              re.IGNORECASE)
+        if variable.search(command, match.end()):
+            return "git 폴더를 담은 변수의 config · hooks 에 쓴다 — 실행을 정의하는 설정 쓰기"
     return _dotnet_file_access(command)
 
 

