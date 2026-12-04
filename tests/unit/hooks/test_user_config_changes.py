@@ -85,6 +85,10 @@ _CONTENT_READS = [
     # Grok a6ca80da 마지막 재판정 — Join-Path 로 만든 경로 · 중괄호 환경 변수 홈
     ("$p = Join-Path $HOME '.claude.json'; Get-Content $p", "powershell"),
     ("Get-Content ${env:USERPROFILE}\\.claude.json*", "powershell"),
+    # Cursor #1988 — xargs 가 파일에서 인자를 읽는 꼴 · foreach 키워드 블록
+    ("xargs -a ~/.claude.json echo", "bash"),
+    ("xargs --arg-file=$HOME/.claude.json.backup echo", "bash"),
+    ("Get-Item $HOME\\.claude.json | foreach { Get-Content $_.FullName }", "powershell"),
 ]
 
 

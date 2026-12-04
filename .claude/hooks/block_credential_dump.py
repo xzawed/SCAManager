@@ -63,6 +63,7 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -3154,7 +3155,9 @@ def _command_stage(stage, earlier, depth, channels):
         return _redirect_only_change(raw)
     head, rest = _audit_peel(stage)
     if not head:
-        return None
+        # 블록 키워드(`foreach { … }`)는 머리가 비어도 파이프 읽기 · 리디렉션은 본다(Cursor #1988)
+        # a block keyword has no head, yet its pipeline read and redirects still count
+        return _pipe_reads_user_config(head, stage, earlier) or _redirect_only_change(raw)
     # xargs 를 거친 셸도 같이 본다 — 앞 단계 글자가 인자로 가도 bash 는 그 이름을 PATH 에서 찾아 돌린다(`echo railway up |
     # xargs bash` = `bash railway up` = npm 심 실행). 문법만 보는 `xargs -n1 bash -n` 은 `_audit_reads_commands` 가 뺀다.
     # a shell behind xargs counts too: bash looks its script name up on PATH
@@ -3237,7 +3240,10 @@ def _pipe_reads_user_config(head, stage, earlier):
     """파이프 앞 단계가 고른 ~/.claude.json 을 이 단계가 읽는가 — xargs 는 훑는 머리로 벗겨지므로 단계 글자로 본다.
     Does this stage read the ~/.claude.json an earlier pipeline stage picked?"""
     via_xargs = bool(re.match(r"\s*xargs\b", stage, re.IGNORECASE))
-    if not earlier or not (via_xargs or (_CONTEXT["shell"] == "powershell" and head in _PIPE_PATH_READERS)):
+    powershell = _CONTEXT["shell"] == "powershell"
+    # `foreach` · `%` 블록은 머리가 비어 나온다 — 단계 글자로 본다(Cursor #1988) / block keywords peel to no head
+    via_block = powershell and bool(re.match(r"\s*(?:foreach(?:-object)?|%)(?=[\s{(]|$)", stage, re.IGNORECASE))
+    if not earlier or not (via_xargs or via_block or (powershell and head in _PIPE_PATH_READERS)):
         return None
     if any(_names_user_config(w.strip("'\"")) for prior in earlier for w in prior.split()):
         return f"`{head}` 가 앞 단계가 고른 ~/.claude.json 을 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
@@ -3345,6 +3351,10 @@ _GIT_DIR_TAIL = r"[\"']?(?:[/\\]+(?:config|hooks)\b|[/\\]*[\"']?(?=\s|$))"
 _GIT_DIR_WRITE = re.compile(
     _WRITE_OPS + r"[^;&|\n]*?(?:(?:" + _GIT_DIR_EXPANSION.pattern + r")" + _GIT_DIR_TAIL
     + r"|" + _REV_PARSE + r"--git-path\s+['\"]?(?:hooks|config)\b)", re.IGNORECASE)
+_PATH_ASSIGN = re.compile(r"(?:^|[;&|(\n])\s*(?:export\s+|local\s+)?\$?(\w+)\s*=\s*[\"']?([^\s;&|\"']+)", re.IGNORECASE)
+_GIT_FOLDER = re.compile(r"(?:^|/)\.git(?:/hooks)?/?$", re.IGNORECASE)
+_CD_INTO = re.compile(r"(?:^|[;&|(\n])\s*(?:cd|pushd|set-location|sl|chdir)\s+[\"']?([^\s;&|\"']+)", re.IGNORECASE)
+_XARGS_FILE = re.compile(r"\bxargs\b[^;&|\n]*?\s(?:-a\s*|--arg-file[=\s]\s*)['\"]?([^\s;&|'\"]+)", re.IGNORECASE)
 # git 폴더를 변수에 담는 대입 — 뒤의 쓰기는 그 변수만 보인다(Grok 8387e349) / assigning the git dir to a variable
 _GIT_DIR_ASSIGN = re.compile(
     r"(?:^|[;&|(\n])\s*(?:export\s+|local\s+)?\$?(\w+)\s*=\s*[\"']?(?:" + _GIT_DIR_EXPANSION.pattern
@@ -3355,8 +3365,11 @@ _TEE_HEADS = frozenset({"tee", "tee-object"})
 _INPLACE_HEADS = frozenset({"sed", "perl"})
 _DOWNLOAD_HEADS = frozenset({"curl", "wget", "invoke-webrequest", "iwr"})
 _EXTRACT_HEADS = frozenset({"tar", "unzip", "expand-archive"})
+_GLUED_OUTPUT = re.compile(r"-outfile[:=](.+)|--output(?:-document)?=(.+)|-[a-zA-Z]*?[oO](\S+)$", re.IGNORECASE)
 _PS_WRITE_HEADS = frozenset({"set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni"})
 _PS_PATH_OPTIONS = frozenset({"-path", "-filepath", "-literalpath", "-pspath", "-lp", "-outfile"})
+_PS_SWITCHES = frozenset({"-force", "-append", "-nonewline", "-noclobber", "-passthru", "-whatif", "-confirm",
+                          "-asbytestream", "-verbose", "-debug"})
 _COPY_VALUE_OPTIONS = frozenset({"-m", "-o", "-g", "-e", "--mode", "--owner", "--group"})
 _INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})
 # 인라인 코드가 쓰는가 — 읽기만 하는 코드는 연다(Grok 8387e349 오탐) / does the inline code write? reads stay open
@@ -3377,6 +3390,9 @@ def _norm_target(path):
     Normalise a path before judging: git-dir expansions become `.git`, separators and `.` segments collapse."""
     path = _GIT_PATH_EXPANSION.sub(lambda m: ".git/" + m.group(1), path)
     path = _GIT_DIR_EXPANSION.sub(".git", path).replace("\\", "/")
+    if "/../" in path or path.endswith("/.."):  # `.git/hooks/../config` 는 `.git/config` 다(Cursor #1988)
+        trailing = "/" if path.endswith("/") else ""
+        path = posixpath.normpath(path) + trailing
     path = re.sub(r"/{2,}", "/", path)
     return re.sub(r"(?:^|(?<=/))\./", "", path)
 
@@ -3401,14 +3417,17 @@ def _join_source_names(target, sources):
     return names if not base.strip(".") else [base + "/" + name for name in names]
 
 
-def _copy_destinations(rest):
+def _copy_destinations(rest, head=""):
     """복사 · 이동 · 링크의 실제 목적지들 — `-t`/`-Destination` 값이나 마지막 위치 인자, 폴더면 그 안의 원본 이름.
     The effective destinations of a copy/move/link: the target option or the last positional, joined if a folder."""
     positional, target, k = [], None, 0
+    # `-t <폴더>` 는 coreutils 의 것 — rsync 의 `-t` 는 시각 보존이다(Cursor #1988) / rsync's -t preserves times
+    target_short = head != "rsync"
     while k < len(rest):
         word, low = rest[k], rest[k].lower()
         # 묶은 짧은 플래그 끝의 `t` 도(`cp -rt <폴더> …`) / a clustered short flag ending in t takes the folder too
-        if (low in ("--target-directory", "-destination") or re.fullmatch(r"-[a-zA-Z]*t", word)) and k + 1 < len(rest):
+        clustered_t = target_short and re.fullmatch(r"-[a-zA-Z]*t", word)
+        if (low in ("--target-directory", "-destination") or clustered_t) and k + 1 < len(rest):
             target = rest[k + 1]
             k += 2
             continue
@@ -3459,10 +3478,14 @@ def _extract_folders(head, rest):
     """압축 풀기의 대상 폴더 — tar `-C`/`--directory`(풀 때) · unzip `-d` · Expand-Archive `-DestinationPath`.
     The folder an archive is extracted into."""
     words = [w.lower() for w in rest]
-    if head == "tar" and not any(re.fullmatch(r"-?[a-z]*x[a-z]*", w) or w in ("--extract", "--get") for w in words):
+    # 풀기 표지는 `-` 묶음이나 첫 낱말(옛 꼴 `tar xf`)에만 — 파일 이름의 x 가 아니다 · `-c` 는 묶기, `-C` 가 폴더(Cursor #1988)
+    # the extract flag lives in a dash cluster or the old-style first word; -c creates, -C is the folder
+    extracting = any(re.fullmatch(r"-[a-zA-Z]*x[a-zA-Z]*", w) or w in ("--extract", "--get") for w in rest) or bool(
+        rest and re.fullmatch(r"[a-zA-Z]*x[a-zA-Z]*", rest[0]))
+    if head == "tar" and not extracting:
         return []
-    option = {"tar": ("-c", "--directory"), "unzip": ("-d",), "expand-archive": ("-destinationpath",)}[head]
-    folders = [rest[k + 1] for k, w in enumerate(words[:-1]) if w in option]
+    option = {"tar": ("-C", "--directory"), "unzip": ("-d",), "expand-archive": ("-destinationpath",)}[head]
+    folders = [rest[k + 1] for k, w in enumerate(rest[:-1]) if w in option or w.lower() in option[1:]]
     folders += [w.split("=", 1)[1] for w in rest if w.lower().startswith("--directory=")]
     return [f.rstrip("/\\") + "/" for f in folders]
 
@@ -3475,6 +3498,13 @@ def _ps_write_paths(rest):
         if low in _PS_PATH_OPTIONS and k + 1 < len(rest):
             paths.append(rest[k + 1])
             k += 2
+            continue
+        if low.split(":", 1)[0] in _PS_PATH_OPTIONS and ":" in low:
+            paths.append(rest[k].split(":", 1)[1])  # `-Path:값` / the colon form
+            k += 1
+            continue
+        if low in _PS_SWITCHES or ":" in low:
+            k += 1  # 값을 받지 않는 스위치(-Force · -Append …) — 뒤 낱말은 경로일 수 있다(Cursor #1988) / a switch
             continue
         if low.startswith("-") and k + 1 < len(rest) and not rest[k + 1].startswith("-"):
             k += 2  # 다른 옵션의 값(-Value · -Encoding …)은 경로가 아니다 / other options' values are not paths
@@ -3492,7 +3522,7 @@ def _exec_config_write(head, rest, stage):
     if head in _TEE_HEADS:
         targets += [w for w in rest if not w.startswith("-")]
     elif head in _COPY_HEADS:
-        targets += _copy_destinations(rest)
+        targets += _copy_destinations(rest, head)
     elif head in _RENAME_HEADS:
         targets += _rename_destinations(rest)
     elif head in _INPLACE_HEADS and any(re.fullmatch(r"-[a-z]*i\S*|--in-place\S*", w) for w in rest):
@@ -3502,7 +3532,12 @@ def _exec_config_write(head, rest, stage):
     elif head == "truncate":
         targets += [w for k, w in enumerate(rest) if not w.startswith("-") and (k == 0 or rest[k - 1] not in ("-s", "-r"))]
     elif head in _DOWNLOAD_HEADS:
-        targets += [w for w in rest if not re.match(r"[a-z][\w+.-]*://", w, re.IGNORECASE)]
+        for word in rest:
+            if re.match(r"[a-z][\w+.-]*://", word, re.IGNORECASE):
+                continue
+            # 붙여 쓴 출력 플래그(`--output=` · `-o경로` · `-OutFile:`)의 값 / glued output flag values (Cursor #1988)
+            glued = _GLUED_OUTPUT.match(word)
+            targets.append(next(g for g in glued.groups() if g) if glued else word)
     elif head in _PS_WRITE_HEADS:
         targets += _ps_write_paths(rest)
     elif head in _EXTRACT_HEADS:
@@ -3721,6 +3756,21 @@ def _raw_config_access(command):
                               re.IGNORECASE)
         if variable.search(command, match.end()):
             return "git 폴더를 담은 변수의 config · hooks 에 쓴다 — 실행을 정의하는 설정 쓰기"
+    # 실행 설정 경로 · git 폴더를 글자 그대로 담은 변수, 그 폴더로 옮겨 간 뒤의 쓰기(Cursor #1988)
+    # a variable holding an execution-defining path literally, and writes after moving into the git folder
+    for match in _PATH_ASSIGN.finditer(command):
+        value = match.group(2)
+        if _exec_config_target(value) or _GIT_FOLDER.search(_norm_target(value)):
+            variable = re.compile(_WRITE_OPS + r"[^;&|\n]*?\$\{?" + re.escape(match.group(1)) + r"\}?(?!\w)", re.IGNORECASE)
+            if variable.search(command, match.end()):
+                return "실행 설정 경로를 담은 변수에 쓴다 — 실행을 정의하는 설정 쓰기"
+    for match in _CD_INTO.finditer(command):
+        if _GIT_FOLDER.search(_norm_target(match.group(1))) and re.compile(_WRITE_OPS, re.IGNORECASE).search(
+                command, match.end()):
+            return "git 폴더로 옮겨 간 뒤 쓴다 — 실행을 정의하는 설정 쓰기"
+    xargs_file = _XARGS_FILE.search(command)
+    if xargs_file and _names_user_config(xargs_file.group(1)):
+        return "xargs 가 ~/.claude.json 을 인자 파일로 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
     return _dotnet_file_access(command)
 
 
