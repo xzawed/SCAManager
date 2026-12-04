@@ -93,6 +93,7 @@ _GIT_CONFIG_EXEC = [
     # Grok 0d49ad8b — alias 밖의 `!` 값 · 도구 실행 경로 / `!` outside aliases, tool executable paths
     "git config submodule.plugins.update '!git fetch --all'",
     "git config --global mergetool.nvim.path /usr/bin/nvim",
+    "git config credential.helper '/tmp/helper.sh get'",
 ]
 
 

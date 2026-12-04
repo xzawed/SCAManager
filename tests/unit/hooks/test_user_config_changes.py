@@ -98,6 +98,7 @@ _METADATA_AND_MENTIONS = [
     ("Get-Item $HOME\\.claude.json | Select-Object Length", "powershell"),
     ("cat *.json", "bash"),  # bash 의 `*` 는 점 파일을 고르지 않는다 / bash globs skip dotfiles
     ("cat ~/*.json", "bash"),
+    ("cat docs/.c*", "bash"),  # 홈이 아닌 폴더의 점 와일드카드 / a dot glob outside the home folder
 ]
 
 
