@@ -1158,10 +1158,23 @@ def test_the_refusal_prints_the_line_to_add_with_the_pr_number_and_the_items():
 
 
 def test_a_longer_pr_number_does_not_carry_this_prs_checks():
-    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목\n", "")
-    ledger += "\n- (#18361) 첫째 확인 항목 · (판단) 둘째 확인 항목"
+    """«사용자 몫» 안의 `#18361` 줄은 #1836 의 항목을 옮긴 것이 아니다 — 절은 같고 번호만 다르다."""
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째", "- (#18361 · 위임 머지) 첫째")
     problems = _decide(_ledger_state(ledger=ledger))
-    assert any("#1836" in p for p in problems), problems
+    assert any("#1836 · 위임 머지" in p for p in problems), problems
+
+
+def test_a_pr_line_outside_the_share_does_not_count():
+    """같은 줄이 «사용자 몫» 밖(결정 기록)에 있으면 옮긴 것이 아니다."""
+    line = "- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목"
+    ledger = _LEDGER.replace(line + "\n", "").replace("- 2026-12-03 14:18Z · 사용자 · 머지 위임", line)
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
+
+
+def test_checked_items_carried_into_the_share_may_merge():
+    ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "넷째 확인 항목")
+    assert _decide(_ledger_state(body=_pr_body(checks=("- [x] 넷째 확인 항목",)), ledger=ledger)) == []
 
 
 def test_a_missing_section_in_the_pr_body_refuses_a_delegated_merge():
