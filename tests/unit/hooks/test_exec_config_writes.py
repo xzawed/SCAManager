@@ -71,6 +71,7 @@ _SHELL_WRITES = [
     ("echo x > .git/hooks/../config", "bash"),
     ("'x' > .git\\hooks\\..\\config", "powershell"),
     ("tar -C .git/hooks/../hooks -xf hooks.tar", "bash"),
+    ("tar xf hooks.tar -C .git/hooks", "bash"),  # 옛 꼴 — 첫 낱말이 풀기 표지 / old-style first word
     ("cd .git && echo x > config", "bash"),
     ("cd .git/hooks; cp /tmp/h pre-commit", "bash"),
     ("curl --output=.git/config https://example.com/c", "bash"),

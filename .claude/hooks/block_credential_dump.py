@@ -3227,8 +3227,8 @@ _HOME_FOLDER = re.compile(r"^(?:~|\$home|\$\{home\}|\$env:(?:userprofile|home)|\
 # 앞 단계가 고른 경로를 받아 읽는 머리 — bash 는 xargs, PowerShell 은 PSPath 를 받는 cmdlet · 항목마다 블록을 도는 cmdlet
 # (Grok a6ca80da) / heads that read the path an earlier pipeline stage picked
 _PIPE_PATH_READERS = frozenset({"get-content", "gc", "cat", "type", "format-hex", "fhx", "select-string", "sls",
-                                "copy-item", "cpi", "copy", "cp", "move-item", "mi", "move", "mv",
-                                "foreach-object", "%", "foreach"})
+                                "copy-item", "cpi", "copy", "cp", "move-item", "mi", "move", "mv"})
+# ForEach-Object · foreach · % 블록은 `_pipe_reads_user_config` 가 단계 글자로 본다 / block forms are judged on the stage text
 # 와일드카드를 대 볼 이름 — 백업은 `.claude.json.backup.<시각>` 으로도 남는다 / names a glob is matched against
 _USER_CONFIG_NAME_SAMPLES = (".claude.json", ".claude.json.backup", ".claude.json.backup.0")
 # 변수에 사용자 설정 경로를 담는 대입 — 뒤의 읽기는 변수만 보인다(Grok a6ca80da) / assigning the path to a variable
