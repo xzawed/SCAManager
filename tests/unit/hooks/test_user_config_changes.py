@@ -65,6 +65,9 @@ _CONTENT_READS = [
     ("Format-Hex $HOME\\.claude.json", "powershell"),
     ("[IO.File]::ReadAllText(\"$HOME/.claude.json\")", "powershell"),
     ("cmd /c type %USERPROFILE%\\.claude.json", "powershell"),
+    # Claude Code 가 남기는 백업도 같은 내용이다 / the backups Claude Code keeps hold the same content
+    ("cat ~/.claude.json.backup", "bash"),
+    ("cat ~/.claude/backups/.claude.json.backup.1733000000000", "bash"),
 ]
 
 
@@ -98,7 +101,8 @@ def test_file_tools_cannot_read_the_user_config():
     import json
     deny = json.loads((_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
     anywhere = [rule[len("Read(//**/"):-1] for rule in deny if rule.startswith("Read(//**/") and rule.endswith(")")]
-    assert any(fnmatch.fnmatchcase(".claude.json", pattern) for pattern in anywhere), "Read(//**/.claude.json) 거부가 없다"
+    for name in (".claude.json", ".claude.json.backup", ".claude.json.backup.1733000000000"):
+        assert any(fnmatch.fnmatchcase(name, pattern) for pattern in anywhere), f"파일 도구로 {name} 이 열린다"
     assert not any(fnmatch.fnmatchcase("settings.json", pattern) for pattern in anywhere), "닮은 이름까지 막는다(대조군)"
 
 

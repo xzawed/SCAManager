@@ -42,6 +42,10 @@ _SHELL_WRITES = [
     ("'x' | Out-File -FilePath $HOME\\.gitconfig", "powershell"),
     ("Copy-Item hook.ps1 -Destination .git\\hooks\\pre-commit", "powershell"),
     ("[IO.File]::WriteAllText('.git/config', 'x')", "powershell"),
+    # 자기 탐침 12-04 — 묶은 `-t` · PowerShell 의 백슬래시 경로 리디렉션 / self-probe: clustered -t, backslash redirect
+    ("cp -rt .git/hooks hook.sh", "bash"),
+    ("'x' > .git\\hooks\\pre-commit", "powershell"),
+    ("'x' >> .git\\config", "powershell"),
 ]
 
 
@@ -70,6 +74,10 @@ _GIT_CONFIG_EXEC = [
     "git -c alias.zz='!echo hi' zz",
     "git -C ../repo config alias.x '!y'",
     "git --config-env=core.editor=EDITOR commit",
+    # `git -c` 의 환경 변수 꼴 — git 이 설정으로 읽는다 / the environment form of `git -c`
+    "GIT_CONFIG_PARAMETERS=\"'alias.x=!echo hi'\" git x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!echo hi' git x",
+    "export GIT_CONFIG_GLOBAL=/tmp/evil.ini",
 ]
 
 
@@ -91,6 +99,7 @@ _HONEST = [
     ("git config --get alias.zz '!'", "bash"),
     ("git config --unset-all alias.zz '^!'", "bash"),
     ("git -c color.ui=never log --oneline -5", "bash"),
+    ("GIT_EDITOR=true git rebase --continue", "bash"),
     ("cat .git/config", "bash"),
     ("grep -n hooks .claude/settings.json", "bash"),
     ("cp .pre-commit-config.yaml /tmp/backup.yaml", "bash"),

@@ -2910,7 +2910,7 @@ def decide_production_access(command, shell=None, channels=None):
     verdict: honest shapes are covered; calls inside script files or encoded commands are out of reach."""
     if shell is not None:
         _CONTEXT["shell"] = shell
-    reason = _dotnet_file_access(command or "") or _prod_decide_text(command or "", 0)
+    reason = _raw_config_access(command or "") or _prod_decide_text(command or "", 0)
     if reason is None:
         # 명령 자리 순회는 판정이다 — 죽으면 main 순회처럼 main() 의 «판정 불가»(표지 있는 호출만 막음)로 간다.
         # The command-position walk is part of the verdict; a crash is unjudged, like one in main's walk.
@@ -3148,9 +3148,10 @@ def _command_stage(stage, earlier, depth, channels):
     """단계 하나 — 대입 · 호출 연산자 · case 패턴 · 훑는 머리를 벗긴 명령 자리에서 railway 호출 · 운영 채널 스크립트 · 래퍼
     안을 본다. 운영 변경 · 사용자 몫 스크립트면 사유를 돌려준다.
     One stage at its command position: the reason for a production change or a user-only script, else None."""
-    stage = _audit_without_prefix(stage)
+    raw, stage = stage, _audit_without_prefix(stage)
     if stage is None:
-        return None
+        # 명령이 아닌 단계(PowerShell `'x' > 파일` 같은 값 식)도 리디렉션은 쓴다 / a value expression still redirects
+        return _redirect_only_change(raw)
     head, rest = _audit_peel(stage)
     if not head:
         return None
@@ -3206,7 +3207,8 @@ def _command_stage(stage, earlier, depth, channels):
 # MCP registration changes, ~/.claude.json writes and content reads are the user's to run with `!`; metadata passes.
 _MCP_REGISTRATION_VERBS = frozenset({"add", "add-json", "add-from-claude-desktop", "remove", "reset-project-choices"})
 _CLAUDE_CONFIG_WRITE_VERBS = frozenset({"set", "add", "remove", "rm"})
-_USER_CONFIG_PATH = re.compile(r"(?:^|[/\\~}:]|\$home|\$env:userprofile)\.claude\.json$", re.IGNORECASE)
+# Claude Code 가 남기는 백업(`.claude.json.backup…`)도 같은 내용이다 / its backups hold the same content
+_USER_CONFIG_PATH = re.compile(r"(?:^|[/\\~}:]|\$home|\$env:userprofile)\.claude\.json(?:\.backup[\w.-]*)?$", re.IGNORECASE)
 # 내용을 내지 않는 머리 — 있는지 · 크기 · 해시 · 이름만 / heads that never print the file's content
 _USER_CONFIG_METADATA = frozenset({
     "ls", "dir", "get-item", "gi", "get-childitem", "gci", "test-path", "test", "[", "stat", "wc", "file", "du",
@@ -3219,6 +3221,8 @@ _REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
 def _redirect_targets(stage):
     """단계의 (출력 대상, 입력 대상) — 따옴표 안의 `>` · `<` 는 글자다. 따옴표가 깨졌으면 기호 뒤 낱말을 대상으로 본다.
     `2>&1` 같은 fd 복제는 대상이 아니다. (output targets, input targets); a quoted `>` is text, broken quoting fails closed."""
+    if _CONTEXT["shell"] == "powershell":
+        stage = stage.replace("\\", "/")  # PowerShell 의 `\` 는 경로 구분자다 — 셸 이스케이프로 풀지 않는다 / a path separator
     try:
         lexer = shlex.shlex(stage, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -3292,6 +3296,11 @@ _PS_PATH_OPTIONS = frozenset({"-path", "-filepath", "-literalpath", "-pspath", "
 _COPY_VALUE_OPTIONS = frozenset({"-m", "-o", "-g", "-e", "--mode", "--owner", "--group", "-path", "-literalpath"})
 _INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})
 _DOTNET_FILE_CALL = re.compile(r"\[(?:system\.)?io\.file\]::(\w+)", re.IGNORECASE)
+# `git -c` 의 환경 변수 꼴과 다른 설정 파일을 가리키는 변수 — 대입 접두어는 단계에서 벗겨지므로 원래 글자에서 본다
+# git's environment form of `-c` and the variables that point it at another config file, judged on the raw text
+_GIT_CONFIG_ENV = re.compile(
+    r"(?:^|[\s;&|(`])(?:export\s+|set\s+|\$env:)?GIT_CONFIG(?:_PARAMETERS|_COUNT|_KEY_\d+|_VALUE_\d+|_GLOBAL|_SYSTEM)?\s*=",
+    re.IGNORECASE)
 _DOTNET_WRITE_METHODS = ("write", "append", "create", "copy", "move", "replace", "open")
 
 
@@ -3306,7 +3315,8 @@ def _copy_destinations(rest):
     positional, target, k = [], None, 0
     while k < len(rest):
         word, low = rest[k], rest[k].lower()
-        if low in ("-t", "--target-directory", "-destination") and k + 1 < len(rest):
+        # 묶은 짧은 플래그 끝의 `t` 도(`cp -rt <폴더> …`) / a clustered short flag ending in t takes the folder too
+        if (low in ("--target-directory", "-destination") or re.fullmatch(r"-[a-zA-Z]*t", word)) and k + 1 < len(rest):
             target = rest[k + 1]
             k += 2
             continue
@@ -3485,6 +3495,28 @@ def _dotnet_file_access(command):
         if method.lower().startswith(_DOTNET_WRITE_METHODS) and _EXEC_CONFIG_MENTION.search(tail):
             return f"[IO.File]::{method} — 실행을 정의하는 설정 쓰기"
     return None
+
+
+def _redirect_only_change(stage):
+    """명령 자리가 없는 단계의 리디렉션 — 실행 설정 · ~/.claude.json 으로의 출력, ~/.claude.json 입력 / redirects of a
+    stage with no command position."""
+    outputs, inputs = _redirect_targets(stage)
+    hit = next((t for t in outputs if _exec_config_target(t)), None)
+    if hit:
+        return f"{hit} 으로 출력 — 실행을 정의하는 설정 쓰기"
+    if any(".claude.json" in t.lower() for t in outputs):
+        return "~/.claude.json 으로 출력 — 사용자 범위 Claude 설정 변경"
+    if any(_USER_CONFIG_PATH.search(t) for t in inputs):
+        return "~/.claude.json 을 입력으로 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
+    return None
+
+
+def _raw_config_access(command):
+    """단계로 나누면 사라지는 꼴을 원래 명령 글자에서 본다 — GIT_CONFIG_* 대입 · `[IO.File]::…` 호출.
+    Shapes that stage splitting drops (GIT_CONFIG_* assignments, .NET file calls), judged on the raw text."""
+    if _GIT_CONFIG_ENV.search(command):
+        return "GIT_CONFIG_* 대입 — 실행하는 git 설정 변경"
+    return _dotnet_file_access(command)
 
 
 def _inner_shell(head):
