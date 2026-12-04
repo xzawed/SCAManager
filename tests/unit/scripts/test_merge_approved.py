@@ -260,6 +260,8 @@ class _Fake:
         if head == ["gh", "pr", "checks"]:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
+        if head == ["gh", "issue", "view"]:
+            return json.dumps({"body": _LEDGER})  # 원장 본문 — 4f 절의 표본 / the ledger sample of section 4f
         if head == ["gh", "pr", "comment"]:
             return self.posted_url + "\n"
         if args[:4] == ["gh", "api", "-X", "PATCH"]:
@@ -1070,6 +1072,321 @@ def test_gather_reads_when_the_pr_was_opened():
     state = ma.gather(1836, fake)
     view_call = next(c for c in fake.calls if c[:3] == ["gh", "pr", "view"])
     assert "createdAt" in view_call[-1] and state["created_at"] == "2026-11-27T01:00:00Z"
+
+
+# --- 4f. 위임 범위 · 사용자 몫 · 마지막 외부 판정 (원장 #1963 N04 P1-12 · P1-14 · P2-22 · P2-26 · P2-29) -------------
+
+_LEDGER = "\n".join([
+    "## 정할 것 (사용자)", "",
+    "17. **셸 판별을 뒤집을 것인가?** — ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.",
+    "18. **기존 틈을 고칠 것인가?** — 권장안: 고친다.", "",
+    "## 사용자 몫", "",
+    "- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목",
+    "- (#18361) 셋째 확인 항목", "",
+    "## 결정 기록", "",
+    "- 2026-12-03 14:18Z · 사용자 · 머지 위임", "",
+    "## N04 — 결정 · 사용자 몫", "",
+    "- [ ] **P1-12** «사용자 몫» 등재가 끊겼다",
+    "- [ ] **P2-99** (에이전트 추가) 에이전트가 덧붙인 줄", "",
+    "## N05 — 머지 관문", "",
+    "- [ ] **P2-45** 넷째 확인 항목",
+])
+_DELEGATION = "- 위임: 원장 #1963 결정 기록 12-03 «머지 위임 재확인»"
+_UUID = "c0a9bef4-7c52-431d-b1ee-d67ee512f0c2"
+
+
+def _pr_body(checks=("1. 첫째 확인 항목", "2. (판단) 둘째 확인 항목"), verdicts=("SURVIVES",), extra=""):
+    lines = ["pytest tests/unit → 1 passed / 0 skipped", "", "## 사람이 눈으로 확인할 것", "", *checks, "",
+             "## Grok claim-review", ""]
+    for verdict in verdicts:
+        lines += [f"- session: {_UUID}", "- claim: 주장", f"- verdict: {verdict} — 근거", ""]
+    return "\n".join(lines) + extra
+
+
+def _delegated(*, items="P1-12", delegation=_DELEGATION, extra=()):
+    lines = [_approval_body(), delegation]
+    if items is not None:
+        lines.append(f"- 원장 항목: {items}")
+    return "\n".join([*lines, *extra])
+
+
+def _ledger_state(*, approval_body=None, body=None, ledger=_LEDGER, title="fix(x): 고침 (원장 #1963 N04 P1-12)"):
+    return _state(comments=[_record(_delegated() if approval_body is None else approval_body)], number=1836,
+                  title=title, body=_pr_body() if body is None else body, ledger=ledger)
+
+
+def test_a_delegated_merge_with_a_cited_item_and_carried_checks_may_merge():
+    assert _decide(_ledger_state()) == []
+
+
+@pytest.mark.parametrize(("approval_body", "needle"), [
+    pytest.param(_delegated(items=None), "원장 항목", id="no-item-line"),
+    pytest.param(_delegated(delegation="- 위임: 이 원장의 후속 작업"), "원장 #N", id="delegation-without-a-ledger"),
+    pytest.param(_delegated(items="P1-1"), "P1-1", id="prefix-of-an-existing-id-does-not-count"),
+    pytest.param(_delegated(items="N04"), "N04", id="a-bundle-header-is-not-an-item"),
+    pytest.param(_delegated(items="P2-99"), "에이전트 추가", id="an-agent-added-line-is-not-scope"),
+    pytest.param(_delegated(items="«정할 것» 18"), "결정", id="an-undecided-question-is-not-scope"),
+    pytest.param(_delegated(items="P9-1"), "P9-1", id="an-id-missing-from-the-ledger"),
+])
+def test_a_delegated_merge_outside_the_ledger_scope_is_refused(approval_body, needle):
+    problems = _decide(_ledger_state(approval_body=approval_body))
+    assert any(needle in p for p in problems), problems
+
+
+def test_a_prefix_of_an_existing_id_is_not_in_the_ledger_even_when_the_pr_names_it():
+    """PR 이 `P1-1` 을 적어도 원장에는 `**P1-12**` 뿐이다 — 굵은 표지까지 맞춰야 한다."""
+    problems = _decide(_ledger_state(approval_body=_delegated(items="P1-1"), title="fix(x) (원장 #1963 P1-1)"))
+    assert any("«P1-1» 이 원장에 없다" in p for p in problems), problems
+
+
+def test_a_decided_question_is_scope():
+    assert _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"),
+                                 title="fix(x) (원장 #1963 «정할 것» 17)")) == []
+
+
+def test_every_listed_item_must_be_in_scope():
+    problems = _decide(_ledger_state(approval_body=_delegated(items="P1-12 · P2-99")))
+    assert any("P2-99" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(("checks", "needle"), [
+    pytest.param(("1. 다섯째 확인 항목",), "다섯째 확인 항목", id="an-item-missing-from-the-ledger"),
+    pytest.param(("- [x] 넷째 확인 항목",), "넷째 확인 항목", id="checked-items-are-carried-too-and-only-from-the-share"),
+    pytest.param((), "1~3", id="no-item-under-delegation"),
+])
+def test_human_checks_must_reach_the_ledger_share_before_a_delegated_merge(checks, needle):
+    problems = _decide(_ledger_state(body=_pr_body(checks=checks)))
+    assert any(needle in p for p in problems), problems
+
+
+def test_the_refusal_prints_the_line_to_add_with_the_pr_number_and_the_items():
+    problems = _decide(_ledger_state(body=_pr_body(checks=("1. 다섯째 확인 항목",))))
+    assert any("- (#1836 · 위임 머지) 다섯째 확인 항목" in p for p in problems), problems
+
+
+def test_a_longer_pr_number_does_not_carry_this_prs_checks():
+    """«사용자 몫» 안의 `#18361` 줄은 #1836 의 항목을 옮긴 것이 아니다 — 절은 같고 번호만 다르다."""
+    # 항목이 모두 ` · ` 뒤에 와도(표지 경계와 무관하게) 줄의 번호가 다르면 옮긴 것이 아니다
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째", "- (#18361 · 위임 머지) 메모 · 첫째")
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("#1836 · 위임 머지" in p for p in problems), problems
+
+
+def test_a_pr_line_outside_the_share_does_not_count():
+    """같은 줄이 «사용자 몫» 밖(결정 기록)에 있으면 옮긴 것이 아니다."""
+    line = "- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목"
+    ledger = _LEDGER.replace(line + "\n", "").replace("- 2026-12-03 14:18Z · 사용자 · 머지 위임", line)
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
+
+
+def test_checked_items_carried_into_the_share_may_merge():
+    ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "넷째 확인 항목")
+    assert _decide(_ledger_state(body=_pr_body(checks=("- [x] 넷째 확인 항목",)), ledger=ledger)) == []
+
+
+def test_a_missing_section_in_the_pr_body_refuses_a_delegated_merge():
+    body = _pr_body().replace("## 사람이 눈으로 확인할 것", "## 메모")
+    problems = _decide(_ledger_state(body=body))
+    assert any("1~3" in p for p in problems), problems
+
+
+def test_an_unreadable_ledger_refuses_only_a_delegated_merge():
+    assert any("원장" in p for p in _decide(_ledger_state(ledger=None)))
+    direct = _state(title="fix(x)", body=_pr_body(checks=("1. 아무 항목",)), ledger=None)
+    assert _decide(direct) == []
+
+
+@pytest.mark.parametrize(("verdicts", "extra", "refused"), [
+    pytest.param(("BROKEN",), "", True, id="last-verdict-broken"),
+    pytest.param(("BROKEN", "SURVIVES"), "", False, id="re-judged-after-broken"),
+    pytest.param(("SURVIVES", "BROKEN"), "", True, id="broken-after-survives"),
+    pytest.param(("BROKEN",), f"\n## 메모\n\n- session: {_UUID}\n- verdict: SURVIVES — 본문 다른 자리\n", True,
+                 id="verdict-outside-the-section"),
+    pytest.param(("BROKEN",), "- session: Claude 검토\n- claim: 저자 재독\n- verdict: SURVIVES\n", True,
+                 id="an-entry-without-a-session-id-cannot-clear"),
+])
+def test_a_last_external_verdict_of_broken_refuses_without_the_users_acceptance(verdicts, extra, refused):
+    direct = _state(title="fix(x)", body=_pr_body(verdicts=verdicts, extra=extra))
+    problems = _decide(direct)
+    assert any("BROKEN" in p for p in problems) is refused, problems
+
+
+@pytest.mark.parametrize("wrap", [
+    pytest.param(("<!--", "-->"), id="html-comment"),
+    pytest.param(("```", "```"), id="code-fence"),
+])
+def test_a_commented_or_fenced_heading_does_not_hide_the_real_section(wrap):
+    """템플릿 주석 · 코드 울타리 안의 `## Grok claim-review` 가 첫 절이 되어 보이는 BROKEN 을 가리지 않는다(Cursor #1985 High)."""
+    hidden = "\n".join([wrap[0], "## Grok claim-review", f"- session: {_UUID}", "- claim: 예시", "- verdict: SURVIVES",
+                        wrap[1], ""])
+    for body in (hidden + _pr_body(verdicts=("BROKEN",)), _pr_body(verdicts=("BROKEN",)) + "\n" + hidden):
+        assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body))), body
+
+
+@pytest.mark.parametrize("opener", ["<!-- 메모를 닫지 않았다", "```", "~~~"])
+def test_an_unclosed_comment_or_fence_refuses_instead_of_hiding_the_rest(opener):
+    """닫히지 않은 HTML 주석 · 코드 울타리는 그 뒤를 통째로 숨긴다 — 판정 절을 못 읽으면 막는다(Grok c0a9bef4)."""
+    body = opener + "\n" + _pr_body(verdicts=("BROKEN",))
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("닫히지 않은" in p for p in problems), problems
+
+
+def test_a_fence_closes_only_with_its_own_marker():
+    """CommonMark — ``` 는 ~~~ 로 닫히지 않는다 · 짝이 안 맞으면 닫히지 않은 울타리다(Grok c0a9bef4)."""
+    body = "```\n" + _pr_body(verdicts=("BROKEN",)) + "\n~~~\n"
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("닫히지 않은" in p for p in problems), problems
+
+
+def test_a_comment_marker_inside_inline_code_is_text():
+    """인라인 코드의 `<!--` · `-->` 는 주석이 아니다(GitHub 렌더링) — 막지도, 그 사이 절을 걷지도 않는다(자기 PR 본문에서 실측)."""
+    prose = "\n## 메모\n\n- 닫히지 않은 `<!--` 는 막는다 · 뒤의 `-->` 가 앞의 `<!--` 를 닫는 꼴\n"
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
+    assert _decide(_state(title="fix(x)", body=body)) == []
+    # 코드 속 `<!--` ~ `-->` 사이의 BROKEN 절은 걷히지 않는다 — 보이는 판정이라 막는다
+    body = "- 첫 줄 `<!--` 언급\n" + _pr_body(verdicts=("BROKEN",)) + "- 끝 줄 `-->` 언급\n"
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("BROKEN" in p for p in problems) and not any("닫히지 않은" in p for p in problems), problems
+    # 줄 중간의 ``` 는 같은 길이의 백틱으로만 닫힌다 — 뒤의 `x` 들과 짝을 어긋나게 맞추지 않는다(CommonMark 코드 구간)
+    prose = "\n## 메모\n\n- ``` 와 ~~~ 를 한 짝으로 센다(`6c949414`) · 뒤의 `-->` 가 앞의 `<!--` 를 닫는다\n"
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
+    assert _decide(_state(title="fix(x)", body=body)) == []
+
+
+def test_closed_comments_and_fences_are_fine():
+    body = "<!-- 메모 -->\n```\n예시\n```\n" + _pr_body(verdicts=("SURVIVES",))
+    assert _decide(_state(title="fix(x)", body=body)) == []
+
+
+def test_every_visible_review_section_is_read():
+    """보이는 `## Grok claim-review` 가 둘이면 둘 다 읽는다 — 뒤 절의 BROKEN 이 앞 절에 가려지지 않는다."""
+    body = _pr_body(verdicts=("SURVIVES",)) + "\n## Grok claim-review\n\n" + f"- session: {_UUID}\n- claim: 둘째\n- verdict: BROKEN\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+def test_a_commented_checks_heading_does_not_hide_the_real_items():
+    hidden = "<!--\n## 사람이 눈으로 확인할 것\n\n1. 첫째 확인 항목\n-->\n"
+    body = hidden + _pr_body(checks=("1. 다섯째 확인 항목",))
+    problems = _decide(_ledger_state(body=body))
+    assert any("다섯째 확인 항목" in p for p in problems), problems
+
+
+def test_a_verdict_line_without_its_own_session_does_not_count():
+    """session 줄 없이 이어진 verdict 는 앞 항목의 출처를 물려받지 않는다(Cursor #1985 Medium)."""
+    body = _pr_body(verdicts=("BROKEN",)) + "- verdict: SURVIVES — 이어 붙인 줄\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+def test_the_users_acceptance_line_lets_a_broken_verdict_merge():
+    accepted = "\n".join([_approval_body(), "- BROKEN 수락: «범위 밖으로 두고 머지합니다» · 옮겨 적음 · 응답 시각: 2026-10-31T23:59Z"])
+    state = _state(comments=[_record(accepted)], title="fix(x)", body=_pr_body(verdicts=("BROKEN",)))
+    assert _decide(state) == []
+
+
+def test_an_acceptance_line_without_the_response_time_does_not_count():
+    accepted = "\n".join([_approval_body(), "- BROKEN 수락: «범위 밖으로 두고 머지합니다»"])
+    state = _state(comments=[_record(accepted)], title="fix(x)", body=_pr_body(verdicts=("BROKEN",)))
+    assert any("BROKEN" in p for p in _decide(state))
+
+
+def test_a_workflow_verdict_does_not_clear_a_grok_broken():
+    """Grok 판정이 있으면 Grok 판정의 마지막이 정한다 — 워크플로 판정이 뒤에 와도 Grok 의 BROKEN 을 지우지 않는다(Grok c0a9bef4)."""
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: wf_a3ad73e1-eca\n- claim: 재판정\n- verdict: SURVIVES\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+@pytest.mark.parametrize(("verdict", "refused"), [("SURVIVES", False), ("BROKEN", True)])
+def test_without_a_grok_verdict_the_last_workflow_verdict_decides(verdict, refused):
+    body = ("## 사람이 눈으로 확인할 것\n\n1. 항목\n\n## Grok claim-review\n\n"
+            f"- session: wf_a3ad73e1-eca\n- claim: 검토\n- verdict: {verdict}\n")
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body))) is refused
+
+
+def test_a_listed_item_must_also_be_named_on_the_pr():
+    problems = _decide(_ledger_state(title="docs(readme): 개편", body=_pr_body()))
+    assert any("P1-12" in p and "PR" in p for p in problems), problems
+
+
+def test_a_numbered_line_outside_the_decision_section_is_not_a_decided_question():
+    ledger = _LEDGER.replace("17. **셸 판별을 뒤집을 것인가?** — ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.\n", "")
+    ledger += "\n17. **이관 줄** — ✅ 결정 다른 원장"
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 17)"))
+    assert any("«정할 것» 17" in p for p in problems), problems
+
+
+def test_a_question_number_matches_only_a_whole_line_number():
+    """«정할 것» 1 은 `21. **` 줄이 아니다 — 줄 맨 앞의 번호 전체로만 맞춘다(Grok c0a9bef4 반례를 고정)."""
+    ledger = _LEDGER.replace("17. **셸 판별", "21. **셸 판별")
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 1"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 1)"))
+    assert any("«정할 것» 1» 이 원장에 없다" in p for p in problems), problems
+
+
+def test_a_closing_paren_inside_prose_is_not_a_piece_boundary():
+    """조각의 앞 경계는 줄 머리 · ` · ` · `(#PR …)` 표지의 닫는 괄호뿐이다 — 글 속 `) ` 뒤는 조각이 아니다."""
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목",
+                             "- (#1836 · 위임 머지) 메모(참고) 첫째 확인 항목 · (판단) 둘째 확인 항목")
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
+
+
+# witness-corpus: CommonMark 목록 표지 가운데 검사 정규식의 글자와 다른 것 — `+` 글머리 · `)` 로 닫는 번호 · `*` 체크 상자
+_OTHER_LIST_MARKERS = ["+ 다섯째 확인 항목", "1) 다섯째 확인 항목", "* [ ] 다섯째 확인 항목"]
+
+
+@pytest.mark.parametrize("line", _OTHER_LIST_MARKERS)
+def test_other_list_markers_are_human_check_items_too(line):
+    """다른 목록 표지로 쓴 항목도 옮겨야 한다 — 알아보지 못하면 그 항목이 요구에서 조용히 빠진다."""
+    problems = _decide(_ledger_state(body=_pr_body(checks=(line,))))
+    assert any("다섯째 확인 항목" in p for p in problems), problems
+
+
+# witness-corpus: 닫힌 판정 낱말 밖의 판정 — 사람이 쓰기 쉬운 «결론 유보» 꼴 · 그런 것은 BROKEN 을 지우지 못한다
+_UNLISTED_VERDICTS = ["INCONCLUSIVE", "PARTIAL"]
+
+
+@pytest.mark.parametrize("word", _UNLISTED_VERDICTS)
+def test_an_unlisted_verdict_word_does_not_clear_a_broken(word):
+    body = _pr_body(verdicts=("BROKEN",)) + f"- session: {_UUID}\n- claim: 재판정\n- verdict: {word}\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+# witness-corpus: 원장의 «결정 남» 표지를 다르게 쓴 꼴 — 순서를 바꿨거나 붙여 썼다 · 그런 줄은 결정 안 난 질문으로 막는다
+_OTHER_DECIDED_MARKS = ["결정 ✅", "✅결정"]
+
+
+@pytest.mark.parametrize("mark", _OTHER_DECIDED_MARKS)
+def test_a_differently_written_decided_mark_is_not_a_decision(mark):
+    ledger = _LEDGER.replace("— ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.", f"— {mark}(사용자 12-04): 그대로 둔다.")
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 17)"))
+    assert any("결정되지 않았다" in p for p in problems), problems
+
+
+def test_an_item_matching_only_part_of_a_longer_piece_is_not_carried():
+    ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "첫째 확인 항목을 넘어선 글 · (판단) 둘째 확인 항목")
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
+
+
+def test_main_reads_the_ledger_only_for_a_delegated_merge():
+    delegated = _Fake(comments=[_raw_comment(_delegated())], view=_view_with(body=_pr_body()))
+    code, _out = _main(delegated, "--check")
+    assert code == 0, _out
+    assert ["gh", "issue", "view", "1963", "--json", "body"] in [c[:6] for c in delegated.calls]
+    direct = _Fake(view=_view_with(body=_pr_body()))
+    _main(direct, "--check")
+    assert not [c for c in direct.calls if c[:3] == ["gh", "issue", "view"]]
+
+
+def _view_with(**over):
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+            "changedFiles": 1, "files": [{"path": "src/services/x.py"}], "title": "fix(x) (원장 #1963 N04 P1-12)",
+            "body": ""}
+    view.update(over)
+    return view
 
 
 # --- 5. 반례 코퍼스 — gh 문서가 적은 값 중 검사 목록 밖의 것 ------------------------------------
