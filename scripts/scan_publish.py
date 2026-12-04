@@ -662,23 +662,41 @@ def _command_name(word: str) -> str:
     return _unquote(word).replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
 
 
+# 투명한 앞붙임의 옵션 가운데 값을 받는 것(`exec -a 이름` · `env -u 이름` · `env -C 폴더`) — 그 값도 명령 이름이 아니다
+# Options of pass-through prefixes that take a value; that value is not the command name either.
+_PREFIX_VALUE_OPTIONS = frozenset({"-a", "-u", "--unset", "-C", "--chdir"})
+
+
 def _command_words(text: str) -> list[str]:
-    """`text` 의 단순 명령 하나의 낱말 — 예약어 · 대입 · 투명한 앞붙임을 뺀다 / A simple command's words, prefixes dropped."""
+    """`text` 의 단순 명령 하나의 낱말 — 예약어 · 대입 · 투명한 앞붙임과 그 옵션(`command -p` · `env -i` · `exec -a 이름`)을
+    뺀다(Cursor #1984). / A simple command's words: reserved words, assignments and prefixes with their options dropped."""
     masked = _mask_quoted(text)
     words = [text[m.start():m.end()] for m in re.finditer(r"\S+", masked)]
-    return list(itertools.dropwhile(lambda w: w in _RESERVED_LEADS or w in _TRANSPARENT_PREFIXES
-                                    or bool(_ASSIGNMENT_WORD.fullmatch(w)), words))
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in _TRANSPARENT_PREFIXES:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in _PREFIX_VALUE_OPTIONS else 1
+            continue
+        if word in _RESERVED_LEADS or _ASSIGNMENT_WORD.fullmatch(word):
+            i += 1
+            continue
+        return words[i:]
+    return []
 
 
 def _runs_stdin(words: list[str]) -> bool:
-    """이 단순 명령이 stdin 을 스크립트로 실행하는가 — 셸은 `-c` 도 스크립트 파일 인자도 없을 때(`-s` 면 인자가 있어도),
-    `source` · `.` 는 stdin 경로를 받을 때. 재지정 낱말은 인자가 아니다.
+    """이 단순 명령이 stdin 을 스크립트로 실행하는가 — 셸은 `-c` 도 스크립트 파일 인자도 없을 때(`-s` 면 인자가 있어도,
+    스크립트 파일이 stdin 경로여도), `source` · `.` 는 stdin 경로를 받을 때. 재지정 낱말은 인자가 아니다.
     Does this simple command run stdin as a script?"""
     if not words:
         return False
     name = _command_name(words[0])
     if name in _SOURCE_BUILTINS:
-        return len(words) > 1 and _unquote(words[1]) in _STDIN_PATHS
+        operands = words[2:] if len(words) > 1 and _unquote(words[1]) == "--" else words[1:]
+        return bool(operands) and _unquote(operands[0]) in _STDIN_PATHS
     if name not in _SHELLS:
         return False
     reads_stdin, skip, options_done = False, False, False
@@ -704,19 +722,27 @@ def _runs_stdin(words: list[str]) -> bool:
                 reads_stdin = reads_stdin or "s" in word[1:]
                 skip = word[-1] in "oO"  # `-o 이름` · `+O 이름` 은 값을 받는다 / takes a value
                 continue
-        return reads_stdin  # 첫 인자는 스크립트 파일이다(`-s` 가 아니면) / the first operand is a script file
+        # 첫 인자는 스크립트 파일이다 — `-s` 이거나 그 파일이 stdin 경로(`bash /dev/stdin`)면 stdin 을 실행한다(Cursor #1984)
+        # the first operand is a script file; stdin still runs with -s or when that file is a stdin path
+        return reads_stdin or word in _STDIN_PATHS
     return True
 
 
 def _pipes_into_a_shell(tail: str) -> bool:
-    """heredoc 연산자 줄의 나머지에서, 파이프로 이어진 뒤 단계 가운데 stdin 을 실행하는 셸이 있는가(`cat <<EOF | bash`).
-    Does a later stage of this pipeline run stdin as a script?"""
+    """heredoc 연산자 줄의 나머지에서, 파이프로 이어진 뒤 단계 가운데 stdin 을 실행하는 셸이 있는가(`cat <<EOF | bash` ·
+    `|& bash`). 경계 정규식은 `|&` 를 `|` 와 `&` 둘로 내므로 붙어 있으면 하나로 읽는다(Cursor #1984).
+    Does a later stage of this pipeline run stdin as a script? An adjacent `|` and `&` is one `|&`."""
     masked = _mask_quoted(tail)
-    breaks = list(_SIMPLE_COMMAND_BREAK.finditer(masked))
-    for brk, nxt in zip(breaks, [*breaks[1:], None]):
-        if brk.group() not in ("|", "|&"):
+    breaks: list[tuple[int, int, str]] = []
+    for brk in _SIMPLE_COMMAND_BREAK.finditer(masked):
+        if brk.group() == "&" and breaks and breaks[-1][2] == "|" and breaks[-1][1] == brk.start():
+            breaks[-1] = (breaks[-1][0], brk.end(), "|&")
+        else:
+            breaks.append((brk.start(), brk.end(), brk.group()))
+    for (_start, end, kind), nxt in zip(breaks, [*breaks[1:], None]):
+        if kind not in ("|", "|&"):
             return False
-        if _runs_stdin(_command_words(tail[brk.end():nxt.start() if nxt else len(tail)])):
+        if _runs_stdin(_command_words(tail[end:nxt[0] if nxt else len(tail)])):
             return True
     return False
 
@@ -1647,20 +1673,24 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         # before the read-only shortcut: a hidden `-F` turns a read-looking api call into a write
         unread.append("(gh 인자에 낱말 나누기가 모르는 꼴 — `$'…'` · `$\"…\"` · 중괄호 확장이 숨은 플래그 · 파일이 될 수 있다 · "
                       "글자로 적는다)")
-    if _GH_INDIRECT.search(stripped):
-        unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
-    elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
-          and _every_gh_word_is_a_call(stripped, segments)):
-        # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh 가 없다 — 게시가 아니다(P2-12)
-        # Only read-only gh calls and no gh word outside them: nothing is published.
-        return counts, unread
+    # 셸이 실행하는 heredoc 의 본문은 명령이다 — 그 안의 gh 가 읽는 본문 파일 · 치환까지 다시 판정한다(원장 #1963 «정할 것» 17).
+    # 읽기 지름길보다 먼저 가른다 — 바깥의 읽기만 하는 gh 가 안쪽 게시를 덮지 않게(Cursor #1984)
+    # A heredoc a shell executes is a script; decided before the read-only shortcut so an outer read cannot hide it.
+    heredocs = []
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
         prefix = _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
-        # 셸이 실행하는 heredoc 의 본문은 명령이다 — 그 안의 gh 가 읽는 본문 파일 · 치환까지 다시 판정한다(원장 #1963 «정할 것» 17)
-        # A heredoc a shell executes is a script: judge its gh calls as commands too.
         script = (_is_stdin_fd(heredoc.group("fd")) and _mentions_gh(body)
                   and _heredoc_runs_as_script(prefix, heredoc.group("tail")))
+        heredocs.append((heredoc, body, prefix, script))
+    if _GH_INDIRECT.search(stripped):
+        unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
+    elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
+          and _every_gh_word_is_a_call(stripped, segments) and not any(script for *_rest, script in heredocs)):
+        # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh · 셸이 실행하는 gh 가 없다 — 게시가 아니다(P2-12)
+        # Only read-only gh calls, no gh word outside them and no executed script: nothing is published.
+        return counts, unread
+    for heredoc, body, prefix, script in heredocs:
         if heredoc.group("quote"):
             _add(counts, count_kinds(body))  # 글자 그대로 게시된다 / published verbatim
             if script:

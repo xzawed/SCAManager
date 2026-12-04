@@ -45,6 +45,18 @@ _EXECUTED = [
     pytest.param(_script(". /dev/stdin <<'EOF'", _POST_DIRTY), id="dot-dev-stdin"),
     pytest.param(_script("bash <<EOF", _POST_DIRTY), id="unquoted-delimiter"),
     pytest.param(_script("bash <<'EOF'", 'gh pr comment 1 --body "$(cat dirty.md)"'), id="substitution-inside"),
+    # Cursor #1984 — stdin 경로를 스크립트 파일로 받는 셸 · `source -- …` · 옵션 달린 투명한 앞붙임 · `|&`
+    pytest.param(_script("bash /dev/stdin <<'EOF'", _POST_DIRTY), id="shell-reading-the-stdin-path"),
+    pytest.param(_script("bash -- /dev/stdin <<'EOF'", _POST_DIRTY), id="shell-reading-the-stdin-path-after-dashes"),
+    pytest.param(_script("sh /dev/fd/0 <<'EOF'", _POST_DIRTY), id="shell-reading-fd-0"),
+    pytest.param(_script("source -- /dev/stdin <<'EOF'", _POST_DIRTY), id="source-with-double-dash"),
+    pytest.param(_script("command -p bash <<'EOF'", _POST_DIRTY), id="command-p-prefix"),
+    pytest.param(_script("env -i bash <<'EOF'", _POST_DIRTY), id="env-i-prefix"),
+    pytest.param(_script("env -u HOME bash <<'EOF'", _POST_DIRTY), id="env-option-with-a-value"),
+    pytest.param(_script("exec -a sh bash <<'EOF'", _POST_DIRTY), id="exec-a-prefix"),
+    pytest.param(_script("cat <<'EOF' |& bash", _POST_DIRTY), id="pipe-and"),
+    # 읽기만 하는 gh 가 바깥에 있어도 셸 heredoc 은 다시 잰다(읽기 지름길보다 먼저 · Cursor #1984 High)
+    pytest.param("gh pr view 1 --json title && " + _script("bash <<'EOF'", _POST_DIRTY), id="read-only-gh-outside"),
     # 안쪽 cd 는 안쪽 판정이 따라간다 — `sub/clean.md` 는 꼴이 든 파일이다(Grok bce99c18)
     pytest.param(_script("bash <<'EOF'", "cd sub", _POST_CLEAN), id="inner-cd"),
     # 바깥 cd 는 안쪽 판정의 기준 폴더다 / an outer cd sets the inner base
@@ -66,6 +78,8 @@ _STAYS_ALLOWED = [
     pytest.param(_script("bash <<'EOF'", _POST_CLEAN), id="executed-clean-body"),
     pytest.param(_script("cat <<'EOF' | bash", _POST_CLEAN), id="piped-clean-body"),
     pytest.param(_script("bash <<'EOF'", "gh pr view 1 --json title"), id="executed-read-only"),
+    pytest.param("gh pr view 1 --json title && " + _script("bash <<'EOF'", "gh pr view 2 --json title"),
+                 id="read-only-outside-and-inside"),
     pytest.param("cd sub && " + _script("bash <<'EOF'", "gh pr view 1 --json title"), id="outer-cd-read-only"),
     pytest.param("pushd sub && " + _script("bash <<'EOF'", "gh pr view 1 --json title"), id="unmodelled-dir-read-only"),
     # 데이터인 heredoc — 실행하지 않는다 / data heredocs are not run
