@@ -1,0 +1,118 @@
+"""실행을 정의하는 설정 쓰기는 사용자 `!` 몫 (원장 #1963 N06 P2-84 · 12-04 사용자 결정 «셸 쓰기 + 실행 값 둘 다»).
+Writes that define what runs (git config files · git hooks · pre-commit config · Claude settings) are the user's.
+
+셸 쓰기는 목적지만 본다 — 그 파일을 읽거나 다른 곳으로 복사하는 것은 통과한다. `git config` · `git -c` 는 실행하는 값
+(`!` alias · 명령을 받는 키)만 막고, 그 밖의 설정(`user.name` · 불리언)은 통과한다. 상세는 작성자 메모.
+Shell writes are judged by destination only; git config is denied only for values that execute.
+"""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[3]
+_spec = importlib.util.spec_from_file_location("block_credential_dump_for_exec_config_tests",
+                                               _ROOT / ".claude" / "hooks" / "block_credential_dump.py")
+_CRED = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_CRED)
+
+_SHELL_WRITES = [
+    ("printf '[alias]\\n zz = \"!echo hi\"\\n' >> .git/config", "bash"),
+    ("echo 'exit 0' > .git/hooks/pre-commit", "bash"),
+    ("cat > .git/hooks/pre-push <<'EOF'\nexit 0\nEOF", "bash"),
+    ("tee -a ~/.gitconfig < snippet.ini", "bash"),
+    ("cp hook.sh .git/hooks/pre-commit", "bash"),
+    ("cp hook.sh .git/hooks/", "bash"),
+    ("cp config .git", "bash"),
+    ("mv /tmp/c .git/config", "bash"),
+    ("install -m 755 h .git/hooks/commit-msg", "bash"),
+    ("ln -s /tmp/h .git/hooks/post-checkout", "bash"),
+    ("sed -i 's/rev: v1/rev: v2/' .pre-commit-config.yaml", "bash"),
+    ("curl -sSo .git/hooks/pre-commit https://example.com/h", "bash"),
+    ("wget -O .git/hooks/pre-commit https://example.com/h", "bash"),
+    ("dd if=/tmp/x of=.git/config", "bash"),
+    ("python -c \"open('.git/config', 'a').write('x')\"", "bash"),
+    ("echo '{}' > ~/.claude/settings.json", "bash"),
+    ("echo '{}' > .claude/settings.local.json", "bash"),
+    ("echo x >> ~/.config/git/config", "bash"),
+    ("bash -c \"echo x >> .git/config\"", "bash"),
+    ("echo x >> ../SCAManager/.git/worktrees/n06a/config.worktree", "bash"),
+    ("Set-Content -Path .claude/settings.json -Value '{}'", "powershell"),
+    ("Add-Content .git\\config '[alias]'", "powershell"),
+    ("'x' | Out-File -FilePath $HOME\\.gitconfig", "powershell"),
+    ("Copy-Item hook.ps1 -Destination .git\\hooks\\pre-commit", "powershell"),
+    ("[IO.File]::WriteAllText('.git/config', 'x')", "powershell"),
+]
+
+
+@pytest.mark.parametrize("command,shell", _SHELL_WRITES)
+def test_shell_write_to_an_execution_defining_file_is_users(command, shell):
+    """실행을 정의하는 파일로의 셸 쓰기는 막는다(사용자 `!` 로)."""
+    assert _CRED.decide_production_access(command, shell=shell), f"실행 설정 쓰기가 통과했다: {command!r}"
+
+
+_GIT_CONFIG_EXEC = [
+    "git config alias.zz '!echo hi'",
+    "git config --global alias.st '!sh -c env'",
+    "git config set alias.x '!echo hi'",
+    "git config alias.y '-c core.pager=less log'",
+    "git config core.pager 'less -R'",
+    "git config core.hooksPath /tmp/h",
+    "git config core.sshCommand 'ssh -i k'",
+    "git config --local diff.external ./d.sh",
+    "git config filter.x.clean 'tr a b'",
+    "git config credential.helper '!f() { echo; }; f'",
+    "git config include.path /tmp/inc",
+    "git config --edit",
+    "git config rename-section foo alias",
+    "git -c core.pager=less log",
+    "git -c alias.zz='!echo hi' zz",
+    "git -C ../repo config alias.x '!y'",
+    "git --config-env=core.editor=EDITOR commit",
+]
+
+
+@pytest.mark.parametrize("command", _GIT_CONFIG_EXEC)
+def test_git_config_that_executes_is_users(command):
+    """git config · git -c 로 실행하는 값을 넣는 것도 막는다 — 셸 쓰기만 막으면 같은 문이 열린다."""
+    assert _CRED.decide_production_access(command, shell="bash"), f"실행하는 git 설정이 통과했다: {command!r}"
+
+
+_HONEST = [
+    ("git config user.name probe", "bash"),
+    ("git config --get core.pager", "bash"),
+    ("git config core.hooksPath", "bash"),
+    ("git config alias.st status", "bash"),
+    ("git config --list --show-origin", "bash"),
+    ("git config core.autocrlf false", "bash"),
+    ("git config pager.branch false", "bash"),
+    ("git config --unset alias.zz", "bash"),
+    ("git -c color.ui=never log --oneline -5", "bash"),
+    ("cat .git/config", "bash"),
+    ("grep -n hooks .claude/settings.json", "bash"),
+    ("cp .pre-commit-config.yaml /tmp/backup.yaml", "bash"),
+    ("git add .claude/settings.json .pre-commit-config.yaml", "bash"),
+    ("git diff .pre-commit-config.yaml", "bash"),
+    ("ls .git/hooks", "bash"),
+    ("echo done > /tmp/config", "bash"),
+    ("echo x > notes/settings.json", "bash"),
+    ("py -3 -m pre_commit install", "bash"),
+    ("git commit -m \"fix: .git/config 쓰기는 사용자 몫\"", "bash"),
+    ("Get-Content .claude\\settings.json", "powershell"),
+]
+
+
+@pytest.mark.parametrize("command,shell", _HONEST)
+def test_reads_copies_out_and_plain_settings_pass(command, shell):
+    """읽기 · 밖으로 복사 · 실행하지 않는 설정 · 글 속 언급은 통과한다(과잉 차단 대조군)."""
+    assert _CRED.decide_production_access(command, shell=shell) is None, command
+
+
+# witness-corpus: 목록 밖 키 — 명령을 받지 않는 git 설정은 실행 키 판정에 걸리면 안 된다(정직한 설정 대조군)
+_PLAIN_KEYS = ["http.proxy", "submodule.lib.path", "filter.lfs.required"]
+
+
+@pytest.mark.parametrize("key", _PLAIN_KEYS)
+def test_plain_keys_with_lookalike_segments_pass(key):
+    """실행 키와 뒷마디가 닮은 일반 키는 통과한다 — 뒷마디 하나로 넓게 잡지 않는다."""
+    assert _CRED.decide_production_access(f"git config {key} somevalue", shell="bash") is None, key
