@@ -55,6 +55,14 @@ _EXECUTED = [
     pytest.param(_script("env -u HOME bash <<'EOF'", _POST_DIRTY), id="env-option-with-a-value"),
     pytest.param(_script("exec -a sh bash <<'EOF'", _POST_DIRTY), id="exec-a-prefix"),
     pytest.param(_script("cat <<'EOF' |& bash", _POST_DIRTY), id="pipe-and"),
+    # 권한을 바꿔 실행하는 앞붙임 · 그 옵션(Grok aac95f30 재판정) / privilege-changing prefixes and their options
+    pytest.param(_script("sudo bash <<'EOF'", _POST_DIRTY), id="sudo-prefix"),
+    pytest.param(_script("sudo -E -u root bash <<'EOF'", _POST_DIRTY), id="sudo-options-with-a-value"),
+    pytest.param(_script("sudo -- bash <<'EOF'", _POST_DIRTY), id="sudo-double-dash"),
+    pytest.param(_script("doas bash <<'EOF'", _POST_DIRTY), id="doas-prefix"),
+    pytest.param(_script("time -p bash <<'EOF'", _POST_DIRTY), id="time-boolean-option"),
+    pytest.param(_script("/usr/bin/time -o t.txt bash <<'EOF'", _POST_DIRTY), id="time-binary-option-with-a-value"),
+    pytest.param("gh pr view 1 && " + _script("sudo bash <<'EOF'", _POST_DIRTY), id="read-only-gh-outside-sudo"),
     # 읽기만 하는 gh 가 바깥에 있어도 셸 heredoc 은 다시 잰다(읽기 지름길보다 먼저 · Cursor #1984 High)
     pytest.param("gh pr view 1 --json title && " + _script("bash <<'EOF'", _POST_DIRTY), id="read-only-gh-outside"),
     # 안쪽 cd 는 안쪽 판정이 따라간다 — `sub/clean.md` 는 꼴이 든 파일이다(Grok bce99c18)

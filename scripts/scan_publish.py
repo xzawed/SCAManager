@@ -662,25 +662,41 @@ def _command_name(word: str) -> str:
     return _unquote(word).replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
 
 
-# 투명한 앞붙임의 옵션 가운데 값을 받는 것(`exec -a 이름` · `env -u 이름` · `env -C 폴더`) — 그 값도 명령 이름이 아니다
-# Options of pass-through prefixes that take a value; that value is not the command name either.
-_PREFIX_VALUE_OPTIONS = frozenset({"-a", "-u", "--unset", "-C", "--chdir"})
+# 뒤 명령을 그대로 실행하는 앞붙임과 그 옵션 가운데 값을 받는 것 — 그 값도 명령 이름이 아니다(Cursor #1984 · Grok aac95f30).
+# 셸 heredoc 판별에만 쓴다 — gh 를 바로 부르는지(`_runs_gh_directly`)는 `_TRANSPARENT_PREFIXES` 그대로다.
+# Prefixes that run the following command, with their value-taking options; used only to spot a heredoc-running shell.
+_PASS_THROUGH_OPTIONS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
+    "exec": frozenset({"-a"}),
+    "command": frozenset(),
+    "nohup": frozenset(),
+    "time": frozenset({"-o", "--output", "-f", "--format"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p",
+                       "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"}),
+    "doas": frozenset({"-u", "-C"}),
+}
 
 
 def _command_words(text: str) -> list[str]:
-    """`text` 의 단순 명령 하나의 낱말 — 예약어 · 대입 · 투명한 앞붙임과 그 옵션(`command -p` · `env -i` · `exec -a 이름`)을
-    뺀다(Cursor #1984). / A simple command's words: reserved words, assignments and prefixes with their options dropped."""
+    """`text` 의 단순 명령 하나의 낱말 — 예약어 · 대입 · 앞붙임과 그 옵션(`command -p` · `env -i` · `exec -a 이름` ·
+    `sudo -u 이름`)을 뺀다. / A simple command's words: reserved words, assignments and prefixes with options dropped."""
     masked = _mask_quoted(text)
     words = [text[m.start():m.end()] for m in re.finditer(r"\S+", masked)]
     i = 0
     while i < len(words):
         word = words[i]
-        if word in _TRANSPARENT_PREFIXES:
+        values = _PASS_THROUGH_OPTIONS.get(_command_name(word))
+        if values is not None:
             i += 1
             while i < len(words) and words[i].startswith("-"):
-                i += 2 if words[i] in _PREFIX_VALUE_OPTIONS else 1
+                flag = words[i]
+                i += 1
+                if flag == "--":
+                    break
+                if flag in values:
+                    i += 1  # 그 옵션의 값 / that option's value
             continue
-        if word in _RESERVED_LEADS or _ASSIGNMENT_WORD.fullmatch(word):
+        if word in _RESERVED_LEADS or word in _TRANSPARENT_PREFIXES or _ASSIGNMENT_WORD.fullmatch(word):
             i += 1
             continue
         return words[i:]
