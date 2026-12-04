@@ -3172,6 +3172,9 @@ def _command_stage(stage, earlier, depth, channels):
         # `이름 = 1` · `이름 =1` 해시 테이블 키, `이름 { … }` switch 라벨 — 머리가 railway 든 스크립트 이름이든 호출이 아니다
         # (워크플로 패스 wf_f44bc84a-458 · wf_b8f2f206-703) / a hashtable key or a switch label is never a call
         return None
+    reason = _user_config_change(head, rest, stage)
+    if reason:
+        return reason
     args = _prod_railway_args(head, rest)
     if args is not None:
         return _prod_classify(args, channels)
@@ -3187,6 +3190,56 @@ def _command_stage(stage, earlier, depth, channels):
         return None
     inner = _audit_unwrap(head, rest)
     return _walk_as(_inner_shell(head), inner, depth + 1, channels) if inner else None
+
+
+# ── MCP 서버 등록 · 사용자 범위 Claude 설정 변경 (원장 #1963 N04 P2-41 · 12-04 사용자 결정 «세 가지 모두») ──────────────
+# `claude mcp add|remove …` 와 `~/.claude.json` 쓰기는 이 PC 의 모든 프로젝트가 쓰는 운영 접속 채널을 바꾼다 — 사용자가 `!` 로
+# 한다. 서버 이름은 자유 글자라 운영 서버인지 가를 수 없어 모든 서버의 등록 변경을 막는다. 읽기(`claude mcp list|get` · cat ·
+# jq)는 결정 범위 밖이라 통과한다. 파일 도구의 쓰기는 편집 훅(`check_edit_allowed.py`)이 막는다.
+# MCP registration changes and ~/.claude.json writes are the user's to run with `!`; reads pass.
+_MCP_REGISTRATION_VERBS = frozenset({"add", "add-json", "add-from-claude-desktop", "remove", "reset-project-choices"})
+_CLAUDE_CONFIG_WRITE_VERBS = frozenset({"set", "add", "remove", "rm"})
+_USER_CONFIG_PATH = re.compile(r"(?:^|[/\\~}:]|\$home|\$env:userprofile)\.claude\.json$", re.IGNORECASE)
+_USER_CONFIG_READERS = frozenset({
+    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "findstr", "jq", "type", "get-content", "gc",
+    "select-string", "sls", "ls", "dir", "get-item", "gi", "get-childitem", "gci", "test-path", "test", "[", "stat",
+    "wc", "file", "diff", "cmp", "sha256sum", "md5sum", "get-filehash", "du",
+})
+_INLINE_INTERPRETERS = frozenset({"python", "python3", "py", "node", "ruby", "perl", "php", "deno", "bun"})
+_REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
+
+
+def _redirects_to_user_config(stage):
+    """단계가 ~/.claude.json 으로 출력을 돌리는가 — 따옴표 안의 `>` 는 글자다. 따옴표가 깨졌으면 `>` 뒤 언급을 쓰기로 본다.
+    Does the stage redirect output into ~/.claude.json? A quoted `>` is text; broken quoting fails closed."""
+    try:
+        lexer = shlex.shlex(stage, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return bool(re.search(r">[^>]*\.claude\.json", stage, re.IGNORECASE))
+    return any(_REDIRECT_TOKEN.fullmatch(tok) and k + 1 < len(tokens) and ".claude.json" in tokens[k + 1].lower()
+               for k, tok in enumerate(tokens))
+
+
+def _user_config_change(head, rest, stage):
+    """MCP 서버 등록 변경 · ~/.claude.json 쓰기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일 때만 본다.
+    The reason for an MCP registration change or a ~/.claude.json write, else None."""
+    if head == "claude":
+        words = [w.lower() for w in rest if not w.startswith("-")]
+        if words[:1] == ["mcp"] and len(words) > 1 and words[1] in _MCP_REGISTRATION_VERBS:
+            return f"claude mcp {words[1]} — MCP 서버 등록 변경(사용자 범위 설정)"
+        if words[:1] == ["config"] and len(words) > 1 and words[1] in _CLAUDE_CONFIG_WRITE_VERBS:
+            return f"claude config {words[1]} — 사용자 범위 Claude 설정 변경"
+    if _redirects_to_user_config(stage):
+        return "~/.claude.json 으로 출력 — 사용자 범위 Claude 설정 변경"
+    if head in _USER_CONFIG_READERS:
+        return None
+    if any(_USER_CONFIG_PATH.search(w) for w in rest):
+        return f"`{head}` 가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+    if head in _INLINE_INTERPRETERS and any(".claude.json" in w.lower() for w in rest):
+        return f"`{head}` 인라인 코드가 ~/.claude.json 을 다룬다 — 사용자 범위 Claude 설정 변경"
+    return None
 
 
 def _inner_shell(head):
