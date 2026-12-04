@@ -3389,7 +3389,7 @@ def _exec_config_target(path):
 def _is_folder_destination(target):
     """폴더로 읽는 목적지 — 실행 설정 폴더 · 홈 · 지금 폴더 · `/` 로 끝남 / a destination read as a folder."""
     norm = _norm_target(target)
-    return bool(_EXEC_CONFIG_DIR.search(norm)) or norm in ("", ".", "..") or norm.endswith("/")
+    return bool(_EXEC_CONFIG_DIR.search(norm)) or not norm.strip(".") or norm.endswith("/")  # ``·`.`·`..`
 
 
 def _join_source_names(target, sources):
@@ -3526,7 +3526,7 @@ _GIT_EXEC_LAST = frozenset({
     "defaultkeycommand", "templatedir", "tunnel", "httpd",
 })
 _GIT_FILTER_LAST = frozenset({"clean", "smudge", "process"})
-_GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
+_GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0"})  # 빈 값은 판정에서 따로 / empty apart
 # 별칭이 다른 설정을 거쳐 도는 꼴 — `-c 키=값` · `--config-env`(`log -c` 의 `-c` 는 diff 옵션이다). `config` 하위 명령은
 # `_git_alias_config` 가 따로 본다. An alias detouring through settings; the `config` subcommand is judged separately.
 _GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c\s+\S+=|--config-env\S*)", re.IGNORECASE)
@@ -3557,7 +3557,7 @@ def _executing_git_setting(key, value):
         return True  # 도구 실행 파일 경로 / the tool's executable
     if first == "sendemail" and last == "smtpserver":
         return bool(re.search(r"[/\\]", text))  # 경로면 sendmail 처럼 실행한다 / a path is run like sendmail
-    if text.lower() in _GIT_BOOL_VALUES:
+    if not text or text.lower() in _GIT_BOOL_VALUES:
         return False
     if first == "pager" or (first == "filter" and last in _GIT_FILTER_LAST):
         return True
@@ -3686,7 +3686,7 @@ def _git_config_env_change(command):
         name, value = (match.group(1) or "").upper(), match.group(2)
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        if name in ("", "_GLOBAL", "_SYSTEM"):
+        if not name or name in ("_GLOBAL", "_SYSTEM"):
             return reason  # 다른 설정 파일을 읽힌다 — 그 파일은 이 판정 밖 / points git at a file this hook never sees
         if name == "_PARAMETERS":
             try:
