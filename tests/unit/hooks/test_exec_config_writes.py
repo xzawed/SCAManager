@@ -111,6 +111,7 @@ _GIT_CONFIG_EXEC = [
     "git config alias.c config",
     "git config alias.p 'config core.pager'",
     "git config alias.z \"config alias.x '!echo hi'\"",
+    "git config alias.q \"config core.pager 'less\"",  # 따옴표가 깨진 config 별칭 — 읽을 수 없으면 막는다
     "git config imap.tunnel 'ssh -q host /usr/bin/imapd'",
 ]
 
