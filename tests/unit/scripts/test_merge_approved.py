@@ -1166,7 +1166,8 @@ def test_the_refusal_prints_the_line_to_add_with_the_pr_number_and_the_items():
 
 def test_a_longer_pr_number_does_not_carry_this_prs_checks():
     """«사용자 몫» 안의 `#18361` 줄은 #1836 의 항목을 옮긴 것이 아니다 — 절은 같고 번호만 다르다."""
-    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째", "- (#18361 · 위임 머지) 첫째")
+    # 항목이 모두 ` · ` 뒤에 와도(표지 경계와 무관하게) 줄의 번호가 다르면 옮긴 것이 아니다
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째", "- (#18361 · 위임 머지) 메모 · 첫째")
     problems = _decide(_ledger_state(ledger=ledger))
     assert any("#1836 · 위임 머지" in p for p in problems), problems
 
