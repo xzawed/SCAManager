@@ -22,7 +22,7 @@
 - 도구 + 영향 범위 / SELECT-only 자율 · 변경·PII = 사전 승인 여부:
 
 ## Grok claim-review
-- session: <Grok sessionId>
+- session: <Grok sessionId — 못 쓸 때만 고정 검토 워크플로 run id(verify.md 6)>
 - claim: <한 줄 요약>
 - verdict: <SURVIVES 또는 BROKEN + 근거>
 -->
