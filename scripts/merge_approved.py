@@ -412,7 +412,9 @@ _CHECK_ITEM = re.compile(r"^(?:[-*]\s*\[[ xX]\]\s*|\d+\.\s+|[-*]\s+)(?P<text>\S.
 # External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
 _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
-_EXTERNAL_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?(?:[0-9a-f]{8}-[0-9a-f]{4}|wf_[a-z0-9-]{6,})")
+_GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}")
+_WORKFLOW_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}")
+_DECISIONS_HEADER = re.compile(r"^##\s*정할 것")
 _VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN|CONFIRMED|REFUTED|HOLDS)\b")
 # 사용자 수락 — 승인 기록처럼 발화와 응답 시각을 옮겨 적는다 / the user's acceptance, transcribed with its time
 _BROKEN_ACCEPTED = re.compile(r"- BROKEN 수락: «[^»\n]+» · 옮겨 적음 · 응답 시각: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z")
@@ -448,12 +450,14 @@ def _scope_problems(items: list[str] | None, ledger: str) -> list[str]:
     if not items:
         return ["위임 승인 기록에 «- 원장 항목: P1-12 · «정할 것» 17» 꼴 줄이 없다 — 위임 범위는 원장 항목 id 로 적는다"]
     lines = ledger.replace("\r\n", "\n").split("\n")
+    decisions = _section_lines(ledger, _DECISIONS_HEADER) or []
     problems = []
     for item in items:
         if _FINDING_ID.fullmatch(item):
             hits = [line for line in lines if f"**{item}**" in line]  # 굵은 표지까지 — P1-1 은 P1-12 가 아니다
         elif question := _QUESTION_ID.fullmatch(item):
-            hits = [line for line in lines if re.match(rf"{question.group(1)}\.\s+\*\*", line)]
+            # «정할 것» 절 안의 번호 줄만 — 다른 절의 같은 번호는 그 질문이 아니다 / only numbered lines of that section
+            hits = [line for line in decisions if re.match(rf"{question.group(1)}\.\s+\*\*", line)]
             if hits and not all("✅ 결정" in line for line in hits):
                 problems.append(f"원장 항목 «{item}» 은 아직 결정되지 않았다 — 사용자가 정한 뒤에만 위임 범위다")
                 continue
@@ -478,7 +482,10 @@ def _share_problems(number, body: str, ledger: str) -> list[str]:
         return ["원장에 «## 사용자 몫» 절이 없다 — 못 찾으면 머지하지 않는다"]
     token = re.compile(rf"#{number}(?!\d)")
     carried = [_squash(line) for line in share if token.search(line)]
-    missing = [item for item in items if not any(item in line for line in carried)]
+    # 항목은 ` · ` 로 나뉜 한 조각이어야 한다 — 더 긴 글의 일부로 맞는 것은 옮긴 것이 아니다(Grok c0a9bef4)
+    # each item must be a whole ` · `-separated piece, not part of a longer one
+    missing = [item for item in items
+               if not any(re.search(r"(?:^|\) | · )" + re.escape(item) + r"(?: · |$)", line) for line in carried)]
     if not missing:
         return []
     line = f"- (#{number} · 위임 머지) " + " · ".join(items)
@@ -487,18 +494,21 @@ def _share_problems(number, body: str, ledger: str) -> list[str]:
 
 
 def _last_external_verdict(body: str) -> str | None:
-    """`## Grok claim-review` 절에서 외부 session 을 가진 마지막 항목의 판정 — 다른 자리 · 외부 id 없는 항목은 세지 않는다.
-    The verdict of the last entry with an external session in the claim-review section."""
-    last, external = None, False
+    """`## Grok claim-review` 절의 마지막 외부 판정 — Grok 판정이 있으면 Grok 판정의 마지막, 없을 때만 워크플로 판정의
+    마지막(고정 검토 워크플로가 생기기 전에는 워크플로 판정이 Grok 의 BROKEN 을 지우지 못한다 · Grok c0a9bef4). 다른 자리 ·
+    외부 id 없는 항목은 세지 않는다.
+    The last Grok verdict of the claim-review section, else the last workflow verdict; other entries never count."""
+    last: dict[str, str | None] = {"grok": None, "workflow": None}
+    kind = None
     for line in _section_lines(body, _REVIEW_HEADER) or []:
         text = line.strip()
         if _SESSION_LINE.match(text):
-            external = bool(_EXTERNAL_SESSION.match(text))
+            kind = ("grok" if _GROK_SESSION.match(text) else "workflow" if _WORKFLOW_SESSION.match(text) else None)
             continue
         verdict = _VERDICT_LINE.match(text)
-        if verdict and external:
-            last = verdict.group(1)
-    return last
+        if verdict and kind:
+            last[kind] = verdict.group(1)
+    return last["grok"] or last["workflow"]
 
 
 def _delegation(record: dict | None) -> tuple[bool, int | None, list[str] | None]:
@@ -524,7 +534,13 @@ def _ledger_problems(state: dict, record: dict | None) -> list[str]:
     ledger = state.get("ledger")
     if not isinstance(ledger, str):
         return [f"원장 #{ledger_no} 본문을 못 읽었다 — 위임 머지는 원장을 읽은 뒤에만 한다"]
-    return _scope_problems(items, ledger) + _share_problems(state.get("number"), state.get("body") or "", ledger)
+    named = f"{state.get('title') or ''}\n{state.get('body') or ''}"
+    # 승인 기록에 적은 항목은 PR 에도 적혀 있어야 한다 — 범위를 승인 기록만 말하면 무관한 PR 도 그 이름을 빌린다(Grok c0a9bef4)
+    # every listed item must also be named on the PR itself
+    unnamed = [f"원장 항목 «{item}» 이 PR 제목 · 본문에 없다 — 이 PR 이 그 항목을 고친다고 PR 에 적는다"
+               for item in items or [] if not re.search(rf"(?<![\w-]){re.escape(item)}(?![\w-])", named)]
+    return (_scope_problems(items, ledger) + unnamed
+            + _share_problems(state.get("number"), state.get("body") or "", ledger))
 
 
 def _read_ledger(run, record: dict | None) -> str | None:

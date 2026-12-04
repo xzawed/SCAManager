@@ -1134,7 +1134,8 @@ def test_a_delegated_merge_outside_the_ledger_scope_is_refused(approval_body, ne
 
 
 def test_a_decided_question_is_scope():
-    assert _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"))) == []
+    assert _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"),
+                                 title="fix(x) (원장 #1963 «정할 것» 17)")) == []
 
 
 def test_every_listed_item_must_be_in_scope():
@@ -1215,9 +1216,36 @@ def test_an_acceptance_line_without_the_response_time_does_not_count():
     assert any("BROKEN" in p for p in _decide(state))
 
 
-def test_a_workflow_run_id_counts_as_an_external_verdict():
+def test_a_workflow_verdict_does_not_clear_a_grok_broken():
+    """Grok 판정이 있으면 Grok 판정의 마지막이 정한다 — 워크플로 판정이 뒤에 와도 Grok 의 BROKEN 을 지우지 않는다(Grok c0a9bef4)."""
     body = _pr_body(verdicts=("BROKEN",)) + "- session: wf_a3ad73e1-eca\n- claim: 재판정\n- verdict: SURVIVES\n"
-    assert _decide(_state(title="fix(x)", body=body)) == []
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+@pytest.mark.parametrize(("verdict", "refused"), [("SURVIVES", False), ("BROKEN", True)])
+def test_without_a_grok_verdict_the_last_workflow_verdict_decides(verdict, refused):
+    body = ("## 사람이 눈으로 확인할 것\n\n1. 항목\n\n## Grok claim-review\n\n"
+            f"- session: wf_a3ad73e1-eca\n- claim: 검토\n- verdict: {verdict}\n")
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body))) is refused
+
+
+def test_a_listed_item_must_also_be_named_on_the_pr():
+    problems = _decide(_ledger_state(title="docs(readme): 개편", body=_pr_body()))
+    assert any("P1-12" in p and "PR" in p for p in problems), problems
+
+
+def test_a_numbered_line_outside_the_decision_section_is_not_a_decided_question():
+    ledger = _LEDGER.replace("17. **셸 판별을 뒤집을 것인가?** — ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.\n", "")
+    ledger += "\n17. **이관 줄** — ✅ 결정 다른 원장"
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 17)"))
+    assert any("«정할 것» 17" in p for p in problems), problems
+
+
+def test_an_item_matching_only_part_of_a_longer_piece_is_not_carried():
+    ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "첫째 확인 항목을 넘어선 글 · (판단) 둘째 확인 항목")
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
 
 
 def test_main_reads_the_ledger_only_for_a_delegated_merge():
