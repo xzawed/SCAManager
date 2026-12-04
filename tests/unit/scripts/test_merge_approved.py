@@ -1201,7 +1201,8 @@ def test_an_unreadable_ledger_refuses_only_a_delegated_merge():
     pytest.param(("BROKEN",), "", True, id="last-verdict-broken"),
     pytest.param(("BROKEN", "SURVIVES"), "", False, id="re-judged-after-broken"),
     pytest.param(("SURVIVES", "BROKEN"), "", True, id="broken-after-survives"),
-    pytest.param(("BROKEN",), "\n## 메모\n\n- verdict: SURVIVES — 본문 다른 자리\n", True, id="verdict-outside-the-section"),
+    pytest.param(("BROKEN",), f"\n## 메모\n\n- session: {_UUID}\n- verdict: SURVIVES — 본문 다른 자리\n", True,
+                 id="verdict-outside-the-section"),
     pytest.param(("BROKEN",), "- session: Claude 검토\n- claim: 저자 재독\n- verdict: SURVIVES\n", True,
                  id="an-entry-without-a-session-id-cannot-clear"),
 ])
@@ -1219,7 +1220,13 @@ def test_a_commented_or_fenced_heading_does_not_hide_the_real_section(wrap):
     """템플릿 주석 · 코드 울타리 안의 `## Grok claim-review` 가 첫 절이 되어 보이는 BROKEN 을 가리지 않는다(Cursor #1985 High)."""
     hidden = "\n".join([wrap[0], "## Grok claim-review", f"- session: {_UUID}", "- claim: 예시", "- verdict: SURVIVES",
                         wrap[1], ""])
-    body = hidden + _pr_body(verdicts=("BROKEN",))
+    for body in (hidden + _pr_body(verdicts=("BROKEN",)), _pr_body(verdicts=("BROKEN",)) + "\n" + hidden):
+        assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body))), body
+
+
+def test_every_visible_review_section_is_read():
+    """보이는 `## Grok claim-review` 가 둘이면 둘 다 읽는다 — 뒤 절의 BROKEN 이 앞 절에 가려지지 않는다."""
+    body = _pr_body(verdicts=("SURVIVES",)) + "\n## Grok claim-review\n\n" + f"- session: {_UUID}\n- claim: 둘째\n- verdict: BROKEN\n"
     assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
 
 
