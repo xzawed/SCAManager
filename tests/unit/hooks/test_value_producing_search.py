@@ -66,6 +66,11 @@ _VALUE_SEARCHES = [
     ("sls 'ghp_[A-Za-z0-9]{36}' notes.md", "powershell"),
     ("Select-String -Path notes.md -Pattern 'AKIA[0-9A-Z]{16}'", "powershell"),
     ("Get-Content notes.md | Select-String 'sk-ant-'", "powershell"),
+    # 안전한 형식이어도 패치 · 메시지가 나오면 값이 나온다 / a safe format still prints values with patches or messages
+    ("git log -p -G'ghp_[A-Za-z0-9]{36}' --format=%H", "bash"),
+    ("git log -S 'ghp_' --format='%h %s'", "bash"),
+    ("git show -G'xoxp-' --format=%H HEAD", "bash"),
+    ("Select-String 'AKIA[0-9A-Z]{16}' notes.md | Measure-Object -Maximum", "powershell"),
 ]
 
 
@@ -109,6 +114,7 @@ _ORDINARY = [
     ("git log --oneline -S 'disk-usage'", "bash"),
     ("git log -p -G'risk-score' -- src", "bash"),
     ("sls 'skip-' notes.md", "powershell"),
+    ("grep -n 'Asia/Seoul' notes.md", "bash"),
 ]
 
 
