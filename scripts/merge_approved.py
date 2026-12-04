@@ -482,10 +482,12 @@ def _share_problems(number, body: str, ledger: str) -> list[str]:
         return ["원장에 «## 사용자 몫» 절이 없다 — 못 찾으면 머지하지 않는다"]
     token = re.compile(rf"#{number}(?!\d)")
     carried = [_squash(line) for line in share if token.search(line)]
-    # 항목은 ` · ` 로 나뉜 한 조각이어야 한다 — 더 긴 글의 일부로 맞는 것은 옮긴 것이 아니다(Grok c0a9bef4)
-    # each item must be a whole ` · `-separated piece, not part of a longer one
+    # 항목은 ` · ` 로 나뉜 한 조각이어야 한다 — 더 긴 글의 일부로 맞는 것은 옮긴 것이 아니다. 앞 경계는 줄 머리 · ` · ` ·
+    # `(#PR …)` 표지의 닫는 괄호뿐이다(글 속 `) ` 뒤는 조각이 아니다 · Grok c0a9bef4)
+    # each item must be a whole ` · `-separated piece; a piece starts only at the line head, ` · ` or the `(#PR …) ` label
+    start = rf"(?:^|\(#{number}(?!\d)[^)]*\) | · )"
     missing = [item for item in items
-               if not any(re.search(r"(?:^|\) | · )" + re.escape(item) + r"(?: · |$)", line) for line in carried)]
+               if not any(re.search(start + re.escape(item) + r"(?: · |$)", line) for line in carried)]
     if not missing:
         return []
     line = f"- (#{number} · 위임 머지) " + " · ".join(items)

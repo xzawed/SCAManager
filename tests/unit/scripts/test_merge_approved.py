@@ -1248,6 +1248,22 @@ def test_a_numbered_line_outside_the_decision_section_is_not_a_decided_question(
     assert any("«정할 것» 17" in p for p in problems), problems
 
 
+def test_a_question_number_matches_only_a_whole_line_number():
+    """«정할 것» 1 은 `21. **` 줄이 아니다 — 줄 맨 앞의 번호 전체로만 맞춘다(Grok c0a9bef4 반례를 고정)."""
+    ledger = _LEDGER.replace("17. **셸 판별", "21. **셸 판별")
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 1"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 1)"))
+    assert any("«정할 것» 1» 이 원장에 없다" in p for p in problems), problems
+
+
+def test_a_closing_paren_inside_prose_is_not_a_piece_boundary():
+    """조각의 앞 경계는 줄 머리 · ` · ` · `(#PR …)` 표지의 닫는 괄호뿐이다 — 글 속 `) ` 뒤는 조각이 아니다."""
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목",
+                             "- (#1836 · 위임 머지) 메모(참고) 첫째 확인 항목 · (판단) 둘째 확인 항목")
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("사용자 몫" in p for p in problems), problems
+
+
 def test_an_item_matching_only_part_of_a_longer_piece_is_not_carried():
     ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "첫째 확인 항목을 넘어선 글 · (판단) 둘째 확인 항목")
     problems = _decide(_ledger_state(ledger=ledger))
