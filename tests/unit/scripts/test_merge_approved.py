@@ -1239,6 +1239,19 @@ def test_a_fence_closes_only_with_its_own_marker():
     assert any("닫히지 않은" in p for p in problems), problems
 
 
+def test_a_comment_marker_inside_inline_code_is_text():
+    """인라인 코드의 `<!--` · `-->` 는 주석이 아니다(GitHub 렌더링) — 막지도, 그 사이 절을 걷지도 않는다(자기 PR 본문에서 실측)."""
+    prose = "\n## 메모\n\n- 닫히지 않은 `<!--` 는 막는다 · 뒤의 `-->` 가 앞의 `<!--` 를 닫는 꼴\n"
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
+    assert _decide(_state(title="fix(x)", body=body)) == []
+    body = "- 첫 줄 `<!--` 언급\n" + _pr_body(verdicts=("WEAKENED", "SURVIVES")) + "- 끝 줄 `-->` 언급\n"
+    assert _decide(_state(title="fix(x)", body=body)) == []
+    # 줄 중간의 ``` 는 같은 길이의 백틱으로만 닫힌다 — 뒤의 `x` 들과 짝을 어긋나게 맞추지 않는다(CommonMark 코드 구간)
+    prose = "\n## 메모\n\n- ``` 와 ~~~ 를 한 짝으로 센다(`6c949414`) · 뒤의 `-->` 가 앞의 `<!--` 를 닫는다\n"
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: " + _UUID + "\n- claim: 재판정\n- verdict: SURVIVES\n" + prose
+    assert _decide(_state(title="fix(x)", body=body)) == []
+
+
 def test_closed_comments_and_fences_are_fine():
     body = "<!-- 메모 -->\n```\n예시\n```\n" + _pr_body(verdicts=("SURVIVES",))
     assert _decide(_state(title="fix(x)", body=body)) == []

@@ -423,12 +423,25 @@ _BROKEN_ACCEPTED = re.compile(r"- BROKEN 수락: «[^»\n]+» · 옮겨 적음 �
 
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 _FENCE = re.compile(r"^\s*(```|~~~)")
+# 인라인 코드 — 그 안의 `<!--` · `-->` 는 글이다(GitHub 렌더링 · 자기 PR 본문에서 실측) / inline code text, never a comment
+# CommonMark 코드 구간 — 길이 n 의 백틱은 같은 길이 n 의 백틱으로만 닫힌다 / a run of n backticks closes only with n
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+
+
+def _without_comments(text: str) -> str:
+    """HTML 주석을 걷는다 — 인라인 코드 안의 표지는 주석으로 세지 않는다(같은 길이로 가린 사본에서 자리를 찾는다).
+    Strip HTML comments; markers inside inline code spans are text (found on a same-length masked copy)."""
+    masked = _INLINE_CODE.sub(lambda m: "\0" * len(m.group()), text)
+    spans = [m.span() for m in _HTML_COMMENT.finditer(masked)]
+    for start, end in reversed(spans):
+        text = text[:start] + text[end:]
+    return text
 
 
 def _visible_lines(text: str) -> list[str]:
     """렌더되는 줄만 — HTML 주석 · 코드 울타리 안은 뺀다(템플릿 주석 속 머리가 진짜 절을 가리지 않게 · Cursor #1985).
     Only rendered lines: HTML comments and fenced code blocks are dropped."""
-    lines, _open = _walk_fences(_HTML_COMMENT.sub("", text.replace("\r\n", "\n").replace("\r", "\n")))
+    lines, _open = _walk_fences(_without_comments(text.replace("\r\n", "\n").replace("\r", "\n")))
     return lines
 
 
@@ -452,9 +465,9 @@ def _walk_fences(text: str) -> tuple[list[str], str | None]:
 def _unclosed_markup(text: str) -> str | None:
     """닫히지 않은 HTML 주석 · 코드 울타리 — 그 뒤를 통째로 숨겨 판정 절을 못 읽는다(Grok c0a9bef4) / an unclosed block hides the rest."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if re.search(r"<!--(?![\s\S]*?-->)", text):
+    if re.search(r"<!--(?![\s\S]*?-->)", _INLINE_CODE.sub(lambda m: "\0" * len(m.group()), text)):
         return "HTML 주석(`<!--`)"
-    _lines, opened = _walk_fences(_HTML_COMMENT.sub("", text))
+    _lines, opened = _walk_fences(_without_comments(text))
     return f"코드 울타리({opened})" if opened else None
 
 
