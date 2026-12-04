@@ -407,7 +407,8 @@ _AGENT_ADDED = "(에이전트 추가)"
 _HEADING = re.compile(r"^#{1,2}\s")
 _CHECKS_HEADER = re.compile(r"^##+\s*(?:🔍\s*)?(?:사용자 검증 필요|사람이 (?:눈으로 )?확인할 것)\s*$")
 _SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
-_CHECK_ITEM = re.compile(r"^(?:[-*]\s*\[[ xX]\]\s*|\d+\.\s+|[-*]\s+)(?P<text>\S.*)$")
+# CommonMark 목록 표지 — 글머리 `-` · `*` · `+`(체크 상자 포함) · 번호 `1.` · `1)` / CommonMark list markers
+_CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
 # 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
 # External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")

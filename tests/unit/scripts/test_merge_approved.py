@@ -1265,6 +1265,39 @@ def test_a_closing_paren_inside_prose_is_not_a_piece_boundary():
     assert any("사용자 몫" in p for p in problems), problems
 
 
+# witness-corpus: CommonMark 목록 표지 가운데 검사 정규식의 글자와 다른 것 — `+` 글머리 · `)` 로 닫는 번호 · `*` 체크 상자
+_OTHER_LIST_MARKERS = ["+ 다섯째 확인 항목", "1) 다섯째 확인 항목", "* [ ] 다섯째 확인 항목"]
+
+
+@pytest.mark.parametrize("line", _OTHER_LIST_MARKERS)
+def test_other_list_markers_are_human_check_items_too(line):
+    """다른 목록 표지로 쓴 항목도 옮겨야 한다 — 알아보지 못하면 그 항목이 요구에서 조용히 빠진다."""
+    problems = _decide(_ledger_state(body=_pr_body(checks=(line,))))
+    assert any("다섯째 확인 항목" in p for p in problems), problems
+
+
+# witness-corpus: 닫힌 판정 낱말 밖의 판정 — 사람이 쓰기 쉬운 «결론 유보» 꼴 · 그런 것은 BROKEN 을 지우지 못한다
+_UNLISTED_VERDICTS = ["INCONCLUSIVE", "PARTIAL"]
+
+
+@pytest.mark.parametrize("word", _UNLISTED_VERDICTS)
+def test_an_unlisted_verdict_word_does_not_clear_a_broken(word):
+    body = _pr_body(verdicts=("BROKEN",)) + f"- session: {_UUID}\n- claim: 재판정\n- verdict: {word}\n"
+    assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body)))
+
+
+# witness-corpus: 원장의 «결정 남» 표지를 다르게 쓴 꼴 — 순서를 바꿨거나 붙여 썼다 · 그런 줄은 결정 안 난 질문으로 막는다
+_OTHER_DECIDED_MARKS = ["결정 ✅", "✅결정"]
+
+
+@pytest.mark.parametrize("mark", _OTHER_DECIDED_MARKS)
+def test_a_differently_written_decided_mark_is_not_a_decision(mark):
+    ledger = _LEDGER.replace("— ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.", f"— {mark}(사용자 12-04): 그대로 둔다.")
+    problems = _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"), ledger=ledger,
+                                     title="fix(x) (원장 #1963 «정할 것» 17)"))
+    assert any("결정되지 않았다" in p for p in problems), problems
+
+
 def test_an_item_matching_only_part_of_a_longer_piece_is_not_carried():
     ledger = _LEDGER.replace("첫째 확인 항목 · (판단) 둘째 확인 항목", "첫째 확인 항목을 넘어선 글 · (판단) 둘째 확인 항목")
     problems = _decide(_ledger_state(ledger=ledger))
