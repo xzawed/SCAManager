@@ -3395,8 +3395,10 @@ def _is_folder_destination(target):
 def _join_source_names(target, sources):
     """폴더 목적지 안에 원본 이름으로 / the paths a folder destination receives under the sources' names."""
     base = _norm_target(target).rstrip("/")
-    return [f"{base}/{re.split(r'[/\\\\]', src.rstrip('/\\\\'))[-1]}" if base not in ("", ".") else
-            re.split(r"[/\\]", src.rstrip("/\\"))[-1] for src in sources] or [target]
+    names = [re.split(r"[/\\]", src.rstrip("/\\"))[-1] for src in sources]
+    if not names:
+        return [target]
+    return names if not base.strip(".") else [base + "/" + name for name in names]
 
 
 def _copy_destinations(rest):
