@@ -428,15 +428,25 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 def _visible_lines(text: str) -> list[str]:
     """렌더되는 줄만 — HTML 주석 · 코드 울타리 안은 뺀다(템플릿 주석 속 머리가 진짜 절을 가리지 않게 · Cursor #1985).
     Only rendered lines: HTML comments and fenced code blocks are dropped."""
-    text = _HTML_COMMENT.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
-    lines, fenced = [], False
-    for line in text.split("\n"):
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced:
-            lines.append(line)
+    lines, _open = _walk_fences(_HTML_COMMENT.sub("", text.replace("\r\n", "\n").replace("\r", "\n")))
     return lines
+
+
+def _walk_fences(text: str) -> tuple[list[str], str | None]:
+    """울타리 밖의 줄과, 끝까지 닫히지 않은 울타리 기호 — 울타리는 같은 기호로만 닫힌다(CommonMark · ``` 는 ~~~ 로 안 닫힌다).
+    Lines outside fences, and the marker of a fence left open; a fence closes only with its own marker."""
+    lines, opened = [], None
+    for line in text.split("\n"):
+        fence = _FENCE.match(line)
+        if fence and opened is None:
+            opened = fence.group(1)
+            continue
+        if fence and fence.group(1) == opened:
+            opened = None
+            continue
+        if opened is None:
+            lines.append(line)
+    return lines, opened
 
 
 def _unclosed_markup(text: str) -> str | None:
@@ -444,8 +454,8 @@ def _unclosed_markup(text: str) -> str | None:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if re.search(r"<!--(?![\s\S]*?-->)", text):
         return "HTML 주석(`<!--`)"
-    fences = sum(1 for line in _HTML_COMMENT.sub("", text).split("\n") if _FENCE.match(line))
-    return "코드 울타리(``` · ~~~)" if fences % 2 else None
+    _lines, opened = _walk_fences(_HTML_COMMENT.sub("", text))
+    return f"코드 울타리({opened})" if opened else None
 
 
 def _section_lines(text: str, header: re.Pattern) -> list[str] | None:

@@ -1232,6 +1232,13 @@ def test_an_unclosed_comment_or_fence_refuses_instead_of_hiding_the_rest(opener)
     assert any("닫히지 않은" in p for p in problems), problems
 
 
+def test_a_fence_closes_only_with_its_own_marker():
+    """CommonMark — ``` 는 ~~~ 로 닫히지 않는다 · 짝이 안 맞으면 닫히지 않은 울타리다(Grok c0a9bef4)."""
+    body = "```\n" + _pr_body(verdicts=("BROKEN",)) + "\n~~~\n"
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("닫히지 않은" in p for p in problems), problems
+
+
 def test_closed_comments_and_fences_are_fine():
     body = "<!-- 메모 -->\n```\n예시\n```\n" + _pr_body(verdicts=("SURVIVES",))
     assert _decide(_state(title="fix(x)", body=body)) == []
