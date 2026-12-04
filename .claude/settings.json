@@ -33,6 +33,8 @@
       "Read(//**/*[._-]env[._-]save*)",
       "Read(//**/env[._-]copy*)",
       "Read(//**/*[._-]env[._-]copy*)",
+      "Read(//**/.claude.json)",
+      "Read(//**/.claude.json.backup*)",
       "mcp__plugin_grok_grok-build__grok_build_delegate",
       "mcp__plugin_grok_grok-build__grok_build_verify",
       "mcp__plugin_grok_grok-build__grok_cli",
