@@ -3477,7 +3477,6 @@ def _rename_destinations(rest):
 def _extract_folders(head, rest):
     """압축 풀기의 대상 폴더 — tar `-C`/`--directory`(풀 때) · unzip `-d` · Expand-Archive `-DestinationPath`.
     The folder an archive is extracted into."""
-    words = [w.lower() for w in rest]
     # 풀기 표지는 `-` 묶음이나 첫 낱말(옛 꼴 `tar xf`)에만 — 파일 이름의 x 가 아니다 · `-c` 는 묶기, `-C` 가 폴더(Cursor #1988)
     # the extract flag lives in a dash cluster or the old-style first word; -c creates, -C is the folder
     extracting = any(re.fullmatch(r"-[a-zA-Z]*x[a-zA-Z]*", w) or w in ("--extract", "--get") for w in rest) or bool(
