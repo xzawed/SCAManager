@@ -87,6 +87,25 @@ def test_honest_and_data_heredocs_stay_allowed(command, bodies, monkeypatch, cap
     assert not _denied(result), _reason(result)
 
 
+# witness-corpus: 셸 · source 를 목록 글자와 다르게 부르는 꼴(경로 · 따옴표 · 대소문자 · 투명한 앞붙임 · 이스케이프)과 목록 밖의 복합 명령 낱말 — 셸 문법에서 고른 것
+_SPELLED_OUTSIDE_THE_LISTS = [
+    _script("/bin/sh -s <<'EOF'", _POST_DIRTY),
+    _script('"/usr/bin/bash" <<\'EOF\'', _POST_DIRTY),
+    _script("SH.EXE <<'EOF'", _POST_DIRTY),
+    _script("env bash <<'EOF'", _POST_DIRTY),
+    _script("command source /dev/stdin <<'EOF'", _POST_DIRTY),
+    _script("\\. \"/dev/stdin\" <<'EOF'", _POST_DIRTY),
+    'F=clean.md; function w { F=dirty.md; }; w; gh pr comment 1 --body-file "$F"',
+    'F=clean.md; coproc { F=dirty.md; }; gh pr comment 1 --body-file "$F"',
+]
+
+
+@pytest.mark.parametrize("command", _SPELLED_OUTSIDE_THE_LISTS)
+def test_shells_and_compound_words_spelled_outside_the_lists_are_still_caught(command, bodies, monkeypatch, capsys):
+    """목록 글자에 없는 꼴도 정규화(이름 · 앞붙임)나 다른 판정(목록 밖 머리 = 쓰기)으로 막힌다."""
+    assert _denied(_hook(monkeypatch, capsys, command, bodies)), command
+
+
 def test_heredocs_nested_too_deep_are_not_measured(bodies, monkeypatch, capsys):
     """셸 heredoc 을 다시 판정하는 깊이에는 상한이 있다 — 넘으면 못 잰 것이다(얕은 중첩은 대조군으로 통과)."""
     def nested(depth: int) -> str:
