@@ -136,6 +136,13 @@ _TRACKED = [
     pytest.param('F=clean.md\nif test -f clean.md; then\necho ok\nfi\ngh pr comment 1 --body-file "$F"',
                  id="compound-without-assignment"),
     pytest.param('( ( true ) ); F=clean.md; gh pr comment 1 --body-file "$F"', id="nested-subshells-close-on-one-line"),
+    # 닫는 괄호 뒤의 재지정은 그 묶음에 붙는다 — 묶음은 닫혔다(Grok aac95f30 재판정)
+    pytest.param('( true ) >/dev/null 2>&1; F=clean.md; gh pr comment 1 --body-file "$F"',
+                 id="subshell-closed-before-its-redirections"),
+    pytest.param('{ true; } > /dev/null; F=clean.md; gh pr comment 1 --body-file "$F"',
+                 id="group-closed-before-a-spaced-redirection"),
+    pytest.param('( true ) > /dev/null; F=clean.md; gh pr comment 1 --body-file "$F"',
+                 id="subshell-closed-before-a-spaced-redirection"),
 ]
 
 

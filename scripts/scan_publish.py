@@ -548,6 +548,21 @@ def _expand_text(text: str, assigned: dict[str, str | None]) -> str | None:
     return expanded
 
 
+def _without_trailing_redirections(words: list[str]) -> list[str]:
+    """끝에 붙은 재지정 낱말(`>f` · `2>&1` · `> f`)을 뗀다 / Drop trailing redirection words (and a spaced target)."""
+    while words:
+        spaced = len(words) > 1 and _REDIRECT_WORD.fullmatch(words[-2])
+        if spaced and not spaced.group("target"):
+            words = words[:-2]
+            continue
+        glued = _REDIRECT_WORD.fullmatch(words[-1])
+        if glued and glued.group("target"):
+            words = words[:-1]
+            continue
+        break
+    return words
+
+
 def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
     """`text`(gh 호출 앞 글자)에서 셸 변수를 바꾼 글자 대입 — 이름 → 값, 값을 모르면 None. 구분자로 끝나지 않은 마지막
     단순 명령은 뒤따르는 명령의 앞붙임이다. 값은 그때까지의 대입으로 푼다(`A=x; B="$A y"`).
@@ -560,7 +575,8 @@ def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
     assigned: dict[str, str | None] = {}
     start = 0
     opened: list[str] = []  # 열린 복합 명령의 여는 낱말 / openers of the compound commands still open
-    for brk in [*_COMMAND_BREAK.finditer(masked), None]:
+    # 경계는 다른 판정과 같다 — 재지정 속 `&`(`2>&1`)는 경계가 아니다 / the same breaks as the rest: `2>&1` does not split
+    for brk in [*_SIMPLE_COMMAND_BREAK.finditer(masked), None]:
         end = brk.start() if brk else len(text)
         words = [text[start + m.start():start + m.end()] for m in re.finditer(r"\S+", masked[start:end])]
         start = brk.end() if brk else len(text)
@@ -588,10 +604,12 @@ def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
                 assigned[match.group("name")] = None
             if forget and brk is not None and any(not _ASSIGNMENT_WORD.fullmatch(word) for word in words):
                 assigned = dict.fromkeys(assigned)
-            # 한 줄에서 닫히는 묶음 · 서브셸(`( F=x )` · `( ( true ) )`) / groups and subshells closing on the same line
+            # 한 줄에서 닫히는 묶음 · 서브셸(`( F=x )` · `( ( true ) )`) — 닫는 괄호 뒤의 재지정(`) >/dev/null`)은 그 묶음에
+            # 붙으니 건너뛴다 / groups and subshells closing on the same line; trailing redirections belong to them
+            words = _without_trailing_redirections(words)
             while words and opened and opened[-1] in ("(", "{") and words[-1] == _CLOSER_OF[opened[-1]]:
                 opened.pop()
-                words = words[:-1]
+                words = _without_trailing_redirections(words[:-1])
             continue
         if not words:
             continue
