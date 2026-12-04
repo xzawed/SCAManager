@@ -199,6 +199,39 @@ def test_a_failed_first_install_leaves_nothing_behind(tmp_path, monkeypatch):
     assert list(dest.iterdir()) == []
 
 
+def test_a_leftover_backup_of_an_earlier_run_neither_blocks_nor_stays(tmp_path):
+    """돌고 있어 못 지운 옛 런처의 비켜 둔 파일이 남아도 다음 설치는 부딪히지 않고, 지울 수 있게 되면 치운다(Grok b91ef81e)."""
+    scripts = _fake_scripts(tmp_path)
+    dest = tmp_path / "local-bin"
+    dest.mkdir()
+    (dest / "semgrep.exe").write_bytes(b"old semgrep")
+    (dest / ".semgrep.exe.previous-1").write_bytes(b"older semgrep")
+
+    inst.link(scripts, dest, windows=True)
+
+    assert sorted(p.name for p in dest.iterdir()) == ["pysemgrep.exe", "semgrep.exe"]
+
+
+def test_a_cleanup_that_fails_still_ends_with_the_reason(tmp_path, monkeypatch):
+    """임시 파일을 못 지워도 사람이 읽는 사유로 끝난다 — 그 이름을 적는다(Grok b91ef81e)."""
+    scripts = _fake_scripts(tmp_path)
+    dest = tmp_path / "local-bin"
+    real_unlink = Path.unlink
+
+    def copy_fails(_src, _dst):
+        raise OSError("disk full")
+
+    def locked_temp(self, *args, **kwargs):
+        if self.name.endswith(".installing"):
+            raise PermissionError("scanner holds it")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(inst.shutil, "copy2", copy_fails)
+    monkeypatch.setattr(inst.Path, "unlink", locked_temp)
+    with pytest.raises(inst.InstallError, match=r"semgrep\.exe.*\.installing"):
+        inst.link(scripts, dest, windows=True)
+
+
 def test_a_successful_install_leaves_no_temporary_files(tmp_path):
     scripts = _fake_scripts(tmp_path)
     dest = tmp_path / "local-bin"

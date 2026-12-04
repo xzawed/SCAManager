@@ -41,21 +41,28 @@ def wrapper_text(bin_dir: PurePath) -> str:
 
 
 def _put_all(fills: dict[Path, Callable[[Path], None]]) -> list[Path]:
-    """모두 바꿔 놓거나 하나도 바꾸지 않는다 — 옆 임시 파일을 다 채운 뒤, 파일마다 옛 것을 비켜 두고(`.previous`) 새 것을
+    """모두 바꿔 놓거나 하나도 바꾸지 않는다 — 옆 임시 파일을 다 채운 뒤, 파일마다 옛 것을 비켜 두고(`.previous-<pid>`) 새 것을
     `os.replace` 로 놓는다. 이름(링크 포함)만 옮겨 옛 링크를 따라 venv 파일을 덮어쓰지 않는다. 어느 단계든 실패하면 이미
     바꾼 것을 옛 것으로 되돌린다 — 새 semgrep 과 옛 pysemgrep 이 섞여 남지 않는다(Cursor #1983).
     Replace every file or none: stage temps, move each old file aside, move the new one in; roll back on any failure."""
+    # 지난 실행이 남긴 비켜 둔 파일(그때 돌고 있어 못 지운 옛 런처)을 먼저 치운다 — 못 지우면 그대로 둔다. 이번 실행의
+    # 비켜 둘 이름은 실행마다 달라 그것과 부딪히지 않는다(Grok b91ef81e).
+    # Sweep backups left by earlier runs; this run's backup names are unique, so a stuck one never blocks it.
+    for target in fills:
+        for leftover in target.parent.glob(f".{target.name}.previous-*"):
+            _quietly_remove(leftover)
     staged = [(target.with_name(f".{target.name}.installing"), target) for target in fills]
     done: list[tuple[Path, Path | None]] = []
     current: Path | None = None
     try:
         for temp, target in staged:
+            current = target
             fills[target](temp)
         for temp, target in staged:
             current = target
             backup = None
             if target.exists() or target.is_symlink():
-                backup = target.with_name(f".{target.name}.previous")
+                backup = target.with_name(f".{target.name}.previous-{os.getpid()}")
                 os.replace(target, backup)
             done.append((target, backup))
             os.replace(temp, target)
@@ -68,19 +75,24 @@ def _put_all(fills: dict[Path, Callable[[Path], None]]) -> list[Path]:
                 else:
                     target.unlink(missing_ok=True)  # 옛 것이 없었다 — 새 것을 걷는다 / there was none: remove the new one
             except OSError:
-                stuck.append(str(target))
-        for temp, _target in staged:
-            temp.unlink(missing_ok=True)
-        undone = f"되돌리지 못했다: {' · '.join(stuck)}" if stuck else "옛 런처로 되돌렸다"
+                stuck.append(f"{target}(되돌리지 못함)")
+        stuck += [f"{temp}(남음)" for temp, _target in staged if not _quietly_remove(temp)]
+        undone = " · ".join(stuck) if stuck else "옛 런처로 되돌렸다"
         raise InstallError(f"{current} 를 바꾸지 못했다({type(exc).__name__}) — {undone}. "
                            "그 semgrep 이 돌고 있으면 닫고 다시 돌린다") from exc
     for _target, backup in done:
         if backup is not None:
-            try:
-                backup.unlink()
-            except OSError:
-                pass  # Windows 에서 도는 옛 런처는 지금 못 지운다 — 다음 설치가 덮는다 / a running old launcher stays
+            _quietly_remove(backup)  # Windows 에서 도는 옛 런처는 지금 못 지운다 — 다음 설치가 치운다 / swept next time
     return [target for _temp, target in staged]
+
+
+def _quietly_remove(path: Path) -> bool:
+    """지운다(없으면 그만) — 못 지우면 False / Remove if present; False when it cannot be removed."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def _write_wrapper(bin_dir: Path) -> Callable[[Path], None]:
