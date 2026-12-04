@@ -3175,11 +3175,14 @@ def _command_stage(stage, earlier, depth, channels):
                 reason = _walk_as(_inner_shell(head), piece, depth + 1, channels)
                 if reason:
                     return reason
+    reason = _pipe_reads_user_config(head, stage, earlier)  # 블록 인자(`ForEach-Object { … }`) 앞에서 / before the block return
+    if reason:
+        return reason
     if _CONTEXT["shell"] == "powershell" and rest[:1] and (rest[0] == "{" or rest[0].startswith("=")):
         # `이름 = 1` · `이름 =1` 해시 테이블 키, `이름 { … }` switch 라벨 — 머리가 railway 든 스크립트 이름이든 호출이 아니다
         # (워크플로 패스 wf_f44bc84a-458 · wf_b8f2f206-703) / a hashtable key or a switch label is never a call
         return None
-    reason = _user_config_change(head, rest, stage, earlier) or _exec_config_change(head, rest, stage)
+    reason = _user_config_change(head, rest, stage) or _exec_config_change(head, rest, stage)
     if reason:
         return reason
     args = _prod_railway_args(head, rest)
@@ -3218,10 +3221,27 @@ _INLINE_INTERPRETERS = frozenset({"python", "python3", "py", "node", "ruby", "pe
 _REDIRECT_TOKEN = re.compile(r"[0-9&]?>{1,2}[|&]?")
 _HOME_FOLDER = re.compile(r"^(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|[a-z]:/users/[^/]+|/c/users/[^/]+"
                           r"|/home/[^/]+|/users/[^/]+|/root)$", re.IGNORECASE)
-# 앞 단계가 고른 경로를 받아 읽는 머리 — bash 는 xargs, PowerShell 은 PSPath 를 받는 cmdlet(Grok a6ca80da)
-# heads that read the path an earlier pipeline stage picked
+# 앞 단계가 고른 경로를 받아 읽는 머리 — bash 는 xargs, PowerShell 은 PSPath 를 받는 cmdlet · 항목마다 블록을 도는 cmdlet
+# (Grok a6ca80da) / heads that read the path an earlier pipeline stage picked
 _PIPE_PATH_READERS = frozenset({"get-content", "gc", "cat", "type", "format-hex", "fhx", "select-string", "sls",
-                                "copy-item", "cpi", "copy", "cp", "move-item", "mi", "move", "mv"})
+                                "copy-item", "cpi", "copy", "cp", "move-item", "mi", "move", "mv",
+                                "foreach-object", "%", "foreach"})
+# 와일드카드를 대 볼 이름 — 백업은 `.claude.json.backup.<시각>` 으로도 남는다 / names a glob is matched against
+_USER_CONFIG_NAME_SAMPLES = (".claude.json", ".claude.json.backup", ".claude.json.backup.0")
+# 변수에 사용자 설정 경로를 담는 대입 — 뒤의 읽기는 변수만 보인다(Grok a6ca80da) / assigning the path to a variable
+_USER_CONFIG_ASSIGN = re.compile(r"(?:^|[;&|(\n])\s*(?:export\s+|set\s+)?\$?[\w:]+\s*=\s*['\"]?[^\s;'\"]*\.claude\.json",
+                                 re.IGNORECASE)
+
+
+def _pipe_reads_user_config(head, stage, earlier):
+    """파이프 앞 단계가 고른 ~/.claude.json 을 이 단계가 읽는가 — xargs 는 훑는 머리로 벗겨지므로 단계 글자로 본다.
+    Does this stage read the ~/.claude.json an earlier pipeline stage picked?"""
+    via_xargs = bool(re.match(r"\s*xargs\b", stage, re.IGNORECASE))
+    if not earlier or not (via_xargs or (_CONTEXT["shell"] == "powershell" and head in _PIPE_PATH_READERS)):
+        return None
+    if any(_names_user_config(w.strip("'\"")) for prior in earlier for w in prior.split()):
+        return f"`{head}` 가 앞 단계가 고른 ~/.claude.json 을 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
+    return None
 
 
 def _names_user_config(word):
@@ -3232,11 +3252,12 @@ def _names_user_config(word):
     if not re.search(r"[*?\[]", word):
         return False
     folder, _, name = word.replace("\\", "/").rpartition("/")
-    if not (_HOME_FOLDER.match(folder) or (not folder and name.startswith("."))):
+    # 지금 폴더(`` · `.`)는 홈일 수 있다(`cd ~ && …`) — 점으로 시작하는 꼴만 / the current folder may be home
+    if not (_HOME_FOLDER.match(folder) or (folder in ("", ".") and name.startswith("."))):
         return False
     if not name.startswith(".") and _CONTEXT["shell"] != "powershell":
         return False
-    return any(fnmatch.fnmatchcase(n, name.lower()) for n in (".claude.json", ".claude.json.backup"))
+    return any(fnmatch.fnmatchcase(n, name.lower()) for n in _USER_CONFIG_NAME_SAMPLES)
 
 
 def _redirect_targets(stage):
@@ -3260,14 +3281,9 @@ def _redirect_targets(stage):
     return outputs, inputs
 
 
-def _user_config_change(head, rest, stage, earlier=()):
+def _user_config_change(head, rest, stage):
     """MCP 서버 등록 변경 · ~/.claude.json 쓰기 · 내용 읽기의 사유 — 아니면 None. 글 속 언급(커밋 메시지)은 낱말 통째가 경로일
     때만 본다. The reason for an MCP registration change, a ~/.claude.json write or content read, else None."""
-    # xargs 는 훑는 머리로 벗겨져 head 가 그 뒤 명령이 된다 — 단계 글자로 본다 / xargs is peeled; look at the stage text
-    via_xargs = bool(re.match(r"\s*xargs\b", stage, re.IGNORECASE))
-    if earlier and (via_xargs or (_CONTEXT["shell"] == "powershell" and head in _PIPE_PATH_READERS)):
-        if any(_names_user_config(w.strip("'\"")) for prior in earlier for w in prior.split()):
-            return f"`{head}` 가 앞 단계가 고른 ~/.claude.json 을 읽는다 — 사용자 범위 Claude 설정 읽기(MCP 서버 env 값이 실릴 수 있다)"
     if head == "claude":
         # 전역 옵션 값(`--model haiku`)이 앞에 와도 — `mcp` · `config` 낱말을 찾아 그 뒤 첫 비옵션 낱말을 동사로 본다(Cursor #1987)
         # find the subcommand word itself; a global option value may stand before it
@@ -3315,17 +3331,17 @@ _EXEC_CONFIG_MENTION = re.compile(
     r"|\.pre-commit-config\.ya?ml|\.claude[/\\]+settings(?:\.local)?\.json", re.IGNORECASE)
 # 셸이 펼칠 git 폴더 — 워크트리에서는 `.git` 이 파일이라 이 꼴이 정석 경로다(Grok 8387e349)
 # the git dir the shell will expand to; in a linked worktree this is the canonical spelling
+_REV_PARSE = r"\$\(\s*git\s+(?:-C\s+\S+\s+)?rev-parse\s+(?:--[\w-]+=\S+\s+)*"  # `--path-format=absolute` 같은 옵션
 _GIT_DIR_EXPANSION = re.compile(
-    r"\$\(\s*git\s+(?:-C\s+\S+\s+)?rev-parse\s+(?:--git-(?:common-)?dir|--absolute-git-dir)\s*\)|\$\{?GIT_(?:COMMON_)?DIR\}?",
-    re.IGNORECASE)
-_GIT_PATH_EXPANSION = re.compile(r"\$\(\s*git\s+(?:-C\s+\S+\s+)?rev-parse\s+--git-path\s+['\"]?([\w./-]+)['\"]?\s*\)",
-                                 re.IGNORECASE)
+    _REV_PARSE + r"(?:--git-(?:common-)?dir|--absolute-git-dir)\s*\)|\$(?:env:)?\{?GIT_(?:COMMON_)?DIR\}?", re.IGNORECASE)
+_GIT_PATH_EXPANSION = re.compile(_REV_PARSE + r"--git-path\s+['\"]?([\w./-]+)['\"]?\s*\)", re.IGNORECASE)
 # 명령 치환 안 글자는 단계에서 가려진다 — 쓰는 연산 뒤의 git 폴더 펼침 + config · hooks 를 원래 글자에서 본다
 # substitution text is masked in stages; judge «write operator … git-dir expansion /config|/hooks» on the raw text
 _GIT_DIR_WRITE = re.compile(
-    r"(?:>{1,2}|\b(?:tee|cp|mv|install|ln|rsync|dd|truncate|set-content|add-content|out-file|copy-item|move-item|new-item)\b)"
+    r"(?:>{1,2}|\b(?:tee|cp|mv|install|ln|rsync|dd|truncate|set-content|add-content|out-file|copy-item|move-item|new-item"
+    r"|curl|wget|invoke-webrequest|iwr)\b|\b(?:sed|perl)\b[^;&|\n]*?\s-[a-zA-Z]*i)"
     r"[^;&|\n]*?(?:(?:" + _GIT_DIR_EXPANSION.pattern + r")[\"']?[/\\]+(?:config|hooks)\b"
-    r"|\$\(\s*git\s+(?:-C\s+\S+\s+)?rev-parse\s+--git-path\s+['\"]?(?:hooks|config)\b)", re.IGNORECASE)
+    r"|" + _REV_PARSE + r"--git-path\s+['\"]?(?:hooks|config)\b)", re.IGNORECASE)
 _COPY_HEADS = frozenset({"cp", "mv", "install", "ln", "rsync", "copy-item", "cpi", "copy", "move-item", "mi", "move"})
 _RENAME_HEADS = frozenset({"rename-item", "rni", "ren"})
 _TEE_HEADS = frozenset({"tee", "tee-object"})
@@ -3337,7 +3353,9 @@ _PS_PATH_OPTIONS = frozenset({"-path", "-filepath", "-literalpath", "-pspath", "
 _COPY_VALUE_OPTIONS = frozenset({"-m", "-o", "-g", "-e", "--mode", "--owner", "--group"})
 _INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})
 # 인라인 코드가 쓰는가 — 읽기만 하는 코드는 연다(Grok 8387e349 오탐) / does the inline code write? reads stay open
-_INLINE_WRITE_HINT = re.compile(r"write|append|copy|move|rename|replace|link|truncate|['\"][wax][bt+]*['\"]", re.IGNORECASE)
+# `str.replace('a','b')` 는 읽기다 — 인자 하나의 `Path.replace(대상)` · `os.replace` 만 쓰기로 / only a one-argument replace moves
+_INLINE_WRITE_HINT = re.compile(
+    r"write|append|copy|move|rename|os\.replace|\.replace\(\s*[^,()]*\)|link|truncate|['\"][wax][bt+]*['\"]", re.IGNORECASE)
 _DOTNET_FILE_CALL = re.compile(r"\[(?:system\.)?io\.file\]::(\w+)", re.IGNORECASE)
 # `git -c` 의 환경 변수 꼴과 다른 설정 파일을 가리키는 변수 — 대입 접두어는 단계에서 벗겨지므로 원래 글자에서 본다
 # git's environment form of `-c` and the variables that point it at another config file, judged on the raw text
@@ -3502,7 +3520,9 @@ _GIT_EXEC_LAST = frozenset({
 })
 _GIT_FILTER_LAST = frozenset({"clean", "smudge", "process"})
 _GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
-_GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c|--config-env\S*|config)(?:\s|=|$)", re.IGNORECASE)
+# 별칭이 다른 설정을 거쳐 도는 꼴 — `-c 키=값` · `--config-env` · `config` 하위 명령(`log -c` 의 `-c` 는 diff 옵션이다)
+# an alias detouring through settings; `log -c` is a diff option, not `-c key=value`
+_GIT_ALIAS_REDIRECT = re.compile(r"(?:^|\s)(?:-c\s+\S+=|--config-env\S*|config(?:\s|$))", re.IGNORECASE)
 _GIT_GLOBAL_VALUE_OPTIONS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
                                        "--list-cmds", "--attr-source"})
 _GIT_CONFIG_VALUE_OPTIONS = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"})
@@ -3526,8 +3546,10 @@ def _executing_git_setting(key, value):
         return True  # `submodule.*.update` 같은 다른 키의 `!` 값도 셸로 돈다 / `!` values of other keys run a shell too
     if first in ("include", "includeif") and last == "path":
         return True  # 다른 파일의 설정을 끌어온다 — 그 파일은 이 판정 밖 / pulls in settings this hook never sees
-    if first in ("mergetool", "difftool") and last == "path":
+    if first in ("mergetool", "difftool", "browser") and last == "path":
         return True  # 도구 실행 파일 경로 / the tool's executable
+    if first == "sendemail" and last == "smtpserver":
+        return bool(re.search(r"[/\\]", text))  # 경로면 sendmail 처럼 실행한다 / a path is run like sendmail
     if text.lower() in _GIT_BOOL_VALUES:
         return False
     if first == "pager" or (first == "filter" and last in _GIT_FILTER_LAST):
@@ -3576,7 +3598,8 @@ def _git_exec_config(rest):
         if low.startswith("--config-env"):
             spec = word.split("=", 1)[1] if "=" in word else (rest[k + 1] if k + 1 < len(rest) else "")
             key = spec.split("=", 1)[0]
-            if _executing_git_setting(key, "!값은 환경 변수"):  # 값을 모른다 — 실행으로 본다 / unknown value: fail closed
+            # 값을 모른다 — 실행할 수 있는 키면 막는다(별칭은 늘) / value unknown: deny keys that can execute (aliases always)
+            if key.lower().startswith("alias.") or _executing_git_setting(key, "/값은 환경 변수"):
                 return f"git --config-env {key} — 실행하는 git 설정 변경"
         elif word == "-c" and k + 1 < len(rest):  # `-C <폴더>` 는 작업 폴더다 — 대소문자를 가른다 / -C is a directory
             key, _, value = rest[k + 1].partition("=")
@@ -3661,6 +3684,8 @@ def _raw_config_access(command):
     reason = _git_config_env_change(command)
     if reason:
         return reason
+    if _USER_CONFIG_ASSIGN.search(command):
+        return "변수에 ~/.claude.json 을 담는다 — 사용자 범위 Claude 설정 읽기 · 변경(뒤의 읽기는 변수만 보인다)"
     if _GIT_DIR_WRITE.search(command):
         return "git 폴더 펼침의 config · hooks 에 쓴다 — 실행을 정의하는 설정 쓰기"
     return _dotnet_file_access(command)

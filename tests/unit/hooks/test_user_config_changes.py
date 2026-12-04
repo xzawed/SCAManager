@@ -76,6 +76,12 @@ _CONTENT_READS = [
     ("Get-Item $HOME\\.claude.json | Get-Content", "powershell"),
     ("ls ~/.claude.json | xargs cat", "bash"),
     ("$p = \"$HOME\\.claude.json\"; [IO.File]::ReadAllText($p)", "powershell"),
+    # Grok a6ca80da 재판정 — 변수에 담기 · 백업 와일드카드 · `./` 와일드카드 · ForEach-Object 블록
+    ("$p = \"$HOME\\.claude.json\"; Get-Content $p", "powershell"),
+    ("p=~/.claude.json; cat \"$p\"", "bash"),
+    ("cat ~/.claude.json.backup.*", "bash"),
+    ("cd ~ && cat ./.claude.json*", "bash"),
+    ("Get-Item $HOME\\.claude.json | ForEach-Object { Get-Content $_.FullName }", "powershell"),
 ]
 
 
