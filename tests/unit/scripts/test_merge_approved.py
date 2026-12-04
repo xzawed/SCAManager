@@ -260,6 +260,8 @@ class _Fake:
         if head == ["gh", "pr", "checks"]:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
+        if head == ["gh", "issue", "view"]:
+            return json.dumps({"body": _LEDGER})  # 원장 본문 — 4f 절의 표본 / the ledger sample of section 4f
         if head == ["gh", "pr", "comment"]:
             return self.posted_url + "\n"
         if args[:4] == ["gh", "api", "-X", "PATCH"]:
@@ -1070,6 +1072,157 @@ def test_gather_reads_when_the_pr_was_opened():
     state = ma.gather(1836, fake)
     view_call = next(c for c in fake.calls if c[:3] == ["gh", "pr", "view"])
     assert "createdAt" in view_call[-1] and state["created_at"] == "2026-11-27T01:00:00Z"
+
+
+# --- 4f. 위임 범위 · 사용자 몫 · 마지막 외부 판정 (원장 #1963 N04 P1-12 · P1-14 · P2-22 · P2-26 · P2-29) -------------
+
+_LEDGER = "\n".join([
+    "## 정할 것 (사용자)", "",
+    "17. **셸 판별을 뒤집을 것인가?** — ✅ 결정(사용자 12-04 · 옮겨 적음): 그대로 둔다.",
+    "18. **기존 틈을 고칠 것인가?** — 권장안: 고친다.", "",
+    "## 사용자 몫", "",
+    "- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목",
+    "- (#18361) 셋째 확인 항목", "",
+    "## 결정 기록", "",
+    "- 2026-12-03 14:18Z · 사용자 · 머지 위임", "",
+    "## N04 — 결정 · 사용자 몫", "",
+    "- [ ] **P1-12** «사용자 몫» 등재가 끊겼다",
+    "- [ ] **P2-99** (에이전트 추가) 에이전트가 덧붙인 줄", "",
+    "## N05 — 머지 관문", "",
+    "- [ ] **P2-45** 넷째 확인 항목",
+])
+_DELEGATION = "- 위임: 원장 #1963 결정 기록 12-03 «머지 위임 재확인»"
+_UUID = "c0a9bef4-7c52-431d-b1ee-d67ee512f0c2"
+
+
+def _pr_body(checks=("1. 첫째 확인 항목", "2. (판단) 둘째 확인 항목"), verdicts=("SURVIVES",), extra=""):
+    lines = ["pytest tests/unit → 1 passed / 0 skipped", "", "## 사람이 눈으로 확인할 것", "", *checks, "",
+             "## Grok claim-review", ""]
+    for verdict in verdicts:
+        lines += [f"- session: {_UUID}", "- claim: 주장", f"- verdict: {verdict} — 근거", ""]
+    return "\n".join(lines) + extra
+
+
+def _delegated(*, items="P1-12", delegation=_DELEGATION, extra=()):
+    lines = [_approval_body(), delegation]
+    if items is not None:
+        lines.append(f"- 원장 항목: {items}")
+    return "\n".join([*lines, *extra])
+
+
+def _ledger_state(*, approval_body=None, body=None, ledger=_LEDGER, title="fix(x): 고침 (원장 #1963 N04 P1-12)"):
+    return _state(comments=[_record(_delegated() if approval_body is None else approval_body)], number=1836,
+                  title=title, body=_pr_body() if body is None else body, ledger=ledger)
+
+
+def test_a_delegated_merge_with_a_cited_item_and_carried_checks_may_merge():
+    assert _decide(_ledger_state()) == []
+
+
+@pytest.mark.parametrize(("approval_body", "needle"), [
+    pytest.param(_delegated(items=None), "원장 항목", id="no-item-line"),
+    pytest.param(_delegated(delegation="- 위임: 이 원장의 후속 작업"), "원장 #N", id="delegation-without-a-ledger"),
+    pytest.param(_delegated(items="P1-1"), "P1-1", id="prefix-of-an-existing-id-does-not-count"),
+    pytest.param(_delegated(items="N04"), "N04", id="a-bundle-header-is-not-an-item"),
+    pytest.param(_delegated(items="P2-99"), "에이전트 추가", id="an-agent-added-line-is-not-scope"),
+    pytest.param(_delegated(items="«정할 것» 18"), "결정", id="an-undecided-question-is-not-scope"),
+    pytest.param(_delegated(items="P9-1"), "P9-1", id="an-id-missing-from-the-ledger"),
+])
+def test_a_delegated_merge_outside_the_ledger_scope_is_refused(approval_body, needle):
+    problems = _decide(_ledger_state(approval_body=approval_body))
+    assert any(needle in p for p in problems), problems
+
+
+def test_a_decided_question_is_scope():
+    assert _decide(_ledger_state(approval_body=_delegated(items="«정할 것» 17"))) == []
+
+
+def test_every_listed_item_must_be_in_scope():
+    problems = _decide(_ledger_state(approval_body=_delegated(items="P1-12 · P2-99")))
+    assert any("P2-99" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(("checks", "needle"), [
+    pytest.param(("1. 다섯째 확인 항목",), "다섯째 확인 항목", id="an-item-missing-from-the-ledger"),
+    pytest.param(("- [x] 넷째 확인 항목",), "넷째 확인 항목", id="checked-items-are-carried-too-and-only-from-the-share"),
+    pytest.param((), "1~3", id="no-item-under-delegation"),
+])
+def test_human_checks_must_reach_the_ledger_share_before_a_delegated_merge(checks, needle):
+    problems = _decide(_ledger_state(body=_pr_body(checks=checks)))
+    assert any(needle in p for p in problems), problems
+
+
+def test_the_refusal_prints_the_line_to_add_with_the_pr_number_and_the_items():
+    problems = _decide(_ledger_state(body=_pr_body(checks=("1. 다섯째 확인 항목",))))
+    assert any("- (#1836 · 위임 머지) 다섯째 확인 항목" in p for p in problems), problems
+
+
+def test_a_longer_pr_number_does_not_carry_this_prs_checks():
+    ledger = _LEDGER.replace("- (#1836 · 위임 머지) 첫째 확인 항목 · (판단) 둘째 확인 항목\n", "")
+    ledger += "\n- (#18361) 첫째 확인 항목 · (판단) 둘째 확인 항목"
+    problems = _decide(_ledger_state(ledger=ledger))
+    assert any("#1836" in p for p in problems), problems
+
+
+def test_a_missing_section_in_the_pr_body_refuses_a_delegated_merge():
+    body = _pr_body().replace("## 사람이 눈으로 확인할 것", "## 메모")
+    problems = _decide(_ledger_state(body=body))
+    assert any("1~3" in p for p in problems), problems
+
+
+def test_an_unreadable_ledger_refuses_only_a_delegated_merge():
+    assert any("원장" in p for p in _decide(_ledger_state(ledger=None)))
+    direct = _state(title="fix(x)", body=_pr_body(checks=("1. 아무 항목",)), ledger=None)
+    assert _decide(direct) == []
+
+
+@pytest.mark.parametrize(("verdicts", "extra", "refused"), [
+    pytest.param(("BROKEN",), "", True, id="last-verdict-broken"),
+    pytest.param(("BROKEN", "SURVIVES"), "", False, id="re-judged-after-broken"),
+    pytest.param(("SURVIVES", "BROKEN"), "", True, id="broken-after-survives"),
+    pytest.param(("BROKEN",), "\n## 메모\n\n- verdict: SURVIVES — 본문 다른 자리\n", True, id="verdict-outside-the-section"),
+    pytest.param(("BROKEN",), "- session: Claude 검토\n- claim: 저자 재독\n- verdict: SURVIVES\n", True,
+                 id="an-entry-without-a-session-id-cannot-clear"),
+])
+def test_a_last_external_verdict_of_broken_refuses_without_the_users_acceptance(verdicts, extra, refused):
+    direct = _state(title="fix(x)", body=_pr_body(verdicts=verdicts, extra=extra))
+    problems = _decide(direct)
+    assert any("BROKEN" in p for p in problems) is refused, problems
+
+
+def test_the_users_acceptance_line_lets_a_broken_verdict_merge():
+    accepted = "\n".join([_approval_body(), "- BROKEN 수락: «범위 밖으로 두고 머지합니다» · 옮겨 적음 · 응답 시각: 2026-10-31T23:59Z"])
+    state = _state(comments=[_record(accepted)], title="fix(x)", body=_pr_body(verdicts=("BROKEN",)))
+    assert _decide(state) == []
+
+
+def test_an_acceptance_line_without_the_response_time_does_not_count():
+    accepted = "\n".join([_approval_body(), "- BROKEN 수락: «범위 밖으로 두고 머지합니다»"])
+    state = _state(comments=[_record(accepted)], title="fix(x)", body=_pr_body(verdicts=("BROKEN",)))
+    assert any("BROKEN" in p for p in _decide(state))
+
+
+def test_a_workflow_run_id_counts_as_an_external_verdict():
+    body = _pr_body(verdicts=("BROKEN",)) + "- session: wf_a3ad73e1-eca\n- claim: 재판정\n- verdict: SURVIVES\n"
+    assert _decide(_state(title="fix(x)", body=body)) == []
+
+
+def test_main_reads_the_ledger_only_for_a_delegated_merge():
+    delegated = _Fake(comments=[_raw_comment(_delegated())], view=_view_with(body=_pr_body()))
+    code, _out = _main(delegated, "--check")
+    assert code == 0, _out
+    assert ["gh", "issue", "view", "1963", "--json", "body"] in [c[:6] for c in delegated.calls]
+    direct = _Fake(view=_view_with(body=_pr_body()))
+    _main(direct, "--check")
+    assert not [c for c in direct.calls if c[:3] == ["gh", "issue", "view"]]
+
+
+def _view_with(**over):
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+            "changedFiles": 1, "files": [{"path": "src/services/x.py"}], "title": "fix(x) (원장 #1963 N04 P1-12)",
+            "body": ""}
+    view.update(over)
+    return view
 
 
 # --- 5. 반례 코퍼스 — gh 문서가 적은 값 중 검사 목록 밖의 것 ------------------------------------
