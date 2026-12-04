@@ -1224,6 +1224,19 @@ def test_a_commented_or_fenced_heading_does_not_hide_the_real_section(wrap):
         assert any("BROKEN" in p for p in _decide(_state(title="fix(x)", body=body))), body
 
 
+@pytest.mark.parametrize("opener", ["<!-- 메모를 닫지 않았다", "```", "~~~"])
+def test_an_unclosed_comment_or_fence_refuses_instead_of_hiding_the_rest(opener):
+    """닫히지 않은 HTML 주석 · 코드 울타리는 그 뒤를 통째로 숨긴다 — 판정 절을 못 읽으면 막는다(Grok c0a9bef4)."""
+    body = opener + "\n" + _pr_body(verdicts=("BROKEN",))
+    problems = _decide(_state(title="fix(x)", body=body))
+    assert any("닫히지 않은" in p for p in problems), problems
+
+
+def test_closed_comments_and_fences_are_fine():
+    body = "<!-- 메모 -->\n```\n예시\n```\n" + _pr_body(verdicts=("SURVIVES",))
+    assert _decide(_state(title="fix(x)", body=body)) == []
+
+
 def test_every_visible_review_section_is_read():
     """보이는 `## Grok claim-review` 가 둘이면 둘 다 읽는다 — 뒤 절의 BROKEN 이 앞 절에 가려지지 않는다."""
     body = _pr_body(verdicts=("SURVIVES",)) + "\n## Grok claim-review\n\n" + f"- session: {_UUID}\n- claim: 둘째\n- verdict: BROKEN\n"

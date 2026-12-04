@@ -439,6 +439,15 @@ def _visible_lines(text: str) -> list[str]:
     return lines
 
 
+def _unclosed_markup(text: str) -> str | None:
+    """닫히지 않은 HTML 주석 · 코드 울타리 — 그 뒤를 통째로 숨겨 판정 절을 못 읽는다(Grok c0a9bef4) / an unclosed block hides the rest."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if re.search(r"<!--(?![\s\S]*?-->)", text):
+        return "HTML 주석(`<!--`)"
+    fences = sum(1 for line in _HTML_COMMENT.sub("", text).split("\n") if _FENCE.match(line))
+    return "코드 울타리(``` · ~~~)" if fences % 2 else None
+
+
 def _section_lines(text: str, header: re.Pattern) -> list[str] | None:
     """`header` 줄 뒤부터 다음 `#`/`##` 머리 앞까지의 줄 — 같은 머리가 여럿이면 모두 잇는다 · 머리가 없으면 None.
     Lines under every `header` up to the next level-1/2 heading; None when the header is absent."""
@@ -614,6 +623,9 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
     if refusal:
         problems.append(refusal)
     record = None if refusal else matching_approval(state, approval)
+    unclosed = _unclosed_markup(state.get("body") or "")
+    if unclosed:
+        problems.append(f"PR 본문에 닫히지 않은 {unclosed} 이 있다 — 그 뒤를 숨겨 판정 · 확인 절을 못 읽는다 · 닫은 뒤 다시 돌린다")
     problems += _ledger_problems(state, record)
     broken = _broken_problem(state, record)
     if broken:
