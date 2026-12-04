@@ -97,6 +97,7 @@ _METADATA_AND_MENTIONS = [
     ("ls ~/.claude.json* | wc -l", "bash"),  # bash 파이프 뒤는 이름 글자를 받는다 / bash pipes pass the names
     ("Get-Item $HOME\\.claude.json | Select-Object Length", "powershell"),
     ("cat *.json", "bash"),  # bash 의 `*` 는 점 파일을 고르지 않는다 / bash globs skip dotfiles
+    ("cat ~/*.json", "bash"),
 ]
 
 
