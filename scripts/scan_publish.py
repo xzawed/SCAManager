@@ -274,8 +274,9 @@ _COMMAND_BREAK = re.compile(r"&&|\|\||[;&|\n]")
 # Reserved words that may lead a simple command, and the words that open and close compound commands.
 _RESERVED_LEADS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "time", "for",
                              "case", "select"})
-_COMPOUND_OPENERS = frozenset({"if", "while", "until", "for", "case", "select", "{", "("})
-_COMPOUND_CLOSERS = frozenset({"fi", "done", "esac", "}", ")"})
+_CLOSER_OF = {"if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac",
+              "{": "}", "(": ")"}
+_COMPOUND_OPENERS = frozenset(_CLOSER_OF)
 # gh 앞(같은 단순 명령 안)에 와도 인자를 그대로 넘기는 낱말 — 대입과 이 앞붙임 · 키워드뿐이면 gh 가 명령 자리에 있다. 그 밖
 # (`xargs` · `find -exec` · 목록 밖 감싸기)이면 다른 명령이 gh 를 돌리며 인자를 바꿀 수 있다.
 # Words that pass arguments through unchanged before gh; anything else means another command runs gh.
@@ -558,7 +559,7 @@ def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
     masked = _mask_quoted(text)
     assigned: dict[str, str | None] = {}
     start = 0
-    depth = 0  # 열린 복합 명령의 수 / open compound commands
+    opened: list[str] = []  # 열린 복합 명령의 여는 낱말 / openers of the compound commands still open
     for brk in [*_COMMAND_BREAK.finditer(masked), None]:
         end = brk.start() if brk else len(text)
         words = [text[start + m.start():start + m.end()] for m in re.finditer(r"\S+", masked[start:end])]
@@ -570,21 +571,27 @@ def _assignments(text: str, *, forget: bool = True) -> dict[str, str | None]:
         # 복합 명령(`if … fi` · `{ … }` · `while … done` · `( … )`) 안의 대입은 돌았는지(갈래 · 반복) · 남는지(서브셸)
         # 모른다 — 그 이름은 값을 모르는 것으로 둔다. 같은 줄(`then F=x`)이든 제 줄이든 같다(원장 #1963 «정할 것» 17).
         # Inside a compound command an assignment may not run or may not survive: its name becomes unknown.
+        # 여는 낱말을 쌓고 짝이 맞는 닫는 낱말에서 꺼낸다 — case 갈래의 `패턴 )` 는 서브셸을 닫지 않는다(Grok aac95f30)
+        # Openers are stacked and popped by their own closer; a case pattern's `)` closes nothing.
         while words and words[0] in _RESERVED_LEADS:
-            depth += words[0] in _COMPOUND_OPENERS
+            if words[0] in _COMPOUND_OPENERS:
+                opened.append(words[0])
             words = words[1:]
-        if words and words[0] in _COMPOUND_CLOSERS:
-            depth = max(depth - 1, 0)
+        if words and opened and words[0] == _CLOSER_OF[opened[-1]]:
+            opened.pop()
             words = words[1:]
-        if depth:
+        if opened:
             for word in words:
                 match = _ASSIGNMENT_WORD.fullmatch(word)
                 if not match:
                     break
                 assigned[match.group("name")] = None
-            depth = max(depth - sum(word in (")", "}") for word in words[-1:]), 0)  # `( F=x )` 가 한 줄에서 닫힌다
             if forget and brk is not None and any(not _ASSIGNMENT_WORD.fullmatch(word) for word in words):
                 assigned = dict.fromkeys(assigned)
+            # 한 줄에서 닫히는 묶음 · 서브셸(`( F=x )` · `( ( true ) )`) / groups and subshells closing on the same line
+            while words and opened and opened[-1] in ("(", "{") and words[-1] == _CLOSER_OF[opened[-1]]:
+                opened.pop()
+                words = words[:-1]
             continue
         if not words:
             continue
@@ -656,7 +663,7 @@ def _runs_stdin(words: list[str]) -> bool:
         return len(words) > 1 and _unquote(words[1]) in _STDIN_PATHS
     if name not in _SHELLS:
         return False
-    reads_stdin, skip = False, False
+    reads_stdin, skip, options_done = False, False, False
     for raw in words[1:]:
         if skip:
             skip = False
@@ -666,17 +673,19 @@ def _runs_stdin(words: list[str]) -> bool:
             skip = not redirect.group("target")  # `2> f` — 대상은 다음 낱말 / the target is the next word
             continue
         word = _unquote(raw)
-        if word == "--":
-            break
-        if word.startswith("--"):
-            skip = word in ("--rcfile", "--init-file")
-            continue
-        if word[:1] in "-+" and len(word) > 1:
-            if "c" in word[1:]:
-                return False  # `-c 글` 이 스크립트다 — stdin 은 데이터 / the -c string is the script; stdin is data
-            reads_stdin = reads_stdin or "s" in word[1:]
-            skip = word[-1] in "oO"  # `-o 이름` · `+O 이름` 은 값을 받는다 / takes a value
-            continue
+        if not options_done:
+            if word in ("--", "-"):
+                options_done = True  # bash 는 `-` 도 `--` 처럼 옵션 끝으로 읽는다 / bash reads `-` like `--`
+                continue
+            if word.startswith("--"):
+                skip = word in ("--rcfile", "--init-file")
+                continue
+            if word[:1] in "-+" and len(word) > 1:
+                if "c" in word[1:]:
+                    return False  # `-c 글` 이 스크립트다 — stdin 은 데이터 / the -c string is the script; stdin is data
+                reads_stdin = reads_stdin or "s" in word[1:]
+                skip = word[-1] in "oO"  # `-o 이름` · `+O 이름` 은 값을 받는다 / takes a value
+                continue
         return reads_stdin  # 첫 인자는 스크립트 파일이다(`-s` 가 아니면) / the first operand is a script file
     return True
 

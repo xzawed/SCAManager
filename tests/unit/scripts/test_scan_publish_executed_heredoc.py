@@ -36,6 +36,8 @@ _EXECUTED = [
     pytest.param(_script("sh -s -- a b <<'EOF'", _POST_DIRTY), id="sh-dash-s-with-positional-arguments"),
     pytest.param(_script("bash -e -o pipefail <<'EOF'", _POST_DIRTY), id="bash-options-with-a-value"),
     pytest.param(_script("bash 2>/dev/null <<'EOF'", _POST_DIRTY), id="redirection-is-not-a-script-file"),
+    # `-` 는 `--` 처럼 옵션 끝이다 — 뒤에 파일이 없으면 stdin 을 실행한다(Grok aac95f30)
+    pytest.param(_script("bash - <<'EOF'", _POST_DIRTY), id="single-dash-ends-options"),
     pytest.param(_script("/usr/bin/BASH.exe <<'EOF'", _POST_DIRTY), id="path-and-case"),
     pytest.param(_script("cat <<'EOF' | bash", _POST_DIRTY), id="cat-piped-into-bash"),
     pytest.param(_script("bash -c \"$(cat <<'EOF'", _POST_DIRTY, closer="EOF\n)\""), id="substitution-into-bash-c"),
@@ -71,6 +73,7 @@ _STAYS_ALLOWED = [
     pytest.param(_script("bash -c 'cat > run.sh' <<'EOF'", _POST_DIRTY), id="stdin-of-bash-dash-c-is-data"),
     pytest.param(_script("bash -sc 'cat > run.sh' <<'EOF'", _POST_DIRTY), id="dash-c-wins-over-dash-s"),
     pytest.param(_script("bash -e run.sh <<'EOF'", _POST_DIRTY), id="script-file-operand-gets-stdin-as-data"),
+    pytest.param(_script("bash -- run.sh <<'EOF'", _POST_DIRTY), id="script-file-after-double-dash"),
     pytest.param(_script("bash 3<<'EOF'", _POST_DIRTY), id="heredoc-on-another-fd-is-not-stdin"),
     pytest.param(_script("gh pr comment 1 --body-file - <<'EOF'", "use gh pr comment --body-file dirty.md"),
                  id="published-text-mentioning-gh"),
@@ -107,6 +110,9 @@ _CONDITIONAL_REBIND = [
     pytest.param('F=clean.md; if false; then :; else F=dirty.md; fi; gh pr comment 1 --body-file "$F"', id="else"),
     # 게시될 인라인 글 — 복합 명령 안의 다른 명령(`read`)도 그때까지의 값을 모두 잊게 한다
     pytest.param('T=hello; if true; then read T; fi; gh pr comment 1 --body "$T"', id="inline-text-read-inside"),
+    # case 갈래의 `패턴 )` 는 서브셸을 닫지 않는다 — 갈래 안의 대입도 모른다(Grok aac95f30 · 인라인 글은 경로 판정이 없다)
+    pytest.param('T="$(cat dirty.md)"\ncase y in\nx )\nT=hello\n;;\nesac\ngh pr comment 1 --body "$T"',
+                 id="case-arm-with-a-spaced-paren"),
 ]
 
 
@@ -129,6 +135,7 @@ _TRACKED = [
     pytest.param('if true; then echo ok; fi; F=clean.md; gh pr comment 1 --body-file "$F"', id="after-the-compound-closes"),
     pytest.param('F=clean.md\nif test -f clean.md; then\necho ok\nfi\ngh pr comment 1 --body-file "$F"',
                  id="compound-without-assignment"),
+    pytest.param('( ( true ) ); F=clean.md; gh pr comment 1 --body-file "$F"', id="nested-subshells-close-on-one-line"),
 ]
 
 
