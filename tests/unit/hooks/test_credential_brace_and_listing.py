@@ -89,6 +89,9 @@ _READS = [
     "cat `echo \\`date\\`; find .`",  # 백틱 안의 이스케이프된 백틱은 끝이 아니다 / an escaped backtick does not end it
     "cat .e{n,x}$(true)v",
     "ls -A | flock /tmp/l -c 'xargs cat'",
+    # flock 의 셸이 첫 이름을 읽는다 — 글자를 파이프에 넣어도 `read` 뒤의 cat 은 변수만 본다(셸이 나열을 받는 머리여야 막힌다)
+    # the flock shell reads the first name; only the shell as a listing opener catches it
+    "ls -A | flock /tmp/l -c 'read x; cat \"$x\"'",
 ]
 
 
@@ -189,6 +192,10 @@ _SHELL_SCRIPT_READS = [
     "bash -c \"bash -c 'find . | xargs cat'\"",
     "eval 'cat .env{,.local}'",
     "eval 'cat $(find .)'",
+    # 셸이 따옴표를 다시 읽어야 이름이 드러난다 — 안쪽 글자의 원래 판정이 잡는다 / the name shows only after the shell re-reads quotes
+    "bash -c \"cat '.e'nv\"",
+    "bash -c 'cat .e\"\"nv'",
+    "eval \"cat '.e'nv\"",
     # 셸 글자의 출력이 뒤 단계로 흐른다 / the script's output flows on to a later stage
     "bash -c 'find .' | xargs cat",
     "sh -c 'ls -A' | xargs cat",
@@ -202,6 +209,13 @@ def test_shell_text_a_shell_runs_is_judged_like_the_command_itself(hook, tree, c
     """🔴 셸 · eval 이 다시 읽는 글자도 같은 판정을 받는다 — 맨 위에서 막히는 꼴은 글자 안에서도 막힌다.
     Text a shell or eval runs gets the same verdict as a command at the top level."""
     assert _verdict(hook, command, tree)
+
+
+def test_a_cd_inside_shell_text_moves_where_the_listing_runs(hook, tree):
+    """🔴 셸 글자 안의 cd 도 작업 폴더 후보를 늘린다 — src 에서 돈 `cd ..` 뒤의 find 는 뿌리의 .env 를 고른다.
+    A cd inside shell text adds a working-folder candidate too."""
+    assert _verdict(hook, "find . | xargs cat", tree / "src") is None
+    assert _verdict(hook, "bash -c 'cd .. && find . | xargs cat'", tree / "src")
 
 
 def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
