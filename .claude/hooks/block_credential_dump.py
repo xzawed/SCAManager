@@ -2562,7 +2562,9 @@ def _brace_sequence(inner):
         a, b, step = int(m.group(1)), int(m.group(2)), abs(int(m.group(3) or 1)) or 1
         padded = any(re.match(r"-?0\d", g) for g in (m.group(1), m.group(2)))
         width = max(len(m.group(1)), len(m.group(2))) if padded else 0
-        render = lambda v: str(v).zfill(width)  # noqa: E731 — 한 줄 렌더 / one-line render
+
+        def render(value):
+            return str(value).zfill(width)
     else:
         a, b, step = ord(m.group(4)), ord(m.group(5)), abs(int(m.group(6) or 1)) or 1
         render = chr
