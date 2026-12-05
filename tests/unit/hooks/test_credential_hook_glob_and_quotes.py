@@ -106,6 +106,16 @@ def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, comma
     assert _bash(command, tree) is not None, command
 
 
+# witness-corpus: uniq 가 둘째 피연산자를 출력 파일로 쓰는 꼴 — 값 옵션 · 표준 입력 표시 · 입력 파일 뒤에도 출력이다
+_UNIQ_WRITES = ["uniq -c - names.txt", "uniq -w 3 - names.txt", "uniq -d in.txt names.txt"]
+
+
+@pytest.mark.parametrize("uniq", _UNIQ_WRITES)
+def test_a_uniq_output_operand_keeps_find_pattern_values(tree, uniq):
+    """🔴 커밋 보안 검토 6차 — uniq 의 둘째 피연산자는 출력 파일이다. 그 파일을 다른 세그먼트가 읽을 수 있어 패턴 값을 빼지 않는다."""
+    assert _bash(f"find . -name .env | {uniq}; xargs cat < names.txt", tree) is not None, uniq
+
+
 def test_a_find_with_stderr_discarded_still_drops_pattern_values(tree):
     """짝 — 표준 오류를 버리는 재지정은 이름을 파일로 남기지 않는다(P2-57 통과 그대로)."""
     for command in ("find . -name '*.py' -not -path './node_modules/*' 2>/dev/null",
