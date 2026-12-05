@@ -618,9 +618,12 @@ def _brace_alternatives(glob):
 
 
 def _shell_glob(pattern):
-    """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이고, PowerShell 와일드카드엔 부정이 없다(`^` 는 글자).
-    The shell's own glob: `[^` negates in Bash; PowerShell wildcards have no negation."""
-    return pattern if _CONTEXT["shell"] == "powershell" else _gnu_glob(pattern)
+    """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이고, PowerShell 와일드카드엔 부정이 없다(`[!s]` 는 «! 또는 s» — fnmatch 가 부정으로
+    읽지 않게 `!` 를 모임 끝으로 옮긴다 · 고정 검토 wf_71728fd8-bf0).
+    The shell's own glob: `[^` negates in Bash; PowerShell has no negation, so `[!s]` is «! or s»."""
+    if _CONTEXT["shell"] == "powershell":
+        return re.sub(r"\[!([^\]]+)\]", r"[\1!]", pattern)
+    return _gnu_glob(pattern)
 
 
 def _name_glob_may_hit_dotenv(pattern):
@@ -689,7 +692,9 @@ def _glob_matches(norm):
     읽는 폴더 · 상한 초과. Entries a glob really matches across every cwd candidate, folder-part wildcards expanded one
     component at a time with the shell's dot rule; None when it cannot be expanded."""
     norm = norm.replace("\\", "/")
-    if _shell_only(norm) or "**" in norm or _UNMODELLED_GLOB.search(norm):
+    # 중괄호는 Bash 가 글롭보다 먼저 펼친다(`apps/*/{src,config}/`) — 대 보지 않는다. 글자 마디로 이어 붙이면 «없는 경로» 로 읽혀
+    # main 이 막던 꼴이 열렸다(고정 검토 wf_71728fd8-bf0). Braces expand before globbing: unknown, never «nothing there».
+    if _shell_only(norm) or "**" in norm or _UNMODELLED_GLOB.search(norm) or "{" in norm or "}" in norm:
         return None
     parts = norm.split("/")
     first = next(i for i, part in enumerate(parts) if any(ch in part for ch in _GLOB_CHARS))
@@ -1044,6 +1049,10 @@ def _without_search_pattern(stage):
         # 넘기는 꼴은 `_find_reads_dotenv` 가 find 의 규칙으로 먼저 잰다. 시작 경로 · 실행 술어의 인자는 남는다(원장 #1963 N06
         # P2-57). Bash 만 — PowerShell 의 `find` 는 글자를 찾아 파일 줄을 내는 find.exe 다.
         # Pattern-test values of a Bash find are not paths to read; start paths and -exec arguments stay.
+        if _FIND_NAMES_TO_FILE.search(stage) or any(word.startswith(("-fprint", "-fls")) for word in words):
+            # 고른 이름을 파일로 남기면 다른 세그먼트가 그 파일로 읽는다 — 패턴 값을 빼지 않는다(main 처럼 · 고정 검토
+            # wf_71728fd8-bf0) / names written to a file can be read by another segment: keep the old check
+            return stage
         drop = {k + 1 for k, word in enumerate(words[:-1]) if word in _FIND_VALUE_TESTS}
         kept = [word for k, word in enumerate(words) if k not in drop]
         if not drop or not all(_REJOINABLE_ARG.fullmatch(word) for word in kept):
@@ -1799,6 +1808,9 @@ _FIND_UNMODELLED_TESTS = frozenset({"-lname", "-ilname"})
 _FIND_RUN_PRIMARIES = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # 값이 패턴인 시험 — 그 값은 경로 판정에서 빠진다(P2-57) / tests whose value is a pattern, not a path
 _FIND_VALUE_TESTS = _FIND_PATTERN_PRIMARIES | _FIND_REGEX_PRIMARIES | _FIND_UNMODELLED_TESTS
+# stdout 을 파일로 보내는 재지정(`>` · `>>` · `1>` · `&>`) — /dev/null · 표준 오류(`2>`) · fd 복제(`>&2`)는 아니다
+# a redirection sending stdout to a file (not /dev/null, not stderr, not an fd duplicate)
+_FIND_NAMES_TO_FILE = re.compile(r"(?<![0-9])(?:&|1)?>>?\s*(?!/dev/null\b|&)\S")
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",
@@ -2009,6 +2021,9 @@ def _bash_quotes_plain(text):
     quote, i, boundary = None, 0, True
     while i < len(text):
         ch = text[i]
+        if ch == "#" and quote != "'" and "${" in text[:i]:
+            # `"${x#'"'}"` 의 패턴 안 홑따옴표는 bash 가 따옴표로 읽는다 — 이 훑기는 모른다(고정 검토 wf_ced8aa10-f14) / main 처럼
+            return False
         if quote == "'":
             quote = None if ch == "'" else quote
         elif quote == '"':
@@ -2034,7 +2049,9 @@ def _bash_quotes_plain(text):
 # 치환 · 프로세스 치환 · `$[` 는 그 안의 주석이 어디서 끝나는지 이 훑기가 모른다. `$'…'` 안에서는 `\'` 가 따옴표를 닫지 않아
 # (`$'a\' #' ; cat .env` 의 `#` 는 따옴표 안이다 — 커밋 보안 검토 · Git Bash 실측) 이 훑기의 따옴표 상태가 틀린다.
 # With one of these before it, a word-start `#` may not be a comment (measured in Git Bash for `${…}`, `((…))`, `$'…'`).
-_COMMENT_UNSAFE_BEFORE = re.compile(r"\$[({\['\"]|\(\(|`|[<>]\(")
+# `[[ … =~ ^(#|$) ]]` · `[[ $x == @(a|#b) ]]` 의 `(` · `|` 뒤 `#` 는 정규식 · extglob 글자다(고정 검토 wf_ced8aa10-f14 · Git Bash
+# 실측) — `[[` 가 앞에 있어도 걷지 않는다. `shopt` 는 extglob 을 켜 `!(#x)` 를 글자로 만든다.
+_COMMENT_UNSAFE_BEFORE = re.compile(r"\$[({\['\"]|\(\(|`|[<>]\(|\[\[|\bshopt\b")
 
 
 def _without_bash_comments(command):

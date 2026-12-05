@@ -68,6 +68,44 @@ def test_the_same_glob_is_denied_once_a_dotenv_sits_under_an_expanded_folder(tre
     assert _bash(command, tree) is not None, command
 
 
+@pytest.mark.parametrize("command", [
+    pytest.param("grep -rn DATABASE_URL apps/*/{src,config}/", id="recursive-search"),
+    pytest.param("cat apps/*/{config,secrets}/.env*", id="direct-read"),
+    pytest.param("cat apps/{web,api}*/config/.env*", id="brace-inside-the-glob-part"),
+    pytest.param("find apps/*/{src,config} -type f -exec cat {} +", id="find-start-path"),
+    pytest.param("find apps/{web,api}*/ -type f | xargs cat", id="find-start-path-into-xargs"),
+])
+def test_bash_braces_next_to_a_folder_glob_stay_unknown(tree, command):
+    """🔴 고정 검토 wf_71728fd8-bf0(PLAUSIBLE) — Bash 는 중괄호를 글롭보다 먼저 펼친다. 중괄호가 든 경로를 글자로 이어 붙여
+    «없음» 으로 읽으면 main 이 막던 모노레포 검색이 열린다 — 대 보지 않고 막는다."""
+    for folder in ("apps/web/config", "apps/web/src", "apps/api/src"):
+        (tree / folder).mkdir(parents=True)
+    (tree / "apps" / "web" / "config" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("find . -name .env > envs.txt && xargs cat < envs.txt", id="names-redirected-to-a-file"),
+    pytest.param("find . -name .env -fprint envs.txt; xargs cat < envs.txt", id="names-fprinted-to-a-file"),
+])
+def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, command):
+    """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — 고른 이름을 파일로 남기면 다른 세그먼트가 읽는다. 패턴 값을 빼지 않는다(main 처럼)."""
+    assert _bash(command, tree) is not None, command
+
+
+def test_a_find_with_stderr_discarded_still_drops_pattern_values(tree):
+    """짝 — 표준 오류를 버리는 재지정은 이름을 파일로 남기지 않는다(P2-57 통과 그대로)."""
+    assert _bash("find . -name '*.py' -not -path './node_modules/*' 2>/dev/null", tree) is None
+
+
+def test_powershell_bang_class_is_literal(tree):
+    """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — PowerShell 와일드카드엔 부정이 없다. `[!s]` 는 «! 또는 s» 라 services 를 집는다."""
+    (tree / "services" / "api").mkdir(parents=True)
+    (tree / "services" / "api" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    decision, _ = _decide("Get-Content [!s]*\\*\\.env*", "PowerShell", tree)
+    assert decision == "deny"
+
+
 def test_a_find_start_path_with_a_folder_glob_is_expanded_too(tree):
     """find 의 시작 경로 · 나열 대상도 같은 펼치기를 쓴다 — 펼친 폴더 아래에 .env 꼴이 없으면 통과, 심으면 막는다(짝)."""
     command = "find src/*/ -type f -exec cat {} +"
@@ -220,6 +258,13 @@ def test_a_quoted_hash_or_backtick_keeps_the_quotes_trusted(tree, command):
     pytest.param("echo \\ #b; cat .env", id="hash-after-a-word-start-escaped-space"),
     # Git Bash 실측(커밋 보안 검토) — `$'…'` 안의 `\'` 는 따옴표를 닫지 않아 `#` 가 따옴표 안이다
     pytest.param("echo $'a\\' #' ; cat .env", id="hash-inside-ansi-c-quotes"),
+    # 고정 검토 wf_ced8aa10-f14(PLAUSIBLE) — `[[ =~ ]]` 정규식 · `[[ == ]]` extglob 의 `(` · `|` 뒤 `#` 는 글자다
+    pytest.param("while IFS='=' read -r k v; do [[ $k =~ ^(#|$) ]] && continue; echo \"$k=$v\"; done < .env",
+                 id="regex-skip-comment-lines-idiom"),
+    pytest.param("[[ $v =~ ^(#|$) ]] || printenv", id="regex-hash-then-a-dump"),
+    pytest.param("[[ $x == @(a|#b) ]]; cat .env", id="extglob-hash-inside-double-brackets"),
+    # 같은 검토(EXOTIC) — `"${x#'"'}"` 의 패턴 따옴표 / pattern quotes inside a parameter expansion
+    pytest.param("echo \"${x#'\"'}\" ; cat .env ; echo \"${x#'\"'}\"", id="pattern-quotes-in-a-parameter-expansion"),
     pytest.param("railway variables --kv # | cut -d= -f1", id="comment-eats-the-neutralizer"),
 ])
 def test_a_real_substitution_or_a_non_comment_hash_is_still_denied(tree, command):
