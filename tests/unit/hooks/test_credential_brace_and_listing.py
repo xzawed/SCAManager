@@ -190,6 +190,10 @@ _SHELL_SCRIPT_READS = [
     "bash -c 'cd src && cd .. && find . | xargs cat'",
     "bash <<< 'find . | xargs cat'",
     "bash -c \"bash -c 'find . | xargs cat'\"",
+    # `'\''` 로 겹친 홑따옴표 — 운영 판정의 나누기는 이 백슬래시 앞에서 따옴표를 믿지 않아 글자를 자른다
+    # nested single quotes; the production split distrusts quotes here and cuts the text apart
+    "bash -c 'bash -c '\\''find . | xargs cat'\\'''",
+    "bash -c 'bash -c '\\''find . | xargs cat'\\'' | wc -l' | wc -l",
     "eval 'cat .env{,.local}'",
     "eval 'cat $(find .)'",
     # 셸이 따옴표를 다시 읽어야 이름이 드러난다 — 안쪽 글자의 원래 판정이 잡는다 / the name shows only after the shell re-reads quotes
@@ -241,6 +245,15 @@ def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypat
     command = "bash -c \"bash -c 'echo hi'\""
     assert _verdict(hook, command, tree) is None
     monkeypatch.setattr(hook, "_SHELL_SCRIPT_MAX_DEPTH", 1)
+    assert _verdict(hook, command, tree)
+
+
+def test_more_shell_text_judgements_than_the_budget_is_denied(hook, tree, monkeypatch):
+    """🔴 한 명령에서 셸 글자로 다시 보는 판정 수가 상한을 넘으면 막는다(못 재면 막는 쪽) — 상한 안에서는 통과한다.
+    More shell-text judgements than the budget is denied; within the budget the same command passes."""
+    command = "bash -c 'echo a' | bash -c 'echo b'"
+    assert _verdict(hook, command, tree) is None
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 2)
     assert _verdict(hook, command, tree)
 
 
@@ -349,6 +362,9 @@ _HONEST = [
     "bash ./scripts/check.sh",
     "watch -n 1 'ls src | wc -l'",
     "flock /tmp/l -c 'git status'",
+    # 형제 셸 단계는 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / sibling shell stages are not nesting
+    " | ".join(["bash -c 'echo a'"] * 6),
+    "bash -c 'echo a; echo b' 2>&1 | wc -l",
 ]
 
 
