@@ -127,6 +127,20 @@ def test_the_hook_process_runs_the_rewrite(tree):
     assert _decide("gh issue view '#1940' | cat .env", cwd=str(tree))[0] == "deny"
 
 
+def test_without_the_allowlist_module_the_original_verdict_stands(hook, tree, monkeypatch):
+    """🔴 옆 모듈을 못 불러오면 바꿔 쓰지 않는다 — 원래 판정(막음)이 선다(막는 쪽)."""
+    monkeypatch.setattr(hook, "honest_shapes", None)
+    assert _verdict(hook, "cat docs/a.md  # .env is not read here", tree)
+
+
+def test_powershell_is_never_rewritten(hook, tree):
+    """PowerShell 의 백틱은 이스케이프 · `#` 규칙도 다르다 — 그 셸의 판정은 바꾸지 않는다."""
+    for command in ("gh issue view '#1940' | sed -E 's/.*(a|b)/\\1/'", "cat docs/a.md  # .env is not read here"):
+        found = hook.decide_with_hint(command, str(tree), "powershell")
+        assert found == hook._decide_as_written(command, str(tree), "powershell")  # pylint: disable=protected-access
+        assert found
+
+
 def test_the_certified_quote_reading_does_not_outlive_the_rejudgement(hook, tree):
     """🔴 따옴표 신뢰는 다시 받는 판정 안에서만 — 끝나면 원래대로(다른 판정 · 운영 접근 판정에 새지 않는다)."""
     assert _verdict(hook, "gh issue view '#1940' | sed -E 's/.*(a|b)/\\1/'", tree) is None
@@ -137,7 +151,7 @@ def test_the_certified_quote_reading_does_not_outlive_the_rejudgement(hook, tree
 # ── 문법 G / the grammar ─────────────────────────────────────────────────────────────
 
 def _rewrite(hook, shapes, command, cwd):
-    return shapes.rewrite(command, str(cwd), hook._native_bash, hook._entry_is_safe)  # pylint: disable=protected-access
+    return shapes.rewrite(command, str(cwd), hook._bash_native, hook._entry_is_safe)  # pylint: disable=protected-access
 
 
 _GRAMMAR_REJECTS = [

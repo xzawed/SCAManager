@@ -79,6 +79,12 @@ try:
 except ImportError:  # pragma: no cover — 같은 폴더의 파일이다 / it ships beside this hook
     def git_bash_to_windows(path):
         return path if os.name != "nt" or not path.startswith("/") or path.startswith("//") else None
+# 정직한 평평한 명령의 허락 목록(원장 #1963 N06 P2-56 · P2-57 · P2-58) — 못 불러오면 바꿔 쓰지 않는다(원래 판정 그대로).
+# The honest-shapes allowlist; without it nothing is rewritten and the original verdict stands.
+try:
+    import credential_honest_shapes as honest_shapes  # noqa: E402
+except ImportError:  # pragma: no cover — 같은 폴더의 파일이다 / it ships beside this hook
+    honest_shapes = None
 
 # 판정하는 셸 도구 — Monitor 도 `command` 로 셸을 돌린다(원장 #1940 «정할 것» 7) / shell tools this hook judges
 _SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
@@ -537,7 +543,7 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 #    cd 추적이 틀려도 판정이 느슨해지지 않도록, 상대 경로는 후보 모두에서 깨끗해야 통과한다(13차 HIGH).
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
-_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False}
+_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -1823,8 +1829,13 @@ def _quotes_trustworthy(text):
     그것까지 믿지 않으면 큰따옴표 안 교대(`"a\\|b"`)를 단계로 쪼개 «대상 없는 재귀 검색» 으로 오판한다(원장 #1917 P1-5).
     PowerShell 의 백슬래시는 이스케이프가 아니라(백틱이 이스케이프다) 그 셸에서는 `\\"` 를 따지지 않는다 — `"docs\\"`
     는 거기서 닫힌 문자열이다(교차 검토 4차).
-    No backtick or comment, no backslash right before a quote character (Bash only), and every quote closed?"""
-    if "`" in text or "#" in text or (_CONTEXT["shell"] != "powershell" and re.search(r"\\['\"]", text)):
+    No backtick or comment, no backslash right before a quote character (Bash only), and every quote closed?
+
+    허락 목록이 문법을 확인하고 주석을 지운 명령을 다시 판정할 때(`certified`)만 `#` · 백틱을 따지지 않는다 — 그 문법에서는
+    남은 `#` 이 낱말 중간 · 따옴표 안의 글자이고 백틱은 홑따옴표 안에만 있다(`credential_honest_shapes.py::def _lex`).
+    Only when re-judging a command the allowlist checked (comment removed) are `#` and backticks ignored."""
+    hash_or_backtick = not _CONTEXT["certified"] and ("`" in text or "#" in text)
+    if hash_or_backtick or (_CONTEXT["shell"] != "powershell" and re.search(r"\\['\"]", text)):
         return False
     quote = None
     for ch in text:
@@ -2276,10 +2287,39 @@ def decide(command):
 def decide_with_hint(command, cwd=None, shell="bash"):
     """(사유, 안내) 또는 None / (reason, hint) or None.
     cwd · shell 은 훅 입력의 작업 폴더와 셸 — 경로 · 와일드카드 · 재귀 검색 대상을 실제 폴더에 대 볼 때 쓴다.
-    먼저 명령 안의 모든 cd 를 따라 작업 폴더 후보를 모은 뒤(줄이지 않는다), 세그먼트마다 그 후보 전부로 판정한다.
-    cwd and shell come from the hook input. Every cd in the command first grows the cwd candidates (never
-    shrinks them); then each segment is judged against all of them."""
-    _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell,
+    원래 판정이 막은 Bash 명령은 정직한 평평한 꼴 허락 목록(`credential_honest_shapes.py::def rewrite`)이 Bash 가 실제로
+    돌릴 꼴로 바꾼 뒤 같은 판정을 다시 받는다 — 다시 받은 판정이 통과일 때만 열고, 아니면 원래 사유를 낸다.
+    cwd and shell come from the hook input. A denied Bash command in the allowlist's grammar is rewritten as Bash
+    would run it and judged again by the same rules; it passes only if that verdict passes."""
+    found = _decide_as_written(command, cwd, shell)
+    if not found or shell != "bash" or honest_shapes is None:
+        return found
+    flat = honest_shapes.rewrite(command, os.path.normpath(cwd or os.getcwd()), _bash_native, _entry_is_safe)
+    if flat is None:
+        return found
+    try:
+        again = _decide_as_written(flat, cwd, shell, certified=True)
+    finally:
+        _CONTEXT["certified"] = False  # 따옴표 신뢰는 이 판정 밖으로 새지 않는다 / never outlives this re-judgement
+    return found if again else None
+
+
+def _bash_native(path):
+    """Git Bash 경로가 여는 이 OS 경로 — 모르면 None / where Git Bash opens `path`; None when unknown."""
+    return git_bash_to_windows(path)
+
+
+def _entry_is_safe(base, rel):
+    """펼친 항목 하나를 통째로(폴더면 재귀로) 읽어도 원래 판정이 통과인가 / may the entry be read whole, recursively?"""
+    return _decide_as_written(f"grep -r x '{rel}'", base, "bash") is None
+
+
+def _decide_as_written(command, cwd=None, shell="bash", certified=False):
+    """쓴 그대로의 판정 — 먼저 명령 안의 모든 cd 를 따라 작업 폴더 후보를 모은 뒤(줄이지 않는다), 세그먼트마다 그 후보
+    전부로 판정한다. `certified` 는 허락 목록이 확인한 명령을 다시 판정할 때만 참이다(`_quotes_trustworthy`).
+    The verdict on the command as written. Every cd first grows the cwd candidates (never shrinks them);
+    then each segment is judged against all of them."""
+    _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell, certified=certified,
                     dotglob=bool(command and _DOTGLOB.search(command)))
     if not command:
         return None
