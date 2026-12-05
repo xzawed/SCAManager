@@ -210,6 +210,35 @@ def test_an_rg_glob_the_hook_cannot_read_as_written_is_denied(tree, command):
     assert _bash(command, tree) is not None, command
 
 
+@pytest.mark.parametrize("command", [
+    pytest.param("(cd apps/web && grep -rn DATABASE_URL . --include='*.env*')", id="grep-include-before-a-closing-paren"),
+    pytest.param("(cd apps/web; grep -rn DATABASE_URL . --include=*.env*)", id="grep-unquoted-include-before-paren"),
+    pytest.param("(cd apps && rg -n DATABASE_URL -g '*.env')", id="rg-glob-before-a-closing-paren"),
+])
+def test_a_subshell_paren_never_hides_a_glob_value(tree, command):
+    """🔴 고정 검토 wf_f6f05372-76a(PLAUSIBLE) — 서브셸의 닫는 괄호가 원래 낱말의 글롭 값에 붙는다. main 의 읽기와 합쳐 막는다."""
+    (tree / "apps" / "web").mkdir(parents=True)
+    for name in (".env", ".env.local"):
+        (tree / "apps" / "web" / name).write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
+def test_a_bracket_named_folder_is_not_reread_as_a_glob(tree):
+    """🔴 Cursor #1991 — 펼친 실제 폴더 이름(`x[1]`)을 다시 글롭으로 읽으면 자기 자신과 맞지 않아 그 안의 .env 를 놓친다."""
+    (tree / "x[1]").mkdir()
+    (tree / "x[1]" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash("grep -rn KEY x*/", tree) is not None
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("find $DIR -name x -exec cat {} +", id="find-start"),
+])
+def test_an_unexpandable_find_start_gives_an_honest_reason(tree, command):
+    """Cursor #1991 — 펼치지 못한 find 시작 경로도 «펼치지 못해» 사유로 막는다(«find 가 고른 .env» 가 아니다)."""
+    found = _bash(command, tree)
+    assert found is not None and "펼치지 못해" in found[0], found
+
+
 def test_an_rg_brace_glob_that_misses_passes(tree):
     """짝 — 펼친 갈래가 모두 .env 꼴을 못 집으면 통과한다(중괄호를 통째로 «모름» 으로 막지 않는다)."""
     (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
@@ -302,6 +331,14 @@ def test_a_quoted_hash_or_backtick_keeps_the_quotes_trusted(tree, command):
     pytest.param("[[ $x == @(a|#b) ]]; cat .env", id="extglob-hash-inside-double-brackets"),
     # 같은 검토(EXOTIC) — `"${x#'"'}"` 의 패턴 따옴표 / pattern quotes inside a parameter expansion
     pytest.param("echo \"${x#'\"'}\" ; cat .env ; echo \"${x#'\"'}\"", id="pattern-quotes-in-a-parameter-expansion"),
+    # 고정 검토 wf_1a33fd4a-432(PLAUSIBLE) — 여러 줄 메시지의 닫는 줄을 줄 단위로 읽으면 축약형 홑따옴표가 `&&` 를 삼킨다
+    pytest.param("gh pr comment 5 --body \"Updated `config.py` as discussed.\nIt's ready for another look\" && cat .env"
+                 "  # don't commit this", id="multi-line-message-with-contractions"),
+    pytest.param("echo \"Summary:\nIt's ready\" && cat .env  # don't commit this", id="multi-line-echo-with-contractions"),
+    # 같은 검토(EXOTIC) — 줄 잇기 · 연관 배열 첨자 · 큰따옴표 안 `$(…)` 의 홑따옴표
+    pytest.param("echo $\\\n'a\\' #' ; cat .env", id="line-continuation-splits-ansi-c"),
+    pytest.param("declare -A m; m[a #b]=1; cat .env", id="hash-inside-a-subscript"),
+    pytest.param("echo \"$(printf '#\"')\" ; cat .env ; echo \"$(printf '\"')\"", id="quotes-inside-a-substitution"),
     pytest.param("railway variables --kv # | cut -d= -f1", id="comment-eats-the-neutralizer"),
 ])
 def test_a_real_substitution_or_a_non_comment_hash_is_still_denied(tree, command):

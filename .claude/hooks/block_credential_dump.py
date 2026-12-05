@@ -537,7 +537,7 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 #    cd 추적이 틀려도 판정이 느슨해지지 않도록, 상대 경로는 후보 모두에서 깨끗해야 통과한다(13차 HIGH).
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
-_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False}
+_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "multiline": False, "names_may_persist": True}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -1184,18 +1184,20 @@ def _dotenv_files(target, recursive=True):
         matches = _glob_matches(target)
         if matches is None:
             return None
-        found = []
-        for match in matches:
-            sub = _dotenv_files(match, recursive)
-            if sub is None:
-                return None
-            found.extend(sub)
-        return found
+        # 펼친 것은 실제 경로다 — 다시 글롭으로 읽지 않는다. 이름에 `[` 가 든 폴더는 자기 자신과 맞지 않아 그 안의 .env 를 놓치고,
+        # 자기와 맞는 이름이면 재귀가 끝나지 않았다(Cursor #1991). / matches are real paths: never re-read them as globs
+        return _dotenv_under_all((os.path.normpath(match) for match in matches), recursive)
     if _cwd_unknown() and not os.path.isabs(_native(target) or ""):
         return None
     roots = list(dict.fromkeys(os.path.normpath(r) for r in _resolve_all(target) if os.path.exists(r)))
     if not roots:
         return None  # 어느 후보에도 없는 대상 — 막는 쪽 / missing under every candidate: fail closed
+    return _dotenv_under_all(roots, recursive)
+
+
+def _dotenv_under_all(roots, recursive=True):
+    """실제 경로들 아래 .env 꼴 파일의 상대 경로 조각들 — 하나라도 못 세면 None.
+    .env-like files under real paths; None when any cannot be enumerated."""
     found = []
     for root in roots:
         if os.path.isdir(root):
@@ -1208,6 +1210,8 @@ def _dotenv_files(target, recursive=True):
     return found
 
 
+# 괄호 껍데기 — 서브셸 · 명령 · 프로세스 치환의 여는 괄호와 닫는 괄호 / subshell and substitution paren wrappers
+_RAW_PAREN_WRAPPERS = re.compile(r"^(?:[$<>@]?\()+|\)+$")
 # 글롭 값을 받는 검색 옵션 — 원래 낱말을 못 맞추면 이 옵션이 있을 때 막는 쪽이다 / search options taking a glob value
 _SEARCH_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob", "--include", "--exclude", "--exclude-dir"})
 
@@ -1231,7 +1235,10 @@ def _raw_search_args(text, k):
     at = start + k
     if at >= len(raw) or _command_name(peeled[at]) not in _SEARCH_COMMANDS:
         return None
-    return raw[at + 1:]
+    # 서브셸 · 치환의 괄호 껍데기는 벗긴다 — `(… --include='*.env*')` 의 `)` 가 글롭 값에 붙으면 아무것도 안 맞아 main 이 막던
+    # 검색이 열렸다(고정 검토 wf_f6f05372-76a). 중괄호는 도구(rg)가 푸는 글롭 문법이라 남긴다.
+    # Peel subshell/substitution parens (a trailing `)` glued to a glob value matched nothing); braces stay for rg.
+    return [_RAW_PAREN_WRAPPERS.sub("", word) for word in raw[at + 1:]]
 
 
 def _unexpandable(target):
@@ -1787,7 +1794,8 @@ def _listing_pipeline_reads_dotenv(stages):
         for target in targets or ["."]:
             files = _dotenv_files(target, recursive=recurse)
             if files is None:
-                return True
+                # 막는 쪽은 같다 — 펼치지 못한 경로면 사유만 «모름» 으로(Cursor #1991) / same verdict, honest reason
+                return _UNEXPANDED if _unexpandable(target) else True
             for parts in files:
                 low = parts[-1].lower()
                 if (not incl or any(fnmatch.fnmatchcase(low, g) for g in incl)) \
@@ -1955,7 +1963,10 @@ def _find_reads_dotenv(stages):
             continue
         for start in starts:
             files = _dotenv_files(start)
-            if files is None or _find_may_select(files, start, tests, select_all):
+            if files is None:
+                # 막는 쪽은 같다 — 펼치지 못한 시작 경로면 사유만 «모름» 으로(Cursor #1991) / same verdict, honest reason
+                return _UNEXPANDED if _unexpandable(start) else True
+            if _find_may_select(files, start, tests, select_all):
                 return True
     return False
 
@@ -2057,8 +2068,9 @@ def _quotes_trustworthy(text):
     어디든 `#` · 백틱이 있으면 믿지 않아, 따옴표 친 `'#1940'` 옆 sed 정규식의 `|` 를 파이프로 쪼갰다.
     In Bash, quoted or mid-word `#`, single-quoted and escaped backticks are plain characters; only a word-start `#`
     outside quotes and an unescaped backtick outside single quotes are untrusted."""
-    if _CONTEXT["shell"] == "powershell":
-        if "`" in text or "#" in text:
+    if _CONTEXT["shell"] == "powershell" or _CONTEXT.get("multiline"):
+        # PowerShell 과 여러 줄 Bash 명령은 main 의 규칙 그대로 / PowerShell and multi-line Bash keep main's rule
+        if "`" in text or "#" in text or (_CONTEXT["shell"] != "powershell" and re.search(r"\\['\"]", text)):
             return False
     elif re.search(r"\\['\"]", text) or not _bash_quotes_plain(text):
         return False
@@ -2081,8 +2093,9 @@ def _bash_quotes_plain(text):
     quote, i, boundary = None, 0, True
     while i < len(text):
         ch = text[i]
-        if ch == "#" and quote != "'" and "${" in text[:i]:
-            # `"${x#'"'}"` 의 패턴 안 홑따옴표는 bash 가 따옴표로 읽는다 — 이 훑기는 모른다(고정 검토 wf_ced8aa10-f14) / main 처럼
+        if ch == "#" and quote != "'" and ("${" in text or "$(" in text):
+            # `"${x#'"'}"` · `"$(printf '#"')"` 안의 홑따옴표는 bash 가 따옴표로 읽는다 — 이 훑기는 모른다(고정 검토
+            # wf_ced8aa10-f14 · wf_1a33fd4a-432). `#` 가 함께 있으면 main 처럼 믿지 않는다 / keep main's rule
             return False
         if quote == "'":
             quote = None if ch == "'" else quote
@@ -2124,7 +2137,8 @@ def _without_bash_comments(command):
     out, quote, i, boundary = [], None, 0, True
     while i < len(command):
         ch = command[i]
-        if quote is None and ch == "#" and boundary and not _COMMENT_UNSAFE_BEFORE.search(command, 0, i):
+        if (quote is None and ch == "#" and boundary and not _COMMENT_UNSAFE_BEFORE.search(command, 0, i)
+                and not re.search(r"\[[^\]]*$", command[:i])):  # 열린 `[`(첨자 `m[a #b]`) 안은 주석이 아니다 / not in `[…`
             end = command.find("\n", i)
             i = len(command) if end < 0 else end  # 줄바꿈은 남긴다 — 다음 줄은 새 명령이다 / keep the newline
             continue
@@ -2292,12 +2306,16 @@ def _decide_segment(segment, marked=None):
     unneutralizable = "#" in segment or not _quotes_trustworthy(segment)
     # 나열 → 내용 읽기 파이프라인(`Get-ChildItem [-Recurse] | Select-String`) — 단계 하나로는 안 보인다.
     # A listing piped into a content reader is only visible across stages.
-    if len(stages) > 1 and _listing_pipeline_reads_dotenv(stages):
-        return "나열 → 내용 읽기 — .env 까지 읽는다", _SAFE_SEARCH
+    listing = len(stages) > 1 and _listing_pipeline_reads_dotenv(stages)
+    if listing:
+        return (_UNEXPANDED, _SAFE_UNEXPANDED) if listing == _UNEXPANDED else ("나열 → 내용 읽기 — .env 까지 읽는다",
+                                                                              _SAFE_SEARCH)
     # find 가 찾은 파일을 읽게 넘긴다 — find 의 `*` 는 점 파일도 집고 아래 폴더까지 내려간다(R-3).
     # find hands its matches to a reader; its `*` matches dot-files and it descends.
-    if _find_reads_dotenv(stages):
-        return "find → 내용 읽기 — find 가 고른 .env 까지 읽는다", _SAFE_SEARCH
+    handed = _find_reads_dotenv(stages)
+    if handed:
+        return (_UNEXPANDED, _SAFE_UNEXPANDED) if handed == _UNEXPANDED else ("find → 내용 읽기 — find 가 고른 .env 까지 읽는다",
+                                                                             _SAFE_SEARCH)
     data_stages = _data_argument_stages(stages)
     for i, stage in enumerate(stages):
         for matcher, reason, neutralizers, hint in _BLOCKED:
@@ -2593,11 +2611,15 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     cwd and shell come from the hook input. Every cd in the command first grows the cwd candidates (never
     shrinks them); then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell,
-                    dotglob=bool(command and _DOTGLOB.search(command)), names_may_persist=True)
+                    dotglob=bool(command and _DOTGLOB.search(command)), names_may_persist=True,
+                    multiline=bool(command and "\n" in command))
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
-    if shell == "bash":
+    # 여러 줄 명령(원래 명령 기준 · 맨 앞에서 정한다)은 따옴표가 줄을 넘는데 세그먼트는 줄마다 판정한다 — 그래서 P2-58 의 새
+    # 따옴표 판정 · 주석 걷기는 한 줄 명령에만 쓴다(여러 줄 메시지의 `It's … don't` 가 줄 단위로 홑따옴표가 되어 `&& cat .env` 를
+    # 묶었다 · 고정 검토 wf_1a33fd4a-432 · 사용자 결정 12-05 «범위를 좁혀 고침»). Multi-line commands keep main's quote rule.
+    if shell == "bash" and not _CONTEXT["multiline"]:
         command = _without_bash_comments(command)  # 주석은 돌지 않는다(P2-58) / comments never run
         # 주석을 걷은 뒤에 잰다 — find 패턴 값 빼기는 Bash 에서만 쓴다 / measured after comments; used by Bash finds only
         _CONTEXT["names_may_persist"] = _names_may_persist(command)
