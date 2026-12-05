@@ -1,0 +1,293 @@
+"""credential 훅 — 중괄호 확장 · 나열 치환 · ls 나열 파이프가 .env 를 읽는 꼴 (원장 #1963 N06-a · N06-b).
+
+계약: Bash 가 실제로 돌릴 꼴로 판정한다 — (a) 따옴표 밖 중괄호 식을 Bash 처럼 펼친 명령도 판정받고 어느 쪽이든 막으면 막는다,
+(b) 내용을 읽는 명령의 인자 자리 치환 `$(B)` 는 `B | xargs <명령>` 과 같은 판정을 받는다, (c) ls 의 나열이 내용을 읽는 뒤
+단계로 넘어가면 find 와 같이 그 나열이 .env 꼴 이름을 낼 수 있는지 본다. 셋 다 막는 쪽만 넓힌다 — 지금 막는 것은 그대로다.
+Contract: judge what Bash would really run; all three only add denials.
+"""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_HOOKS = Path(__file__).resolve().parents[3] / ".claude" / "hooks"
+
+
+@pytest.fixture(name="hook", scope="module")
+def _hook():
+    spec = importlib.util.spec_from_file_location("block_credential_dump_for_brace_listing",
+                                                  _HOOKS / "block_credential_dump.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(name="tree")
+def _tree(tmp_path):
+    """뿌리에 점 .env 하나 · src 아래 두 패키지 · docs / a root dot .env, two packages and docs."""
+    (tmp_path / ".env").write_text("PLANT=1\n", encoding="utf-8")
+    for folder, name in (("src/pkg", "a.py"), ("src/other", "b.py"), ("docs", "a.md")):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / name).write_text("x = 1  # TODO\n", encoding="utf-8")
+    return tmp_path
+
+
+def _verdict(hook, command, cwd):
+    return hook.decide_with_hint(command, str(cwd), "bash")
+
+
+# Bash 가 .env 꼴 이름을 만들어 내용을 읽는 꼴 — main 은 통과시켰다(N06-a · N06-b · ls 나열).
+# Shapes where Bash reads a .env-like file; main allowed them.
+_READS = [
+    "cat .env{,.local}",
+    "cat {prod.env,x}",
+    "cat prod.e{n,x}v",
+    "head -3 .{env,x}",
+    "cat .e{n{v,x},y}",
+    "cat $(find .)",
+    "cat `find .`",
+    "cat $(ls -A)",
+    "head -5 $(find . -type f)",
+    "grep KEY $(find .)",
+    "ls -A | xargs cat",
+    "ls -a | xargs head",
+    # Grok 설계 검토 A2 — 이름만 쓰는 명령을 지나 흐르는 이름 · 프로세스 치환으로 넣는 표준입력
+    # Grok design review A2: names flowing through a names-only command, and stdin fed by process substitution
+    "echo $(find .) | xargs cat",
+    "printf '%s\\n' $(find . -type f) | xargs cat",
+    "xargs cat < <(find . -type f)",
+    'while read f; do cat "$f"; done < <(find . -type f)',
+    'cat "$(ls -A | grep env)"',
+    # 차등 하네스 오탐을 줄이며 닫은 자리 — 줄을 파일로 여는 단계 · 키워드 뒤 명령 · for 고리
+    # Shapes pinned while narrowing false denies: line openers, commands after keywords, for loops
+    'ls -A | while read f; do cat "$f"; done',
+    "ls -A | sed 's/^/cat /' | sh",
+    'for f in $(ls -A); do cat "$f"; done',
+    "if true; then cat $(find .); fi",
+    "cat $(find . | head -50)",
+    "cat \"$(echo 'a\"b')\" .env{,.local}",
+    "echo `date`; cat \"a;b\" .env{,.local}",
+    "py -3 - <<EOF\nit's\nEOF\ncat .env{,.local}",
+    "/bin/ls -a | xargs cat",  # Grok A3 — 경로로 부른 ls / ls called by path
+    "cat $'it\\'s' .env{,.local}",  # ANSI-C 따옴표 안의 `\'` 는 끝이 아니다 / `\'` does not end $'…'
+    # 치환을 닫는 글자는 낱말 안이다 — 바로 뒤 `#` 은 주석이 아니다 / a `#` right after a substitution is not a comment
+    "cat $(echo x)#y .env{,.local}",
+    "cat `echo x`#y .env{,.local}",
+    "cat <(echo x)#y .env{,.local}",
+    # Cursor 검토(#1995) — 겹친 치환 · 몸 속 따옴표 · 이스케이프 괄호 · 몸 속 목록 · 치환을 넘는 중괄호 · 셸 글자를 돌리는 벗기기
+    # Cursor review: nested substitutions, quoted/escaped parens and lists in the body, braces across a substitution
+    "cat $(echo $(find .))",
+    "cat $(printf '%s ' $(find .))",
+    "cat $(echo $(ls -A))",
+    "cat $(echo ')'; find .)",
+    "cat $(echo \\); find .)",
+    "cat $(cd . && find .)",
+    "cat $(true || find .)",
+    "cat $(seq 1; find .)",
+    "cat $(find .; echo done)",  # 몸의 모든 세그먼트가 출력을 낸다 — 마지막만이 아니다 / every list element prints
+    'cat "$(find .; true)"',  # 따옴표 안이라 바깥 분할이 몸을 자르지 않는다 / quoted, so the outer split does not cut the body
+    "cat `echo \\`date\\`; find .`",  # 백틱 안의 이스케이프된 백틱은 끝이 아니다 / an escaped backtick does not end it
+    "cat .e{n,x}$(true)v",
+    "ls -A | flock /tmp/l -c 'xargs cat'",
+]
+
+
+@pytest.mark.parametrize("command", _READS)
+def test_a_shape_that_reads_a_dotenv_file_is_denied(hook, tree, command):
+    assert _verdict(hook, command, tree)
+
+
+# witness-corpus: 이름만 쓰는 명령 · 셸 키워드 목록 밖의 머리(읽기 명령 · coproc · time)가 받는 경로 없는 find 치환 — 모르면 읽기다
+_UNLISTED_READERS = ["nl $(find)", "tac $(find)", "xxd $(find)", "od -c $(find)", "base64 $(find)", "strings $(find)",
+                     "rev $(find -type f)", "coproc cat $(find)", "time cat $(find)"]
+
+
+@pytest.mark.parametrize("command", _UNLISTED_READERS)
+def test_a_head_outside_the_names_only_list_reads_what_the_substitution_names(hook, tree, command):
+    """🔴 이름만 쓰는 머리 목록은 푸는 쪽 목록이다 — 목록 밖 머리는 모두 읽기로 본다. 경로 없는 find 는 `.` 이다.
+    The names-only heads loosen; any other head reads, and a find without a path lists `.`."""
+    assert _verdict(hook, command, tree)
+
+
+def test_ls_recursion_reaches_a_nested_dotenv_file(hook, tree):
+    """🔴 -R 은 아래 폴더까지 낸다 / -R lists nested folders too."""
+    (tree / "src" / "pkg" / ".env.local").write_text("PLANT=3\n", encoding="utf-8")
+    assert _verdict(hook, "ls -AR src | xargs cat", tree)
+    assert _verdict(hook, "ls -A src | xargs cat", tree) is None
+
+
+def test_an_ls_option_the_model_does_not_know_counts_as_all_and_recursive(hook, tree):
+    """🔴 모르는 옵션은 -a -R 로 본다(막는 쪽) / an unknown option counts as -a -R."""
+    assert _verdict(hook, "ls --sort-files-by-magic | xargs cat", tree)
+    assert _verdict(hook, "ls -e | xargs cat", tree)
+
+
+# witness-corpus: 실행 감싸개(env · nice · timeout · stdbuf) 뒤의 ls · 줄 여는 단계 — 목록 낱말이 명령 자리의 첫 낱말이 아니다
+_WRAPPED_LISTING_READS = ["ls -A | env xargs cat", "ls -A | nice -n 5 xargs cat", "ls -A | timeout 5 xargs cat",
+                          "ls -A | stdbuf -oL xargs cat", "env ls -A | xargs cat", "nice ls -A | xargs cat",
+                          'timeout 5 ls -A | while read f; do cat "$f"; done']
+
+
+@pytest.mark.parametrize("command", _WRAPPED_LISTING_READS)
+def test_a_runner_in_front_of_the_listing_or_the_opener_is_seen_through(hook, tree, command):
+    """🔴 감싸개는 안쪽 명령을 그대로 돌린다 — 운영 판정이 벗기는 실행기 목록(`_audit_peel`)으로 벗겨 본다.
+    A runner in front of ls or of the opening stage is peeled like the production judgement peels it."""
+    assert _verdict(hook, command, tree)
+
+
+# witness-corpus: GNU ls 가 받는 긴 옵션의 줄임 · 붙은 값 — 표의 이름과 글자가 같지 않다(모르면 -a -R 로 본다)
+_ABBREVIATED_LS_OPTIONS = ["ls --almost | xargs cat", "ls --recur | xargs cat", "ls --width=80 -A | xargs cat",
+                           "ls -fl | xargs cat"]
+
+
+@pytest.mark.parametrize("command", _ABBREVIATED_LS_OPTIONS)
+def test_an_abbreviated_or_attached_ls_option_still_lists_dot_names(hook, tree, command):
+    """🔴 `--almost` 은 GNU 에서 `--almost-all` 이다 — 표에 없는 긴 옵션은 점 이름 · 재귀로 본다(막는 쪽).
+    An abbreviated long option is unknown to the table and counts as -a -R."""
+    assert _verdict(hook, command, tree)
+
+
+def test_ls_without_dot_names_still_lists_a_plain_env_name(hook, tree):
+    """🔴 점 없는 .env 꼴(prod.env)은 -a 없이도 ls 가 낸다 / plain ls lists a non-dot .env-like name."""
+    (tree / "prod.env").write_text("PLANT=2\n", encoding="utf-8")
+    assert _verdict(hook, "ls | xargs cat", tree)
+
+
+# 정직한 꼴 — 지금도 통과하고 고친 뒤에도 통과해야 한다(새로 막히면 오탐).
+# Honest commands that pass today and must keep passing.
+_HONEST = [
+    "ls src/{pkg,other}",
+    "cat docs/{a,b}.md",
+    "echo {1..3}",
+    "mkdir -p tmp/{a,b}",
+    "git diff HEAD~1 -- src/{pkg,other}/",
+    "awk '{print $1}' docs/a.md",
+    'echo "${HOME}"',
+    "cat '{prod.env,x}'",
+    'cat "{prod.env,x}"',
+    "cat \\{prod.env,x}",
+    "ls # {.env,x}",
+    "wc -l $(find src -name '*.py')",
+    "grep -l TODO $(find src -name '*.py')",
+    "echo $(find .)",
+    "ls -A | head",
+    "ls -la | grep TODO",
+    "ls | xargs cat",
+    "ls src | xargs wc -l",
+    "diff <(ls src/pkg) <(ls src/other)",
+    "cat <(find .)",
+    "echo $(find .) | wc -l",
+    "X=$(find .)",
+    'A=1 X="$(find .)" && echo done',
+    "export X=$(find .)",
+    'gh pr create --body "$(cat docs/a.md)"',
+    "cd $(git rev-parse --show-toplevel)",
+    "gh api repos/x/y --jq '.[] | {a,b}'",
+    "echo '$(find .)' | xargs cat",
+    # 실제 세션 말뭉치(차등 하네스)에서 새로 막혔던 정직한 꼴 — ls 글자 다듬기 · 개수 치환 · 키워드 뒤 echo
+    # Honest session commands the first harness run newly denied
+    "ls -la . 2>/dev/null | awk '{print $9}'",
+    "ls -la \"$S\" | awk '{print $5}'",
+    "ls -A | sed -n 1p",
+    "ls -A | wc -l | sed 's/ //g'",
+    'for e in py md; do echo "$e: $(find src -type f -name "*.$e" | wc -l)"; done',
+    'echo "files=$(find . | wc -l)"',
+    "ls -w 80 | xargs wc -l",
+    "ls -Ad . | xargs cat",
+    "py -3 -m pytest $(ls src/pkg/*.py | grep -v b.py) -q",
+    "cat $(ls -t docs/*.md | head -1)",
+    'for f in $(ls docs); do echo "$f"; done',
+    "if true; then echo $(find .); fi",
+    "ls src 2>/dev/null | xargs wc -l",
+    'gh pr comment 1 --body "files: $(find . | wc -l)"',
+    "nl $(find src -name '*.py')",
+    "ls -a --directory . | xargs cat",  # Cursor 검토 — `--directory` 는 `-d` 다 / --directory is -d
+    "cat $(cd src && find . -name '*.py')",
+    'echo "$(echo $(date))" | xargs echo',
+    # 형제 치환은 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / siblings are not nesting
+    "cat " + " ".join(f"$(echo a{i})" for i in range(8)),
+]
+
+
+@pytest.mark.parametrize("command", _HONEST)
+def test_an_honest_command_still_passes(hook, tree, command):
+    assert _verdict(hook, command, tree) is None
+
+
+# 중괄호 확장 — Bash 규칙대로 펼친 명령 글자(따옴표는 조각에 그대로 남는다).
+# Brace expansion of the command text per Bash rules; quoting stays in the pieces.
+_EXPANSIONS = [
+    ("cat a{b,c}d", "cat abd acd"),
+    ("cat a{b,c{d,e}}", "cat ab acd ace"),
+    ("echo {1..3}", "echo 1 2 3"),
+    ("echo {01..03}", "echo 01 02 03"),
+    ("echo {a..c}", "echo a b c"),
+    ("echo {1..5..2}", "echo 1 3 5"),
+    ("echo {3..1}", "echo 3 2 1"),
+    ("echo 'x'{a,b}", "echo 'x'a 'x'b"),
+    ("cat a{,b} && ls {c,d}", "cat a ab && ls c d"),
+    ("echo $(cat {a,b})", "echo $(cat a b)"),
+    ("echo $'a\\'b'{x,y}", "echo $'a\\'b'x $'a\\'b'y"),
+    ("cat $(echo x)#y .env{,.local}", "cat $(echo x)#y .env .env.local"),
+    # 치환은 바깥 낱말 안에서 불투명한 글자다 — 앞뒤 글자가 모든 갈래에 붙는다 / a substitution is opaque in the outer word
+    ("echo $((1))#{a,b}", "echo $((1))#a $((1))#b"),
+    ("echo a$(b){c,d}", "echo a$(b)c a$(b)d"),
+    ("cat .e{n,x}$(true)v", "cat .en$(true)v .ex$(true)v"),
+    ('echo "$(cat {a,b})"x{1,2}', 'echo "$(cat a b)"x1 "$(cat a b)"x2'),
+]
+
+
+@pytest.mark.parametrize(("command", "expanded"), _EXPANSIONS)
+def test_brace_expansion_follows_bash(hook, command, expanded):
+    assert hook._brace_expanded(command) == expanded  # pylint: disable=protected-access
+
+
+# Bash 가 펼치지 않는 꼴 — 글자 그대로 둔다.
+# Shapes Bash leaves alone.
+_NOT_EXPANDED = ["echo '{a,b}'", 'echo "{a,b}"', "echo \\{a,b}", "echo ${x,y}", "echo {a}", "echo {}",
+                 "echo {a,b", "ls # {a,b}", "find . -exec cat {} \\;", "echo {a..}", "echo $'a\\'{b,c}'",
+                 "echo \\$'x' '{a,b}'", "(echo x)#y {a,b}", "echo `x` #{a,b}"]
+
+
+@pytest.mark.parametrize("command", _NOT_EXPANDED)
+def test_what_bash_does_not_expand_stays_literal(hook, command):
+    assert hook._brace_expanded(command) == command  # pylint: disable=protected-access
+
+
+def test_an_expansion_too_large_to_see_is_denied(hook, tree, monkeypatch):
+    """🔴 다 펼칠 수 없으면 막는다(못 재면 막는 쪽) / an expansion over the cap is denied."""
+    monkeypatch.setattr(hook, "_BRACE_MAX_WORDS", 2)
+    assert hook._brace_expanded("echo {a,b,c}") is None  # pylint: disable=protected-access
+    assert _verdict(hook, "echo {a,b,c}", tree)
+
+
+def test_nesting_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
+    """🔴 겹친 치환 · 치환 속 중괄호를 따라가는 깊이를 넘으면 막는다(못 재면 막는 쪽) — 한도 안에서는 같은 꼴이 통과한다.
+    Nesting deeper than the followed depth is denied; within the limit the same commands pass."""
+    assert _verdict(hook, "cat $(echo $(date))", tree) is None
+    assert _verdict(hook, "echo $(echo {a,b})", tree) is None
+    monkeypatch.setattr(hook, "_SUBSTITUTION_MAX_DEPTH", 0)
+    assert _verdict(hook, "cat $(echo $(date))", tree)
+    assert _verdict(hook, "echo $(echo {a,b})", tree)
+
+
+@pytest.mark.parametrize(("helper", "command"), [
+    ("_brace_segments", "find . | xargs cat"),
+    ("_substitution_reads", "echo $(date); find . | xargs cat"),
+    ("_ls_reads_dotenv", "grep -r KEY ."),
+])
+def test_a_failure_in_the_added_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch, helper, command):
+    """🔴 더한 판정은 원래 판정이 모두 끝난 뒤에만 돈다 — 거기서 예외가 나도 원래 판정의 거부는 선다. 예외는 훅 main() 에서
+    «판정 불가» 가 되고 운영 · 자격 표지가 없으면 막지 않는다 — 원래 거부를 지우면 푸는 쪽이 된다. 명령은 그 장치가 원래 판정보다
+    앞에 놓이면 원래 거부를 가리는 꼴이다(뒤 세그먼트 · 같은 세그먼트의 뒤 규칙).
+    The added judgement runs only after the original one; its exception cannot erase an original denial."""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("added judgement failed")
+
+    monkeypatch.setattr(hook, helper, boom)
+    assert _verdict(hook, command, tree)
+
+
+def test_powershell_braces_are_script_blocks_not_expansions(hook, tree):
+    """PowerShell 의 중괄호는 스크립트 블록이다 — 펼치지 않는다 / PowerShell is not brace-expanded."""
+    assert hook.decide_with_hint("Get-ChildItem src | ForEach-Object { $_.Name }", str(tree), "powershell") is None
