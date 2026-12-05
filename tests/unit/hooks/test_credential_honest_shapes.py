@@ -270,7 +270,10 @@ def test_an_entry_name_outside_the_safe_set_is_not_rewritten(hook, shapes, tree,
     if not any(entry.name == name for entry in (tree / "src").iterdir()):
         name = "a b"  # 끝 점을 떼는 파일 시스템 — 다른 시료로 같은 거부를 잰다 / the FS strips trailing dots
         (tree / "src" / name).mkdir(exist_ok=True)
-    assert _rewrite(hook, shapes, "grep -rn TODO src/*/", tree) is None
+    # 항목 검사는 «항상 안전» 으로 둔다 — 깨진 따옴표는 그 검사도 막으므로, 이름 규칙 하나만 잰다.
+    # The entry check always says safe here, so only the name rule is measured.
+    assert shapes.rewrite("grep -rn TODO src/*/", str(tree), hook._bash_native,  # pylint: disable=protected-access
+                          lambda _base, _rel: True) is None
 
 
 def test_an_expansion_past_the_cap_is_not_rewritten(hook, shapes, tree, monkeypatch):
