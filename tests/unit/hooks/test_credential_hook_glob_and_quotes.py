@@ -95,6 +95,13 @@ def test_an_unexpandable_glob_is_denied_with_an_honest_reason(tree, command):
     assert "펼치지 못해" in found[0] and ".env 읽기" not in found[0], found
 
 
+def test_an_expansion_past_the_cap_is_unknown(tree, monkeypatch):
+    """펼친 항목이 상한을 넘으면 «모름» 이다(막는 쪽) — 큰 폴더를 끝없이 펼치지 않는다."""
+    monkeypatch.setattr(hook, "_MAX_GLOB_MATCHES", 1)
+    found = _bash("grep -rn TODO src/*/", tree)
+    assert found is not None and "펼치지 못해" in found[0], found
+
+
 def test_a_definite_dotenv_keeps_its_reason_next_to_an_unexpandable_glob(tree):
     """같은 단계에 .env 가 글자로 있으면 그 사유가 이긴다 — «모름» 이 «읽는다» 를 가리지 않는다."""
     found = _bash("cat $DIR/* .env", tree)
@@ -135,6 +142,10 @@ def test_a_quoted_hash_or_backtick_keeps_the_quotes_trusted(tree, command):
     pytest.param("(( y = 2 #3 )); cat .env", id="hash-inside-arithmetic"),
     pytest.param('echo "$(echo #)"; cat .env', id="hash-after-a-substitution"),
     pytest.param("ls # c\ncat .env", id="next-line-after-a-comment"),
+    # 따옴표는 줄을 넘는다 — 둘째 줄의 `#` 는 메시지 글자이고 닫는 따옴표 뒤 읽기가 돈다 / quotes span lines
+    pytest.param('git commit -m "a\n# x" ; cat .env', id="hash-line-inside-a-multi-line-quote"),
+    # 이스케이프한 공백 뒤의 `#` 는 낱말 가운데다 — 주석이 아니다 / after an escaped space `#` is mid-word
+    pytest.param("echo a\\ #b; cat .env", id="hash-after-an-escaped-space"),
     pytest.param("railway variables --kv # | cut -d= -f1", id="comment-eats-the-neutralizer"),
 ])
 def test_a_real_substitution_or_a_non_comment_hash_is_still_denied(tree, command):
