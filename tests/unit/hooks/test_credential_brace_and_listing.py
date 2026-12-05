@@ -77,6 +77,18 @@ def test_a_shape_that_reads_a_dotenv_file_is_denied(hook, tree, command):
     assert _verdict(hook, command, tree)
 
 
+# witness-corpus: 이름만 쓰는 명령 · 셸 키워드 목록 밖의 머리(읽기 명령 · coproc · time)가 받는 경로 없는 find 치환 — 모르면 읽기다
+_UNLISTED_READERS = ["nl $(find)", "tac $(find)", "xxd $(find)", "od -c $(find)", "base64 $(find)", "strings $(find)",
+                     "rev $(find -type f)", "coproc cat $(find)", "time cat $(find)"]
+
+
+@pytest.mark.parametrize("command", _UNLISTED_READERS)
+def test_a_head_outside_the_names_only_list_reads_what_the_substitution_names(hook, tree, command):
+    """🔴 이름만 쓰는 머리 목록은 푸는 쪽 목록이다 — 목록 밖 머리는 모두 읽기로 본다. 경로 없는 find 는 `.` 이다.
+    The names-only heads loosen; any other head reads, and a find without a path lists `.`."""
+    assert _verdict(hook, command, tree)
+
+
 def test_ls_recursion_reaches_a_nested_dotenv_file(hook, tree):
     """🔴 -R 은 아래 폴더까지 낸다 / -R lists nested folders too."""
     (tree / "src" / "pkg" / ".env.local").write_text("PLANT=3\n", encoding="utf-8")
@@ -168,6 +180,7 @@ _HONEST = [
     "if true; then echo $(find .); fi",
     "ls src 2>/dev/null | xargs wc -l",
     'gh pr comment 1 --body "files: $(find . | wc -l)"',
+    "nl $(find src -name '*.py')",
 ]
 
 
