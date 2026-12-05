@@ -238,14 +238,14 @@ def _holds_link(path):
 
 
 def _matching_entries(base, parents, regex, want_dir):
-    """부모 폴더마다 정규식에 맞는 항목 — 안전 이름 밖 · 끝 점 이름이 끼면 None.
-    Entries matching the regex under each parent; None when a name outside the safe set matches."""
+    """부모 폴더마다 정규식에 맞는 항목 — 안전 이름 밖 · 끝 점 이름이 끼거나 목록을 못 읽으면 None.
+    Entries matching the regex under each parent; None when a name outside the safe set matches or a listing fails."""
     found = []
     for parent in parents:
         try:
             names = sorted(os.listdir(os.path.join(base, parent) if parent else base))
         except OSError:
-            continue
+            return None  # 못 읽은 폴더를 건너뛰면 부분 결과를 전체로 믿는다 / a partial listing is not the match set
         for name in names:
             if not regex.fullmatch(name):
                 continue

@@ -281,6 +281,20 @@ def test_a_link_deep_inside_an_expanded_folder_is_not_rewritten(hook, shapes, tr
     assert _rewrite(hook, shapes, "grep -Rn TODO src/*/", tree) is None
 
 
+def test_a_folder_that_cannot_be_listed_is_not_rewritten(hook, shapes, tree, monkeypatch):
+    """🔴 목록을 못 읽은 폴더를 건너뛰면 부분 결과를 전체로 믿게 된다 — 원래 판정의 글롭 펼치기처럼 거부한다(Cursor Bugbot)."""
+    target = os.path.join(str(tree), "src", "pkg")
+    real = os.listdir
+
+    def listdir(path="."):
+        if os.path.normpath(str(path)) == target:
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(shapes.os, "listdir", listdir)
+    assert _rewrite(hook, shapes, "cat src/*/*", tree) is None
+
+
 def test_a_folder_too_big_to_walk_is_not_rewritten(hook, shapes, tree, monkeypatch):
     """링크 검사가 상한까지 다 못 보면 못 믿는다 — 바꿔 쓰지 않는다."""
     monkeypatch.setattr(shapes, "_MAX_WALK", 0)
