@@ -1855,31 +1855,45 @@ def _names_may_persist(command):
     rest = _HARMLESS_REDIRECTS.sub(" ", command)
     if ">" in rest or _PERSISTING_WORDS.search(rest):
         return True
+    sort_or_uniq = re.search(r"\b(?:sort|uniq)\b", rest)
+    if sort_or_uniq and "\\" in rest:
+        return True  # 이스케이프한 글자가 연산자인지 낱말인지 이 나눔은 못 가린다 — 막는 쪽 / escapes: fail closed
     try:
-        lexer = shlex.shlex(rest, posix=True, punctuation_chars=True)
+        # 따옴표를 남기는 나눔 — 따옴표 친 `'|'` 는 따옴표째 남아 연산자로 읽히지 않는다(커밋 보안 검토). `#` 는 낱말 글자다.
+        # Non-POSIX split keeps quotes, so a quoted `'|'` is never taken for an operator; `#` stays a word character.
+        lexer = shlex.shlex(rest, posix=False, punctuation_chars=True)
         lexer.whitespace_split = True
-        lexer.commenters = ""  # shlex 는 낱말 가운데 `#` 도 주석으로 읽는다(`sort -t# -o f` — 커밋 보안 검토) / keep `#` in words
-        words = list(lexer)
+        lexer.commenters = ""
+        tokens = list(lexer)
     except ValueError:
-        return bool(re.search(r"\b(?:sort|uniq)\b", rest))
-    for k, word in enumerate(words):
-        name = _command_name(word)
-        if name not in ("sort", "uniq"):
+        return bool(sort_or_uniq)
+    for k, token in enumerate(tokens):
+        if _command_name(_dequoted(token)) not in ("sort", "uniq"):
             continue
         args, skip = [], False
-        for arg in words[k + 1:]:
+        for token_after in tokens[k + 1:]:
             if skip:
                 skip = False  # 입력 재지정의 대상 / the target of an input redirection
                 continue
-            if arg and all(ch in "|&;()" for ch in arg):
-                break  # 다음 명령 · 단계 / the next command or stage
-            if arg and all(ch in "<>&" for ch in arg):
-                skip = True  # `< 파일` 뒤에도 인자가 이어진다(`sort < in -o out` — 커밋 보안 검토) / args continue after it
+            if token_after and all(ch in "|&;()<>" for ch in token_after):
+                if "(" in token_after or ")" in token_after:
+                    return True  # 서브셸 · 프로세스 치환 — 인자가 어디까지인지 모른다 / fail closed
+                if all(ch in "|&;" for ch in token_after):
+                    break  # 다음 명령 · 단계 / the next command or stage
+                skip = True  # `< 파일` 뒤에도 인자가 이어진다(`sort < in -o out`) / args continue after it
                 continue
-            args.append(arg)
-        if _sort_uniq_writes(args, name):
+            args.append(_dequoted(token_after))
+        if _sort_uniq_writes(args, _command_name(_dequoted(token))):
             return True
     return False
+
+
+def _dequoted(token):
+    """따옴표를 남긴 토큰의 셸 값 — 못 풀면 그대로 / the shell value of a quote-keeping token."""
+    try:
+        return "".join(shlex.split(token, posix=True))
+    except ValueError:
+        return token
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",
