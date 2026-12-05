@@ -7,7 +7,7 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 ## 작업 절차
 
 1. **브랜치** — 워크트리에서: `git fetch origin && git worktree add ../<폴더> -b <type>/<scope> origin/main`.
-   주 체크아웃은 main 에 두고 머지 뒤 `git pull --ff-only` — 리포 훅 · 설정은 주 체크아웃의 파일로 돈다(어긋나면 세션 시작 때 알린다).
+   주 체크아웃은 main 에 두고 머지 뒤 `git pull --ff-only` — 리포 훅 · 설정은 주 체크아웃의 파일로 돈다(적용 시점 = verify.md 훅 절 6).
    접두사: `feat/` `fix/` `chore/` `docs/`. **`main` 에 직접 커밋·push 하지 않는다.**
 2. **영역 문서를 연다** — 아래 표에서 건드릴 영역 하나. 세부 절차가 거기 있다.
 3. **테스트 먼저** — 행동 변경은 구현 전에 실패하는 테스트를 쓴다(측정-only 는 기록 테스트 초록 허용).
@@ -69,7 +69,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 
 `alembic/versions/` · `src/templates/*.html` · `Dockerfile` · `.dockerignore` · `alembic.ini` 은 테스트 불가
 환경에서 훅이 차단한다(로컬 PC·Codespaces 는 허용).
-🔴 차단은 `Write|Edit|MultiEdit` 에만 걸린다 — **Bash 로 고치면 막히지 않는다**(PostToolUse 는 알리기만).
+🔴 차단은 `Write|Edit|MultiEdit` 에만 걸린다 — **Bash 로 고치면 막히지 않는다**.
 
 ## 코드 주석
 

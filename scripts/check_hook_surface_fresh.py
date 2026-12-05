@@ -24,18 +24,61 @@ from pathlib import Path
 # The hook surface: what the main checkout feeds into a session — .claude, the scripts hooks call, and CLAUDE.md.
 SURFACE = (".claude", "scripts", "CLAUDE.md")
 _BASE_REF = "origin/main"
+_HOOK_SURFACE = (".claude/", "scripts/")
+# 세션에 먹히는 파일 — 파일마다 잰 것만 말한다(아래 _SESSION_NOTES)
+# Files a session consumes; per file, say only what was measured.
+_SESSION_LOADED = (".claude/settings.json", "CLAUDE.md")
+_PULL = "`git switch main && git pull --ff-only`"
+# settings.json 의 훅 · permissions 는 당기면 다음 호출부터 돌았다(관측 3회).
+# 그 밖의 키와 CLAUDE.md 가 지금 세션을 이끄는지는 재지 않았다(원장 #1963 N05 P2-53 · N06 P2-59 · P2-60 · Grok e0459854 WEAKENED).
+# Hooks and permissions applied on the next call after the pull; the rest is unmeasured.
+_SESSION_NOTES = {
+    ".claude/settings.json": (
+        f"설정(.claude/settings.json)이 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 훅 matcher · permissions.deny 는 당긴 뒤 "
+        "다음 호출부터 돌았다(관측 3회 — 실행되지 않는 미끼 한 번으로 확인한다). 그 밖의 키(permissions.allow · model · env · "
+        "plugins 등)는 재지 않았다 — 그 키가 바뀌었으면 세션을 다시 시작한다"
+    ),
+    "CLAUDE.md": (
+        f"CLAUDE.md 가 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 하네스가 디스크 변경을 알린 관측은 있지만 새 규칙이 "
+        "지금 세션을 이끄는지는 재지 않았다 — 확실히 하려면 세션을 다시 시작한다"
+    ),
+}
+
+
+def after_merge_notes(files: list[str]) -> list[str]:
+    """당길 때 할 일 — 머지 관문(`merge_approved.py`)과 세션 시작 점검이 같이 쓰는 한 판정.
+
+    훅 표면을 바꾼 변경은 주 체크아웃을 당겨야 적용된다. 세션에 먹히는 파일은 파일마다 잰 것만 말한다.
+    11-15 ~ 11-21 주 체크아웃이 기능 브랜치에 있어 머지된 훅 · 설정 10 PR 이 4~6일 꺼져 있었다(원장 #1917 P1-2 · P1-3).
+    What to do on pull, shared by the merge gate and the session-start check; per session file, only what was measured.
+    """
+    notes = [_SESSION_NOTES[f] for f in _SESSION_LOADED if f in files]
+    if notes:
+        return notes
+    if any(f.startswith(_HOOK_SURFACE) for f in files):
+        # 관측된 것은 «당기기 전엔 옛 판이 돈다»(11-15~21) 쪽이다 — «다음 호출부터 적용» 은 재지 않았다(Grok e0459854 2차).
+        # 그때 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다, switch 부터(3차).
+        # Observed: the old version runs until the pull. The checkout sat on a feature branch then, so switch first.
+        return [f"훅 · 스크립트(.claude · scripts)가 바뀌었다 — 리포 훅은 주 체크아웃의 파일로 돈다. 주 체크아웃을 "
+                f"{_PULL} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
+    return []
 
 
 def advice(branch: str, differing: list[str]) -> list[str]:
-    """알릴 줄 목록 — 비면 조용하다. branch 는 `git rev-parse --abbrev-ref HEAD` 값(분리되면 «HEAD»)."""
+    """알릴 줄 목록 — 비면 조용하다. branch 는 `git rev-parse --abbrev-ref HEAD` 값(분리되면 «HEAD»).
+
+    다른 파일이 있으면 상태 한 줄 + 머지 관문과 같은 파일별 안내다 — 일괄 «재시작» 은 잰 적 없는 모형이었다(P2-60).
+    State lines, then the same per-file notes the merge gate prints; no blanket restart.
+    """
     lines = []
     if branch != "main":
         where = "분리된 HEAD" if branch == "HEAD" else branch
         lines.append(f"🔴 주 체크아웃이 main 이 아니다({where}) — 리포 훅 · 설정은 이 작업 트리의 파일로 돈다. "
-                     "작업은 워크트리에서 하고 주 체크아웃은 `git switch main && git pull --ff-only`")
+                     f"작업은 워크트리에서 하고 주 체크아웃은 {_PULL}")
     if differing:
         lines.append(f"🔴 지금 도는 훅 ≠ {_BASE_REF} 의 훅 — {' · '.join(SURFACE)} 에서 {len(differing)} 파일이 다르다"
-                     f"(예: {', '.join(differing[:3])}). main 으로 당긴 뒤 세션을 다시 시작해야 등록 변경까지 적용된다")
+                     f"(예: {', '.join(differing[:3])})")
+        lines.extend(after_merge_notes(differing))
     return lines
 
 

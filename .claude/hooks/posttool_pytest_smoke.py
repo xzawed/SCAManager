@@ -2,7 +2,7 @@
 """PostToolUse pytest 스모크 훅 — 편집 후 대응 tests/unit 만 빠르게 실행.
 PostToolUse pytest smoke hook — after an edit, quickly run only the matching tests/unit.
 
-파이썬(src · alembic · scripts · 훅)은 경로 규칙으로 대응 시험을 정하고, 템플릿 · CSS 는 그 파일을 경로 문자열로 적은
+파이썬(src · alembic · scripts · 훅)은 경로 규칙으로 대응 시험을 정하고(고친 시험 파일은 그 파일 자신), 템플릿 · CSS 는 그 파일을 경로 문자열로 적은
 시험들을 돌린다. 워크플로는 YAML 파싱만 본다(읽는 시험이 75 초 벽을 넘는다).
 Python files map by path rule; templates and stylesheets run the tests naming them; workflows are parse-checked only.
 
@@ -26,6 +26,7 @@ Output channel: plain PostToolUse stdout never reaches the agent, so ❌/⚠️ 
 사용법 / Usage: PostToolUse 훅 (stdin 으로 tool_input JSON 수신).
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -58,7 +59,12 @@ def _norm(path):
 #      표면이라 여기서 깨지면 세션 전체가 영향을 받는데, 정작 그 파일만 조기탐지가 0이었다.
 #      바로 위 문단이 alembic·scripts 를 넣은 것과 같은 논리다 — 훅만 빠져 있었다.
 #      Hooks themselves were unwatched, though a broken hook affects every edit in the session.
-_WATCHED_ROOTS = ("src", "alembic", "scripts", ".claude/hooks")
+#   🔴 `tests/unit` (원장 #1963 N06 P2-54) — 고친 **시험 파일**(`test_*.py`)은 그 파일 자신을 돌린다. 예전엔
+#      `tests/unit/scripts/test_x.py` 가 `/scripts/` 에 잡혀 `test_test_x.py` 를 찾다 단언 0건 수집으로 떨어졌다
+#      (창 대기 2.75 시간 중 2.07 시간이 무신호). 도우미 · conftest 는 이 루트에 잡히지 않는다(`_root_and_rest`).
+#      An edited test file runs itself; it used to fall into a 0-assertion collect via the `scripts` root.
+_TESTS_ROOT = "tests/unit"
+_WATCHED_ROOTS = ("src", "alembic", "scripts", ".claude/hooks", _TESTS_ROOT)
 
 # 템플릿 · 스타일 — 파일 이름으로 대응 시험이 정해지지 않는다. 그 파일을 경로 문자열로 적은 시험 파일들을 돌린다
 # (원장 이관 K22 P2-31 — 주 편집면에 조기탐지 0). 실측: base.html 14개 5.9 s · settings.html 22개 11.6 s.
@@ -149,7 +155,9 @@ def is_watched_file(path):
     p = _norm(path)
     if not p.endswith(".py"):
         return False
-    return any(f"/{r}/" in p or p.startswith(f"{r}/") for r in _WATCHED_ROOTS)
+    # 루트 판정은 한 함수 — `tests/unit` 아래 도우미가 감시되는지까지 `_root_and_rest` 가 정한다
+    # One judgement: `_root_and_rest` also decides whether a helper under tests/unit is watched.
+    return _root_and_rest(p)[0] is not None
 
 
 def is_src_file(path):
@@ -177,12 +185,45 @@ def _root_and_rest(path):
     #    `src/.claude/hooks/x.py` → 루트 `src` → `tests/unit/.claude`(존재하지 않는 경로).
     #    존재하지 않는 대상은 수집 스모크로 안전하게 강등되지만, 애초에 그 분기를 만들지 않는다.
     # Longest root first: a multi-segment root must not lose to a shorter prefix.
+    is_test_file = p.rsplit("/", 1)[-1].startswith("test_")
     for root in sorted(_WATCHED_ROOTS, key=len, reverse=True):
+        if root == _TESTS_ROOT and not is_test_file:
+            # 시험 파일만 잡는다 — 도우미 · 패키지 표식은 다음 루트로 넘겨 예전 대상 그대로(Grok 70c92947).
+            # Test files only; helpers fall through to the old roots.
+            continue
         if f"/{root}/" in p:
             return root, p.split(f"/{root}/", 1)[1]
         if p.startswith(f"{root}/"):
             return root, p[len(root) + 1:]
     return None, ""
+
+
+def _own_test_file(path, repo):
+    """고친 시험 파일 자신(repo 상대 경로) — repo 의 그 파일이 **바로 고친 파일**일 때만. 아니면 None(수집 스모크).
+
+    `tests/unit` 마디가 여럿이면(체크아웃 위 조상 폴더 · 안쪽 같은 이름) 자르는 자리마다 대 보고, 고친 파일과 같은
+    파일인 자리만 고른다 — 남의 시험 파일을 돌려 ✅ 를 찍지 않는다(Grok 70c92947 · 0163a0ea EXOTIC). 절대 경로는
+    `os.path.samefile`(대소문자 · 구분자 · 연결 무관), 상대 경로는 repo 상대 글자 그대로만 같다고 본다.
+    The edited test file itself, only when repo's file at that place IS the edited file; else None (collect smoke).
+    """
+    p = _norm(path)
+    edited = Path(p)
+    chunks = f"/{p}".split(f"/{_TESTS_ROOT}/")
+    for i in range(1, len(chunks)):
+        exact = f"{_TESTS_ROOT}/" + f"/{_TESTS_ROOT}/".join(chunks[i:])
+        target = Path(repo) / exact
+        if not target.is_file():
+            continue
+        if not edited.is_absolute():
+            if p == exact:
+                return exact
+            continue
+        try:
+            if os.path.samefile(edited, target):
+                return exact
+        except OSError:
+            continue
+    return None
 
 
 def derive_test_target(path, repo=None):
@@ -194,6 +235,7 @@ def derive_test_target(path, repo=None):
     · `src/scheduler.py`    → `tests/unit/test_scheduler.py`  🔴 **정확 대응 파일**
     · `scripts/foo.py`      → `tests/unit/scripts/test_foo.py`
     · `alembic/env.py`      → `tests/unit/migrations`
+    · `tests/unit/gate/test_engine.py` → 그 파일 자신 (도우미 · conftest 는 예전 규칙)
 
     🔴 **왜 정확 대응 파일까지 보는가 (2026-07-19 회고 P2 D10)**: 이전 판은 `len(parts) < 2`
     이면 무조건 collection 스모크로 **강등**했다. 그런데 `src/` 직속 7파일 중 **6개가 정확히
@@ -207,6 +249,8 @@ def derive_test_target(path, repo=None):
     if root is None:
         return None
     repo = repo or Path(__file__).resolve().parents[2]
+    if root == _TESTS_ROOT:
+        return _own_test_file(path, repo)
     parts = [p for p in rest.split("/") if p]
     if not parts:
         return None
