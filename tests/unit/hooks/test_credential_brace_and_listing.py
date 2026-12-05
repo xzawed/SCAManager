@@ -135,6 +135,48 @@ def test_a_runner_in_front_of_the_listing_or_the_opener_is_seen_through(hook, tr
     assert _verdict(hook, command, tree)
 
 
+# 나열 명령(find · ls) 앞의 셸 키워드 · eval · 실행 감싸개(원장 #1963 «정할 것» 21) — 원래 판정은 첫 낱말이 find 일 때만 본다
+# shell keywords, eval and runners in front of a listing command
+_PEELED_LISTING_READS = [
+    "env find . | xargs cat",
+    "nice -n 5 find . | xargs cat",
+    "timeout 5 find . | xargs cat",
+    "stdbuf -oL find . | xargs cat",
+    "eval find . | xargs cat",
+    "eval 'find .' | xargs cat",  # eval 은 인자를 이어 다시 읽는다 / eval re-reads its joined arguments
+    "env eval find . | xargs cat",
+    "if true; then find . | xargs cat; fi",
+    "while true; do find . | xargs cat; done",
+    "for d in .; do find $d | xargs cat; done",
+    "! find . | xargs cat",
+    "if true; then env find . | xargs cat; fi",
+    "cat $(env find .)",
+    "cat $(eval find .)",
+    "cat $(if true; then find .; fi)",
+    "eval ls -A | xargs cat",
+    "cat $(eval ls -A)",
+    # Cursor 검토(#1996) — eval 은 앞의 `--` 하나를 옵션 끝으로 받는다 / eval takes one leading `--` as end of options
+    "eval -- find . | xargs cat",
+    "eval -- ls -A | xargs cat",
+    "command eval -- find . | xargs cat",
+    "cat $(eval -- find .)",
+]
+
+
+@pytest.mark.parametrize("command", _PEELED_LISTING_READS)
+def test_a_keyword_eval_or_runner_in_front_of_the_listing_is_seen_through(hook, tree, command):
+    """🔴 키워드 · eval · 감싸개 뒤의 find · ls 도 같은 나열 모형을 받는다 — 셸은 그 뒤 명령을 그대로 돌린다.
+    find and ls behind a shell keyword, eval or a runner get the same listing model."""
+    assert _verdict(hook, command, tree)
+
+
+def test_a_peeled_find_in_the_original_verdict_is_unchanged(hook, tree):
+    """원래 판정(PowerShell 포함)은 바뀌지 않는다 — 벗긴 find 는 Bash 의 더한 판정에서만 본다.
+    The original verdict is unchanged; the peeled find is judged only in the Bash-only added judgement."""
+    assert hook._find_call("env find .") is None
+    assert hook._find_call("env find .", peel=True)[0] == ["."]
+
+
 # witness-corpus: GNU ls 가 받는 긴 옵션의 줄임 · 붙은 값 — 표의 이름과 글자가 같지 않다(모르면 -a -R 로 본다)
 _ABBREVIATED_LS_OPTIONS = ["ls --almost | xargs cat", "ls --recur | xargs cat", "ls --width=80 -A | xargs cat",
                            "ls -fl | xargs cat"]
@@ -206,6 +248,17 @@ _HONEST = [
     'echo "$(echo $(date))" | xargs echo',
     # 형제 치환은 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / siblings are not nesting
     "cat " + " ".join(f"$(echo a{i})" for i in range(8)),
+    # 벗긴 find 도 고르는 이름을 본다(«정할 것» 21) / a peeled find still checks what it selects
+    "env find src -name '*.py' | xargs wc -l",
+    "timeout 5 find src -name '*.py' | xargs cat",
+    "if true; then find src -name '*.py' | xargs cat; fi",
+    "eval find src -name '*.py' | xargs grep -n TODO",
+    "nice find . | wc -l",
+    "env find . -name '*.py'",
+    # Cursor 검토(#1996) — 벗긴 find 의 묶음 괄호는 시작 경로가 아니다 / grouping parens are not start paths
+    "env find src \\( -name '*.py' -o -name '*.md' \\) | xargs wc -l",
+    "if true; then find src \\( -name '*.py' \\) | xargs cat; fi",
+    "timeout 5 find src \\( -name '*.py' \\) -print | xargs cat",
 ]
 
 
@@ -275,6 +328,7 @@ def test_nesting_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
     ("_brace_segments", "find . | xargs cat"),
     ("_substitution_reads", "echo $(date); find . | xargs cat"),
     ("_ls_reads_dotenv", "grep -r KEY ."),
+    ("_listing_command", "find . | xargs cat"),
 ])
 def test_a_failure_in_the_added_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch, helper, command):
     """🔴 더한 판정은 원래 판정이 모두 끝난 뒤에만 돈다 — 거기서 예외가 나도 원래 판정의 거부는 선다. 예외는 훅 main() 에서

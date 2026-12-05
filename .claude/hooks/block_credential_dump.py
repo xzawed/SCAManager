@@ -1658,15 +1658,22 @@ _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", 
 _FIND_GLOBAL_OPTIONS = frozenset({"-h", "-l", "-p"})
 
 
-def _find_call(stage):
+def _find_call(stage, peel=False):
     """명령 자리의 find → (시작 경로들, [(시험, 패턴)], 전부 고른다고 볼 것인가, 실행 술어가 있나) — find 가 아니면 None.
+    peel 이면 앞의 셸 키워드 · eval · 실행 감싸개를 걷고 본다(`_listing_command` — Bash 의 더한 판정만 쓴다).
     낱말은 셸 규칙으로 나눈다 — `\\(` · `\\;` 를 경로 구분자로 바꾸면 시작 경로를 잘못 읽는다(Grok 반례 검토 중 실측).
     부정 · 링크 대상 시험이 있으면 전부 고른다고 본다(막는 쪽).
     find at the command position as (start paths, [(test, pattern)], select-all?, runs a command?); words are
     split with shell rules — turning `\\(` into a path separator misread the start paths."""
-    head, words = _command_words(stage)
-    if head != "find":
-        return None
+    if peel:
+        found = _listing_command(stage, _FIND_HEADS)
+        if found is None:
+            return None
+        head, words = found
+    else:
+        head, words = _command_words(stage)
+        if head != "find":
+            return None
     i = 0
     while i < len(words) and (words[i].lower() in _FIND_GLOBAL_OPTIONS or re.fullmatch(r"-O\d*", words[i])):
         i += 1
@@ -1722,11 +1729,12 @@ def _find_may_select(files, start, tests, select_all):
     return False
 
 
-def _find_reads_dotenv(stages):
+def _find_reads_dotenv(stages, peel=False):
     """find 가 찾은 파일을 실행 술어나 «이름만 다루지 않는» 뒤 단계로 넘기고, 그 find 가 .env 꼴 파일을 고를 수 있는가.
+    peel 이면 키워드 · eval · 감싸개 뒤의 find 도 본다(`_find_call`).
     Does a find hand its matches to a command or a non-name-only later stage, and could it select a .env file?"""
     for i, stage in enumerate(stages):
-        call = _find_call(stage)
+        call = _find_call(stage, peel)
         if call is None:
             continue
         starts, tests, select_all, runs = call
@@ -1749,6 +1757,39 @@ def _find_reads_dotenv(stages):
 _NAME_OPENERS = frozenset({"xargs", "parallel", "while", "until", "sh", "bash", "zsh", "dash", "ksh", "source", ".",
                            "eval"})
 _LS_READ = ("ls → 내용 읽기 — ls 가 낸 .env 까지 읽는다", _SAFE_SEARCH)
+_FIND_READ = ("find → 내용 읽기 — find 가 고른 .env 까지 읽는다", _SAFE_SEARCH)
+_FIND_HEADS = frozenset({"find"})
+
+
+def _listing_command(stage, heads):
+    """나열 명령(heads)의 (머리, 낱말) — 앞의 셸 키워드(`then find .` · `do find $d` · `! find .`) · 실행 감싸개는 운영 판정의
+    벗기기(`_audit_stage_head`)로, eval 은 여기서 걷는다(«정할 것» 21). eval 은 인자를 공백으로 이어 다시 읽으므로 그 글자로 다시
+    본다(앞의 `--` 하나는 옵션 끝이다) — 걷을 때마다 글자가 줄어 끝난다. 벗긴 낱말의 괄호는 `_command_words` 처럼 걷는다 — find 의
+    묶음 괄호가 시작 경로가 되지 않게(Cursor #1996). 아니면 None.
+    (head, words) of a listing command behind shell keywords, runners (the production peel) and eval; None otherwise."""
+    text = stage
+    while True:
+        head, words = _command_words(text)
+        if head not in heads and head != "eval":
+            head, words = _audit_stage_head(text)
+            words = [w for w in (t.strip("(){}") for t in words) if w]
+        if head in heads:
+            return head, words
+        if head == "eval" and words[:1] == ["--"]:
+            words = words[1:]
+        joined = " ".join(words)
+        if head != "eval" or not words or len(joined) >= len(text):
+            return None
+        text = joined
+
+
+def _bash_listing_read(segment):
+    """Bash 의 더한 판정이 보는 나열 모형 — ls 나열 · 키워드 · eval · 감싸개 뒤의 find(N06-b · «정할 것» 21).
+    The listing models of the Bash-only added judgement: ls listings and a peeled find."""
+    stages = _split_stages(segment)
+    if _ls_reads_dotenv(stages):
+        return _LS_READ
+    return _FIND_READ if _find_reads_dotenv(stages, peel=True) else None
 _LS_HEADS = frozenset({"ls", "dir", "vdir"})
 _LS_BOOLEAN_SHORTS = frozenset("1aAbBcCdfFgGhHiklLmnNopqQrRsStuUvxXZ")
 _LS_VALUED_SHORTS = frozenset("ITw")
@@ -1766,12 +1807,10 @@ _LS_FLAG_LONGS = frozenset({"--author", "--escape", "--ignore-backups", "--dired
 def _ls_call(stage):
     """ls 의 (점 이름까지 내는가, 재귀인가, 폴더 자신만 내는가, 대상들) 또는 None — 모르는 옵션은 점 이름 · 재귀로 본다.
     (dot names, recursive, the folder itself only, targets) of an ls stage; unknown options mean dots and recursion."""
-    head, words = _command_words(stage)
-    if head not in _LS_HEADS:
-        # 실행 감싸개 뒤의 ls(`env ls -A` · `timeout 5 ls`) — 운영 판정의 벗기기로 / ls behind a runner, peeled
-        head, words = _audit_stage_head(stage)
-        if head not in _LS_HEADS:
-            return None
+    found = _listing_command(stage, _LS_HEADS)
+    if found is None:
+        return None
+    _head, words = found
     dots = recursive = only_self = False
     targets, take, options_done = [], False, False
     for w in words:
@@ -2085,7 +2124,7 @@ def _decide_segment(segment, marked=None):
     # find 가 찾은 파일을 읽게 넘긴다 — find 의 `*` 는 점 파일도 집고 아래 폴더까지 내려간다(R-3).
     # find hands its matches to a reader; its `*` matches dot-files and it descends.
     if _find_reads_dotenv(stages):
-        return "find → 내용 읽기 — find 가 고른 .env 까지 읽는다", _SAFE_SEARCH
+        return _FIND_READ
     data_stages = _data_argument_stages(stages)
     for i, stage in enumerate(stages):
         for matcher, reason, neutralizers, hint in _BLOCKED:
@@ -2437,8 +2476,9 @@ def _decide_bash_forms(command, segments):
     원래 판정의 거부를 지우지 못한다.
     More judgement of what Bash really runs, only after the original verdict allowed; it can only add denials."""
     for segment in segments:
-        if _ls_reads_dotenv(_split_stages(segment)):
-            return _LS_READ
+        found = _bash_listing_read(segment)
+        if found:
+            return found
     expanded = _brace_segments(command, segments)
     if expanded is None:
         return _BRACE_TOO_LARGE
@@ -2461,8 +2501,8 @@ def _decide_bash_forms(command, segments):
 
 
 def _decide_bash_segment(segment, marked=None):
-    """원래 세그먼트 판정 + ls 나열 모형 / the segment verdict plus the ls listing model."""
-    return _decide_segment(segment, marked) or (_LS_READ if _ls_reads_dotenv(_split_stages(segment)) else None)
+    """원래 세그먼트 판정 + 나열 모형(`_bash_listing_read`) / the segment verdict plus the listing models."""
+    return _decide_segment(segment, marked) or _bash_listing_read(segment)
 
 
 # ── Bash 가 실제로 돌릴 꼴 — 중괄호 확장 · 치환이 넘기는 이름 (원장 #1963 N06-a · N06-b) ─────────────────────────
