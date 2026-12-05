@@ -170,6 +170,49 @@ def test_a_keyword_eval_or_runner_in_front_of_the_listing_is_seen_through(hook, 
     assert _verdict(hook, command, tree)
 
 
+# 셸 글자(`bash -c '…'` · `eval '…'`)는 셸이 다시 읽어 돌린다 — 그 글자도 Bash 판정 전체를 받는다(원장 #1963 N06-d).
+# Shell text that a shell re-reads and runs gets the whole Bash verdict too.
+_SHELL_SCRIPT_READS = [
+    "bash -c 'find . | xargs cat'",
+    'sh -c "find . | xargs cat"',
+    "bash -c 'ls -A | xargs cat'",
+    "bash -c 'cat $(find .)'",
+    "env bash -c 'find . | xargs cat'",
+    "bash -c 'cat .env{,.local}'",  # 안쪽 글자도 중괄호를 펼친다(Grok 설계 검토 반례) / the inner text is brace-expanded too
+    "bash -c 'find . -name .env -exec cat {} +'",
+    "bash -lc 'find . | xargs cat'",
+    "bash -o pipefail -c 'find . | xargs cat'",
+    "timeout 5 bash -c 'find . | xargs cat'",
+    "if true; then bash -c 'find . | xargs cat'; fi",
+    "bash -c 'cd src && cd .. && find . | xargs cat'",
+    "bash <<< 'find . | xargs cat'",
+    "bash -c \"bash -c 'find . | xargs cat'\"",
+    "eval 'cat .env{,.local}'",
+    "eval 'cat $(find .)'",
+    # 셸 글자의 출력이 뒤 단계로 흐른다 / the script's output flows on to a later stage
+    "bash -c 'find .' | xargs cat",
+    "sh -c 'ls -A' | xargs cat",
+    "bash -c 'cd src; find ..' | xargs cat",
+    "cat $(bash -c 'find .')",
+]
+
+
+@pytest.mark.parametrize("command", _SHELL_SCRIPT_READS)
+def test_shell_text_a_shell_runs_is_judged_like_the_command_itself(hook, tree, command):
+    """🔴 셸 · eval 이 다시 읽는 글자도 같은 판정을 받는다 — 맨 위에서 막히는 꼴은 글자 안에서도 막힌다.
+    Text a shell or eval runs gets the same verdict as a command at the top level."""
+    assert _verdict(hook, command, tree)
+
+
+def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
+    """🔴 겹친 셸 글자를 따라가는 깊이를 넘으면 막는다(못 재면 막는 쪽) — 한도 안에서는 같은 꼴이 통과한다.
+    Shell text nested deeper than the followed depth is denied; within the limit the same command passes."""
+    command = "bash -c \"bash -c 'echo hi'\""
+    assert _verdict(hook, command, tree) is None
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_MAX_DEPTH", 1)
+    assert _verdict(hook, command, tree)
+
+
 def test_a_peeled_find_in_the_original_verdict_is_unchanged(hook, tree):
     """원래 판정(PowerShell 포함)은 바뀌지 않는다 — 벗긴 find 는 Bash 의 더한 판정에서만 본다.
     The original verdict is unchanged; the peeled find is judged only in the Bash-only added judgement."""
@@ -259,6 +302,20 @@ _HONEST = [
     "env find src \\( -name '*.py' -o -name '*.md' \\) | xargs wc -l",
     "if true; then find src \\( -name '*.py' \\) | xargs cat; fi",
     "timeout 5 find src \\( -name '*.py' \\) -print | xargs cat",
+    # 셸 글자 안의 정직한 꼴(N06-d) / honest shell text
+    "bash -c 'find src -name \"*.py\" | xargs wc -l'",
+    "bash -c 'ls src | head'",
+    "sh -c 'cd src && ls -A'",
+    "bash -c 'cat src/pkg/a.py'",
+    "bash -c 'echo hi'",
+    "bash -c 'for f in src/pkg/*.py; do wc -l \"$f\"; done'",
+    "bash -c 'git log --oneline -3'",
+    "bash -c 'find src -name \"*.py\"' | xargs wc -l",
+    "bash -c 'ls -A' | wc -l",
+    "eval 'echo hi'",
+    "bash -c 'cat \"$1\"' _ src/pkg/a.py",
+    "bash -n scripts/check.sh",
+    "bash ./scripts/check.sh",
 ]
 
 
@@ -329,6 +386,7 @@ def test_nesting_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
     ("_substitution_reads", "echo $(date); find . | xargs cat"),
     ("_ls_reads_dotenv", "grep -r KEY ."),
     ("_listing_command", "find . | xargs cat"),
+    ("_shell_script_reads", "find . | xargs cat"),
 ])
 def test_a_failure_in_the_added_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch, helper, command):
     """🔴 더한 판정은 원래 판정이 모두 끝난 뒤에만 돈다 — 거기서 예외가 나도 원래 판정의 거부는 선다. 예외는 훅 main() 에서
