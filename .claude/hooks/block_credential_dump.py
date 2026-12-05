@@ -1814,8 +1814,14 @@ _FIND_RUN_PRIMARIES = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _FIND_VALUE_TESTS = _FIND_PATTERN_PRIMARIES | _FIND_REGEX_PRIMARIES | _FIND_UNMODELLED_TESTS
 # 무해한 재지정 — 버리기(`/dev/null`) · 표준 오류를 표준 출력으로 · 그 반대. 이것을 걷은 뒤 `>` 가 남거나 tee · -fprint · -fls 가
 # 있으면 명령의 출력이 어딘가에 남을 수 있다 / harmless redirections; anything else may persist output
-_HARMLESS_REDIRECTS = re.compile(r"(?:[0-9]|&)?>>?\s*/dev/null\b|[12]>&[12]|>&2")
-_PERSISTING_WORDS = re.compile(r"\btee\b|-fprint|-fls\b")
+# 대상 낱말이 거기서 끝나야 무해하다 — `/dev/null.x` · `>&envs.txt`(파일로 보낸다)는 아니다(커밋 보안 검토)
+# the target must end there: `/dev/null.x` and `>&file` write a file
+_REDIRECT_END = r"(?=\s|$|[;&|)])"
+_HARMLESS_REDIRECTS = re.compile(r"(?:[0-9]|&)?>>?\s*/dev/null" + _REDIRECT_END + r"|[0-9]*>&(?:[0-9]+|-)" + _REDIRECT_END)
+# 출력 파일을 받는 명령 · 옵션 — tee · find 의 -fprint/-fls · `sort -o` · 위치 인자 둘의 `uniq 입력 출력`(커밋 보안 검토)
+# commands and options that write their output to a file
+_PERSISTING_WORDS = re.compile(r"\btee\b|-fprint|-fls\b|\bsort\b[^|;&]*\s(?:-[A-Za-z]*o|--output)"
+                               r"|\buniq\b(?:\s+-\S+)*\s+(?:-|[^\s|;&<>-]\S*)\s+[^\s|;&<>-]")
 
 
 def _names_may_persist(command):
