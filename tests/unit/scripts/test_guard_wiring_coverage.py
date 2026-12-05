@@ -45,6 +45,10 @@ _ADVISORY_ALLOWLIST: dict[str, str] = {
     # 두 훅이 같은 함수를 쓰는지 잰다). / A shared helper imported by two wired hooks; not a hook itself.
     "git_bash_paths":
         "공유 헬퍼 — credential 훅 · 게시 전 검사가 불러 쓰는 Git Bash 경로 규칙(원장 #1940 M06 P1-24)",
+    # 훅이 아니라 credential 훅이 불러 쓰는 허락 목록이다(`tests/unit/hooks/test_credential_honest_shapes.py` 가 훅 프로세스로
+    # 끝까지 잰다). / Imported by the wired credential hook; not a hook itself.
+    "credential_honest_shapes":
+        "credential 훅이 불러 쓰는 정직한 평평한 명령 허락 목록 — 그 자체는 훅이 아니다(원장 #1963 N06 P2-56 · P2-57 · P2-58)",
 }
 
 

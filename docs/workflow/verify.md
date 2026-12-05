@@ -99,6 +99,9 @@
    (`.claude/hooks/block_credential_dump.py` 머리 docstring). 막는 훅은 `deny` 만 낸다 — bypass 모드에서는 `ask` 가 창 없이 통과한다.
    막는 훅 항목에는 `"onFailure": "block"` 을 둔다 — 훅이 시작하지 못하거나 죽거나 시간을 넘기면 그 호출을 막는다.
    그래서 시간 제한은 30초 이상으로 둔다 — PC 가 바쁘면 훅 시작만으로 10초를 넘겨 모든 셸 호출이 막힌다.
+   credential 훅의 오탐은 판정에 셸 흉내를 더해 고치지 않는다 — 평평한 명령의 허락 목록(`.claude/hooks/credential_honest_shapes.py`)이
+   Bash 가 돌릴 꼴로 바꿔 같은 판정을 다시 받게 하고, 차등 시험이 «원래 판정은 막고 새 판정은 여는» 집합을 정직한 꼴 목록과
+   대조한다(`tests/unit/hooks/test_credential_honest_shapes.py::def test_only_the_honest_shapes_loosen_and_all_are_inside_the_grammar`).
 2. 에이전트에게 알릴 것은 stdout 전체를 JSON 한 개로 낸다 — `hookSpecificOutput.additionalContext`(에이전트) ·
    `systemMessage`(사람). PreToolUse · PostToolUse 의 plain stdout 은 디버그 로그로만 간다. 시험(`tests/unit/hooks/`)은
    출력을 JSON 으로 파싱해 채널까지 단언한다.
