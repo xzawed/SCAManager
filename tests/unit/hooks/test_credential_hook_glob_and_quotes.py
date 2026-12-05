@@ -100,6 +100,10 @@ def test_bash_braces_next_to_a_folder_glob_stay_unknown(tree, command):
     pytest.param("find . -name .env | sort --outp=envs.txt; xargs cat < envs.txt", id="sort-output-abbreviation"),
     pytest.param("find . -name .env | sort '-o' envs.txt; xargs cat < envs.txt", id="sort-quoted-output-option"),
     pytest.param("find . -name .env | uniq -f 1 - envs.txt; xargs cat < envs.txt", id="uniq-value-option-then-output"),
+    # 커밋 보안 검토 7차 — 낱말 가운데 `#` · 입력 재지정 뒤의 출력 옵션
+    pytest.param("find . -name .env | sort -t# -o envs.txt; xargs cat < envs.txt", id="sort-hash-separator"),
+    pytest.param("find . -name .env > /dev/null; find . -name .env | sort < /dev/stdin -o envs.txt; xargs cat < envs.txt",
+                 id="sort-output-after-an-input-redirect"),
 ])
 def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, command):
     """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — 고른 이름을 파일로 남기면 다른 세그먼트가 읽는다. 패턴 값을 빼지 않는다(main 처럼)."""

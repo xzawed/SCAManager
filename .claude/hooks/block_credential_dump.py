@@ -1858,6 +1858,7 @@ def _names_may_persist(command):
     try:
         lexer = shlex.shlex(rest, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # shlex 는 낱말 가운데 `#` 도 주석으로 읽는다(`sort -t# -o f` — 커밋 보안 검토) / keep `#` in words
         words = list(lexer)
     except ValueError:
         return bool(re.search(r"\b(?:sort|uniq)\b", rest))
@@ -1865,10 +1866,16 @@ def _names_may_persist(command):
         name = _command_name(word)
         if name not in ("sort", "uniq"):
             continue
-        args = []
+        args, skip = [], False
         for arg in words[k + 1:]:
-            if arg and all(ch in "|&;()<>" for ch in arg):
+            if skip:
+                skip = False  # 입력 재지정의 대상 / the target of an input redirection
+                continue
+            if arg and all(ch in "|&;()" for ch in arg):
                 break  # 다음 명령 · 단계 / the next command or stage
+            if arg and all(ch in "<>&" for ch in arg):
+                skip = True  # `< 파일` 뒤에도 인자가 이어진다(`sort < in -o out` — 커밋 보안 검토) / args continue after it
+                continue
             args.append(arg)
         if _sort_uniq_writes(args, name):
             return True
