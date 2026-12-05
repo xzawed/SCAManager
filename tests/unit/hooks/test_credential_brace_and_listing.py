@@ -211,6 +211,23 @@ def test_shell_text_a_shell_runs_is_judged_like_the_command_itself(hook, tree, c
     assert _verdict(hook, command, tree)
 
 
+# witness-corpus: 셸 글자를 돌리지만 셸 이름 목록(_PROD_SHELL_WRAPPERS)에 없는 머리 — 운영 판정의 벗기기가 셸로 바꾼다
+_SHELL_TEXT_RUNNERS = [
+    "watch -n 1 'find . | xargs cat'",
+    "watch 'ls -A | xargs cat'",
+    "timeout 5 watch 'find . | xargs cat'",
+    "flock /tmp/l -c 'find . | xargs cat'",
+    "flock /tmp/l --command 'cat $(find .)'",
+]
+
+
+@pytest.mark.parametrize("command", _SHELL_TEXT_RUNNERS)
+def test_a_runner_that_hands_its_text_to_a_shell_is_judged_like_one(hook, tree, command):
+    """🔴 watch · `flock -c` 는 글자를 셸로 돌린다 — 셸 이름이 없어도 같은 재판정을 받는다.
+    watch and flock -c run their text through a shell; that text is judged too."""
+    assert _verdict(hook, command, tree)
+
+
 def test_a_cd_inside_shell_text_moves_where_the_listing_runs(hook, tree):
     """🔴 셸 글자 안의 cd 도 작업 폴더 후보를 늘린다 — src 에서 돈 `cd ..` 뒤의 find 는 뿌리의 .env 를 고른다.
     A cd inside shell text adds a working-folder candidate too."""
@@ -330,6 +347,8 @@ _HONEST = [
     "bash -c 'cat \"$1\"' _ src/pkg/a.py",
     "bash -n scripts/check.sh",
     "bash ./scripts/check.sh",
+    "watch -n 1 'ls src | wc -l'",
+    "flock /tmp/l -c 'git status'",
 ]
 
 
