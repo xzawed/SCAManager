@@ -1748,6 +1748,7 @@ def _find_reads_dotenv(stages):
 # options count as -a and -R.
 _NAME_OPENERS = frozenset({"xargs", "parallel", "while", "until", "sh", "bash", "zsh", "dash", "ksh", "source", ".",
                            "eval"})
+_LS_READ = ("ls → 내용 읽기 — ls 가 낸 .env 까지 읽는다", _SAFE_SEARCH)
 _LS_HEADS = frozenset({"ls", "dir", "vdir"})
 _LS_BOOLEAN_SHORTS = frozenset("1aAbBcCdfFgGhHiklLmnNopqQrRsStuUvxXZ")
 _LS_VALUED_SHORTS = frozenset("ITw")
@@ -2070,8 +2071,6 @@ def _decide_segment(segment, marked=None):
     # find hands its matches to a reader; its `*` matches dot-files and it descends.
     if _find_reads_dotenv(stages):
         return "find → 내용 읽기 — find 가 고른 .env 까지 읽는다", _SAFE_SEARCH
-    if _CONTEXT["shell"] == "bash" and _ls_reads_dotenv(stages):
-        return "ls → 내용 읽기 — ls 가 낸 .env 까지 읽는다", _SAFE_SEARCH
     data_stages = _data_argument_stages(stages)
     for i, stage in enumerate(stages):
         for matcher, reason, neutralizers, hint in _BLOCKED:
@@ -2408,21 +2407,42 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
     marked_segments = _all_segments(marked) if marked != command else segments
     if len(marked_segments) != len(segments):
         marked_segments = segments  # 나뉨이 어긋나면 표지를 쓰지 않는다 / never trust a misaligned split
-    pairs = list(zip(segments, marked_segments))
-    bash = shell == "bash"
-    if bash:
-        # 중괄호를 펼친 꼴도 판정받는다(N06-a) — 더하기만 한다 / brace-expanded forms are judged too (adds only)
-        expanded = _brace_segments(command, segments)
-        if expanded is None:
-            return _BRACE_TOO_LARGE
-        pairs += [(s, _mark_quoted_literals(s)) for s in expanded]
-    for segment, _ in pairs:
+    for segment in segments:
         _follow_directory_change(segment)
-    for segment, marked_segment in pairs:
-        found = _decide_segment(segment, marked_segment) or (bash and _substitution_reads(segment))
+    for segment, marked_segment in zip(segments, marked_segments):
+        found = _decide_segment(segment, marked_segment)
+        if found:
+            return found
+    return _decide_bash_forms(command, segments) if shell == "bash" else None
+
+
+def _decide_bash_forms(command, segments):
+    """원래 판정이 통과시킨 Bash 명령을 Bash 가 실제로 돌릴 꼴로 더 판정한다(N06-a · N06-b) — ls 나열 · 중괄호를 펼친 꼴 ·
+    치환이 넘기는 이름. 원래 판정이 모두 끝난 뒤에만 돌아 막는 쪽만 넓힌다: 여기서 예외가 나도(훅 main() 의 «판정 불가»)
+    원래 판정의 거부를 지우지 못한다.
+    More judgement of what Bash really runs, only after the original verdict allowed; it can only add denials."""
+    for segment in segments:
+        if _ls_reads_dotenv(_split_stages(segment)):
+            return _LS_READ
+    expanded = _brace_segments(command, segments)
+    if expanded is None:
+        return _BRACE_TOO_LARGE
+    for segment in expanded:
+        _follow_directory_change(segment)
+    for segment in expanded:
+        found = _decide_bash_segment(segment, _mark_quoted_literals(segment))
+        if found:
+            return found
+    for segment in (*segments, *expanded):
+        found = _substitution_reads(segment)
         if found:
             return found
     return None
+
+
+def _decide_bash_segment(segment, marked=None):
+    """원래 세그먼트 판정 + ls 나열 모형 / the segment verdict plus the ls listing model."""
+    return _decide_segment(segment, marked) or (_LS_READ if _ls_reads_dotenv(_split_stages(segment)) else None)
 
 
 # ── Bash 가 실제로 돌릴 꼴 — 중괄호 확장 · 치환이 넘기는 이름 (원장 #1963 N06-a · N06-b) ─────────────────────────
@@ -2701,7 +2721,7 @@ def _substitution_reads(segment):
                 piped = [body, *rest]
             else:
                 piped = [body, f"xargs {before}{after}", *rest]
-            if _decide_segment(" | ".join(piped)):
+            if _decide_bash_segment(" | ".join(piped)):
                 return _SUBSTITUTION_READ
     return None
 

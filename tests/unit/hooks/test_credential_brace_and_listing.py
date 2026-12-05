@@ -190,6 +190,23 @@ def test_an_expansion_too_large_to_see_is_denied(hook, tree, monkeypatch):
     assert _verdict(hook, "echo {a,b,c}", tree)
 
 
+@pytest.mark.parametrize(("helper", "command"), [
+    ("_brace_segments", "find . | xargs cat"),
+    ("_substitution_reads", "echo $(date); find . | xargs cat"),
+    ("_ls_reads_dotenv", "grep -r KEY ."),
+])
+def test_a_failure_in_the_added_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch, helper, command):
+    """🔴 더한 판정은 원래 판정이 모두 끝난 뒤에만 돈다 — 거기서 예외가 나도 원래 판정의 거부는 선다. 예외는 훅 main() 에서
+    «판정 불가» 가 되고 운영 · 자격 표지가 없으면 막지 않는다 — 원래 거부를 지우면 푸는 쪽이 된다. 명령은 그 장치가 원래 판정보다
+    앞에 놓이면 원래 거부를 가리는 꼴이다(뒤 세그먼트 · 같은 세그먼트의 뒤 규칙).
+    The added judgement runs only after the original one; its exception cannot erase an original denial."""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("added judgement failed")
+
+    monkeypatch.setattr(hook, helper, boom)
+    assert _verdict(hook, command, tree)
+
+
 def test_powershell_braces_are_script_blocks_not_expansions(hook, tree):
     """PowerShell 의 중괄호는 스크립트 블록이다 — 펼치지 않는다 / PowerShell is not brace-expanded."""
     assert hook.decide_with_hint("Get-ChildItem src | ForEach-Object { $_.Name }", str(tree), "powershell") is None
