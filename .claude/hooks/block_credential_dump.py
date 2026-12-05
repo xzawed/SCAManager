@@ -543,7 +543,7 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 #    cd 추적이 틀려도 판정이 느슨해지지 않도록, 상대 경로는 후보 모두에서 깨끗해야 통과한다(13차 HIGH).
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
-_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False}
+_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False, "script_depth": 0}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -2452,7 +2452,7 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
     The verdict on the command as written. Every cd first grows the cwd candidates (never shrinks them);
     then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell, certified=certified,
-                    dotglob=bool(command and _DOTGLOB.search(command)))
+                    dotglob=bool(command and _DOTGLOB.search(command)), script_depth=0)
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
@@ -2494,15 +2494,83 @@ def _decide_bash_forms(command, segments):
     outer = [part for text in dict.fromkeys((command, whole))
              for part in _split_outside_substitutions(text, _split_segments)]
     for segment in dict.fromkeys((*segments, *expanded, *outer)):
-        found = _substitution_reads(segment)
+        found = _substitution_reads(segment) or _shell_script_reads(segment)
         if found:
             return found
     return None
 
 
 def _decide_bash_segment(segment, marked=None):
-    """원래 세그먼트 판정 + 나열 모형(`_bash_listing_read`) / the segment verdict plus the listing models."""
-    return _decide_segment(segment, marked) or _bash_listing_read(segment)
+    """원래 세그먼트 판정 + 나열 모형(`_bash_listing_read`) + 셸 글자(`_shell_script_reads`).
+    The segment verdict plus the listing models and the shell text it runs."""
+    return _decide_segment(segment, marked) or _bash_listing_read(segment) or _shell_script_reads(segment)
+
+
+# ── 셸 · eval 이 다시 읽는 글자 (원장 #1963 N06-d) ───────────────────────────────────────────────────────────────────
+# `bash -c '…'` · `sh <<< '…'` · `eval '…'` 의 글자는 셸이 명령으로 다시 읽어 돌린다 — 그 글자도 Bash 판정 전체(원래 판정 ·
+# 더한 판정)를 받는다. 그 단계가 다른 단계와 파이프로 이어졌으면 글자의 세그먼트를 그 자리에 넣은 파이프라인도 본다. 깊이를
+# 넘으면 막는다. Shell text a shell or eval runs gets the whole Bash verdict; deeper than the limit is denied.
+_SHELL_SCRIPT_MAX_DEPTH = 4
+_SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊어 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
+
+
+def _shell_scripts(stage):
+    """단계가 셸 글자로 돌리는 명령 글자들 — 셸의 `-c` · `<<<` 글자(운영 판정의 해석), eval 의 이은 인자. 운영 판정의 낱말은
+    양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례) 떼기 전 낱말로 고친 글자도 낸다.
+    The command texts a stage runs as shell text, also rebuilt from the words before their end brackets were stripped."""
+    head, rest = _audit_stage_head(stage)
+    if head in _PROD_SHELL_WRAPPERS:
+        script = _prod_shell_scan(rest)[0]
+    elif head == "eval":
+        script = _audit_unwrap(head, rest)
+    else:
+        return []
+    if not script or not script.strip():
+        return []
+    raw = _shell_words(stage)
+    if head == "eval":
+        args = raw[raw.index("eval") + 1:] if "eval" in raw else []
+        return list(dict.fromkeys((script, " ".join(args[1:] if args[:1] == ["--"] else args))))
+    return list(dict.fromkeys((script, *(word for word in raw if (word.strip("(){}") or word) == script))))
+
+
+def _shell_script_reads(segment):
+    """세그먼트의 단계가 돌리는 셸 글자의 Bash 판정 — 파이프로 이어졌으면 그 단계 자리에 글자의 세그먼트를 넣은 파이프라인도
+    본다(`bash -c 'find .' | xargs cat`). The Bash verdict on the shell text a stage runs, spliced into its pipeline too."""
+    stages = _split_stages(segment)
+    for i, stage in enumerate(stages):
+        scripts = _shell_scripts(stage)
+        if not scripts:
+            continue
+        if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH:
+            return _SHELL_SCRIPT_TOO_DEEP
+        texts = list(scripts)
+        if len(stages) > 1:
+            texts += [" | ".join((*stages[:i], part, *stages[i + 1:]))
+                      for script in scripts for part in _all_segments(script)]
+        certified = _CONTEXT["certified"]
+        _CONTEXT.update(script_depth=_CONTEXT["script_depth"] + 1, certified=False)
+        try:
+            found = next(filter(None, map(_decide_bash_text, texts)), None)
+        finally:
+            _CONTEXT.update(script_depth=_CONTEXT["script_depth"] - 1, certified=certified)
+        if found:
+            return found
+    return None
+
+
+def _decide_bash_text(text):
+    """명령 글자의 Bash 판정 — 원래 판정 다음 더한 판정. 작업 폴더 후보는 늘기만 한다(글자 안의 cd 도 더한다).
+    The Bash verdict on command text: the original one, then the added one; cwd candidates only grow."""
+    text = _without_text_heredocs(text)
+    segments = _all_segments(text)
+    for segment in segments:
+        _follow_directory_change(segment)
+    for segment in segments:
+        found = _decide_segment(segment, _mark_quoted_literals(segment))
+        if found:
+            return found
+    return _decide_bash_forms(text, segments)
 
 
 # ── Bash 가 실제로 돌릴 꼴 — 중괄호 확장 · 치환이 넘기는 이름 (원장 #1963 N06-a · N06-b) ─────────────────────────
