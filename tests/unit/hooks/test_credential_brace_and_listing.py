@@ -68,6 +68,7 @@ _READS = [
     "cat \"$(echo 'a\"b')\" .env{,.local}",
     "echo `date`; cat \"a;b\" .env{,.local}",
     "py -3 - <<EOF\nit's\nEOF\ncat .env{,.local}",
+    "/bin/ls -a | xargs cat",  # Grok A3 — 경로로 부른 ls / ls called by path
 ]
 
 
@@ -136,6 +137,11 @@ _HONEST = [
     'echo "files=$(find . | wc -l)"',
     "ls -w 80 | xargs wc -l",
     "ls -Ad . | xargs cat",
+    "py -3 -m pytest $(ls src/pkg/*.py | grep -v b.py) -q",
+    "cat $(ls -t docs/*.md | head -1)",
+    'for f in $(ls docs); do echo "$f"; done',
+    "if true; then echo $(find .); fi",
+    "ls src 2>/dev/null | xargs wc -l",
 ]
 
 
