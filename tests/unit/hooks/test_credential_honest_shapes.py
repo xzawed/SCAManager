@@ -203,6 +203,14 @@ def test_a_folder_holding_a_dotenv_keeps_the_glob_denied(hook, tree):
     assert _verdict(hook, "cat src/*/*", tree)
 
 
+def test_an_entry_in_a_pattern_position_is_still_checked(hook, tree):
+    """🔴 패턴 없는 `grep -r src/*/` — 원래 판정은 첫 항목을 패턴으로 보고 읽기에서 뺀다. Bash 의 정렬이 다르면 그 항목이
+    검색 대상이 되므로, 펼친 항목은 자리와 무관하게 하나씩 통째로 대 본다(Grok A7 · 이 검사가 유일한 장치인 꼴)."""
+    (tree / "src" / "a").mkdir()
+    (tree / "src" / "a" / "prod.env").write_text("K=v\n", encoding="utf-8")
+    assert _verdict(hook, "grep -r src/*/", tree)
+
+
 def test_a_dot_folder_is_part_of_the_expansion(hook, tree):
     """🔴 펼치기는 Bash 가 고를 수 있는 것의 상위집합이다 — 물려받은 dotglob 이면 점 폴더도 집으므로 그 안의 .env 를 본다(Grok A5)."""
     (tree / "src" / ".cache").mkdir()
