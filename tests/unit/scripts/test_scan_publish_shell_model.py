@@ -409,9 +409,12 @@ def _unread_notes():
     tree = ast.parse(Path(scan.__file__).read_text(encoding="utf-8"))
     notes = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.JoinedStr) \
-                and any(isinstance(t, ast.Name) and t.id == "rewritten_note" for t in node.targets):
-            notes.add(node.value.values[0].value)  # f-string 의 앞 글자 / the literal head of the f-string
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "rewritten_note" for t in node.targets):
+            # `(f"…") if rewriter else None` 꼴 — 조건식의 참 갈래가 f-string 이다(고정 검토 wf_1abb9611-954: 조건식을 못 봐
+            # 이 갈래가 한 번도 안 돌았다) / the value is a conditional whose true branch is the f-string
+            value = node.value.body if isinstance(node.value, ast.IfExp) else node.value
+            if isinstance(value, ast.JoinedStr):
+                notes.add(value.values[0].value)  # f-string 의 앞 글자 / the literal head of the f-string
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append"
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "unread" and node.args):
             continue
@@ -428,6 +431,9 @@ def test_every_unread_reason_has_a_named_branch():
     import scripts.scan_publish as scan
     notes = _unread_notes()
     assert len(notes) >= 1, "모은 사유가 없다 — 이 시험이 아무것도 재지 않는다"
+    # 수집기 자기검사 — 글자 · 상수 · f-string 머리 세 갈래가 모두 실제로 모였다 / every collector branch really collected
+    assert any(note.startswith("(같은 명령에서 gh 앞의") for note in notes), "f-string 머리를 못 모았다"
+    assert scan._POWERSHELL_GH in notes, "모듈 상수를 못 모았다"
     unnamed = sorted(note for note in notes if scan._unread_branch(note) in ("other", "path"))
     assert not unnamed, unnamed
     assert scan._unread_branch("some/missing/path.md") == "path"
