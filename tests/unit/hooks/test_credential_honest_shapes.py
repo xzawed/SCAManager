@@ -274,6 +274,18 @@ def test_a_folder_too_big_to_walk_is_not_rewritten(hook, shapes, tree, monkeypat
     assert _rewrite(hook, shapes, "grep -rn TODO src/*/", tree) is None
 
 
+# witness-corpus: 파일을 만들 수 있는 명령 — Grok A6 · coreutils/findutils 매뉴얼의 출력 파일 · 생성 동작에서 가져왔다(허락 목록에서 뽑지 않음)
+_FILE_WRITERS = ["tee out", "split x part", "dd of=out", "touch x", "cp a b", "xargs touch", "install a b",
+                 "mkfifo p", "patch x"]
+
+
+@pytest.mark.parametrize("writer", _FILE_WRITERS)
+def test_a_file_writer_before_the_expansion_blocks_it(hook, shapes, tree, writer):
+    """🔴 펼치기 앞에서 파일 · 링크를 만들 수 있는 명령은 허락 목록 밖이다 — 실행 때 펼침이 달라질 수 있어 바꿔 쓰지 않는다."""
+    assert _rewrite(hook, shapes, f"{writer}; grep -rn TODO src/*/", tree) is None
+    assert _rewrite(hook, shapes, f"{writer} | grep -rn TODO src/*/", tree) is None
+
+
 @pytest.mark.parametrize("command", ["cd src/pkg/.. && grep -rn TODO */", "grep -rn TODO src/pkg/../*/"])
 def test_a_parent_segment_is_not_rewritten(hook, shapes, tree, command):
     """`..` 는 Bash 의 논리 경로(cd)와 파일 시스템의 물리 경로가 갈릴 수 있다 — 펼칠 기준 · 글롭에 있으면 바꿔 쓰지
