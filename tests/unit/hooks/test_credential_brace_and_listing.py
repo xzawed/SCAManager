@@ -155,6 +155,11 @@ _PEELED_LISTING_READS = [
     "cat $(if true; then find .; fi)",
     "eval ls -A | xargs cat",
     "cat $(eval ls -A)",
+    # Cursor 검토(#1996) — eval 은 앞의 `--` 하나를 옵션 끝으로 받는다 / eval takes one leading `--` as end of options
+    "eval -- find . | xargs cat",
+    "eval -- ls -A | xargs cat",
+    "command eval -- find . | xargs cat",
+    "cat $(eval -- find .)",
 ]
 
 
@@ -250,6 +255,10 @@ _HONEST = [
     "eval find src -name '*.py' | xargs grep -n TODO",
     "nice find . | wc -l",
     "env find . -name '*.py'",
+    # Cursor 검토(#1996) — 벗긴 find 의 묶음 괄호는 시작 경로가 아니다 / grouping parens are not start paths
+    "env find src \\( -name '*.py' -o -name '*.md' \\) | xargs wc -l",
+    "if true; then find src \\( -name '*.py' \\) | xargs cat; fi",
+    "timeout 5 find src \\( -name '*.py' \\) -print | xargs cat",
 ]
 
 
