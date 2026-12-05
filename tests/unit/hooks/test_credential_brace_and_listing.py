@@ -85,6 +85,7 @@ _READS = [
     "cat $(true || find .)",
     "cat $(seq 1; find .)",
     "cat $(find .; echo done)",  # 몸의 모든 세그먼트가 출력을 낸다 — 마지막만이 아니다 / every list element prints
+    'cat "$(find .; true)"',  # 따옴표 안이라 바깥 분할이 몸을 자르지 않는다 / quoted, so the outer split does not cut the body
     "cat `echo \\`date\\`; find .`",  # 백틱 안의 이스케이프된 백틱은 끝이 아니다 / an escaped backtick does not end it
     "cat .e{n,x}$(true)v",
     "ls -A | flock /tmp/l -c 'xargs cat'",
