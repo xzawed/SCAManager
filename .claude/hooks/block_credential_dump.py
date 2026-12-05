@@ -1764,15 +1764,19 @@ _FIND_HEADS = frozenset({"find"})
 def _listing_command(stage, heads):
     """나열 명령(heads)의 (머리, 낱말) — 앞의 셸 키워드(`then find .` · `do find $d` · `! find .`) · 실행 감싸개는 운영 판정의
     벗기기(`_audit_stage_head`)로, eval 은 여기서 걷는다(«정할 것» 21). eval 은 인자를 공백으로 이어 다시 읽으므로 그 글자로 다시
-    본다 — 걷을 때마다 글자가 줄어 끝난다. 아니면 None.
+    본다(앞의 `--` 하나는 옵션 끝이다) — 걷을 때마다 글자가 줄어 끝난다. 벗긴 낱말의 괄호는 `_command_words` 처럼 걷는다 — find 의
+    묶음 괄호가 시작 경로가 되지 않게(Cursor #1996). 아니면 None.
     (head, words) of a listing command behind shell keywords, runners (the production peel) and eval; None otherwise."""
     text = stage
     while True:
         head, words = _command_words(text)
         if head not in heads and head != "eval":
             head, words = _audit_stage_head(text)
+            words = [w for w in (t.strip("(){}") for t in words) if w]
         if head in heads:
             return head, words
+        if head == "eval" and words[:1] == ["--"]:
+            words = words[1:]
         joined = " ".join(words)
         if head != "eval" or not words or len(joined) >= len(text):
             return None
