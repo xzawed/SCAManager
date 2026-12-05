@@ -142,6 +142,7 @@ _HONEST = [
     'for f in $(ls docs); do echo "$f"; done',
     "if true; then echo $(find .); fi",
     "ls src 2>/dev/null | xargs wc -l",
+    'gh pr comment 1 --body "files: $(find . | wc -l)"',
 ]
 
 
