@@ -2775,17 +2775,19 @@ def _split_outside_substitutions(text, split):
     return pieces
 
 
-def _substitution_reads(segment, depth=0):
+def _substitution_reads(segment, depth=0, scan=None):
     """치환이 넘기는 이름을 다른 명령이 읽는가 — 파이프로 다시 써서 같은 판정을 받는다(N06-b).
     - 인자 자리 `$(B)` · 백틱: `B | xargs <단계>` · 이름만 쓰는 명령이면 이름이 출력으로 흐르니 `B | <뒤 단계들>`.
     - 입력 리디렉션 `< <(B)` · xargs 의 `<(B)`: `B | <단계>`. 그 밖의 `<(B)` 는 나열 글자를 읽을 뿐이다.
     대입값 자리의 치환(`X=$(find .)`)은 이름을 변수에 담을 뿐 읽지 않는다. 몸의 세그먼트(`cd x && find .` · `a; find .`)는 모두
-    출력을 낼 수 있어 하나씩 머리로 본다. 다시 쓴 파이프라인에 남은 치환(`cat $(echo $(find .))`)도 같은 판정을 받는다 — 깊이가
-    한도를 넘으면 막는다(못 재면 막는 쪽). Rewrite what a substitution hands over as a pipeline and judge it, nested too."""
-    if depth > _SUBSTITUTION_MAX_DEPTH:
-        return _SUBSTITUTION_READ if _substitutions(segment) else None
+    출력을 낼 수 있어 하나씩 머리로 본다. 몸 속에 겹친 치환(`cat $(echo $(find .))`)은 다시 쓴 파이프라인의 몸 단계(scan — 앞
+    단계 수)에서만 다시 찾는다 — 형제 치환은 이 층에서 이미 판정했다. 깊이가 한도를 넘으면 막는다(못 재면 막는 쪽).
+    Rewrite what a substitution hands over as a pipeline and judge it; nested ones only in the body's own stages."""
     stages = _split_outside_substitutions(segment, _split_stages)
-    for i, stage in enumerate(stages):
+    scanned = stages[:scan] if scan else stages
+    if depth > _SUBSTITUTION_MAX_DEPTH:
+        return _SUBSTITUTION_READ if any(_substitutions(stage) for stage in scanned) else None
+    for i, stage in enumerate(scanned):
         head = _stage_head(stage)
         rest = stages[i + 1:]
         for start, end, body, kind in _substitutions(stage):
@@ -2807,7 +2809,8 @@ def _substitution_reads(segment, depth=0):
                 else:
                     piped = [part, f"xargs {before}{after}", *rest]
                 joined = " | ".join(piped)
-                if _decide_bash_segment(joined) or _substitution_reads(joined, depth + 1):
+                own = len(_split_outside_substitutions(part, _split_stages))
+                if _decide_bash_segment(joined) or _substitution_reads(joined, depth + 1, own):
                     return _SUBSTITUTION_READ
     return None
 
