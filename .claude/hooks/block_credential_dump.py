@@ -2516,11 +2516,11 @@ _SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거�
 
 
 def _bash_split(text, separators):
-    """Bash 의 따옴표 규칙으로 따옴표 · 괄호 밖의 구분자에서 나눈 원문 조각 — 따옴표 밖 · 큰따옴표 안의 백슬래시는 다음 글자를
-    글자로 만든다(`'\\''`). 운영 판정의 나누기는 그 백슬래시 앞에서 따옴표를 믿지 않고 모두 잘라 셸 글자를 부순다(겹친 홑따옴표).
-    `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
-    Raw pieces split on separators outside quotes and parentheses, by Bash's quoting rules."""
-    parts, start, i, quote, depth = [], 0, 0, None, 0
+    """Bash 의 따옴표 규칙으로 따옴표 밖의 구분자에서 나눈 원문 조각 — 따옴표 밖 · 큰따옴표 안의 백슬래시는 다음 글자를 글자로
+    만들고, 홑따옴표 안의 백슬래시는 글자다(`'\\''`). 운영 판정의 나누기는 그 백슬래시 앞에서 따옴표를 믿지 않고 모두 잘라 셸
+    글자를 부순다(겹친 홑따옴표). `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
+    Raw pieces split on separators outside quotes, by Bash's quoting rules."""
+    parts, start, i, quote = [], 0, 0, None
     while i < len(text):
         ch = text[i]
         if quote == "'":
@@ -2532,9 +2532,7 @@ def _bash_split(text, separators):
             quote = None if ch == quote else quote
         elif ch in "'\"`":
             quote = ch
-        elif ch in "()":
-            depth = max(0, depth + (1 if ch == "(" else -1))
-        elif not depth:
+        else:
             sep = next((s for s in separators if text.startswith(s, i)), None)
             if sep == "&" and (text[i - 1:i] in ("<", ">", "|") or text[i + 1:i + 2] == ">"):
                 sep = None

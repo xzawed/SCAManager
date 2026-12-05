@@ -207,6 +207,8 @@ _SHELL_SCRIPT_READS = [
     "cat $(bash -c 'find .')",
     "bash -c 'find .' 2>&1 | xargs cat",  # `>&` 의 `&` 는 구분자가 아니다 / not a separator
     "bash -c 'find .' |& xargs cat",
+    "bash -c 'ls -A' |& xargs cat",  # `|&` 도 단계 사이다 — `&` 를 다음 단계 머리로 읽지 않는다 / `|&` separates stages too
+    "echo 'a\\' | bash -c 'find . | xargs cat'",  # 홑따옴표 안의 백슬래시는 글자다 / a backslash in single quotes is literal
     "bash -c \"find . | xargs cat\" & wait",
 ]
 
