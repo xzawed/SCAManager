@@ -1818,17 +1818,61 @@ _FIND_VALUE_TESTS = _FIND_PATTERN_PRIMARIES | _FIND_REGEX_PRIMARIES | _FIND_UNMO
 # the target must end there: `/dev/null.x` and `>&file` write a file
 _REDIRECT_END = r"(?=\s|$|[;&|)])"
 _HARMLESS_REDIRECTS = re.compile(r"(?:[0-9]|&)?>>?\s*/dev/null" + _REDIRECT_END + r"|[0-9]*>&(?:[0-9]+|-)" + _REDIRECT_END)
-# 출력 파일을 받는 명령 · 옵션 — tee · find 의 -fprint/-fls · `sort -o` · 위치 인자 둘의 `uniq 입력 출력`(커밋 보안 검토)
-# commands and options that write their output to a file
-_PERSISTING_WORDS = re.compile(r"\btee\b|-fprint|-fls\b|\bsort\b[^|;&]*\s(?:-[A-Za-z]*o|--output)"
-                               r"|\buniq\b(?:\s+-\S+)*\s+(?:-|[^\s|;&<>-]\S*)\s+[^\s|;&<>-]")
+# 출력 파일을 받는 명령 · 옵션 — tee · find 의 -fprint/-fls. sort · uniq 는 낱말로 따로 잰다(`_sort_uniq_writes`)
+# commands and options that write their output to a file; sort and uniq are parsed as words
+_PERSISTING_WORDS = re.compile(r"\btee\b|-fprint|-fls\b")
+# uniq 에서 다음 낱말을 값으로 받는 옵션 / uniq options taking the next word
+_UNIQ_VALUE_LONGS = ("--skip-fields", "--skip-chars", "--check-chars")
+
+
+def _sort_uniq_writes(args, name):
+    """sort · uniq 의 인자가 출력 파일을 주는가 — sort 는 `o` 가 든 짧은 옵션 묶음 · `--o…`(--output 의 줄임), uniq 는 피연산자 둘
+    (입력 · 출력). 셸 펼침(`$` · 백틱)이 있으면 준다고 본다(막는 쪽 · 커밋 보안 검토).
+    Do sort/uniq arguments name an output file? Expansions count as yes (fail closed)."""
+    if any("$" in a or "`" in a for a in args):
+        return True
+    if name == "sort":
+        return any(a.startswith("--o") or (re.match(r"-[^-]", a) and "o" in a) for a in args)
+    operands, take, options_done = 0, False, False
+    for a in args:
+        if take:
+            take = False
+        elif options_done or a == "-" or not a.startswith("-"):
+            operands += 1
+        elif a == "--":
+            options_done = True
+        elif a.startswith("--"):
+            take = "=" not in a and any(full.startswith(a) for full in _UNIQ_VALUE_LONGS)
+        else:
+            take = a[-1] in "fsw"  # `-f 2` · `-cf 2` — 붙은 값(`-f2`)은 아니다 / a stuck value is not
+    return operands >= 2
 
 
 def _names_may_persist(command):
-    """명령의 출력이 파일로 남을 수 있는가 — find 패턴 값 빼기를 끄는 조건(넓게 · 따옴표 안 `>` 도 센다).
-    May the command's output persist in a file? (broad: a quoted `>` counts too)"""
+    """명령의 출력이 파일로 남을 수 있는가 — find 패턴 값 빼기를 끄는 조건(넓게 · 따옴표 안 `>` 도 센다). sort · uniq 는 셸 규칙으로
+    나눈 낱말에서 잰다 — 글자 정규식은 `--outp` 줄임 · 따옴표 친 옵션을 놓쳤다(커밋 보안 검토). 못 나누면 sort · uniq 가 있는 것만으로 남는다고 본다.
+    May the command's output persist in a file? sort/uniq are judged on shell words; unsplittable means yes."""
     rest = _HARMLESS_REDIRECTS.sub(" ", command)
-    return ">" in rest or bool(_PERSISTING_WORDS.search(rest))
+    if ">" in rest or _PERSISTING_WORDS.search(rest):
+        return True
+    try:
+        lexer = shlex.shlex(rest, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return bool(re.search(r"\b(?:sort|uniq)\b", rest))
+    for k, word in enumerate(words):
+        name = _command_name(word)
+        if name not in ("sort", "uniq"):
+            continue
+        args = []
+        for arg in words[k + 1:]:
+            if arg and all(ch in "|&;()<>" for ch in arg):
+                break  # 다음 명령 · 단계 / the next command or stage
+            args.append(arg)
+        if _sort_uniq_writes(args, name):
+            return True
+    return False
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",

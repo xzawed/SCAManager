@@ -96,6 +96,10 @@ def test_bash_braces_next_to_a_folder_glob_stay_unknown(tree, command):
     pytest.param("find . -name .env | uniq - envs.txt; xargs cat < envs.txt", id="uniq-output-argument"),
     pytest.param("find . -name .env >&envs.txt; xargs cat < envs.txt", id="ampersand-redirect-to-a-file"),
     pytest.param("find . -name .env >/dev/null.x; xargs cat < /dev/null.x", id="dev-null-lookalike"),
+    # 커밋 보안 검토 6차 — 옵션 줄임 · 따옴표 친 옵션 · 값을 받는 uniq 옵션 뒤의 피연산자 둘
+    pytest.param("find . -name .env | sort --outp=envs.txt; xargs cat < envs.txt", id="sort-output-abbreviation"),
+    pytest.param("find . -name .env | sort '-o' envs.txt; xargs cat < envs.txt", id="sort-quoted-output-option"),
+    pytest.param("find . -name .env | uniq -f 1 - envs.txt; xargs cat < envs.txt", id="uniq-value-option-then-output"),
 ])
 def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, command):
     """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — 고른 이름을 파일로 남기면 다른 세그먼트가 읽는다. 패턴 값을 빼지 않는다(main 처럼)."""
@@ -105,7 +109,8 @@ def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, comma
 def test_a_find_with_stderr_discarded_still_drops_pattern_values(tree):
     """짝 — 표준 오류를 버리는 재지정은 이름을 파일로 남기지 않는다(P2-57 통과 그대로)."""
     for command in ("find . -name '*.py' -not -path './node_modules/*' 2>/dev/null",
-                    "find . -name '*.py' -not -path './x/*' 2>/dev/null | sort | head"):
+                    "find . -name '*.py' -not -path './x/*' 2>/dev/null | sort | head",
+                    "find . -name '*.py' -not -path './x/*' | sort -u | uniq -c | head"):
         assert _bash(command, tree) is None, command
 
 
