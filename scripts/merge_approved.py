@@ -37,6 +37,8 @@ from pathlib import Path
 # The merge record is a public write the hook never sees; scan it with the same shapes before posting.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
+# 당길 때 할 일 — 세션 시작 점검과 같은 한 판정(원장 #1963 N06 P2-60) / the same pull judgement as the session-start check
+from check_hook_surface_fresh import after_merge_notes  # noqa: E402  # pylint: disable=wrong-import-position
 
 _BASE = "main"
 # 화면을 정하는 파일 — 마크업 · 스타일 · 문구. 데이터 로직(`src/ui/`)은 단위 · e2e 가 잰다
@@ -74,12 +76,6 @@ _REVIEW_SETTLE_MINUTES = 10
 # 세는 리뷰 state — 이 둘만. 빠짐 · 빈 값 · 대소문자 · 공백은 제출이 아니다
 # Review states that count. Missing, empty, case, and padding do not.
 _COUNTED_REVIEW_STATES = frozenset({"APPROVED", "COMMENTED"})
-# 훅 표면 — 리포 훅 · 설정은 주 체크아웃의 파일로 돈다. 여기를 바꾼 머지는 주 체크아웃을 당겨야 적용된다(원장 #1917 M01)
-# The hook surface runs from the main checkout's files; a merge touching it applies only after that checkout pulls.
-_HOOK_SURFACE = (".claude/", "scripts/")
-# 세션 시작 때 읽히는 것 — 당겨도 지금 세션에는 안 들어온다(다시 시작해야 한다)
-# Read at session start: pulling is not enough, the session must restart.
-_SESSION_LOADED = (".claude/settings.json", "CLAUDE.md")
 # 리뷰 스레드 — 읽기만 하는 질의다. 100개를 넘으면 다음 쪽을 읽지 않고 막는다(원장 #1963 N01 P1-2)
 # Review threads: a read-only query. Past 100 the next page is not read; the gate refuses instead.
 _THREADS_QUERY = (
@@ -725,41 +721,6 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
     ]
     return "\n".join(lines) + "\n"
-
-
-_PULL = "`git switch main && git pull --ff-only`"
-# 세션에 먹히는 파일마다 잰 것만 말한다 — settings.json 의 훅 · permissions 는 당기면 다음 호출부터 돌았다(관측 3회).
-# 그 밖의 키와 CLAUDE.md 가 지금 세션을 이끄는지는 재지 않았다(원장 #1963 N05 P2-53 · N06 P2-59 · Grok e0459854 WEAKENED).
-# Per file, say only what was measured: hooks and permissions applied on the next call; the rest is unmeasured.
-_SESSION_NOTES = {
-    ".claude/settings.json": (
-        f"설정(.claude/settings.json)이 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 훅 matcher · permissions.deny 는 당긴 뒤 "
-        "다음 호출부터 돌았다(관측 3회 — 실행되지 않는 미끼 한 번으로 확인한다). 그 밖의 키(permissions.allow · model · env · "
-        "plugins 등)는 재지 않았다 — 그 키가 바뀌었으면 세션을 다시 시작한다"
-    ),
-    "CLAUDE.md": (
-        f"CLAUDE.md 가 바뀌었다 — 주 체크아웃을 {_PULL} 로 당긴다. 하네스가 디스크 변경을 알린 관측은 있지만 새 규칙이 "
-        "지금 세션을 이끄는지는 재지 않았다 — 확실히 하려면 세션을 다시 시작한다"
-    ),
-}
-
-
-def after_merge_notes(files: list[str]) -> list[str]:
-    """머지 뒤 할 일 — 훅 표면을 바꾼 머지는 주 체크아웃을 당겨야 적용된다. 세션에 먹히는 파일은 파일마다 잰 것만 말한다.
-
-    11-15 ~ 11-21 주 체크아웃이 기능 브랜치에 있어 머지된 훅 · 설정 10 PR 이 4~6일 꺼져 있었다(원장 #1917 P1-2 · P1-3).
-    After-merge steps: pull the main checkout for hook-surface changes; per session file, only what was measured.
-    """
-    notes = [_SESSION_NOTES[f] for f in _SESSION_LOADED if f in files]
-    if notes:
-        return notes
-    if any(f.startswith(_HOOK_SURFACE) for f in files):
-        # 관측된 것은 «당기기 전엔 옛 판이 돈다»(11-15~21) 쪽이다 — «다음 호출부터 적용» 은 재지 않았다(Grok e0459854 2차).
-        # 그때 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다, switch 부터(3차).
-        # Observed: the old version runs until the pull. The checkout sat on a feature branch then, so switch first.
-        return [f"훅 · 스크립트(.claude · scripts)가 바뀌었다 — 리포 훅은 주 체크아웃의 파일로 돈다. 주 체크아웃을 "
-                f"{_PULL} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
-    return []
 
 
 def review_summary(state: dict, now: datetime) -> list[str]:

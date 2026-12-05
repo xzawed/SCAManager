@@ -114,6 +114,9 @@
    에도 걸려, 남는 값 없는 확인은 `test -f .env` 다(이름 · 개수는 사용자 `!`). .env 꼴 이름을 넓히면 훅 `_is_dotenv_name` 과
    거부 목록을 같이 고친다 — 시험이 둘을 대조한다. Monitor 는 Bash 와 같은 판정을, AntiGravity 위임은 계획 모드 인자만
    통과를 받는다(credential 훅 · 모르는 AntiGravity 도구는 막는 쪽).
+6. settings.json 을 바꾼 PR 은 머지 뒤 주 체크아웃을 당기고, 실행되지 않는 미끼 한 번으로 훅 matcher · `permissions.deny`
+   가 살아 있는 세션의 다음 호출부터 바뀌었는지 확인한다. 머지 관문 · 세션 시작 점검이 파일마다 잰 것만 같은 함수로
+   알린다(`scripts/check_hook_surface_fresh.py::def after_merge_notes`).
 
 ### side-effect-only ORM import
 

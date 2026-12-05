@@ -83,9 +83,73 @@ def test_derive_test_target_none_only_when_no_matching_test_exists():
 
 
 def test_derive_test_target_none_for_non_src():
-    """src 아닌 파일 → None."""
-    assert derive_test_target("tests/unit/gate/test_engine.py") is None
+    """감시 루트 밖 → None. 시험 파일 자신은 아래 P2-54 절이 잰다."""
     assert derive_test_target("README.md") is None
+    assert derive_test_target("e2e/test_dashboard.py") is None
+
+
+# ── 원장 #1963 N06 P2-54 — 고친 시험 파일은 그 파일 자신을 돌린다 ─────────────────────────────
+
+_ROOT = Path(__file__).resolve().parents[3]
+# 예전엔 `/scripts/` 부분문자열에 잡혀 `tests/unit/scripts/test_test_….py` 를 찾고 없어 단언 0건 수집으로 떨어졌다
+# (창 대기 2.75 시간 중 2.07 시간이 무신호). 다른 영역의 시험 파일은 감시 밖이었다.
+_TEST_FILES = [
+    "tests/unit/scripts/test_check_main_red.py",
+    "tests/unit/hooks/test_posttool_pytest_smoke.py",
+    "tests/unit/gate/test_engine.py",
+]
+
+
+def _forms(rel):
+    absolute = _ROOT / rel
+    return [rel, absolute.as_posix(), str(absolute).replace("/", "\\")]
+
+
+@pytest.mark.parametrize("rel", _TEST_FILES)
+def test_an_edited_test_file_targets_itself(rel):
+    """🔴 상대 · 절대 · 백슬래시 꼴 모두 — 그 시험 파일 자신(단언 실행)이다."""
+    assert (_ROOT / rel).is_file(), f"전제 붕괴 — {rel} 이 없다"
+    for path in _forms(rel):
+        assert is_watched_file(path) is True, path
+        assert derive_test_target(path, _ROOT) == rel, path
+
+
+@pytest.mark.parametrize(("path", "watched", "target"), [
+    # 도우미 · 패키지 표식은 오늘과 같다 — `scripts` 루트로 넘어가 대응 시험이 없어 수집 스모크
+    ("tests/unit/scripts/_wiring_shape.py", True, None),
+    ("tests/unit/scripts/__init__.py", True, None),
+    # 그 밖의 시험 도우미 · conftest 는 오늘처럼 감시 밖
+    ("tests/unit/conftest.py", False, None),
+    ("tests/unit/ui/_css_structure.py", False, None),
+    # 지운 시험 파일 — 자기 자신이 없으면 대상 없음(수집 스모크)
+    ("tests/unit/scripts/test_no_such_file_scam.py", True, None),
+])
+def test_only_test_files_change_their_target(path, watched, target):
+    """부정 통제 — 바뀌는 것은 `tests/unit/**/test_*.py` 뿐이다. 도우미까지 자기 자신으로 돌리면 시험이 0건 모인다."""
+    assert is_watched_file(path) is watched, path
+    assert derive_test_target(path, _ROOT) == target, path
+
+
+def test_a_tests_unit_folder_above_the_checkout_does_not_steal_the_path():
+    """🔴 체크아웃 위 조상에 `tests/unit` 이 있어도 — 원본은 원래 루트로, 시험 파일은 마지막 `tests/unit` 에서 자른다(Grok 70c92947 EXOTIC)."""
+    ancestor = "/x/tests/unit/feature"
+    assert derive_test_target(f"{ancestor}/src/gate/engine.py", _ROOT) == "tests/unit/gate"
+    assert is_watched_file(f"{ancestor}/src/gate/engine.py") is True
+    rel = "tests/unit/gate/test_engine.py"
+    assert derive_test_target(f"{ancestor}/{rel}", _ROOT) == rel
+
+
+def test_main_runs_the_edited_test_file_with_assertions(monkeypatch, capsys):
+    """배선 — main() 이 그 시험 파일을 단언 실행으로 넘기고 수집(`--co`)으로 떨어지지 않는다."""
+    rel = "tests/unit/scripts/test_check_main_red.py"
+    seen = []
+    monkeypatch.setattr(smoke, "_run", lambda cmd, cwd: seen.append(cmd) or (0, ""))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"file_path": (_ROOT / rel).as_posix()}})))
+    assert smoke.main() == 0
+    assert len(seen) == 1, seen
+    cmd = seen[0]
+    assert "--co" not in cmd and cmd.count(rel) == 1, cmd
+    assert f"✅ 스모크 통과 [{rel}]" in capsys.readouterr().out
 
 
 # ── `.claude/hooks` 감시 (#1441) ──────────────────────────────────────────────

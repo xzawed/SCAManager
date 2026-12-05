@@ -171,10 +171,36 @@ def test_advice_is_empty_when_nothing_is_wrong():
 
 
 def test_advice_names_the_branch_and_the_differing_files():
-    lines = fresh.advice("fix/y", [".claude/hooks/a.py", "scripts/b.py"])
-    assert len(lines) == 2
+    differing = [".claude/hooks/a.py", "scripts/b.py"]
+    lines = fresh.advice("fix/y", differing)
+    assert len(lines) == 2 + len(fresh.after_merge_notes(differing))
     assert "fix/y" in lines[0]
     assert ".claude/hooks/a.py" in lines[1] and "2 파일" in lines[1]
+
+
+@pytest.mark.parametrize("differing", [
+    [".claude/settings.json"],
+    ["CLAUDE.md"],
+    [".claude/hooks/a.py"],
+    ["scripts/b.py", ".claude/settings.json", "CLAUDE.md"],
+])
+def test_a_stale_surface_gets_the_measured_notes_not_a_blanket_restart(differing):
+    """🔴 «당긴 뒤 세션을 다시 시작해야 등록 변경까지» 는 거짓 모형이었다 — matcher · deny 는 당긴 다음 호출부터 돌았다(관측 3회).
+
+    상태 줄 하나 + 머지 관문과 같은 파일별 안내. 상태 줄은 할 일을 말하지 않는다(원장 #1963 N06 P2-60).
+    """
+    notes = fresh.after_merge_notes(differing)
+    assert notes, f"훅 표면 파일인데 안내가 0줄이다: {differing}"
+    lines = fresh.advice("main", differing)
+    assert lines[1:] == notes, lines
+    assert lines[0].startswith("🔴 지금 도는 훅") and "다시 시작" not in lines[0], lines[0]
+
+
+def test_merge_and_session_start_share_one_judgement():
+    """판정은 한 함수 — 머지 관문이 같은 함수를 import 한다. 사본이면 한쪽만 고쳐지는 순간 두 안내가 어긋난다."""
+    import scripts.merge_approved as ma  # pylint: disable=import-outside-toplevel
+
+    assert ma.after_merge_notes.__module__ == "check_hook_surface_fresh", ma.after_merge_notes.__module__
 
 
 def test_a_detached_head_is_not_main():
