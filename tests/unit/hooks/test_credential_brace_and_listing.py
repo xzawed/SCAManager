@@ -204,6 +204,8 @@ _HONEST = [
     "ls -a --directory . | xargs cat",  # Cursor 검토 — `--directory` 는 `-d` 다 / --directory is -d
     "cat $(cd src && find . -name '*.py')",
     'echo "$(echo $(date))" | xargs echo',
+    # 형제 치환은 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / siblings are not nesting
+    "cat " + " ".join(f"$(echo a{i})" for i in range(8)),
 ]
 
 
