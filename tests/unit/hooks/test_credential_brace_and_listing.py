@@ -69,6 +69,7 @@ _READS = [
     "echo `date`; cat \"a;b\" .env{,.local}",
     "py -3 - <<EOF\nit's\nEOF\ncat .env{,.local}",
     "/bin/ls -a | xargs cat",  # Grok A3 — 경로로 부른 ls / ls called by path
+    "cat $'it\\'s' .env{,.local}",  # ANSI-C 따옴표 안의 `\'` 는 끝이 아니다 / `\'` does not end $'…'
 ]
 
 
@@ -202,6 +203,7 @@ _EXPANSIONS = [
     ("echo 'x'{a,b}", "echo 'x'a 'x'b"),
     ("cat a{,b} && ls {c,d}", "cat a ab && ls c d"),
     ("echo $(cat {a,b})", "echo $(cat a b)"),
+    ("echo $'a\\'b'{x,y}", "echo $'a\\'b'x $'a\\'b'y"),
 ]
 
 
@@ -213,7 +215,8 @@ def test_brace_expansion_follows_bash(hook, command, expanded):
 # Bash 가 펼치지 않는 꼴 — 글자 그대로 둔다.
 # Shapes Bash leaves alone.
 _NOT_EXPANDED = ["echo '{a,b}'", 'echo "{a,b}"', "echo \\{a,b}", "echo ${x,y}", "echo {a}", "echo {}",
-                 "echo {a,b", "ls # {a,b}", "find . -exec cat {} \\;", "echo {a..}"]
+                 "echo {a,b", "ls # {a,b}", "find . -exec cat {} \\;", "echo {a..}", "echo $'a\\'{b,c}'",
+                 "echo \\$'x' '{a,b}'"]
 
 
 @pytest.mark.parametrize("command", _NOT_EXPANDED)
