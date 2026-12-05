@@ -583,10 +583,22 @@ def _star_hits_dotfiles(pattern):
     return _CONTEXT["shell"] == "powershell" or _CONTEXT["dotglob"] or pattern.startswith(".")
 
 
+def _gnu_glob(pattern):
+    """Bash · GNU 글롭(grep · find · rg 포함)을 fnmatch 꼴로 — 글자 모임 머리의 `[^` 는 부정이다. fnmatch 는 `[!` 만 부정으로
+    읽어 `[^x]` 를 «`^` 또는 x» 로 읽었다(커밋 보안 검토). Bash/GNU globs for fnmatch: a leading `[^` in a class negates."""
+    return re.sub(r"\[\^", "[!", pattern)
+
+
+def _shell_glob(pattern):
+    """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이고, PowerShell 와일드카드엔 부정이 없다(`^` 는 글자).
+    The shell's own glob: `[^` negates in Bash; PowerShell wildcards have no negation."""
+    return pattern if _CONTEXT["shell"] == "powershell" else _gnu_glob(pattern)
+
+
 def _name_glob_may_hit_dotenv(pattern):
     """폴더를 읽을 수 없을 때의 막는 쪽 판정 — 이름 와일드카드가 .env 꼴 이름을 집을 수 있는가.
     Fail-closed fallback when the folder cannot be read: could this name glob match a .env-like name?"""
-    pattern = pattern.lower()
+    pattern = _shell_glob(pattern.lower())
     dot_ok = _star_hits_dotfiles(pattern)
     return any(fnmatch.fnmatchcase(probe, pattern) for probe in _DOTENV_NAME_PROBES
                if dot_ok or not probe.startswith("."))
@@ -663,7 +675,7 @@ def _glob_matches(norm):
         if not any(ch in part for ch in _GLOB_CHARS):
             current = [os.path.join(folder, part) for folder in current]
             continue
-        dot_ok = _star_hits_dotfiles(part)
+        dot_ok, pattern = _star_hits_dotfiles(part), _shell_glob(part.lower())
         found = []
         for folder in current:
             if not os.path.isdir(folder):
@@ -673,7 +685,7 @@ def _glob_matches(norm):
             except OSError:
                 return None  # 못 읽음 — 호출자가 막는 쪽으로 판정한다 / unreadable: callers fail closed
             found.extend(os.path.join(folder, name) for name in names
-                         if fnmatch.fnmatchcase(name.lower(), part.lower()) and (dot_ok or not name.startswith(".")))
+                         if fnmatch.fnmatchcase(name.lower(), pattern) and (dot_ok or not name.startswith(".")))
             if len(found) > _MAX_GLOB_MATCHES:
                 return None
         current = found
@@ -1241,6 +1253,7 @@ def _grep_reads(parts, filters):
     구분(좁게) — 막는 쪽. Would grep -r read this file? GNU last-match-wins; with no match the file is skipped
     only when the first filter is --include. Includes match case-insensitively, excludes case-sensitively."""
     *dirs, name = parts
+    filters = [(kind, _gnu_glob(glob)) for kind, glob in filters]
     if any(kind == "--exclude-dir" and fnmatch.fnmatchcase(d, glob) for kind, glob in filters for d in dirs):
         return False
     verdict = None
@@ -1275,7 +1288,7 @@ def _rg_globs(args):
 def _include_glob_hits(glob, parts):
     """rg 포함 글롭이 맞는가 — 넓게: 대소문자 무시, `/` 가 있으면 상대 경로 전체(앞의 `**/` 는 없어도 맞음), 없으면
     마지막 이름. Does an rg include glob match? Broadly: case-insensitive, whole relative path when it has `/`."""
-    glob = glob.lower().lstrip("/")
+    glob = _gnu_glob(glob.lower().lstrip("/"))
     rel = "/".join(parts).lower()
     if "/" not in glob:
         return fnmatch.fnmatchcase(parts[-1].lower(), glob)
@@ -1300,7 +1313,7 @@ def _rg_reads(parts, globs, no_ignore, hidden, ignored=frozenset()):
         return True
     if includes:
         return False
-    if any("/" not in g and fnmatch.fnmatchcase(name, g) for g in excludes):
+    if any("/" not in g and fnmatch.fnmatchcase(name, _gnu_glob(g)) for g in excludes):
         return False
     return (hidden or not name.startswith(".")) and (no_ignore or tuple(parts) not in ignored)
 
@@ -1772,7 +1785,7 @@ def _find_may_select(files, start, tests, select_all):
             target = parts[-1] if primary in ("-name", "-iname") else path
             if primary.startswith("-i"):
                 target, pattern = target.lower(), pattern.lower()
-            if fnmatch.fnmatchcase(target, pattern):
+            if fnmatch.fnmatchcase(target, _gnu_glob(pattern)):
                 return True
     return False
 
@@ -1938,9 +1951,10 @@ def _bash_quotes_plain(text):
 
 
 # 이것이 앞에 있으면 낱말 머리의 `#` 가 주석이 아닐 수 있다 — `${x:- #a}` · `(( y = 2 #3 ))` 는 뒤 명령이 돈다(Git Bash 실측),
-# 치환 · 프로세스 치환 · `$[` 는 그 안의 주석이 어디서 끝나는지 이 훑기가 모른다.
-# With one of these before it, a word-start `#` may not be a comment (measured in Git Bash for `${…}` and `((…))`).
-_COMMENT_UNSAFE_BEFORE = re.compile(r"\$[({\[]|\(\(|`|[<>]\(")
+# 치환 · 프로세스 치환 · `$[` 는 그 안의 주석이 어디서 끝나는지 이 훑기가 모른다. `$'…'` 안에서는 `\'` 가 따옴표를 닫지 않아
+# (`$'a\' #' ; cat .env` 의 `#` 는 따옴표 안이다 — 커밋 보안 검토 · Git Bash 실측) 이 훑기의 따옴표 상태가 틀린다.
+# With one of these before it, a word-start `#` may not be a comment (measured in Git Bash for `${…}`, `((…))`, `$'…'`).
+_COMMENT_UNSAFE_BEFORE = re.compile(r"\$[({\['\"]|\(\(|`|[<>]\(")
 
 
 def _without_bash_comments(command):

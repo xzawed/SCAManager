@@ -57,6 +57,8 @@ _DENIED = [
     pytest.param("root_env", "find . -name '*.py' -exec cat .env {} +", id="exec-argument-names-the-dotenv-plus"),
     pytest.param("root_env", "find . -name '*.py' -not -path './x/*' -exec cat {} +", id="excluded-path-still-hands-over"),
     pytest.param("root_env", "find . -path './.e*' | xargs cat", id="path-pattern-into-xargs"),
+    # 목록 파일을 읽는 전역 옵션은 패턴 시험이 아니다 — 그 값은 경로로 남는다 / a list-file option is no pattern test
+    pytest.param("root_env", "find -files0-from .env -name x", id="files0-from-reads-the-dotenv"),
 ]
 
 

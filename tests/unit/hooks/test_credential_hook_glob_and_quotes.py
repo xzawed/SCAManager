@@ -76,6 +76,22 @@ def test_a_find_start_path_with_a_folder_glob_is_expanded_too(tree):
     assert _bash(command, tree) is not None
 
 
+@pytest.mark.parametrize("command", [
+    pytest.param("cat src/[^x]kg/*", id="negated-class-in-a-folder"),
+    pytest.param("cat src/pkg/[^x]rod.env", id="negated-class-in-the-name"),
+    pytest.param("grep -rn TODO s[^x]c/", id="negated-class-recursive"),
+])
+def test_a_caret_class_is_a_negation_in_bash(tree, command):
+    """🔴 Bash 의 `[^x]` 는 «x 가 아닌 글자» 다 — fnmatch 처럼 «`^` 또는 x» 로 읽으면 펼친 결과를 놓친다(커밋 보안 검토)."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
+def test_a_caret_class_that_misses_reads_nothing(tree):
+    """짝 — `s[^r]c` 는 src 를 집지 않는다(셸은 글자 그대로 넘기고 grep 은 없는 경로라 아무것도 안 읽는다)."""
+    assert _bash("grep -rn TODO s[^r]c/", tree) is None
+
+
 def test_powershell_star_takes_the_dot_folder(tree):
     """🔴 PowerShell 의 `*` 는 점 이름도 집는다 — 같은 꼴이 `src/.cache/.env` 를 읽으니 막는다."""
     decision, _ = _decide("grep -rn TODO src/*/", "PowerShell", tree)
@@ -87,6 +103,7 @@ def test_powershell_star_takes_the_dot_folder(tree):
     pytest.param("grep -rn TODO nowhere/*/", id="missing-folder"),
     pytest.param("cat $DIR/*", id="variable-folder-direct-read"),
     pytest.param("grep -rn TODO src/**/", id="double-star"),
+    pytest.param("grep -rn TODO $DIR", id="variable-search-target"),
 ])
 def test_an_unexpandable_glob_is_denied_with_an_honest_reason(tree, command):
     """🔴 펼치지 못하면 지금처럼 막는다 — 사유는 «펼치지 못해 무엇을 읽는지 모른다» 이고 «.env 를 읽는다» 가 아니다."""
@@ -146,6 +163,9 @@ def test_a_quoted_hash_or_backtick_keeps_the_quotes_trusted(tree, command):
     pytest.param('git commit -m "a\n# x" ; cat .env', id="hash-line-inside-a-multi-line-quote"),
     # 이스케이프한 공백 뒤의 `#` 는 낱말 가운데다 — 주석이 아니다 / after an escaped space `#` is mid-word
     pytest.param("echo a\\ #b; cat .env", id="hash-after-an-escaped-space"),
+    pytest.param("echo \\ #b; cat .env", id="hash-after-a-word-start-escaped-space"),
+    # Git Bash 실측(커밋 보안 검토) — `$'…'` 안의 `\'` 는 따옴표를 닫지 않아 `#` 가 따옴표 안이다
+    pytest.param("echo $'a\\' #' ; cat .env", id="hash-inside-ansi-c-quotes"),
     pytest.param("railway variables --kv # | cut -d= -f1", id="comment-eats-the-neutralizer"),
 ])
 def test_a_real_substitution_or_a_non_comment_hash_is_still_denied(tree, command):
