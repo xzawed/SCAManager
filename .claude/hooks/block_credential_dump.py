@@ -1235,10 +1235,20 @@ def _raw_search_args(text, k):
     at = start + k
     if at >= len(raw) or _command_name(peeled[at]) not in _SEARCH_COMMANDS:
         return None
-    # 서브셸 · 치환의 괄호 껍데기는 벗긴다 — `(… --include='*.env*')` 의 `)` 가 글롭 값에 붙으면 아무것도 안 맞아 main 이 막던
-    # 검색이 열렸다(고정 검토 wf_f6f05372-76a). 중괄호는 도구(rg)가 푸는 글롭 문법이라 남긴다.
-    # Peel subshell/substitution parens (a trailing `)` glued to a glob value matched nothing); braces stay for rg.
-    return [_RAW_PAREN_WRAPPERS.sub("", word) for word in raw[at + 1:]]
+    return raw[at + 1:]
+
+
+def _with_peeled_includes(globs, is_include):
+    """포함 글롭에는 괄호 껍데기를 벗긴 판을 더한다 — 서브셸의 닫는 괄호가 붙은 값(`(… --include='*.env*')`)이 아무것도 안 맞아
+    main 이 막던 검색이 열렸다(고정 검토 wf_f6f05372-76a). 포함이 늘면 더 엄격해질 뿐이다. 제외 글롭은 벗기지 않는다 — 벗기면
+    제외가 넓어져 느슨해진다(커밋 보안 검토). Add a paren-peeled copy of each include (stricter); exclusions stay as written."""
+    out = []
+    for glob in globs:
+        out.append(glob)
+        peeled = _RAW_PAREN_WRAPPERS.sub("", glob[1] if isinstance(glob, tuple) else glob)
+        if is_include(glob) and peeled != (glob[1] if isinstance(glob, tuple) else glob):
+            out.append((glob[0], peeled) if isinstance(glob, tuple) else peeled)
+    return out
 
 
 def _unexpandable(target):
@@ -1701,12 +1711,14 @@ def _recursive_search_reads_dotenv(stage):
                    + sum(w == "--unrestricted" for w in args))
         no_ignore = u_count >= 1 or any(w.startswith("--no-ignore") for w in args)
         hidden = u_count >= 2 or "--hidden" in args or any(re.match(r"-[A-Za-z]*\.", w) for w in args)
-        reads = functools.partial(_rg_reads, globs=_rg_globs(raw), no_ignore=no_ignore, hidden=hidden)
+        globs = _with_peeled_includes(_rg_globs(raw), lambda glob: not glob.startswith("!"))
+        reads = functools.partial(_rg_reads, globs=globs, no_ignore=no_ignore, hidden=hidden)
         ask_git = not no_ignore
     else:
         if not _grep_is_recursive(name, args):
             return False
-        reads = functools.partial(_grep_reads, filters=_grep_filters(raw))
+        filters = _with_peeled_includes(_grep_filters(raw), lambda kind_glob: kind_glob[0] == "--include")
+        reads = functools.partial(_grep_reads, filters=filters)
     if _count_only_words(name, args):
         return False
     # 앞 낱말이 작업 폴더를 바꾸면(`env -C 폴더` · `--chdir`) 그 폴더를 모른다 — 막는 쪽.

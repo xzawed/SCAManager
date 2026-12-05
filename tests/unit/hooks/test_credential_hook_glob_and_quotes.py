@@ -223,6 +223,17 @@ def test_a_subshell_paren_never_hides_a_glob_value(tree, command):
     assert _bash(command, tree) is not None, command
 
 
+@pytest.mark.parametrize("command", [
+    pytest.param("grep -rn KEY apps/ --exclude='*.env)' --exclude='.env*)'", id="grep-quoted-paren-in-an-exclusion"),
+    pytest.param("rg -uu KEY apps -g '!*.env)' -g '!.env*)'", id="rg-quoted-paren-in-an-exclusion"),
+])
+def test_a_quoted_paren_in_an_exclusion_is_not_peeled(tree, command):
+    """🔴 커밋 보안 검토 10차 — 제외 글롭의 글자 `)` 를 벗기면 제외가 넓어져 실제로 읽히는 .env 를 뺀다. 제외는 쓴 그대로 대 본다."""
+    (tree / "apps" / "web").mkdir(parents=True)
+    (tree / "apps" / "web" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
 def test_a_bracket_named_folder_is_not_reread_as_a_glob(tree):
     """🔴 Cursor #1991 — 펼친 실제 폴더 이름(`x[1]`)을 다시 글롭으로 읽으면 자기 자신과 맞지 않아 그 안의 .env 를 놓친다."""
     (tree / "x[1]").mkdir()
