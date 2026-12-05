@@ -256,16 +256,16 @@ def test_a_link_in_the_expansion_is_not_rewritten(hook, shapes, tree, monkeypatc
 
 @pytest.mark.parametrize("command", [
     "cat src/*/a.py.", "cat X=src/*", "shopt -s dotglob; cat src/*/*", "GLOBIGNORE=x; cat src/*/*",
-    "set +f; cat src/*/*", "cat src/.*/a.py", "cat /src/*", "cat D:/src/*",
+    "set +f; cat src/*/*", "cat src/.*/a.py", "cat /src/*", "cat D:/src/*", "cat src/*/*'.py'",
 ])
 def test_an_expansion_the_hook_cannot_pin_down_is_not_rewritten(hook, shapes, tree, command):
-    """끝 점 마디 · 공백 · `=` · 셸 설정 낱말 · 점으로 시작하는 글롭 마디 · 절대 경로 — 펼치지 않는다."""
+    """끝 점 마디 · 공백 · `=` · 셸 설정 낱말 · 점으로 시작하는 글롭 마디 · 절대 경로 · 따옴표가 섞인 글롭 낱말 — 펼치지 않는다."""
     assert _rewrite(hook, shapes, command, tree) is None
 
 
-@pytest.mark.parametrize("name", ["-rf", "a b", "x."])
+@pytest.mark.parametrize("name", ["-rf", "a b", "x.", "it's"])
 def test_an_entry_name_outside_the_safe_set_is_not_rewritten(hook, shapes, tree, name):
-    """옵션처럼 읽힐 이름 · 공백 이름 · 끝 점 이름이 펼친 결과에 끼면 바꿔 쓰지 않는다."""
+    """옵션처럼 읽힐 이름 · 공백 이름 · 끝 점 이름 · 홑따옴표 이름이 펼친 결과에 끼면 바꿔 쓰지 않는다(Grok 7ed0c9ed)."""
     (tree / "src" / name).mkdir()
     if not any(entry.name == name for entry in (tree / "src").iterdir()):
         name = "a b"  # 끝 점을 떼는 파일 시스템 — 다른 시료로 같은 거부를 잰다 / the FS strips trailing dots
