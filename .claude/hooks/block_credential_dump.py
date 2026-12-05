@@ -2294,11 +2294,14 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     found = _decide_as_written(command, cwd, shell)
     if not found or shell != "bash" or honest_shapes is None:
         return found
-    flat = honest_shapes.rewrite(command, os.path.normpath(cwd or os.getcwd()), _bash_native, _entry_is_safe)
-    if flat is None:
-        return found
+    # 허락 목록은 열기만 한다 — 그 안의 예외가 밖으로 새면 main() 의 «판정 불가» 가 표지 없는 명령을 막지 않으므로,
+    # 어디서 실패하든 원래 판정을 낸다. / The allowlist only loosens: any failure in it keeps the original verdict,
+    # since an escaping exception would reach main()'s unjudged path, which lets unmarked commands through.
     try:
-        again = _decide_as_written(flat, cwd, shell, certified=True)
+        flat = honest_shapes.rewrite(command, os.path.normpath(cwd or os.getcwd()), _bash_native, _entry_is_safe)
+        again = found if flat is None else _decide_as_written(flat, cwd, shell, certified=True)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return found
     finally:
         _CONTEXT["certified"] = False  # 따옴표 신뢰는 이 판정 밖으로 새지 않는다 / never outlives this re-judgement
     return found if again else None

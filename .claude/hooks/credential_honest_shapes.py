@@ -264,6 +264,11 @@ def rewrite(command, cwd, to_native, entry_is_safe):
         if expanded is None:
             return None
         edits.extend(expanded)
+    # 두 편집이 같은 낱말을 고치면(find 값 자리의 따옴표 밖 와일드카드) 바꾼 글자가 Bash 가 돌릴 꼴이 아니다.
+    # Two edits on one word (an unquoted glob as a find value) would not yield what Bash runs.
+    spans = sorted((start, end) for start, end, _ in edits)
+    if any(later[0] < earlier[1] for earlier, later in zip(spans, spans[1:])):
+        return None
     out = command
     for start, end, text in sorted(edits, reverse=True):
         out = out[:start] + text + out[end:]

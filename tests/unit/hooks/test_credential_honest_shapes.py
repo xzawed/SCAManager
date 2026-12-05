@@ -141,6 +141,29 @@ def test_powershell_is_never_rewritten(hook, tree):
         assert found
 
 
+def _raise(*_args, **_kwargs):
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize("broken", ["rewrite", "entry", "rejudgement"])
+def test_a_failure_while_rewriting_keeps_the_original_verdict(hook, tree, monkeypatch, broken):
+    """🔴 바꿔 쓰기 · 항목 검사 · 다시 받는 판정의 예외가 밖으로 새면 훅은 «판정 불가» 로 받고, 표지가 없는 명령은
+    막지 않는다 — 원래 막힌 명령이 열린다. 허락 목록은 열기만 하므로 어디서 실패하든 원래 판정을 낸다."""
+    command = "grep -rn TODO src/*/"
+    assert _as_written(hook, command, tree)
+    if broken == "rewrite":
+        monkeypatch.setattr(hook.honest_shapes, "rewrite", _raise)
+    elif broken == "entry":
+        monkeypatch.setattr(hook, "_entry_is_safe", _raise)
+    else:
+        original = hook._decide_as_written  # pylint: disable=protected-access
+        monkeypatch.setattr(hook, "_decide_as_written",
+                            lambda c, cwd=None, shell="bash", certified=False:
+                            _raise() if certified else original(c, cwd, shell, certified))
+    assert _verdict(hook, command, tree) == _as_written(hook, command, tree)
+    assert not hook._CONTEXT.get("certified")  # pylint: disable=protected-access
+
+
 def test_the_certified_quote_reading_does_not_outlive_the_rejudgement(hook, tree):
     """🔴 따옴표 신뢰는 다시 받는 판정 안에서만 — 끝나면 원래대로(다른 판정 · 운영 접근 판정에 새지 않는다)."""
     assert _verdict(hook, "gh issue view '#1940' | sed -E 's/.*(a|b)/\\1/'", tree) is None
@@ -294,3 +317,12 @@ def test_a_names_only_find_keeps_its_start_paths(hook, shapes, tree, command, ex
 def test_a_find_outside_the_allowlist_keeps_its_words(hook, shapes, tree, command):
     """허락 목록 밖 술어 · 값 없는 시험 · 표현식 뒤 경로 · 전역 옵션 · find 가 첫 낱말이 아닌 꼴 — find 를 줄이지 않는다."""
     assert _rewrite(hook, shapes, command, tree) == command
+
+
+@pytest.mark.parametrize("names", [("README.md",), ("NOTES.md", "README.md")])
+def test_an_unquoted_glob_in_a_find_value_is_not_rewritten(hook, shapes, tree, names):
+    """🔴 `find docs -name *.md` — Bash 는 값 자리의 와일드카드를 먼저 펼친다(`-name README.md` · 둘이면 경로가 하나 더).
+    펼치기와 find 줄이기가 같은 낱말을 고치면 바꾼 글자가 Bash 가 돌릴 꼴이 아니다 — 겹치는 편집은 바꿔 쓰지 않는다."""
+    for name in names:
+        (tree / name).write_text("x\n", encoding="utf-8")
+    assert _rewrite(hook, shapes, "find docs -name *.md", tree) is None
