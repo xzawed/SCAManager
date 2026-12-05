@@ -9,6 +9,7 @@ Only commands in grammar G are handled; the hook judges the rewritten string. No
 """
 import os
 import re
+import sys
 
 _SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:=,@%+-")
 _GLOB_CHARS = frozenset("*?")
@@ -335,3 +336,34 @@ def _nothing_mutates_before_expansion(tokens, commands):
 def _only_starts(words):
     """find 가 시작 경로만 받았는가 / a find with start paths only."""
     return all(not (w.value.startswith("-") or w.value in ("!", "(")) for w in words[1:])
+
+
+def _make_stdout_safe() -> None:
+    """Windows cp949 stdout 크래시 방지 — 관용구 복제(정책 16 최소 추상화) / UTF-8 stdout on cp949 consoles."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # 캡처된 stream 등 reconfigure 미지원 — 무시 / stream without reconfigure
+
+
+def main(argv: list[str]) -> int:
+    """`py -3 .claude/hooks/credential_honest_shapes.py '<명령>' [작업 폴더]` — 원래 판정 · 바꾼 꼴 · 최종 판정을 보여 준다
+    (오탐을 조사할 때). 명령은 홑따옴표로 감싸 넘긴다. / Show the original verdict, the rewrite and the final verdict."""
+    _make_stdout_safe()
+    if not argv:
+        print("사용법: credential_honest_shapes.py '<명령>' [작업 폴더]")
+        return 2
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import block_credential_dump as hook  # pylint: disable=import-outside-toplevel
+    command, cwd = argv[0], os.path.abspath(argv[1] if len(argv) > 1 else os.getcwd())
+    before = hook._decide_as_written(command, cwd, "bash")  # pylint: disable=protected-access
+    flat = rewrite(command, cwd, hook._bash_native, hook._entry_is_safe)  # pylint: disable=protected-access
+    print(f"원래 판정: {before[0] if before else '통과'}")
+    print(f"바꾼 꼴: {flat if flat is not None else '없음(문법 밖이거나 펼치기를 못 믿음)'}")
+    final = hook.decide_with_hint(command, cwd, "bash")
+    print(f"최종 판정: {final[0] if final else '통과'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
