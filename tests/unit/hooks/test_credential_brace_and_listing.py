@@ -58,12 +58,35 @@ _READS = [
     "xargs cat < <(find . -type f)",
     'while read f; do cat "$f"; done < <(find . -type f)',
     'cat "$(ls -A | grep env)"',
+    # 차등 하네스 오탐을 줄이며 닫은 자리 — 줄을 파일로 여는 단계 · 키워드 뒤 명령 · for 고리
+    # Shapes pinned while narrowing false denies: line openers, commands after keywords, for loops
+    'ls -A | while read f; do cat "$f"; done',
+    "ls -A | sed 's/^/cat /' | sh",
+    'for f in $(ls -A); do cat "$f"; done',
+    "if true; then cat $(find .); fi",
+    "cat $(find . | head -50)",
+    "cat \"$(echo 'a\"b')\" .env{,.local}",
+    "echo `date`; cat \"a;b\" .env{,.local}",
+    "py -3 - <<EOF\nit's\nEOF\ncat .env{,.local}",
 ]
 
 
 @pytest.mark.parametrize("command", _READS)
 def test_a_shape_that_reads_a_dotenv_file_is_denied(hook, tree, command):
     assert _verdict(hook, command, tree)
+
+
+def test_ls_recursion_reaches_a_nested_dotenv_file(hook, tree):
+    """🔴 -R 은 아래 폴더까지 낸다 / -R lists nested folders too."""
+    (tree / "src" / "pkg" / ".env.local").write_text("PLANT=3\n", encoding="utf-8")
+    assert _verdict(hook, "ls -AR src | xargs cat", tree)
+    assert _verdict(hook, "ls -A src | xargs cat", tree) is None
+
+
+def test_an_ls_option_the_model_does_not_know_counts_as_all_and_recursive(hook, tree):
+    """🔴 모르는 옵션은 -a -R 로 본다(막는 쪽) / an unknown option counts as -a -R."""
+    assert _verdict(hook, "ls --sort-files-by-magic | xargs cat", tree)
+    assert _verdict(hook, "ls -e | xargs cat", tree)
 
 
 def test_ls_without_dot_names_still_lists_a_plain_env_name(hook, tree):
@@ -103,6 +126,16 @@ _HONEST = [
     "cd $(git rev-parse --show-toplevel)",
     "gh api repos/x/y --jq '.[] | {a,b}'",
     "echo '$(find .)' | xargs cat",
+    # 실제 세션 말뭉치(차등 하네스)에서 새로 막혔던 정직한 꼴 — ls 글자 다듬기 · 개수 치환 · 키워드 뒤 echo
+    # Honest session commands the first harness run newly denied
+    "ls -la . 2>/dev/null | awk '{print $9}'",
+    "ls -la \"$S\" | awk '{print $5}'",
+    "ls -A | sed -n 1p",
+    "ls -A | wc -l | sed 's/ //g'",
+    'for e in py md; do echo "$e: $(find src -type f -name "*.$e" | wc -l)"; done',
+    'echo "files=$(find . | wc -l)"',
+    "ls -w 80 | xargs wc -l",
+    "ls -Ad . | xargs cat",
 ]
 
 

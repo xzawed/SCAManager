@@ -1741,9 +1741,13 @@ def _find_reads_dotenv(stages):
 
 
 # ── ls 의 나열이 내용을 읽는 뒤 단계로 넘어간다 (원장 #1963 N06-b) ──────────────────────────────────────
-# find 와 같은 규칙이다 — 이름만 다루지 않는 뒤 단계(`xargs cat`)가 있으면 ls 가 낸 이름을 읽는다. ls 는 -a · -A · -f 가 없으면
-# 점 이름을 내지 않고(점 없는 prod.env 는 낸다), -R 이면 아래 폴더까지 낸다. 모르는 옵션은 둘 다 켠 것으로 본다(막는 쪽).
-# An ls listing handed to a non-names-only later stage, like find; unknown options count as -a and -R.
+# 받은 줄을 파일 이름 · 명령으로 여는 뒤 단계(`xargs cat` · `while read f` · 셸)가 있으면 ls 가 낸 이름을 읽는다. 글자로만 다루는
+# 단계(`awk` · `sed` · `tail` …)는 ls 의 긴 목록을 다듬는 흔한 꼴이라 여는 단계로 보지 않는다(find 의 넓은 규칙은 그대로다).
+# ls 는 -a · -A · -f 가 없으면 점 이름을 내지 않고(점 없는 prod.env 는 낸다), -R 이면 아래 폴더까지 낸다. 모르는 옵션은 둘 다
+# 켠 것으로 본다(막는 쪽). An ls listing handed to a stage that opens its input lines as files or commands; unknown
+# options count as -a and -R.
+_NAME_OPENERS = frozenset({"xargs", "parallel", "while", "until", "sh", "bash", "zsh", "dash", "ksh", "source", ".",
+                           "eval"})
 _LS_HEADS = frozenset({"ls", "dir", "vdir"})
 _LS_BOOLEAN_SHORTS = frozenset("1aAbBcCdfFgGhHiklLmnNopqQrRsStuUvxXZ")
 _LS_VALUED_SHORTS = frozenset("ITw")
@@ -1760,7 +1764,6 @@ _LS_FLAG_LONGS = frozenset({"--author", "--escape", "--ignore-backups", "--direc
 
 def _ls_call(stage):
     """ls 의 (점 이름까지 내는가, 재귀인가, 폴더 자신만 내는가, 대상들) 또는 None — 모르는 옵션은 점 이름 · 재귀로 본다.
-    GNU 는 겹치지 않는 긴 옵션 앞부분도 받는다(`--alm` = `--almost-all`).
     (dot names, recursive, the folder itself only, targets) of an ls stage; unknown options mean dots and recursion."""
     head, words = _command_words(stage)
     if head not in _LS_HEADS:
@@ -1775,16 +1778,13 @@ def _ls_call(stage):
         elif w == "--":
             options_done = True
         elif w.startswith("--"):
+            # 값 · 무관한 긴 옵션 밖은 --all · --recursive 와 그 앞부분(`--alm`)까지 모두 «모름» = -a -R(막는 쪽)
+            # Longs other than valued or listing-neutral ones (--all, --recursive and their prefixes too) mean -a -R.
             name = w.split("=", 1)[0]
-            if len(name) > 2 and ("--all".startswith(name) or "--almost-all".startswith(name)):
-                dots = True
-            elif len(name) > 2 and "--recursive".startswith(name):
-                recursive = True
-            elif name in _LS_VALUED_LONGS:
+            if name in _LS_VALUED_LONGS:
                 take = "=" not in w
             elif name not in _LS_FLAG_LONGS:
                 dots = recursive = True
-            only_self = only_self or (len(name) > 4 and "--directory".startswith(name))
         else:
             for k, ch in enumerate(w[1:], 1):
                 if ch in _LS_VALUED_SHORTS:
@@ -1801,8 +1801,8 @@ def _ls_reads_dotenv(stages):
     """ls 가 낸 이름을 이름만 다루지 않는 뒤 단계로 넘기고, 그 나열이 .env 꼴 파일을 낼 수 있는가.
     Does an ls hand its names to a non-names-only later stage, and could the listing name a .env-like file?"""
     for i, stage in enumerate(stages):
-        call = _ls_call(stage)
-        if call is None or not any(_command_words(s)[0] not in _NAME_ONLY_CONSUMERS for s in stages[i + 1:]):
+        call = _ls_call(_OUTPUT_REDIRECT.sub(" ", stage))
+        if call is None or not any(_command_words(s)[0] in _NAME_OPENERS for s in stages[i + 1:]):
             continue
         dots, recursive, only_self, targets = call
         if only_self:
@@ -2622,6 +2622,26 @@ _ASSIGNMENT_VALUE_SLOT = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*\+?=\S*\s+)*[A
 _SUBSTITUTION_READ = ("치환 → 내용 읽기 — 치환이 낸 이름의 .env 까지 읽는다", _SAFE_SEARCH)
 
 
+# 뒤에 오는 낱말이 명령인 셸 키워드 — `do echo "$(…)"` 의 명령은 echo 다. `for` 는 넣지 않는다(`for f in $(ls -A)` 의 이름은
+# 고리 몸이 읽는다 — 읽는 명령으로 본다). Shell keywords followed by the real command; `for` stays a reader.
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!"})
+
+
+def _stage_head(stage):
+    """단계의 명령 — 앞의 셸 키워드를 건너뛴다 / the command of a stage past leading shell keywords."""
+    head, words = _command_words(stage)
+    while head in _SHELL_KEYWORDS and words:
+        head, words = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower(), words[1:]
+    return head
+
+
+def _counts_only(body):
+    """치환 몸의 마지막 단계가 표준입력의 개수만 내는가(`find … | wc -l`) — 이름이 아니라 숫자가 넘어간다.
+    Does the body end in a stdin count-only stage? A number, not names, is handed over."""
+    last = _split_stages(body)[-1]
+    return bool(_WC_COUNT_ONLY.fullmatch(last) or _COUNT_ONLY_GREP_STAGE.fullmatch(last))
+
+
 def _substitutions(stage):
     """단계 안 치환의 (시작, 끝, 몸, 갈래) — 홑따옴표 밖의 `$(…)` · 백틱(갈래 "args")과 `<(…)`(갈래 "file").
     Substitutions in a stage outside single quotes: `$(…)` and backticks ("args"), `<(…)` ("file")."""
@@ -2659,16 +2679,16 @@ def _substitution_reads(segment):
     """치환이 넘기는 이름을 다른 명령이 읽는가 — 파이프로 다시 써서 같은 판정을 받는다(N06-b).
     - 인자 자리 `$(B)` · 백틱: `B | xargs <단계>` · 이름만 쓰는 명령이면 이름이 출력으로 흐르니 `B | <뒤 단계들>`.
     - 입력 리디렉션 `< <(B)` · xargs 의 `<(B)`: `B | <단계>`. 그 밖의 `<(B)` 는 나열 글자를 읽을 뿐이다.
-    명령 자리 치환(`$(which py) x.py`)과 대입만 있는 단계(`X=$(find .)`)는 이름을 읽지 않는다.
+    대입값 자리의 치환(`X=$(find .)`)은 이름을 변수에 담을 뿐 읽지 않는다.
     Rewrite what a substitution hands over as a pipeline and judge it."""
     stages = _split_stages(segment)
     for i, stage in enumerate(stages):
-        head = _command_words(stage)[0]
+        head = _stage_head(stage)
         rest = stages[i + 1:]
         for start, end, body, kind in _substitutions(stage):
             body = _split_segments(body)[-1] if body.strip() else ""
             before, after = stage[:start], stage[end:]
-            if not body.strip() or not before.strip() or not head or _ASSIGNMENT_VALUE_SLOT.fullmatch(before):
+            if not body.strip() or _ASSIGNMENT_VALUE_SLOT.fullmatch(before) or _counts_only(body):
                 continue
             if kind == "file":
                 redirect = before.rstrip().endswith("<")
