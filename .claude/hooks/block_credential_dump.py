@@ -1740,6 +1740,80 @@ def _find_reads_dotenv(stages):
     return False
 
 
+# ── ls 의 나열이 내용을 읽는 뒤 단계로 넘어간다 (원장 #1963 N06-b) ──────────────────────────────────────
+# find 와 같은 규칙이다 — 이름만 다루지 않는 뒤 단계(`xargs cat`)가 있으면 ls 가 낸 이름을 읽는다. ls 는 -a · -A · -f 가 없으면
+# 점 이름을 내지 않고(점 없는 prod.env 는 낸다), -R 이면 아래 폴더까지 낸다. 모르는 옵션은 둘 다 켠 것으로 본다(막는 쪽).
+# An ls listing handed to a non-names-only later stage, like find; unknown options count as -a and -R.
+_LS_HEADS = frozenset({"ls", "dir", "vdir"})
+_LS_BOOLEAN_SHORTS = frozenset("1aAbBcCdfFgGhHiklLmnNopqQrRsStuUvxXZ")
+_LS_VALUED_SHORTS = frozenset("ITw")
+_LS_VALUED_LONGS = frozenset({"--block-size", "--format", "--hide", "--ignore", "--indicator-style",
+                              "--quoting-style", "--sort", "--tabsize", "--time", "--time-style", "--width"})
+_LS_FLAG_LONGS = frozenset({"--author", "--escape", "--ignore-backups", "--directory", "--dired", "--classify",
+                            "--file-type", "--full-time", "--group-directories-first", "--no-group",
+                            "--human-readable", "--si", "--dereference-command-line",
+                            "--dereference-command-line-symlink-to-dir", "--hide-control-chars", "--inode",
+                            "--kibibytes", "--dereference", "--numeric-uid-gid", "--literal", "--show-control-chars",
+                            "--quote-name", "--reverse", "--size", "--context", "--zero", "--help", "--version",
+                            "--color", "--colour", "--hyperlink"})
+
+
+def _ls_call(stage):
+    """ls 의 (점 이름까지 내는가, 재귀인가, 폴더 자신만 내는가, 대상들) 또는 None — 모르는 옵션은 점 이름 · 재귀로 본다.
+    GNU 는 겹치지 않는 긴 옵션 앞부분도 받는다(`--alm` = `--almost-all`).
+    (dot names, recursive, the folder itself only, targets) of an ls stage; unknown options mean dots and recursion."""
+    head, words = _command_words(stage)
+    if head not in _LS_HEADS:
+        return None
+    dots = recursive = only_self = False
+    targets, take, options_done = [], False, False
+    for w in words:
+        if take:
+            take = False
+        elif options_done or w == "-" or not w.startswith("-"):
+            targets.append(w)
+        elif w == "--":
+            options_done = True
+        elif w.startswith("--"):
+            name = w.split("=", 1)[0]
+            if len(name) > 2 and ("--all".startswith(name) or "--almost-all".startswith(name)):
+                dots = True
+            elif len(name) > 2 and "--recursive".startswith(name):
+                recursive = True
+            elif name in _LS_VALUED_LONGS:
+                take = "=" not in w
+            elif name not in _LS_FLAG_LONGS:
+                dots = recursive = True
+            only_self = only_self or (len(name) > 4 and "--directory".startswith(name))
+        else:
+            for k, ch in enumerate(w[1:], 1):
+                if ch in _LS_VALUED_SHORTS:
+                    take = k == len(w) - 1
+                    break
+                unknown = ch not in _LS_BOOLEAN_SHORTS
+                dots = dots or unknown or ch in "aAf"
+                recursive = recursive or unknown or ch == "R"
+                only_self = only_self or ch == "d"
+    return dots, recursive, only_self, targets or ["."]
+
+
+def _ls_reads_dotenv(stages):
+    """ls 가 낸 이름을 이름만 다루지 않는 뒤 단계로 넘기고, 그 나열이 .env 꼴 파일을 낼 수 있는가.
+    Does an ls hand its names to a non-names-only later stage, and could the listing name a .env-like file?"""
+    for i, stage in enumerate(stages):
+        call = _ls_call(stage)
+        if call is None or not any(_command_words(s)[0] not in _NAME_ONLY_CONSUMERS for s in stages[i + 1:]):
+            continue
+        dots, recursive, only_self, targets = call
+        if only_self:
+            continue  # -d 는 대상 이름만 낸다 — .env 꼴 대상 이름은 경로 판정이 본다 / -d names the targets only
+        for target in targets:
+            files = _dotenv_files(target, recursive)
+            if files is None or any(dots or not any(part.startswith(".") for part in f) for f in files):
+                return True
+    return False
+
+
 # ── credential **값**을 stdout 으로 쏟는 명령: (판정 함수, 사유, 중화 수단, 안내) ──────
 # Commands that dump credential values: (matcher, reason, neutralizers, hint).
 # 🔴 `.env\b(?!\.)` 부정 lookahead — 커밋된 템플릿 `.env.example` 은 값이 없고
@@ -1996,6 +2070,8 @@ def _decide_segment(segment, marked=None):
     # find hands its matches to a reader; its `*` matches dot-files and it descends.
     if _find_reads_dotenv(stages):
         return "find → 내용 읽기 — find 가 고른 .env 까지 읽는다", _SAFE_SEARCH
+    if _CONTEXT["shell"] == "bash" and _ls_reads_dotenv(stages):
+        return "ls → 내용 읽기 — ls 가 낸 .env 까지 읽는다", _SAFE_SEARCH
     data_stages = _data_argument_stages(stages)
     for i, stage in enumerate(stages):
         for matcher, reason, neutralizers, hint in _BLOCKED:
@@ -2332,12 +2408,281 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
     marked_segments = _all_segments(marked) if marked != command else segments
     if len(marked_segments) != len(segments):
         marked_segments = segments  # 나뉨이 어긋나면 표지를 쓰지 않는다 / never trust a misaligned split
-    for segment in segments:
+    pairs = list(zip(segments, marked_segments))
+    bash = shell == "bash"
+    if bash:
+        # 중괄호를 펼친 꼴도 판정받는다(N06-a) — 더하기만 한다 / brace-expanded forms are judged too (adds only)
+        expanded = _brace_segments(command, segments)
+        if expanded is None:
+            return _BRACE_TOO_LARGE
+        pairs += [(s, _mark_quoted_literals(s)) for s in expanded]
+    for segment, _ in pairs:
         _follow_directory_change(segment)
-    for segment, marked_segment in zip(segments, marked_segments):
-        found = _decide_segment(segment, marked_segment)
+    for segment, marked_segment in pairs:
+        found = _decide_segment(segment, marked_segment) or (bash and _substitution_reads(segment))
         if found:
             return found
+    return None
+
+
+# ── Bash 가 실제로 돌릴 꼴 — 중괄호 확장 · 치환이 넘기는 이름 (원장 #1963 N06-a · N06-b) ─────────────────────────
+# 중괄호 식(`.env{,.local}`)은 Bash 가 낱말을 여럿으로 펼친 뒤 돈다 — 펼친 명령도 같은 판정을 받는다. 치환(`cat $(find .)` ·
+# `xargs cat < <(find .)`)은 몸이 낸 이름을 명령에 넘긴다 — `find . | xargs cat` 과 같은 파이프로 다시 써서 판정받는다.
+# 둘 다 원래 판정에 «더하는» 판정이다: 어느 쪽이든 막으면 막는다(막는 쪽만 넓힌다). Bash 만 — PowerShell 의 중괄호는 블록이다.
+# Judge what Bash really runs: brace-expanded words and the names a substitution hands over; both only add denials.
+_BRACE_MAX_WORDS = 4096
+_BRACE_MAX_CHARS = 262144
+_BRACE_BREAKS = frozenset(" \t\r\n;&|<>()`")
+_BRACE_SEQUENCE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
+_BRACE_TOO_LARGE = ("중괄호 확장 — 펼친 낱말이 너무 많아 다 볼 수 없다", "중괄호 대신 이름을 하나씩 적는다")
+
+
+class _BraceTooLarge(Exception):
+    """펼친 낱말이 상한을 넘었다 / the expansion went over the cap."""
+
+
+def _param_end(text, i):
+    """`${` 뒤 i 에서 짝 `}` 다음 자리 — 닫히지 않으면 끝 / the index after the matching `}` of a `${`."""
+    depth = 1
+    while i < len(text) and depth:
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 2 if text[i] == "\\" else 1
+    return min(i, len(text))
+
+
+def _mark_live(text, i, live, close=None):
+    """따옴표 밖 글자에 «중괄호 확장에 쓰인다» 를 표시한다 — 홑따옴표 · 이스케이프 · `${…}` · 낱말 첫 `#` 의 주석은 빼고,
+    큰따옴표 안 `$(…)` · 백틱 몸은 따옴표 밖처럼 본다(그 몸은 제 셸에서 펼쳐진다). close(`)` · 백틱)를 만나면 그 자리를 낸다.
+    Mark characters live for brace expansion; substitution bodies inside double quotes are unquoted context."""
+    n, depth, word_start = len(text), 0, True
+    while i < n:
+        ch = text[i]
+        if (close == ")" and ch == ")" and depth == 0) or (close == "`" and ch == "`"):
+            return i
+        if ch == "\\":
+            i, word_start = i + 2, False
+        elif ch == "'":
+            end = text.find("'", i + 1)
+            i, word_start = (n if end < 0 else end + 1), False
+        elif ch == '"':
+            i, word_start = _mark_live_double(text, i + 1, live), False
+        elif ch == "$" and text.startswith("{", i + 1):
+            i, word_start = _param_end(text, i + 2), False
+        elif ch == "#" and word_start:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        else:
+            depth += {"(": 1, ")": -1}.get(ch, 0)
+            live[i], word_start, i = True, ch in _BRACE_BREAKS, i + 1
+    return n
+
+
+def _mark_live_double(text, i, live):
+    """큰따옴표 안 — `$(…)` · 백틱 몸만 따옴표 밖처럼 표시하고 닫는 따옴표 다음 자리를 낸다.
+    Inside double quotes only substitution bodies are live; returns the index after the closing quote."""
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+        elif ch == '"':
+            return i + 1
+        elif ch == "$" and text.startswith("{", i + 1):
+            i = _param_end(text, i + 2)
+        elif (ch == "$" and text.startswith("(", i + 1)) or ch == "`":
+            opener = i + 1 if ch == "$" else i
+            live[opener] = True
+            end = _mark_live(text, opener + 1, live, ")" if ch == "$" else "`")
+            if end < n:
+                live[end] = True
+            i = end + 1
+        else:
+            i += 1
+    return n
+
+
+def _brace_sequence(inner):
+    """`{x..y[..n]}` 의 낱말들 또는 None — 0 으로 시작하는 쪽이 있으면 자릿수를 맞춘다.
+    The words of a sequence expression, or None; zero-padded when either end starts with 0."""
+    m = _BRACE_SEQUENCE.fullmatch(inner)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        a, b, step = int(m.group(1)), int(m.group(2)), abs(int(m.group(3) or 1)) or 1
+        padded = any(re.match(r"-?0\d", g) for g in (m.group(1), m.group(2)))
+        width = max(len(m.group(1)), len(m.group(2))) if padded else 0
+        render = lambda v: str(v).zfill(width)  # noqa: E731 — 한 줄 렌더 / one-line render
+    else:
+        a, b, step = ord(m.group(4)), ord(m.group(5)), abs(int(m.group(6) or 1)) or 1
+        render = chr
+    count = abs(b - a) // step + 1
+    if count > _BRACE_MAX_WORDS:
+        raise _BraceTooLarge
+    sign = 1 if b >= a else -1
+    return [render(a + sign * step * t) for t in range(count)]
+
+
+def _brace_alternatives(chars, k):
+    """chars[k] 의 `{` 가 여는 중괄호 식의 (갈래 글자 목록들, 닫는 자리) — 식이 아니면 (None, None).
+    The alternatives of the brace expression opened at k, or (None, None) when it is not one."""
+    depth, commas = 0, []
+    for p in range(k, len(chars)):
+        ch, alive = chars[p]
+        if not alive:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "," and depth == 1:
+            commas.append(p)
+        elif ch == "}":
+            depth -= 1
+            if depth:
+                continue
+            if commas:
+                bounds = [k, *commas, p]
+                return [chars[a + 1:b] for a, b in zip(bounds, bounds[1:])], p
+            inner = chars[k + 1:p]
+            words = _brace_sequence("".join(c for c, _ in inner)) if all(a for _, a in inner) else None
+            return ([[(c, False) for c in w] for w in words], p) if words else (None, None)
+    return None, None
+
+
+def _expand_brace_word(chars, budget):
+    """한 낱말의 확장 — 첫 중괄호 식부터 왼쪽에서 오른쪽으로 곱한다(Bash 와 같다). 빈 결과는 버린다.
+    One word's expansions, left to right like Bash; empty results are dropped."""
+    start = 0
+    while True:
+        k = next((p for p in range(start, len(chars)) if chars[p] == ("{", True)), None)
+        if k is None:
+            return [chars]
+        alts, end = _brace_alternatives(chars, k)
+        if alts is not None:
+            break
+        start = k + 1
+    budget[0] -= len(alts) - 1
+    if budget[0] < 0:
+        raise _BraceTooLarge
+    out = []
+    for alt in alts:
+        out.extend(_expand_brace_word(chars[:k] + alt + chars[end + 1:], budget))
+    return [w for w in out if w]
+
+
+def _brace_expanded(text):
+    """Bash 의 중괄호 확장을 명령 글자에 한 결과 — 따옴표는 조각에 그대로 남는다. 상한을 넘으면 None(막는 쪽).
+    The command text after Bash brace expansion; None when the expansion goes over the cap."""
+    if "{" not in text:
+        return text
+    live = [False] * len(text)
+    _mark_live(text, 0, live)
+    out, i, n, budget = [], 0, len(text), [_BRACE_MAX_WORDS - 1]  # 펼쳐 늘어난 낱말 수 / words added
+    try:
+        while i < n:
+            if live[i] and text[i] in _BRACE_BREAKS:
+                out.append(text[i])
+                i += 1
+                continue
+            j = i
+            while j < n and not (live[j] and text[j] in _BRACE_BREAKS):
+                j += 1
+            words = _expand_brace_word(list(zip(text[i:j], live[i:j])), budget)
+            out.append(" ".join("".join(c for c, _ in w) for w in words))
+            i = j
+    except _BraceTooLarge:
+        return None
+    expanded = "".join(out)
+    return expanded if len(expanded) <= _BRACE_MAX_CHARS else None
+
+
+def _brace_segments(command, segments):
+    """중괄호를 펼친 명령의 세그먼트와 세그먼트마다 펼친 꼴 — 원래 세그먼트에 없는 것만. 상한을 넘으면 None.
+    명령 전체로도 펼친다 — 따옴표를 못 믿어 무조건 나눈 세그먼트는 따옴표 짝이 깨져 있을 수 있다.
+    Segments of the brace-expanded command plus each segment expanded alone; None over the cap."""
+    whole = _brace_expanded(command)
+    if whole is None:
+        return None
+    extra = _all_segments(whole) if whole != command else []
+    for segment in segments:
+        flat = _brace_expanded(segment)
+        if flat is None:
+            return None
+        extra.append(flat)
+    known = set(segments)
+    return [s for s in dict.fromkeys(extra) if s not in known]
+
+
+# 인자를 이름으로만 쓰는 명령 — 치환이 낸 이름을 받아도 내용을 내지 않는다(그 이름은 출력으로 흘러갈 수 있다).
+# Commands that use their arguments as names only; the names may still flow on through their output.
+_NAME_ARGUMENT_HEADS = frozenset({"echo", "printf", "ls", "wc", "du", "stat", "test", "[", "basename", "dirname",
+                                  "realpath", "readlink", "chmod", "chown", "chgrp", "touch", "rm", "rmdir", "mkdir",
+                                  "export", "local", "declare", "readonly", "typeset"})
+# 대입값 자리(`X=$(find .)` · `A=1 X="$(…)"`) — 치환이 낸 이름은 변수에 담길 뿐 명령의 인자가 아니다.
+# The value slot of an assignment: the names land in a variable, not in any argument.
+_ASSIGNMENT_VALUE_SLOT = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*\+?=\S*\s+)*[A-Za-z_][A-Za-z0-9_]*\+?=\"?")
+_SUBSTITUTION_READ = ("치환 → 내용 읽기 — 치환이 낸 이름의 .env 까지 읽는다", _SAFE_SEARCH)
+
+
+def _substitutions(stage):
+    """단계 안 치환의 (시작, 끝, 몸, 갈래) — 홑따옴표 밖의 `$(…)` · 백틱(갈래 "args")과 `<(…)`(갈래 "file").
+    Substitutions in a stage outside single quotes: `$(…)` and backticks ("args"), `<(…)` ("file")."""
+    found, i, n, double = [], 0, len(stage), False
+    while i < n:
+        ch = stage[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not double:
+            end = stage.find("'", i + 1)
+            i = n if end < 0 else end + 1
+            continue
+        if ch == '"':
+            double = not double
+        elif ch == "`":
+            end = stage.find("`", i + 1)
+            end = n if end < 0 else end
+            found.append((i, min(end + 1, n), stage[i + 1:end], "args"))
+            i = end + 1
+            continue
+        elif ch in "$<" and stage.startswith("(", i + 1) and not (ch == "<" and double):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(stage[j], 0)
+                j += 1
+            found.append((i, j, stage[i + 2:j - 1 if depth == 0 else j], "args" if ch == "$" else "file"))
+            i = j
+            continue
+        i += 1
+    return found
+
+
+def _substitution_reads(segment):
+    """치환이 넘기는 이름을 다른 명령이 읽는가 — 파이프로 다시 써서 같은 판정을 받는다(N06-b).
+    - 인자 자리 `$(B)` · 백틱: `B | xargs <단계>` · 이름만 쓰는 명령이면 이름이 출력으로 흐르니 `B | <뒤 단계들>`.
+    - 입력 리디렉션 `< <(B)` · xargs 의 `<(B)`: `B | <단계>`. 그 밖의 `<(B)` 는 나열 글자를 읽을 뿐이다.
+    명령 자리 치환(`$(which py) x.py`)과 대입만 있는 단계(`X=$(find .)`)는 이름을 읽지 않는다.
+    Rewrite what a substitution hands over as a pipeline and judge it."""
+    stages = _split_stages(segment)
+    for i, stage in enumerate(stages):
+        head = _command_words(stage)[0]
+        rest = stages[i + 1:]
+        for start, end, body, kind in _substitutions(stage):
+            body = _split_segments(body)[-1] if body.strip() else ""
+            before, after = stage[:start], stage[end:]
+            if not body.strip() or not before.strip() or not head or _ASSIGNMENT_VALUE_SLOT.fullmatch(before):
+                continue
+            if kind == "file":
+                redirect = before.rstrip().endswith("<")
+                if not redirect and head != "xargs":
+                    continue
+                piped = [body, (before.rstrip()[:-1] if redirect else before) + after, *rest]
+            elif head in _NAME_ARGUMENT_HEADS:
+                if not rest:
+                    continue
+                piped = [body, *rest]
+            else:
+                piped = [body, f"xargs {before}{after}", *rest]
+            if _decide_segment(" | ".join(piped)):
+                return _SUBSTITUTION_READ
     return None
 
 
