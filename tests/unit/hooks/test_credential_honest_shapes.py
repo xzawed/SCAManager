@@ -259,6 +259,28 @@ def test_a_link_in_the_expansion_is_not_rewritten(hook, shapes, tree, monkeypatc
     assert _rewrite(hook, shapes, "cat src/*/*", tree) is None
 
 
+def test_a_link_deep_inside_an_expanded_folder_is_not_rewritten(hook, shapes, tree, monkeypatch):
+    """🔴 항목 검사는 `grep -r`(안쪽 링크를 따라가지 않음)로 재지만 원래 명령은 `grep -R` 일 수 있다 — 펼친 폴더 안
+    어디든 링크 · 정션이 있으면 바꿔 쓰지 않는다(Grok 3edd07e7)."""
+    target = os.path.join(str(tree), "src", "pkg", "a.py")
+    real = os.path.islink
+    monkeypatch.setattr(shapes.os.path, "islink", lambda p: os.path.normpath(p) == target or real(p))
+    assert _rewrite(hook, shapes, "grep -Rn TODO src/*/", tree) is None
+
+
+def test_a_folder_too_big_to_walk_is_not_rewritten(hook, shapes, tree, monkeypatch):
+    """링크 검사가 상한까지 다 못 보면 못 믿는다 — 바꿔 쓰지 않는다."""
+    monkeypatch.setattr(shapes, "_MAX_WALK", 0)
+    assert _rewrite(hook, shapes, "grep -rn TODO src/*/", tree) is None
+
+
+@pytest.mark.parametrize("command", ["cd src/pkg/.. && grep -rn TODO */", "grep -rn TODO src/pkg/../*/"])
+def test_a_parent_segment_is_not_rewritten(hook, shapes, tree, command):
+    """`..` 는 Bash 의 논리 경로(cd)와 파일 시스템의 물리 경로가 갈릴 수 있다 — 펼칠 기준 · 글롭에 있으면 바꿔 쓰지
+    않는다(Grok 3edd07e7 · EXOTIC)."""
+    assert _rewrite(hook, shapes, command, tree) is None
+
+
 @pytest.mark.parametrize("command", [
     "cat src/*/a.py.", "cat X=src/*", "shopt -s dotglob; cat src/*/*", "GLOBIGNORE=x; cat src/*/*",
     "set +f; cat src/*/*", "cat src/.*/a.py", "cat /src/*", "cat D:/src/*", "cat src/*/*'.py'",

@@ -24,6 +24,7 @@ _GLOB_OPTION_WORDS = re.compile(r"shopt|GLOBIGNORE|BASHOPTS|^(set|eval|source|\.
 # Names that stay plain arguments; a leading dot is fine (dot names are part of the superset).
 _ENTRY_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.@+,%=-]*")
 _MAX_ENTRIES = 64
+_MAX_WALK = 20000  # 펼친 폴더 안 링크 검사가 볼 항목 상한 — 넘으면 못 믿는다 / cap for the link walk
 # 펼치기보다 앞서거나 같이 도는 명령은 파일을 못 만드는 것만 — 앞 명령이 링크 · 파일을 만들면 실행 때 펼침이 달라진다
 # (G 에는 리디렉션이 없다 · Grok A6 — 이 명령들엔 출력 파일 옵션이 없다).
 # Commands that run before or alongside an expansion must be unable to create files.
@@ -191,7 +192,9 @@ def _expand(base, pattern):
         return None
     trailing = pattern.endswith("/")
     segments = pattern.rstrip("/").split("/")
-    if any(not seg or (seg.endswith(".") and seg not in (".", "..")) for seg in segments):
+    # `..` 는 논리 경로(Bash cd)와 물리 경로가 갈릴 수 있다 — 끝 점 마디와 함께 거부한다(Grok 3edd07e7).
+    # `..` may resolve logically in Bash and physically on disk; refuse it with the other trailing-dot parts.
+    if any(not seg or (seg.endswith(".") and seg != ".") for seg in segments):
         return None
     paths = [""]
     for k, seg in enumerate(segments):
@@ -211,9 +214,26 @@ def _expand(base, pattern):
         paths = found if last else [p + "/" for p in found]
         if len(paths) > _MAX_ENTRIES:
             return None
+    # 항목 검사는 `grep -r`(안쪽 링크를 따라가지 않음)로 잰다 — 원래 명령이 `-R` 이어도 같은 것을 읽게, 펼친 폴더 안
+    # 어디든 링크가 있으면 거부한다(Grok 3edd07e7). / The entry check uses `grep -r`; refuse any link inside an entry.
+    if any(_holds_link(os.path.join(base, p)) for p in paths):
+        return None
     if trailing:
         paths = [p if p.endswith("/") else p + "/" for p in paths]
     return paths
+
+
+def _holds_link(path):
+    """폴더 안 어디든 링크 · 정션이 있는가 — 못 다 재면(오류 · 상한 초과) 참 / any link inside; true when unsure."""
+    if not os.path.isdir(path):
+        return False
+    failed, seen = [], 0
+    for root, dirs, files in os.walk(path, onerror=failed.append):
+        for name in dirs + files:
+            seen += 1
+            if seen > _MAX_WALK or _is_link(os.path.join(root, name)):
+                return True
+    return bool(failed)
 
 
 def _matching_entries(base, parents, regex, want_dir):
@@ -312,6 +332,8 @@ def _expansion_base(commands, first_op, cwd, to_native):
     words = _words(commands[0])
     if len(words) != 2 or len(commands[0]) != 2 or words[1].unquoted_glob or words[1].value.startswith("-"):
         return None
+    if ".." in words[1].value.split("/"):
+        return None  # Bash cd 는 `..` 를 논리로, 파일 시스템은 물리로 푼다 / logical cd vs physical path (Grok 3edd07e7)
     native = to_native(words[1].value)
     if native is None:
         return None
