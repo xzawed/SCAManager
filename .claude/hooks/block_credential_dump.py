@@ -1855,45 +1855,22 @@ def _names_may_persist(command):
     rest = _HARMLESS_REDIRECTS.sub(" ", command)
     if ">" in rest or _PERSISTING_WORDS.search(rest):
         return True
-    sort_or_uniq = re.search(r"\b(?:sort|uniq)\b", rest)
-    if sort_or_uniq and "\\" in rest:
-        return True  # 이스케이프한 글자가 연산자인지 낱말인지 이 나눔은 못 가린다 — 막는 쪽 / escapes: fail closed
-    try:
-        # 따옴표를 남기는 나눔 — 따옴표 친 `'|'` 는 따옴표째 남아 연산자로 읽히지 않는다(커밋 보안 검토). `#` 는 낱말 글자다.
-        # Non-POSIX split keeps quotes, so a quoted `'|'` is never taken for an operator; `#` stays a word character.
-        lexer = shlex.shlex(rest, posix=False, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
-    except ValueError:
-        return bool(sort_or_uniq)
-    for k, token in enumerate(tokens):
-        if _command_name(_dequoted(token)) not in ("sort", "uniq"):
-            continue
-        args, skip = [], False
-        for token_after in tokens[k + 1:]:
-            if skip:
-                skip = False  # 입력 재지정의 대상 / the target of an input redirection
-                continue
-            if token_after and all(ch in "|&;()<>" for ch in token_after):
-                if "(" in token_after or ")" in token_after:
-                    return True  # 서브셸 · 프로세스 치환 — 인자가 어디까지인지 모른다 / fail closed
-                if all(ch in "|&;" for ch in token_after):
-                    break  # 다음 명령 · 단계 / the next command or stage
-                skip = True  # `< 파일` 뒤에도 인자가 이어진다(`sort < in -o out`) / args continue after it
-                continue
-            args.append(_dequoted(token_after))
-        if _sort_uniq_writes(args, _command_name(_dequoted(token))):
-            return True
+    # Bash 따옴표 규칙의 낱말 · 연산자(`_scan_bash`) — 따옴표로 쪼갠 낱말(`'s'ort` · `'-'o`)은 한 낱말로 붙고, 따옴표 친 `'|'` 는
+    # 연산자가 아니며, 입력 재지정의 대상은 낱말에서 빠진다. 치환 · 괄호 · 중괄호 · 주석 · heredoc 처럼 이 스캐너가 믿지 않는
+    # 꼴이면 남는다고 본다 — 패턴 값 빼기만 꺼지고 main 의 판정으로 돌아간다(커밋 보안 검토 5~9차가 같은 갈래였다).
+    # Judge sort/uniq on `_scan_bash` words and operators; anything it does not trust counts as persisting.
+    items = _scan_bash(rest)
+    pipelines = _scan_pipelines(items) if items is not None else None
+    if pipelines is None:
+        return True
+    for stages in pipelines:
+        for stage in stages:
+            texts = [_word_text(word) for word in stage["words"]]
+            for k, text in enumerate(texts):
+                name = _command_name(text)
+                if name in ("sort", "uniq") and _sort_uniq_writes(texts[k + 1:], name):
+                    return True
     return False
-
-
-def _dequoted(token):
-    """따옴표를 남긴 토큰의 셸 값 — 못 풀면 그대로 / the shell value of a quote-keeping token."""
-    try:
-        return "".join(shlex.split(token, posix=True))
-    except ValueError:
-        return token
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",
@@ -2616,13 +2593,14 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     cwd and shell come from the hook input. Every cd in the command first grows the cwd candidates (never
     shrinks them); then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell,
-                    dotglob=bool(command and _DOTGLOB.search(command)),
-                    names_may_persist=bool(command and _names_may_persist(command)))
+                    dotglob=bool(command and _DOTGLOB.search(command)), names_may_persist=True)
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
     if shell == "bash":
         command = _without_bash_comments(command)  # 주석은 돌지 않는다(P2-58) / comments never run
+        # 주석을 걷은 뒤에 잰다 — find 패턴 값 빼기는 Bash 에서만 쓴다 / measured after comments; used by Bash finds only
+        _CONTEXT["names_may_persist"] = _names_may_persist(command)
     segments = _all_segments(command)
     marked = _mark_quoted_literals(command)
     marked_segments = _all_segments(marked) if marked != command else segments

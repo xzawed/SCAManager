@@ -107,6 +107,9 @@ def test_bash_braces_next_to_a_folder_glob_stay_unknown(tree, command):
     # 커밋 보안 검토 8차 — 프로세스 치환 · 따옴표 친 연산자 글자 뒤의 출력 옵션
     pytest.param("find . -name .env | sort <(cat) -o envs.txt; xargs cat < envs.txt", id="sort-after-process-substitution"),
     pytest.param("find . -name .env | sort '|' -o envs.txt; xargs cat < envs.txt", id="sort-quoted-bar-argument"),
+    # 커밋 보안 검토 9차 — 따옴표로 쪼갠 명령 이름 · 옵션
+    pytest.param("find . -name .env | 's'ort -o envs.txt; xargs cat < envs.txt", id="split-quoted-command-name"),
+    pytest.param("find . -name .env | sort '-'o envs.txt; xargs cat < envs.txt", id="split-quoted-option"),
 ])
 def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, command):
     """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — 고른 이름을 파일로 남기면 다른 세그먼트가 읽는다. 패턴 값을 빼지 않는다(main 처럼)."""
