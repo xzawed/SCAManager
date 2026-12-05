@@ -61,7 +61,9 @@ reports the rest.
 import fnmatch
 import functools
 import hashlib
+import itertools
 import json
+import math
 import os
 import posixpath
 import re
@@ -543,7 +545,8 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 #    cd 추적이 틀려도 판정이 느슨해지지 않도록, 상대 경로는 후보 모두에서 깨끗해야 통과한다(13차 HIGH).
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
-_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False, "script_depth": 0}
+_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False, "script_depth": 0,
+            "script_budget": 0}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -2442,7 +2445,8 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
     The verdict on the command as written. Every cd first grows the cwd candidates (never shrinks them);
     then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell, certified=certified,
-                    dotglob=bool(command and _DOTGLOB.search(command)), script_depth=0)
+                    dotglob=bool(command and _DOTGLOB.search(command)), script_depth=0,
+                    script_budget=_SHELL_SCRIPT_BUDGET)
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
@@ -2484,7 +2488,13 @@ def _decide_bash_forms(command, segments):
     outer = [part for text in dict.fromkeys((command, whole))
              for part in _split_outside_substitutions(text, _split_segments)]
     for segment in dict.fromkeys((*segments, *expanded, *outer)):
-        found = _substitution_reads(segment) or _shell_script_reads(segment)
+        found = _substitution_reads(segment)
+        if found:
+            return found
+    # 셸 글자는 명령 전체에서도 찾는다 — 세그먼트는 따옴표를 못 믿으면 글자 안에서 잘려 있다(`'\''`)
+    # shell text is looked for in the whole command too; untrusted-quote segments cut through it
+    for text in dict.fromkeys((command, whole, *segments, *expanded, *outer)):
+        found = _shell_script_reads(text)
         if found:
             return found
     return None
@@ -2498,10 +2508,44 @@ def _decide_bash_segment(segment, marked=None):
 
 # ── 셸 · eval 이 다시 읽는 글자 (원장 #1963 N06-d) ───────────────────────────────────────────────────────────────────
 # `bash -c '…'` · `sh <<< '…'` · `eval '…'` 의 글자는 셸이 명령으로 다시 읽어 돌린다 — 그 글자도 Bash 판정 전체(원래 판정 ·
-# 더한 판정)를 받는다. 그 단계가 다른 단계와 파이프로 이어졌으면 글자의 세그먼트를 그 자리에 넣은 파이프라인도 본다. 깊이를
-# 넘으면 막는다. Shell text a shell or eval runs gets the whole Bash verdict; deeper than the limit is denied.
+# 더한 판정)를 받는다. 그 단계가 다른 단계와 파이프로 이어졌으면 글자의 세그먼트를 그 자리에 넣은 파이프라인도 본다. 깊이 ·
+# 판정 수를 넘으면 막는다. Shell text a shell or eval runs gets the whole Bash verdict; over the limits is denied.
 _SHELL_SCRIPT_MAX_DEPTH = 4
-_SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊어 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
+_SHELL_SCRIPT_BUDGET = 512  # 한 명령에서 셸 글자로 다시 보는 판정 수 / shell-text judgements per command
+_SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거나 많아 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
+
+
+def _bash_split(text, separators):
+    """Bash 의 따옴표 규칙으로 따옴표 · 괄호 밖의 구분자에서 나눈 원문 조각 — 따옴표 밖 · 큰따옴표 안의 백슬래시는 다음 글자를
+    글자로 만든다(`'\\''`). 운영 판정의 나누기는 그 백슬래시 앞에서 따옴표를 믿지 않고 모두 잘라 셸 글자를 부순다(겹친 홑따옴표).
+    `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
+    Raw pieces split on separators outside quotes and parentheses, by Bash's quoting rules."""
+    parts, start, i, quote, depth = [], 0, 0, None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 2
+            continue
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch in "()":
+            depth = max(0, depth + (1 if ch == "(" else -1))
+        elif not depth:
+            sep = next((s for s in separators if text.startswith(s, i)), None)
+            if sep == "&" and (text[i - 1:i] in ("<", ">", "|") or text[i + 1:i + 2] == ">"):
+                sep = None
+            if sep:
+                parts.append(text[start:i])
+                i += len(sep)
+                start = i
+                continue
+        i += 1
+    parts.append(text[start:])
+    return [part for part in parts if part.strip()]
 
 
 def _shell_scripts(stage):
@@ -2524,20 +2568,24 @@ def _shell_scripts(stage):
     return list(dict.fromkeys((script, *(word for word in raw if (word.strip("(){}") or word) == script))))
 
 
-def _shell_script_reads(segment):
-    """세그먼트의 단계가 돌리는 셸 글자의 Bash 판정 — 파이프로 이어졌으면 그 단계 자리에 글자의 세그먼트를 넣은 파이프라인도
-    본다(`bash -c 'find .' | xargs cat`). The Bash verdict on the shell text a stage runs, spliced into its pipeline too."""
-    stages = _split_stages(segment)
-    for i, stage in enumerate(stages):
-        scripts = _shell_scripts(stage)
-        if not scripts:
+def _shell_script_reads(text):
+    """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
+    세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
+    단계가 깊이를 먹지 않는다. 깊이 · 판정 수 상한을 넘으면 막는다.
+    The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over the limits is denied."""
+    for segment in _bash_split(text, _SEGMENT_SEPARATORS):
+        stages = _bash_split(segment, ("|&", "|"))
+        options = [_shell_scripts(stage) for stage in stages]
+        if not any(options):
             continue
-        if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH:
+        texts = [script for scripts in options for script in scripts]
+        choices = [list(dict.fromkeys(part for script in scripts for part in _bash_split(script, _SEGMENT_SEPARATORS)))
+                   or [stage] for stage, scripts in zip(stages, options)] if len(stages) > 1 else []
+        count = len(texts) + (math.prod(map(len, choices)) if choices else 0)
+        if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH or count > _CONTEXT["script_budget"]:
             return _SHELL_SCRIPT_TOO_DEEP
-        texts = list(scripts)
-        if len(stages) > 1:
-            texts += [" | ".join((*stages[:i], part, *stages[i + 1:]))
-                      for script in scripts for part in _all_segments(script)]
+        _CONTEXT["script_budget"] -= count
+        texts += [" | ".join(combo) for combo in itertools.product(*choices)] if choices else []
         certified = _CONTEXT["certified"]
         _CONTEXT.update(script_depth=_CONTEXT["script_depth"] + 1, certified=False)
         try:

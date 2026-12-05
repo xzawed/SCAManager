@@ -205,6 +205,9 @@ _SHELL_SCRIPT_READS = [
     "sh -c 'ls -A' | xargs cat",
     "bash -c 'cd src; find ..' | xargs cat",
     "cat $(bash -c 'find .')",
+    "bash -c 'find .' 2>&1 | xargs cat",  # `>&` 의 `&` 는 구분자가 아니다 / not a separator
+    "bash -c 'find .' |& xargs cat",
+    "bash -c \"find . | xargs cat\" & wait",
 ]
 
 
@@ -253,8 +256,13 @@ def test_more_shell_text_judgements_than_the_budget_is_denied(hook, tree, monkey
     More shell-text judgements than the budget is denied; within the budget the same command passes."""
     command = "bash -c 'echo a' | bash -c 'echo b'"
     assert _verdict(hook, command, tree) is None
+    assert _verdict(hook, "bash -c 'echo a'; bash -c 'echo b'", tree) is None
     monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 2)
     assert _verdict(hook, command, tree)
+    # 상한은 한 명령 전체에서 줄어든다 — 세그먼트마다 새로 차지 않는다 / the budget is spent across the whole command
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 1)
+    assert _verdict(hook, "bash -c 'echo a'", tree) is None
+    assert _verdict(hook, "bash -c 'echo a'; bash -c 'echo b'", tree)
 
 
 def test_a_peeled_find_in_the_original_verdict_is_unchanged(hook, tree):
