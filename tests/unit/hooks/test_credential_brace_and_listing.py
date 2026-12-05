@@ -90,6 +90,31 @@ def test_an_ls_option_the_model_does_not_know_counts_as_all_and_recursive(hook, 
     assert _verdict(hook, "ls -e | xargs cat", tree)
 
 
+# witness-corpus: 실행 감싸개(env · nice · timeout · stdbuf) 뒤의 ls · 줄 여는 단계 — 목록 낱말이 명령 자리의 첫 낱말이 아니다
+_WRAPPED_LISTING_READS = ["ls -A | env xargs cat", "ls -A | nice -n 5 xargs cat", "ls -A | timeout 5 xargs cat",
+                          "ls -A | stdbuf -oL xargs cat", "env ls -A | xargs cat", "nice ls -A | xargs cat",
+                          'timeout 5 ls -A | while read f; do cat "$f"; done']
+
+
+@pytest.mark.parametrize("command", _WRAPPED_LISTING_READS)
+def test_a_runner_in_front_of_the_listing_or_the_opener_is_seen_through(hook, tree, command):
+    """🔴 감싸개는 안쪽 명령을 그대로 돌린다 — 운영 판정이 벗기는 실행기 목록(`_audit_peel`)으로 벗겨 본다.
+    A runner in front of ls or of the opening stage is peeled like the production judgement peels it."""
+    assert _verdict(hook, command, tree)
+
+
+# witness-corpus: GNU ls 가 받는 긴 옵션의 줄임 · 붙은 값 — 표의 이름과 글자가 같지 않다(모르면 -a -R 로 본다)
+_ABBREVIATED_LS_OPTIONS = ["ls --almost | xargs cat", "ls --recur | xargs cat", "ls --width=80 -A | xargs cat",
+                           "ls -fl | xargs cat"]
+
+
+@pytest.mark.parametrize("command", _ABBREVIATED_LS_OPTIONS)
+def test_an_abbreviated_or_attached_ls_option_still_lists_dot_names(hook, tree, command):
+    """🔴 `--almost` 은 GNU 에서 `--almost-all` 이다 — 표에 없는 긴 옵션은 점 이름 · 재귀로 본다(막는 쪽).
+    An abbreviated long option is unknown to the table and counts as -a -R."""
+    assert _verdict(hook, command, tree)
+
+
 def test_ls_without_dot_names_still_lists_a_plain_env_name(hook, tree):
     """🔴 점 없는 .env 꼴(prod.env)은 -a 없이도 ls 가 낸다 / plain ls lists a non-dot .env-like name."""
     (tree / "prod.env").write_text("PLANT=2\n", encoding="utf-8")
