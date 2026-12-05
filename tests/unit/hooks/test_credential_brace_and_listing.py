@@ -208,7 +208,7 @@ _EXPANSIONS = [
     ("cat a{,b} && ls {c,d}", "cat a ab && ls c d"),
     ("echo $(cat {a,b})", "echo $(cat a b)"),
     ("echo $'a\\'b'{x,y}", "echo $'a\\'b'x $'a\\'b'y"),
-    ("echo $((1))#{a,b}", "echo $((1))#a $((1))#b"),
+    ("cat $(echo x)#y .env{,.local}", "cat $(echo x)#y .env .env.local"),
 ]
 
 

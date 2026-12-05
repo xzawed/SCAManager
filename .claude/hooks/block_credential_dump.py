@@ -2488,6 +2488,9 @@ def _mark_live(text, i, live, close=None):
     큰따옴표 안 `$(…)` · 백틱 몸은 따옴표 밖처럼 본다(그 몸은 제 셸에서 펼쳐진다). close(`)` · 백틱)를 만나면 그 자리를 낸다.
     Mark characters live for brace expansion; substitution bodies inside double quotes are unquoted context."""
     n, depth, word_start = len(text), 0, True
+    # 여는 괄호마다 «낱말 안의 치환인가»(`$(` · `<(` · `>(`) — 그 닫는 괄호 · 닫는 백틱 뒤는 아직 같은 낱말이다(`#` 은 글자)
+    # per open paren: is it a substitution inside a word? After its close, or a closing backtick, the word goes on
+    substitutions, in_backticks = [], False
     while i < n:
         ch = text[i]
         if (close == ")" and ch == ")" and depth == 0) or (close == "`" and ch == "`"):
@@ -2511,8 +2514,17 @@ def _mark_live(text, i, live, close=None):
             end = text.find("\n", i)
             i = n if end < 0 else end
         else:
-            depth += {"(": 1, ")": -1}.get(ch, 0)
-            live[i], word_start, i = True, ch in _BRACE_BREAKS, i + 1
+            live[i], word_start = True, ch in _BRACE_BREAKS
+            if ch == "(":
+                depth += 1
+                substitutions.append(i > 0 and text[i - 1] in "$<>" and live[i - 1])
+            elif ch == ")":
+                depth -= 1
+                word_start = not (substitutions.pop() if substitutions else False)
+            elif ch == "`":
+                in_backticks = not in_backticks
+                word_start = in_backticks
+            i += 1
     return n
 
 
@@ -2609,6 +2621,7 @@ def _expand_brace_word(chars, budget):
 
 def _brace_expanded(text):
     """Bash 의 중괄호 확장을 명령 글자에 한 결과 — 따옴표는 조각에 그대로 남는다. 상한을 넘으면 None(막는 쪽).
+    치환을 넘는 앞부분(`a$(b){c,d}` 의 `a$(b)`)은 첫 갈래에만 붙는다 — 치환 출력이 이름을 만드는 꼴은 이 모형 밖이다.
     The command text after Bash brace expansion; None when the expansion goes over the cap."""
     if "{" not in text:
         return text
