@@ -235,7 +235,7 @@ def derive_test_target(path, repo=None):
     · `src/scheduler.py`    → `tests/unit/test_scheduler.py`  🔴 **정확 대응 파일**
     · `scripts/foo.py`      → `tests/unit/scripts/test_foo.py`
     · `alembic/env.py`      → `tests/unit/migrations`
-    · `tests/unit/x/test_y.py` → 그 파일 자신 (도우미 · conftest 는 예전 규칙)
+    · `tests/unit/gate/test_engine.py` → 그 파일 자신 (도우미 · conftest 는 예전 규칙)
 
     🔴 **왜 정확 대응 파일까지 보는가 (2026-07-19 회고 P2 D10)**: 이전 판은 `len(parts) < 2`
     이면 무조건 collection 스모크로 **강등**했다. 그런데 `src/` 직속 7파일 중 **6개가 정확히

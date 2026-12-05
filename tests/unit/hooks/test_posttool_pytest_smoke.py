@@ -149,7 +149,7 @@ def test_a_tests_unit_folder_above_the_checkout_does_not_steal_the_path(tmp_path
 def test_a_nested_tests_unit_never_runs_some_other_test_file(tmp_path):
     """🔴 거짓 초록 금지 — 고친 파일이 아닌 다른 시험 파일을 돌려 ✅ 를 찍지 않는다(Grok 0163a0ea EXOTIC).
 
-    `tests/unit/FAKE/tests/unit/gate/test_engine.py` 를 마지막 마디에서 자르면 진짜 `tests/unit/gate/test_engine.py` 가
+    `tests/unit` 안에 `tests/unit` 이 또 든 경로를 마지막 마디에서 자르면 진짜 `tests/unit/gate/test_engine.py` 가
     돌았다. 대상은 고친 파일과 같은 파일일 때만이고, 아니면 None(정직한 수집 스모크)이다.
     """
     repo = tmp_path / "repo"
