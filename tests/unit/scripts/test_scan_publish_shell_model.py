@@ -368,3 +368,66 @@ def test_the_publish_scan_marks_origin_exactly_like_the_credential_hook(payload)
     hook = _hook_module()
     hook._set_origin(payload)
     assert scan._harness_origin(payload) == dict(hook._ORIGIN), payload
+
+
+# --- 7. «못 읽은 본문» 거부의 갈래 (원장 #1963 N06 P1-18) -----------------------------------------------------------
+# 사용자 결정 12-04 — 판정은 막는 쪽 그대로 두고 거부 기록에 갈래만 붙인다. 회고는 이 갈래로 «못 재면 막는다» 의 오탐을
+# 셀 수 있다(그 전에는 세션 기록의 명령을 판정 함수에 다시 태워야 했다). 갈래는 고정 어휘라 명령 글자 · 경로가 실리지 않는다.
+# Decision 12-04: the verdict stays; the record only gains a fixed-vocabulary branch per unread reason.
+
+@pytest.mark.parametrize(("command", "branch"), [
+    pytest.param('gh issue comment 1 --body "$X"', "inline-variable", id="inline-variable"),
+    pytest.param("gh pr comment 1 --body-file missing-body.md", "path", id="missing-body-file"),
+    pytest.param('printf x > clean.md && gh pr comment 1 --body-file clean.md', "rewritten-file", id="rewritten-file"),
+    pytest.param("gh api repos/o/r/issues/$N", "api-expansion", id="api-expansion"),
+    pytest.param('git commit -m "x gh pr create --body-file y" && git push', "unsplittable", id="unsplittable"),
+])
+def test_an_unread_denial_records_its_branch(command, branch, bodies, monkeypatch, capsys, tmp_path):
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    assert _denied(_hook(monkeypatch, capsys, command, bodies)), command
+    (record,) = _records(log)
+    assert record["reason"] == "못 읽은 본문" and branch in record["branches"], record
+    assert "missing-body" not in log.read_text(encoding="utf-8"), "기록에 명령 글자가 실렸다"
+
+
+def test_a_count_denial_carries_no_branches(bodies, monkeypatch, capsys, tmp_path):
+    """꼴이 나온 거부는 갈래가 없다 — 키 순서도 credential 훅 기록과 같은 채로 남는다."""
+    log = tmp_path / "denials.jsonl"
+    monkeypatch.setenv("SCAMANAGER_HOOK_LOG", str(log))
+    assert _denied(_hook(monkeypatch, capsys, f"gh issue comment 1 --body '{_EMAIL_TEXT}'", bodies))
+    (record,) = _records(log)
+    assert "branches" not in record, record
+
+
+def _unread_notes():
+    """scan_publish 가 «못 읽음» 에 넣는 모든 사유 글자 — `unread.append(…)` 의 글자 · 모듈 상수 · f-string 머리."""
+    import ast
+    from pathlib import Path
+
+    import scripts.scan_publish as scan
+    tree = ast.parse(Path(scan.__file__).read_text(encoding="utf-8"))
+    notes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.JoinedStr) \
+                and any(isinstance(t, ast.Name) and t.id == "rewritten_note" for t in node.targets):
+            notes.add(node.value.values[0].value)  # f-string 의 앞 글자 / the literal head of the f-string
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "unread" and node.args):
+            continue
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            notes.add(arg.value)
+        elif isinstance(arg, ast.Name) and arg.id.startswith("_"):
+            notes.add(getattr(scan, arg.id))  # 모듈 상수 / a module constant
+    return notes
+
+
+def test_every_unread_reason_has_a_named_branch():
+    """🔴 사유 글자마다 이름 있는 갈래가 있다 — 새 사유를 더하고 갈래를 안 붙이면 회고가 «other» 로만 센다."""
+    import scripts.scan_publish as scan
+    notes = _unread_notes()
+    assert len(notes) >= 1, "모은 사유가 없다 — 이 시험이 아무것도 재지 않는다"
+    unnamed = sorted(note for note in notes if scan._unread_branch(note) in ("other", "path"))
+    assert not unnamed, unnamed
+    assert scan._unread_branch("some/missing/path.md") == "path"

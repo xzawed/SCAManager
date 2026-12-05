@@ -1841,11 +1841,59 @@ def _harness_origin(payload: object) -> dict:
     return ids or {"synthetic": True}
 
 
-def _record_denial(subject: str, category: str, payload: object = None) -> None:
+# «못 읽은 본문» 의 갈래 — 사유 글자의 머리 → 고정 어휘(원장 #1963 N06 P1-18 · 사용자 결정 12-04: 판정은 그대로, 기록에만).
+# 회고가 «못 재면 막는다» 의 오탐을 갈래마다 센다. 어휘만 적고 명령 글자 · 경로는 싣지 않는다. 괄호로 시작하지 않는 항목은
+# 못 읽은 본문 파일의 경로다(`path`). 새 사유를 더하면 여기에도 한 줄 — 시험이 모든 사유 글자를 대 본다.
+# Branch of an unread reason: a fixed vocabulary keyed by the reason's head, never the command text.
+_UNREAD_BRANCHES = (
+    ("(인라인 본문의 변수를", "inline-variable"),
+    ("(인라인 본문이 명령 치환", "inline-substitution"),
+    ("(인라인 본문이 ~", "inline-tilde"),
+    ("(같은 명령에서 gh 앞의", "rewritten-file"),
+    ("(gh api 호출 안에서", "api-expansion"),
+    ("(gh 호출 안에서 변수", "argument-expansion"),
+    ("(gh 호출 안에서 넘겨받은 인자", "forwarded-arguments"),
+    ("(값 자리에 끼거나", "redirection-in-a-value"),
+    ("(따옴표 · 이스케이프 안의 재지정", "quoted-redirection-lookalike"),
+    ("(플래그 바로 뒤의 `--`", "ambiguous-double-dash"),
+    ("(gh 명령을 낱말로", "unsplittable"),
+    ("(gh 의 하위 명령 자리", "unplain-subcommand"),
+    ("(gh 의 첫 낱말이 내장", "alias-or-extension"),
+    ("(gh 가 확장 · 원격", "extension-runs"),
+    ("(gh 를 다른 명령이", "gh-as-an-argument"),
+    ("(gh 를 변수 · 명령 치환으로", "gh-by-expansion"),
+    ("(gh 앞의 xargs", "appended-arguments"),
+    ("(gh 인자에 낱말 나누기가", "unknown-word-splitting"),
+    ("(알아보지 못한 꼴로 부른 gh", "unrecognised-gh"),
+    ("(알아보지 못한 자리의 본문 파일", "unplaced-body-file"),
+    ("(따옴표 · 이스케이프로 쪼갠 gh", "split-gh-name"),
+    ("(PowerShell 도구의 gh", "powershell"),
+    ("(값이 빠진 플래그", "missing-value"),
+    ("(값이 빠진 본문 파일 플래그", "missing-body-file-value"),
+    ("(따옴표 없는 heredoc", "unquoted-heredoc"),
+    ("(셸이 실행하는 heredoc", "script-too-deep"),
+    ("(heredoc 끝 표시", "heredoc-end"),
+    ("(stdin 본문", "stdin-unknown"),
+    ("(stdin 출처가 여럿", "stdin-several"),
+    ("(stdin 이 다른 fd", "stdin-fd"),
+    ("(here-string", "here-string"),
+)
+
+
+def _unread_branch(note: str) -> str:
+    """못 읽은 사유 하나의 갈래 / the branch of one unread reason."""
+    if not note.startswith("("):
+        return "path"
+    return next((branch for head, branch in _UNREAD_BRANCHES if note.startswith(head)), "other")
+
+
+def _record_denial(subject: str, category: str, payload: object = None, unread: list[str] | None = None) -> None:
     path = os.environ.get(_DENIAL_LOG_ENV) or os.path.join(os.path.expanduser("~"), ".scamanager", "hook-denials.jsonl")
+    branches = {"branches": sorted({_unread_branch(note) for note in unread})} if unread else {}
     line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": "publish", "reason": category,
                        **_harness_origin(payload),
-                       "sha256": hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest(), "len": len(subject)},
+                       "sha256": hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest(), "len": len(subject),
+                       **branches},
                       ensure_ascii=True)
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -1889,7 +1937,7 @@ def _hook() -> int:
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
         lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION, _SCRIPT_TOO_DEEP)
                      if note in unread)  # 무엇을 하면 풀리는지 / how through
-    _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문", payload)
+    _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문", payload, None if counts else unread)
     return _deny("\n".join(lines))
 
 

@@ -625,27 +625,59 @@ def _is_dotenv_name(comp):
             or bool(_DOTENV_COPY.fullmatch(comp)))
 
 
+def _shell_only(path):
+    """셸만 아는 값(`$VAR` · `%VAR%` · `~user`)이 든 경로인가 — 훅은 그 값을 모른다.
+    Does the path hold a value only the shell knows (variables, ~user)?"""
+    return bool(re.search(r"[$%]|^~[^/]", path))
+
+
+_GLOB_CHARS = "*?["
+# 와일드카드를 펼쳐 볼 항목의 상한 — 넘으면 «모름» 이다(막는 쪽) / expansion cap; beyond it the glob is unknown
+_MAX_GLOB_MATCHES = 256
+# 펼치지 못해 막을 때의 사유 · 안내 — 이때는 .env 를 읽는다고 본 것이 아니다(원장 #1963 N06 P2-56)
+# Reason and hint when a deny comes only from a path the hook could not expand.
+_UNEXPANDED = "경로를 펼치지 못해 무엇을 읽는지 모른다 — .env 일 수 있어 막는다"
+_SAFE_UNEXPANDED = "변수 · 와일드카드를 글자 경로로 바꿔 다시 부른다(먼저 `ls <폴더>` 로 펼쳐 본다)"
+
+
 def _glob_matches(norm):
-    """와일드카드 경로가 실제로 집는 항목(절대 경로, 작업 폴더 후보 전부) — Bash 의 `*` 는 점 파일을 집지 않고
-    PowerShell 의 `*` 는 집는다. 어느 후보에도 그 폴더가 없거나 읽을 수 없으면 None(호출자가 막는 쪽으로).
-    Entries a glob really matches across every cwd candidate; None when no candidate has a readable folder."""
-    folder, _, pattern = norm.rpartition("/")
-    if _cwd_unknown() and not os.path.isabs(_native(folder or ".") or ""):
+    """와일드카드 경로가 실제로 집는 항목(절대 경로, 작업 폴더 후보 전부) — 폴더 자리의 와일드카드(`src/*/x`)도 한 마디씩
+    셸처럼 펼친다(원장 #1963 N06 P2-56). Bash 의 `*` 는 점 이름을 집지 않고 PowerShell · dotglob 은 집는다. 대소문자는 가리지
+    않는다(넓게). 펼치지 못하면 None(호출자가 막는 쪽으로): 셸만 아는 값 · `**` · 모르는 작업 폴더 · 어느 후보에도 없거나 못
+    읽는 폴더 · 상한 초과. Entries a glob really matches across every cwd candidate, folder-part wildcards expanded one
+    component at a time with the shell's dot rule; None when it cannot be expanded."""
+    norm = norm.replace("\\", "/")
+    if _shell_only(norm) or "**" in norm:
         return None
-    dot_ok = _star_hits_dotfiles(pattern)
-    found, readable = [], False
-    for base in _resolve_all(folder or "."):
-        if not os.path.isdir(base):
-            continue  # 이 후보엔 그 폴더가 없다 — 셸이 거기 있지 않았다 / not this candidate
-        try:
-            names = os.listdir(base)
-        except OSError:
-            return None  # 못 읽음 — 호출자가 막는 쪽으로 판정한다 / unreadable: callers fail closed
-        readable = True
-        found.extend(os.path.join(base, name) for name in names
-                     if fnmatch.fnmatchcase(name.lower(), pattern.lower())
-                     and (dot_ok or not name.startswith(".")))
-    return found if readable else None
+    parts = norm.split("/")
+    first = next(i for i, part in enumerate(parts) if any(ch in part for ch in _GLOB_CHARS))
+    prefix = "/".join(parts[:first]) or ("/" if norm.startswith("/") else ".")
+    if _cwd_unknown() and not os.path.isabs(_native(prefix) or ""):
+        return None
+    current = [base for base in _resolve_all(prefix) if os.path.isdir(base)]
+    if not current:
+        return None  # 어느 후보에도 그 폴더가 없다 — 막는 쪽 / no candidate has the folder: fail closed
+    for part in parts[first:]:
+        if part in ("", "."):
+            continue  # 끝 `/` · `./` / a trailing slash or `./`
+        if not any(ch in part for ch in _GLOB_CHARS):
+            current = [os.path.join(folder, part) for folder in current]
+            continue
+        dot_ok = _star_hits_dotfiles(part)
+        found = []
+        for folder in current:
+            if not os.path.isdir(folder):
+                continue  # 앞 마디가 파일이거나 없다 — 셸도 아무것도 집지 않는다 / nothing to match under it
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                return None  # 못 읽음 — 호출자가 막는 쪽으로 판정한다 / unreadable: callers fail closed
+            found.extend(os.path.join(folder, name) for name in names
+                         if fnmatch.fnmatchcase(name.lower(), part.lower()) and (dot_ok or not name.startswith(".")))
+            if len(found) > _MAX_GLOB_MATCHES:
+                return None
+        current = found
+    return [path for path in current if os.path.lexists(path)]
 
 
 # 옵션이 글롭 값을 받는 명령 — 그 명령에서만 제외 글롭 값을 경로로 보지 않는다(보안 리뷰 지적).
@@ -869,27 +901,32 @@ def _mark_quoted_literals(command):
 
 
 def _has_dotenv_path(text):
-    """.env 꼴 경로가 있는가(템플릿 제외 · 와일드카드는 실제 항목) / Is there a .env-like path?"""
+    """.env 꼴 경로가 있는가(템플릿 제외 · 와일드카드는 실제 항목) — True, 펼치지 못한 와일드카드가 .env 꼴 이름을 집을 수
+    있기만 하면 `_UNEXPANDED`(막는 쪽은 같고 사유만 다르다), 없으면 False.
+    Is there a .env-like path? True; `_UNEXPANDED` when only an unexpandable glob might match one; else False."""
+    unknown = False
     for tok in _path_tokens(text):
         comp = tok.rsplit("/", 1)[-1].lower()
-        if any(ch in comp for ch in "*?["):
-            matches = None if _unresolvable(tok) else _glob_matches(tok)
+        if any(ch in comp for ch in _GLOB_CHARS):
+            matches = _glob_matches(tok)
             if matches is None:
-                if _name_glob_may_hit_dotenv(comp):  # 못 읽으면 이름으로 — 막는 쪽 / unreadable: by name
-                    return True
+                unknown = unknown or _name_glob_may_hit_dotenv(comp)  # 못 펼치면 이름으로 — 막는 쪽 / by name
             elif any(_is_dotenv_name(os.path.basename(m).lower()) for m in matches):
                 return True
         elif _is_dotenv_name(comp):
             return True
-    return False
+    return _UNEXPANDED if unknown else False
 
 
 def _mentions_dotenv(stage):
     """쓰기 대상을 뺀 나머지에 .env 꼴 경로가 있는가 — 따옴표 밖 입력 리디렉션이 읽는 낱말(붙여 쓴 `cat<.env.local` 도)을
-    더해 본다(낱말 나누기는 `<` 에서 끊지 않는다 · AntiGravity 2 · 3차).
-    A .env-like path outside write targets, plus what unquoted input redirections read (attached ones too)."""
-    return (_has_dotenv_path(_REDIRECT_TARGET.sub(" ", stage))
-            or any(_has_dotenv_path(target) for target in _input_redirect_targets(stage)))
+    더해 본다(낱말 나누기는 `<` 에서 끊지 않는다 · AntiGravity 2 · 3차). 확실한 .env 가 «모름» 보다 이긴다.
+    A .env-like path outside write targets, plus what unquoted input redirections read; a definite hit wins."""
+    found = [_has_dotenv_path(_REDIRECT_TARGET.sub(" ", stage)),
+             *(_has_dotenv_path(target) for target in _input_redirect_targets(stage))]
+    if any(hit is True for hit in found):
+        return True
+    return next((hit for hit in found if hit), False)
 
 
 def _pattern_positions(args, valued):
@@ -960,6 +997,16 @@ def _without_search_pattern(stage):
     except ValueError:
         return stage
     name = _command_name(words[0]) if words else ""
+    if name == "find" and _CONTEXT["shell"] == "bash":
+        # find 의 패턴 시험 값(`-path './x/*'` · `-name '*.py'`)은 읽을 경로가 아니다 — 경로 판정에서 뺀다. 찾은 파일을 읽게
+        # 넘기는 꼴은 `_find_reads_dotenv` 가 find 의 규칙으로 먼저 잰다. 시작 경로 · 실행 술어의 인자는 남는다(원장 #1963 N06
+        # P2-57). Bash 만 — PowerShell 의 `find` 는 글자를 찾아 파일 줄을 내는 find.exe 다.
+        # Pattern-test values of a Bash find are not paths to read; start paths and -exec arguments stay.
+        drop = {k + 1 for k, word in enumerate(words[:-1]) if word in _FIND_VALUE_TESTS}
+        kept = [word for k, word in enumerate(words) if k not in drop]
+        if not drop or not all(_REJOINABLE_ARG.fullmatch(word) for word in kept):
+            return stage
+        return " ".join(kept)
     if name in _SEARCH_COMMANDS and name != "findstr":
         head, args = words[:1], words[1:]
     elif name == "git" and len(words) > 1 and words[1] == "grep":
@@ -974,8 +1021,10 @@ def _without_search_pattern(stage):
 
 
 def _reads_dotenv(stage):
-    """단계가 .env 내용을 출력할 수 있는가 — 검색 패턴은 경로로 보지 않는다 / Can this stage print .env contents?"""
-    if not _mentions_dotenv(_without_search_pattern(stage)) or _count_only_grep(stage):
+    """단계가 .env 내용을 출력할 수 있는가 — 검색 패턴은 경로로 보지 않는다. 펼치지 못한 경로뿐이면 `_UNEXPANDED`.
+    Can this stage print .env contents? `_UNEXPANDED` when only an unexpandable path says so."""
+    found = _mentions_dotenv(_without_search_pattern(stage))
+    if not found or _count_only_grep(stage):
         return False
     head, words = _command_words(_REDIRECT_TARGET.sub(" ", stage))
     if head in _DOTENV_SAFE_HEADS:
@@ -983,7 +1032,9 @@ def _reads_dotenv(stage):
     # 내용을 안 내는 git 하위 명령도 stdin 으로 받은 줄은 낸다 — `show-ref --exclude-existing` 은 ref 가 아닌 줄을,
     # `check-ignore --stdin -n -v` 는 모든 줄을 찍는다(Grok · AntiGravity 교차 검토). 입력 리디렉션이 있으면 면제하지 않는다.
     # Even content-free git subcommands echo lines read from stdin; no exemption with an input redirect.
-    return not (head == "git" and words and words[0].lower() in _GIT_SAFE_SUBCOMMANDS and "<" not in stage)
+    if head == "git" and words and words[0].lower() in _GIT_SAFE_SUBCOMMANDS and "<" not in stage:
+        return False
+    return found
 
 
 # ── 재귀 검색 · 나열 파이프라인이 .env 를 읽는가 (회고 원장 R-4) ─────────────────────────────
@@ -1072,9 +1123,9 @@ def _dotenv_files(target, recursive=True):
     None(막는 쪽): 셸만 아는 경로 · 모르는 작업 폴더 · 어느 후보에도 없는 대상 · 너무 큰 폴더.
     .env-like files under the target across every cwd candidate, or None when they cannot be enumerated."""
     # 빈 대상(`grep -rn K "" 문서` 의 `""`)은 «지금 폴더» 가 아니다 — 셈하지 않고 막는 쪽 / an empty target is not the cwd
-    if not target or _unresolvable(target):
+    if not target or _shell_only(target):
         return None
-    if any(ch in target for ch in "*?["):
+    if any(ch in target for ch in _GLOB_CHARS):  # 폴더 자리 와일드카드도 펼친다(P2-56) / folder-part globs too
         matches = _glob_matches(target)
         if matches is None:
             return None
@@ -1100,6 +1151,13 @@ def _dotenv_files(target, recursive=True):
         elif _is_dotenv_name(os.path.basename(root).lower()):
             found.append((os.path.basename(root),))
     return found
+
+
+def _unexpandable(target):
+    """셸만 아는 값이 들었거나 와일드카드를 펼치지 못한 대상인가 — 그래서 무엇을 읽는지 셀 수 없다.
+    Does the target hold a shell-only value or a glob that cannot be expanded?"""
+    return bool(target) and (_shell_only(target)
+                             or (any(ch in target for ch in _GLOB_CHARS) and _glob_matches(target) is None))
 
 
 def _search_call(stage):
@@ -1545,7 +1603,8 @@ def _recursive_search_reads_dotenv(stage):
     for target in _search_targets(args, _RG_VALUE_OPTIONS if name == "rg" else None) or ["."]:
         files = _dotenv_files(target)
         if files is None:
-            return True
+            # 막는 쪽은 같다 — 펼치지 못한 경로면 사유만 «모름» 으로(P2-56) / same verdict, honest reason
+            return _UNEXPANDED if _unexpandable(target) else True
         hits = [parts for parts in files if reads(parts)]
         # rg 는 git 이 무시하는 파일을 건너뛴다 — 가정하지 않고 git 에 물어, 무시되는 것만 뺀다(무시 해제면 묻지 않는다).
         # rg skips what git ignores: ask git and drop only the ignored hits (not needed with --no-ignore).
@@ -1645,6 +1704,8 @@ _FIND_PATTERN_PRIMARIES = frozenset({"-name", "-iname", "-path", "-ipath", "-who
 _FIND_REGEX_PRIMARIES = frozenset({"-regex", "-iregex"})
 _FIND_UNMODELLED_TESTS = frozenset({"-lname", "-ilname"})
 _FIND_RUN_PRIMARIES = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# 값이 패턴인 시험 — 그 값은 경로 판정에서 빠진다(P2-57) / tests whose value is a pattern, not a path
+_FIND_VALUE_TESTS = _FIND_PATTERN_PRIMARIES | _FIND_REGEX_PRIMARIES | _FIND_UNMODELLED_TESTS
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",
@@ -1823,8 +1884,18 @@ def _quotes_trustworthy(text):
     그것까지 믿지 않으면 큰따옴표 안 교대(`"a\\|b"`)를 단계로 쪼개 «대상 없는 재귀 검색» 으로 오판한다(원장 #1917 P1-5).
     PowerShell 의 백슬래시는 이스케이프가 아니라(백틱이 이스케이프다) 그 셸에서는 `\\"` 를 따지지 않는다 — `"docs\\"`
     는 거기서 닫힌 문자열이다(교차 검토 4차).
-    No backtick or comment, no backslash right before a quote character (Bash only), and every quote closed?"""
-    if "`" in text or "#" in text or (_CONTEXT["shell"] != "powershell" and re.search(r"\\['\"]", text)):
+    No backtick or comment, no backslash right before a quote character (Bash only), and every quote closed?
+
+    Bash 는 따옴표 규칙으로 훑는다(원장 #1963 N06 P2-58) — 홑따옴표 안의 `#` · 백틱, 낱말 가운데의 `#`(`v1#2` · `${#x}`),
+    이스케이프한 백틱(`\\``)은 글자라 따옴표 구조를 바꾸지 않는다. 믿지 않는 것은 따옴표 밖 낱말 머리의 `#`(주석 — 걷을 수 있는
+    주석은 `_without_bash_comments` 가 먼저 걷었다)과, 따옴표 밖 · 큰따옴표 안의 이스케이프 안 된 백틱(치환)이다. 예전에는 줄
+    어디든 `#` · 백틱이 있으면 믿지 않아, 따옴표 친 `'#1940'` 옆 sed 정규식의 `|` 를 파이프로 쪼갰다.
+    In Bash, quoted or mid-word `#`, single-quoted and escaped backticks are plain characters; only a word-start `#`
+    outside quotes and an unescaped backtick outside single quotes are untrusted."""
+    if _CONTEXT["shell"] == "powershell":
+        if "`" in text or "#" in text:
+            return False
+    elif re.search(r"\\['\"]", text) or not _bash_quotes_plain(text):
         return False
     quote = None
     for ch in text:
@@ -1833,6 +1904,77 @@ def _quotes_trustworthy(text):
         elif ch in "'\"":
             quote = ch
     return quote is None
+
+
+# 낱말 경계 — 이 글자 뒤의 `#` 는 Bash 주석의 시작이다 / a `#` after one of these starts a Bash comment
+_BASH_WORD_BREAKS = frozenset(" \t\n;&|()<>")
+
+
+def _bash_quotes_plain(text):
+    """Bash 따옴표 규칙으로 훑어 치환 백틱 · 주석이 없는가 — 홑따옴표 안은 글자, 큰따옴표 안 · 밖의 역빗금은 다음 글자를 넘긴다.
+    Scanned with Bash quoting: no substitution backtick and no comment?"""
+    quote, i, boundary = None, 0, True
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif quote == '"':
+            if ch == "`":
+                return False  # 큰따옴표 안의 치환 / a substitution inside double quotes
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                quote = None
+        elif ch == "\\":
+            i, boundary = i + 2, False  # 이스케이프한 글자는 낱말의 일부다 / an escaped char belongs to the word
+            continue
+        elif ch == "`" or (ch == "#" and boundary):
+            return False
+        elif ch in "'\"":
+            quote = ch
+        boundary = quote is None and ch in _BASH_WORD_BREAKS
+        i += 1
+    return True
+
+
+# 이것이 앞에 있으면 낱말 머리의 `#` 가 주석이 아닐 수 있다 — `${x:- #a}` · `(( y = 2 #3 ))` 는 뒤 명령이 돈다(Git Bash 실측),
+# 치환 · 프로세스 치환 · `$[` 는 그 안의 주석이 어디서 끝나는지 이 훑기가 모른다.
+# With one of these before it, a word-start `#` may not be a comment (measured in Git Bash for `${…}` and `((…))`).
+_COMMENT_UNSAFE_BEFORE = re.compile(r"\$[({\[]|\(\(|`|[<>]\(")
+
+
+def _without_bash_comments(command):
+    """Bash 주석(따옴표 밖 낱말 머리의 `#` 부터 줄 끝까지)을 걷은 명령 — 셸은 그 글자를 돌리지 않는다. 따옴표 상태는 줄을 넘어
+    잇는다(여러 줄 메시지 안의 `# 제목` 은 글자다). 주석이 아닐 수 있으면(앞에 `${` · `((` · 치환 · heredoc) 걷지 않는다 —
+    그때 `_quotes_trustworthy` 가 그 줄을 믿지 않아 막는 쪽이다(원장 #1963 N06 P2-58).
+    The command without Bash comments; quote state spans lines; nothing is stripped where `#` might not be a comment."""
+    if "<<" in command:
+        return command
+    out, quote, i, boundary = [], None, 0, True
+    while i < len(command):
+        ch = command[i]
+        if quote is None and ch == "#" and boundary and not _COMMENT_UNSAFE_BEFORE.search(command, 0, i):
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end  # 줄바꿈은 남긴다 — 다음 줄은 새 명령이다 / keep the newline
+            continue
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif quote == '"':
+            if ch == "\\":
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            quote = None if ch == '"' else quote
+        elif ch == "\\":
+            out.append(command[i:i + 2])
+            i, boundary = i + 2, False
+            continue
+        elif ch in "'\"":
+            quote = ch
+        out.append(ch)
+        boundary = quote is None and ch in _BASH_WORD_BREAKS
+        i += 1
+    return "".join(out)
 
 
 def _split_segments(command):
@@ -1994,11 +2136,11 @@ def _decide_segment(segment, marked=None):
             # 🔴 .env 를 다루는 «안전한» 명령도 출력이 다음 단계로 넘어가면 읽기다(`ls .env | xargs cat` ·
             #    `Get-Item .env | Get-Content` — 보안 리뷰 지적). 안전은 파이프라인의 마지막 단계일 때만.
             # A "safe" .env command whose output flows to a next stage is a read; safe only as the last stage.
-            if (not hit and matcher is _reads_dotenv and i + 1 < len(stages)
-                    and _mentions_dotenv(_without_search_pattern(path_stages[i]))):
-                hit = True
+            if not hit and matcher is _reads_dotenv and i + 1 < len(stages):
+                hit = _mentions_dotenv(_without_search_pattern(path_stages[i]))
             if hit and (unneutralizable or not _neutralized(stages, i, neutralizers)):
-                return reason, hint
+                # 펼치지 못한 경로뿐이면 막되 사유는 «모름» 이다(P2-56) / deny, but say the path was not expanded
+                return (_UNEXPANDED, _SAFE_UNEXPANDED) if hit == _UNEXPANDED else (reason, hint)
     return None
 
 
@@ -2284,6 +2426,8 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
+    if shell == "bash":
+        command = _without_bash_comments(command)  # 주석은 돌지 않는다(P2-58) / comments never run
     segments = _all_segments(command)
     marked = _mark_quoted_literals(command)
     marked_segments = _all_segments(marked) if marked != command else segments
@@ -5207,6 +5351,26 @@ def _emit_unjudged(text, why):
     return 0
 
 
+def _emit_unexpanded_deny(tool, reason):
+    """펼치지 못한 경로로 막을 때의 출력 — .env 를 읽는다고 본 것이 아니라서 «값을 남긴다» 고 말하지 않는다(원장 #1963 N06 P2-56).
+    The deny for a path the hook could not expand; it does not claim a value leak."""
+    output = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"[credential 보호] {tool} 실행 차단 (정책 12)\n\n"
+                f"사유: {reason}\n\n"
+                "훅이 변수 · 와일드카드 경로를 펼쳐 실제로 읽을 파일을 셀 수 없었다 — .env 를 읽는다고 확인한 것은 아니다.\n\n"
+                f"{_SAFE_UNEXPANDED}\n"
+                f"재귀 검색이면: {_SAFE_SEARCH}"
+            ),
+        }
+    }
+    print(json.dumps(output, ensure_ascii=True))
+    return 0
+
+
 def main():
     _make_stdout_safe()
     # 하네스는 UTF-8 로 보낸다 — 로캘(cp949) 문자열로 읽으면 한글이 바뀌어 기록 sha256 · 길이가 어긋난다(원장 #1940 M06 P2-31)
@@ -5264,6 +5428,8 @@ def _judge(payload):
         return 0
     reason, hint = found
     _record_denial("credential", reason, (payload.get("tool_input") or {}).get("command") or tool)
+    if hint == _SAFE_UNEXPANDED:
+        return _emit_unexpanded_deny(tool, reason)
     if hint == _SAFE_CONFIG:
         safe = f"배포 설정은 변수 값을 뺀 읽기로 보세요:\n  {_SAFE_CONFIG}\n\n"
     elif hint == _SAFE_ENV:

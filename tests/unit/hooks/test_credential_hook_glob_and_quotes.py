@@ -1,0 +1,158 @@
+"""credential 훅 — 폴더 자리 와일드카드 · 따옴표 안 `#` · 백틱의 오탐 (원장 #1963 N06 P2-56 · P2-58).
+
+## 이 파일이 잠그는 것
+
+1. P2-56 — 폴더 자리의 와일드카드(`src/*/`)는 셸 규칙대로 펼쳐 본다(Bash 는 점 이름을 건너뛰고, PowerShell 은 집는다).
+   펼친 폴더 아래에 .env 꼴 파일이 없으면 통과하고, 있으면 막는다. 펼치지 못하면(변수 · 없는 폴더) 지금처럼 막되, 사유는
+   «.env 를 읽는다» 가 아니라 «펼치지 못해 무엇을 읽는지 모른다» 다.
+2. P2-58 — Bash 에서 홑따옴표 안 · 낱말 가운데의 `#`, 홑따옴표 안 · 이스케이프한 백틱은 따옴표 판정을 무너뜨리지 않는다.
+   따옴표 밖 낱말 머리의 `#`(주석)는 그 뒤를 걷는다 — 단 `${…}` · `((…))` · 치환 뒤라 주석이 아닐 수 있으면 걷지 않는다
+   (Git Bash 실측: `echo ${x:- #a}; echo AFTER` · `(( y = 2 #3 )); echo AFTER` 는 뒤 명령이 돈다).
+3. 계기 뒤집기 — 같은 꼴의 위험한 짝(펼친 폴더 아래의 .env · 따옴표 밖 · 큰따옴표 안 백틱 치환 · 주석이 아닌 `#` 뒤의 읽기)은
+   그대로 막는다. 판정은 .env 가 있는 임시 작업 폴더에서 잰다.
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_ROOT / ".claude" / "hooks"))
+
+import block_credential_dump as hook  # noqa: E402
+
+from tests.unit.hooks.test_block_credential_dump import _decide  # noqa: E402
+
+
+@pytest.fixture(name="tree")
+def _tree(tmp_path):
+    """루트에 .env(합성 값) · src 아래 보통 폴더 둘 · 점 폴더 하나(그 안에만 .env) · docs."""
+    (tmp_path / ".env").write_text("SYNTHETIC_KEY=not-a-real-value\n", encoding="utf-8")
+    for folder, name in (("src/pkg", "a.py"), ("src/other", "b.py"), ("docs", "a.md")):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / name).write_text("x = 1  # TODO\n", encoding="utf-8")
+    (tmp_path / "src" / ".cache").mkdir()
+    (tmp_path / "src" / ".cache" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    return tmp_path
+
+
+def _bash(command, cwd):
+    return hook.decide_with_hint(command, str(cwd), "bash")
+
+
+# --- 1. P2-56 폴더 자리 와일드카드 -------------------------------------------------------------------------------
+
+_GLOB_PASSES = [
+    pytest.param("grep -rn TODO src/*/", id="recursive-folder-glob"),
+    pytest.param("grep -rn TODO src/*/ --include='*.py'", id="recursive-folder-glob-with-include"),
+    pytest.param("grep -rn TODO src/p*/ docs/", id="partial-folder-glob-and-a-folder"),
+    pytest.param("cat src/*/*", id="direct-read-through-a-folder-glob"),
+    pytest.param("head -3 src/*/*.py", id="name-glob-under-a-folder-glob"),
+]
+
+
+@pytest.mark.parametrize("command", _GLOB_PASSES)
+def test_a_folder_glob_without_a_dotenv_under_it_passes(tree, command):
+    """Bash 의 `*` 는 점 폴더(`src/.cache`)를 집지 않는다 — 펼친 폴더 아래에 .env 꼴이 없으면 읽을 .env 가 없다."""
+    assert _bash(command, tree) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("grep -rn TODO src/*/", id="recursive-folder-glob"),
+    pytest.param("grep -rn TODO src/p*/ docs/", id="partial-folder-glob-and-a-folder"),
+    pytest.param("cat src/*/*", id="direct-read-through-a-folder-glob"),
+])
+def test_the_same_glob_is_denied_once_a_dotenv_sits_under_an_expanded_folder(tree, command):
+    """🔴 짝 — 펼친 폴더(`src/pkg`) 안에 .env 꼴 파일을 심으면 같은 명령이 막힌다(펼친 결과를 실제로 본다)."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
+def test_a_find_start_path_with_a_folder_glob_is_expanded_too(tree):
+    """find 의 시작 경로 · 나열 대상도 같은 펼치기를 쓴다 — 펼친 폴더 아래에 .env 꼴이 없으면 통과, 심으면 막는다(짝)."""
+    command = "find src/*/ -type f -exec cat {} +"
+    assert _bash(command, tree) is None, "점 폴더(src/.cache)는 Bash `*` 가 집지 않는다"
+    (tree / "src" / "other" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None
+
+
+def test_powershell_star_takes_the_dot_folder(tree):
+    """🔴 PowerShell 의 `*` 는 점 이름도 집는다 — 같은 꼴이 `src/.cache/.env` 를 읽으니 막는다."""
+    decision, _ = _decide("grep -rn TODO src/*/", "PowerShell", tree)
+    assert decision == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("grep -rn TODO $DIR/*", id="variable-folder"),
+    pytest.param("grep -rn TODO nowhere/*/", id="missing-folder"),
+    pytest.param("cat $DIR/*", id="variable-folder-direct-read"),
+    pytest.param("grep -rn TODO src/**/", id="double-star"),
+])
+def test_an_unexpandable_glob_is_denied_with_an_honest_reason(tree, command):
+    """🔴 펼치지 못하면 지금처럼 막는다 — 사유는 «펼치지 못해 무엇을 읽는지 모른다» 이고 «.env 를 읽는다» 가 아니다."""
+    found = _bash(command, tree)
+    assert found is not None, command
+    assert "펼치지 못해" in found[0] and ".env 읽기" not in found[0], found
+
+
+def test_a_definite_dotenv_keeps_its_reason_next_to_an_unexpandable_glob(tree):
+    """같은 단계에 .env 가 글자로 있으면 그 사유가 이긴다 — «모름» 이 «읽는다» 를 가리지 않는다."""
+    found = _bash("cat $DIR/* .env", tree)
+    assert found is not None and ".env 읽기" in found[0], found
+
+
+def test_the_deny_message_of_an_unexpandable_glob_does_not_claim_a_value_leak(tree):
+    """훅 출력(에이전트 채널)도 «값을 남긴다» 고 주장하지 않는다 — 펼쳐 볼 길을 안내한다."""
+    decision, reason = _decide("grep -rn TODO $DIR/*", cwd=tree)
+    assert decision == "deny"
+    assert "펼치지 못해" in reason and "평문으로 남깁니다" not in reason, reason
+
+
+# --- 2. P2-58 따옴표 안 `#` · 백틱 -------------------------------------------------------------------------------
+
+_QUOTE_PASSES = [
+    pytest.param("gh issue view '#1940' | sed -E 's/.*(a|b)/\\1/'", id="quoted-issue-number"),
+    pytest.param("grep -n 'x' docs/a.md | sed -E 's/.*(a|b)/\\1/'  # trailing comment", id="trailing-comment"),
+    pytest.param("echo 'a`b' | sed -E 's/.*(a\\|b)/\\1/'", id="backtick-inside-single-quotes"),
+    pytest.param("echo a\\`b | sed -E 's/.*(a|b)/\\1/'", id="escaped-backtick"),
+    pytest.param("grep -n 'v1#2' docs/a.md | sed -E 's/.*(a|b)/\\1/'", id="hash-inside-a-word"),
+    pytest.param("cat docs/a.md  # .env is not read here", id="comment-mentions-dotenv"),
+]
+
+
+@pytest.mark.parametrize("command", _QUOTE_PASSES)
+def test_a_quoted_hash_or_backtick_keeps_the_quotes_trusted(tree, command):
+    """따옴표 안의 `|` 는 파이프가 아니다 — `s/.*` 조각을 .env 글롭으로 읽지 않는다. 주석 안 글자는 실행되지 않는다."""
+    assert _bash(command, tree) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("echo `cat .env`", id="backtick-substitution"),
+    pytest.param('echo "`cat .env`"', id="backtick-inside-double-quotes"),
+    pytest.param("echo ${#HOME}; cat .env", id="hash-in-a-parameter-length"),
+    # Git Bash 실측 — 이 `#` 는 주석이 아니라 뒤 명령이 돈다 / measured: not a comment, the next command runs
+    pytest.param("echo ${x:- #a}; cat .env", id="hash-inside-a-parameter-expansion"),
+    pytest.param("(( y = 2 #3 )); cat .env", id="hash-inside-arithmetic"),
+    pytest.param('echo "$(echo #)"; cat .env', id="hash-after-a-substitution"),
+    pytest.param("ls # c\ncat .env", id="next-line-after-a-comment"),
+    pytest.param("railway variables --kv # | cut -d= -f1", id="comment-eats-the-neutralizer"),
+])
+def test_a_real_substitution_or_a_non_comment_hash_is_still_denied(tree, command):
+    """🔴 짝 — 따옴표 밖 · 큰따옴표 안의 백틱 치환과, 주석이 아닐 수 있는 `#` 뒤의 읽기는 그대로 막힌다."""
+    assert _bash(command, tree) is not None, command
+
+
+def test_powershell_find_keeps_its_arguments_as_paths(tree):
+    """🔴 PowerShell 의 `find` 는 글자를 찾아 파일 줄을 내는 find.exe 다 — `-path` 뒤 낱말도 읽을 파일이라 빼지 않는다(P2-57 은 Bash 만)."""
+    decision, _ = _decide("find -path .env", "PowerShell", tree)
+    assert decision == "deny"
+
+
+def test_the_trust_rule_is_bash_only(tree):
+    """PowerShell 의 백틱은 이스케이프다 — 그 셸의 따옴표 판정은 바꾸지 않는다(백틱 · `#` 가 있으면 믿지 않는다)."""
+    hook._CONTEXT.update(shell="powershell")
+    try:
+        assert not hook._quotes_trustworthy("echo 'a`b' | x")
+        assert not hook._quotes_trustworthy("echo '#1' | x")
+    finally:
+        hook._CONTEXT.update(shell="bash")

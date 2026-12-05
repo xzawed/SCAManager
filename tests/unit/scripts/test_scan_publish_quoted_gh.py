@@ -39,6 +39,11 @@ _PAYLOAD = "gh pr comment 1 --body-file dirty.md"
     pytest.param("git commit -m 'docs: $(gh pr view) 는 글자다'", id="single-quoted-dollar-is-literal"),
     pytest.param('cd /x && git add -A && git commit -q -m "fix: gh pr comment 오탐" -m "Co-Authored-By: a" '
                  '> /dev/null 2>&1; echo "COMMIT_EXIT=$?"; git log --oneline -1', id="commit-with-exit-echo-and-log"),
+    # 원장 #1963 N06 P1-18 — 뒤에 허락 목록의 다른 구간이 붙어도 메시지는 글자다(파이프 · && · ;)
+    # P1-18: the message stays text when another allowlisted part follows (pipe, &&, ;)
+    pytest.param('git commit -m "docs: gh pr comment 는 본문 파일로" | tail -1', id="commit-piped-into-tail"),
+    pytest.param('git commit -qm "docs: gh pr list 를 쓴다" && git log --oneline -1', id="commit-then-log"),
+    pytest.param('git commit -m "docs: gh pr list 를 쓴다"; git status --short', id="commit-then-status"),
 ])
 def test_a_gh_word_in_quoted_text_is_not_a_call(command, work, monkeypatch, capsys):
     """글자만 받는 명령의 따옴표 인자 속 `gh …` 글자는 게시가 아니다 — 막지 않는다."""

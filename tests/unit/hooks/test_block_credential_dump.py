@@ -660,7 +660,10 @@ _RECURSIVE_BLOCKED = [
     pytest.param("Bash", "rgrep KEY .", id="rgrep"),
     pytest.param("PowerShell", "gci -r | % { gc $_ }", id="ps-gci-r-foreach-gc"),
     pytest.param("Bash", "grep -rn KEY $PROJECT_DIR", id="grep-r-unexpanded-variable"),
-    pytest.param("Bash", "cat */*.env", id="glob-in-folder-part"),
+    # 폴더 자리 와일드카드는 이제 셸처럼 펼친다(원장 #1963 N06 P2-56) — 펼친 폴더 아래의 실제 .env 에 닿는 꼴이 막힌다.
+    # `cat */*.env` 는 이 폴더에서 아무것도 집지 않아(Bash `*.env` 는 점 파일을 안 집는다) 통과 쪽이다.
+    # Folder-part globs are expanded now: the case that reaches a real .env stays denied.
+    pytest.param("Bash", "cat */*/.env*", id="glob-in-folder-part"),
     # 🔴 자동 보안 리뷰 12차 — 포함 글롭 값 · 서브셸 안의 cd · 대상 없는 cd · 붙여 쓴 findstr 스위치.
     # Twelfth review: include-glob values, cd inside a subshell, a missing cd target, combined findstr switches.
     pytest.param("PowerShell", "Get-ChildItem -Filter .env | Get-Content", id="ps-gci-filter-dotenv-piped"),

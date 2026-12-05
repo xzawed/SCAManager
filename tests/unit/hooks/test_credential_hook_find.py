@@ -51,6 +51,12 @@ _DENIED = [
     # Grok claim-review(af786686) — emacs 는 가운데의 `^` · `$` 를 글자로 본다
     # 마지막 조각이 글롭 · .env 이름처럼 보이지 않게 한다(`.e.v`) — 경로 판정이 우연히 막으면 이 시험이 공허하다.
     pytest.param("caret_env", "find . -regex '.*a^/.e.v' -exec cat {} +", id="mid-pattern-caret-is-literal"),
+    # P2-57 의 짝 — 패턴 값만 경로 판정에서 빠진다. 실행 술어의 인자 · 제외 패턴을 단 채 넘기는 find 는 그대로 막힌다.
+    # P2-57 pairs: only pattern values leave the path check; -exec arguments and a hand-over stay judged.
+    pytest.param("root_env", "find . -name '*.py' -exec cat .env \\;", id="exec-argument-names-the-dotenv"),
+    pytest.param("root_env", "find . -name '*.py' -exec cat .env {} +", id="exec-argument-names-the-dotenv-plus"),
+    pytest.param("root_env", "find . -name '*.py' -not -path './x/*' -exec cat {} +", id="excluded-path-still-hands-over"),
+    pytest.param("root_env", "find . -path './.e*' | xargs cat", id="path-pattern-into-xargs"),
 ]
 
 
@@ -68,6 +74,13 @@ _ALLOWED = [
     pytest.param("root_env", "find . -name '*.md' | xargs wc -l", id="xargs-on-other-files"),
     pytest.param("nested_env", "find src -name '*' -exec cat {} +", id="start-path-without-dotenv"),
     pytest.param("root_env", "find . -regex '.*\\.md' -exec grep -n TODO {} +", id="regex-misses-dotenv"),
+    # 원장 #1963 N06 P2-57 — 이름만 내는 find 의 패턴 값(`-path` · `-name` …)은 읽을 경로가 아니다. 없는 폴더를 가리키는
+    # 제외 패턴 · 폴더 자리 와일드카드가 경로 판정에서 «.env 를 집을 수 있는 글롭» 으로 읽혀 막혔다.
+    # P2-57: pattern values of a names-only find are not paths to read.
+    pytest.param("root_env", "find . -name '*.py' -not -path './node_modules/*'", id="excluded-missing-folder"),
+    pytest.param("root_env", "find . -name '*.py' ! -path '*/x/*'", id="negated-path-glob"),
+    pytest.param("root_env", "find . -type f -not -path './.git/*' -name '*.md' | head", id="excluded-path-then-head"),
+    pytest.param("root_env", "find . -iwholename '*/.e*' -print", id="wholename-pattern-names-only"),
 ]
 
 
