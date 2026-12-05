@@ -2451,7 +2451,8 @@ def _decide_bash_forms(command, segments):
     # 치환 몸 안의 `&&` · `;` 에서 자르지 않은 바깥 세그먼트도 넘긴다(`cat $(cd x && find .)` — Cursor #1995)
     # outer segments not cut at separators inside a substitution body
     whole = _brace_expanded(command) or command
-    outer = [part for text in dict.fromkeys((command, whole)) for part in _split_outside_substitutions(text, _split_segments)]
+    outer = [part for text in dict.fromkeys((command, whole))
+             for part in _split_outside_substitutions(text, _split_segments)]
     for segment in dict.fromkeys((*segments, *expanded, *outer)):
         found = _substitution_reads(segment)
         if found:
