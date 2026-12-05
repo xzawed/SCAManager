@@ -2494,6 +2494,12 @@ def _mark_live(text, i, live, close=None):
             return i
         if ch == "\\":
             i, word_start = i + 2, False
+        elif ch == "'" and i and text[i - 1] == "$" and live[i - 1]:
+            # ANSI-C 따옴표 `$'…'` — 안의 `\'` · `\\` 는 끝이 아니다 / inside $'…' a backslash escapes the quote
+            end = i + 1
+            while end < n and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            i, word_start = end + 1, False
         elif ch == "'":
             end = text.find("'", i + 1)
             i, word_start = (n if end < 0 else end + 1), False
