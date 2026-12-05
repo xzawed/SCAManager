@@ -7,6 +7,7 @@ An allowlist of honest flat Bash commands: a denied command is rewritten as Bash
 G 밖이거나 펼치기를 못 믿으면 None — 원래 판정이 그대로 선다.
 Only commands in grammar G are handled; the hook judges the rewritten string. None keeps the original verdict.
 """
+import importlib.util
 import os
 import re
 import sys
@@ -380,8 +381,14 @@ def main(argv: list[str]) -> int:
     if not argv:
         print("사용법: credential_honest_shapes.py '<명령>' [작업 폴더]")
         return 2
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import block_credential_dump as hook  # pylint: disable=import-outside-toplevel
+    # 훅이 이 모듈을 import 하므로 여기서는 파일 경로로 적재한다 — import 문으로 부르면 고리가 생긴다(CodeQL py/cyclic-import).
+    # The hook imports this module, so load it from its file path instead of an import statement (no cycle).
+    folder = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, folder)
+    spec = importlib.util.spec_from_file_location("block_credential_dump_cli",
+                                                  os.path.join(folder, "block_credential_dump.py"))
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
     command, cwd = argv[0], os.path.abspath(argv[1] if len(argv) > 1 else os.getcwd())
     before = hook._decide_as_written(command, cwd, "bash")  # pylint: disable=protected-access
     flat = rewrite(command, cwd, hook._bash_native, hook._entry_is_safe)  # pylint: disable=protected-access

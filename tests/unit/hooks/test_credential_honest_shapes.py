@@ -8,6 +8,8 @@ Contract: only commands in grammar G are rewritten and judged again by the uncha
 """
 import importlib.util
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -125,6 +127,17 @@ def test_the_hook_process_runs_the_rewrite(tree):
     assert _decide("cat docs/a.md  # .env is not read here", cwd=str(tree)) == (None, "")
     assert _decide("grep -rn TODO src/*/", cwd=str(tree)) == (None, "")
     assert _decide("gh issue view '#1940' | cat .env", cwd=str(tree))[0] == "deny"
+
+
+def test_the_investigation_cli_shows_both_verdicts_and_the_rewrite(tree):
+    """조사용 CLI 는 훅을 파일 경로로 적재해(import 고리 없음) 원래 판정 · 바꾼 꼴 · 최종 판정을 낸다."""
+    script = _HOOKS / "credential_honest_shapes.py"
+    out = subprocess.run([sys.executable, str(script), "grep -rn TODO src/*/", str(tree)], capture_output=True,
+                         check=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
+    lines = out.splitlines()
+    assert lines[0].startswith("원래 판정: ") and not lines[0].endswith("통과")
+    assert lines[1] == "바꾼 꼴: grep -rn TODO 'src/other/' 'src/pkg/'"
+    assert lines[2] == "최종 판정: 통과"
 
 
 def test_without_the_allowlist_module_the_original_verdict_stands(hook, tree, monkeypatch):
