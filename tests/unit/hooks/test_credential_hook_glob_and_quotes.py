@@ -123,6 +123,18 @@ def test_an_rg_brace_glob_is_expanded(tree, glob):
     assert _bash(f"rg -u -g '{glob}' KEY src", tree) is not None
 
 
+@pytest.mark.parametrize("command", [
+    # 글자 모임 안의 쉼표는 교대가 아니다 — 중괄호와 `[` 가 함께면 대 보지 않는다(커밋 보안 검토)
+    pytest.param("rg -u -g '{prod.en[v,]}' KEY src", id="comma-inside-a-class"),
+    # 두 낱말 나누기가 어긋나면(이스케이프한 공백) 글롭 값을 원래대로 못 읽는다 — 막는 쪽
+    pytest.param("rg -u -g x\\ y KEY src", id="tokenizations-disagree"),
+])
+def test_an_rg_glob_the_hook_cannot_read_as_written_is_denied(tree, command):
+    """🔴 글롭 값을 도구가 읽는 그대로 못 읽으면 막는다."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(command, tree) is not None, command
+
+
 def test_an_rg_brace_glob_that_misses_passes(tree):
     """짝 — 펼친 갈래가 모두 .env 꼴을 못 집으면 통과한다(중괄호를 통째로 «모름» 으로 막지 않는다)."""
     (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")

@@ -601,6 +601,8 @@ _MAX_BRACE_ALTERNATIVES = 64
 def _brace_alternatives(glob):
     """rg 글롭의 `{a,b}` 를 펼친 목록(겹친 중괄호는 안쪽부터) — 짝이 안 맞거나 상한을 넘으면 None(막는 쪽).
     rg globs support `{a,b}`; expand them (inner first), None when unbalanced or past the cap."""
+    if "[" in glob and ("{" in glob or "}" in glob):
+        return None  # 글자 모임 안의 쉼표 · 중괄호는 교대가 아니다 — 대 보지 않는다(커밋 보안 검토) / class + braces: fail closed
     match = re.search(r"\{([^{}]*)\}", glob)
     if not match:
         return None if ("{" in glob or "}" in glob) else [glob]
@@ -1193,19 +1195,30 @@ def _dotenv_files(target, recursive=True):
     return found
 
 
-def _raw_search_args(stage, name):
-    """검색 명령 뒤의 낱말을 셸 규칙으로만 나눈 것 — 역빗금 · 중괄호를 그대로 둔다. 글롭 값(rg -g · grep --include)은 셸이
-    아니라 도구가 풀므로 `_plain_words` 의 경로 손질(역빗금 → `/` · 앞뒤 중괄호 벗기기)을 거치면 다른 글롭이 된다(커밋 보안
-    검토 · `'{prod.env,x}'` 가 `prod.env,x` 로 읽혔다). 검색 명령을 못 찾으면 None.
-    Words after the search command split by shell rules only, so tool-side glob syntax survives."""
+# 글롭 값을 받는 검색 옵션 — 원래 낱말을 못 맞추면 이 옵션이 있을 때 막는 쪽이다 / search options taking a glob value
+_SEARCH_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob", "--include", "--exclude", "--exclude-dir"})
+
+
+def _raw_search_args(text, k):
+    """`_search_call` 이 k 번째 낱말에서 찾은 검색 명령 뒤의 낱말을 셸 규칙으로만 나눈 것 — 역빗금 · 중괄호를 그대로 둔다. 글롭
+    값(rg -g · grep --include)은 셸이 아니라 도구가 풀므로 `_plain_words` 의 경로 손질(역빗금 → `/` · 앞뒤 중괄호 벗기기)을 거치면
+    다른 글롭이 된다(커밋 보안 검토 · `'{prod.env,x}'` 가 `prod.env,x` 로 읽혔다). 자리는 `_plain_words` 와 같은 나눔으로 맞춘다 —
+    두 나눔의 낱말 수가 다르거나 그 자리가 검색 명령이 아니면 None(따로 찾으면 다른 낱말을 짚을 수 있다 · 커밋 보안 검토).
+    Words after the search command found at index k by `_search_call`, split by shell rules only; None unless the
+    two tokenizations line up and index k really is the search command."""
     try:
-        words = shlex.split(_OUTPUT_REDIRECT.sub(" ", stage), posix=True)
+        raw = shlex.split(text, posix=True)
+        slashed = shlex.split(_slashed(text), posix=True)
     except ValueError:
         return None
-    for k, word in enumerate(words):
-        if _command_name(word) == name or (name == "git-grep" and word == "grep"):
-            return words[k + 1:]
-    return None
+    if len(raw) != len(slashed):
+        return None
+    peeled = [_TOKEN_WRAPPERS.sub("", token.strip("`")) for token in slashed]
+    start = next((i for i, word in enumerate(peeled) if word), len(peeled))  # `_plain_words` 의 앞 껍데기 걷기 / same trim
+    at = start + k
+    if at >= len(raw) or _command_name(peeled[at]) not in _SEARCH_COMMANDS:
+        return None
+    return raw[at + 1:]
 
 
 def _unexpandable(target):
@@ -1643,14 +1656,18 @@ def _recursive_search_reads_dotenv(stage):
     출력 리디렉션(`2>/dev/null` · `2>&1` · `> 파일`)은 검색 대상이 아니라 먼저 걷는다 — 남기면 «없는 대상» 으로
     읽혀 막는다(원장 #1917 P1-5).
     Would a recursive search read a .env-like file under its targets (across every cwd candidate)?"""
-    call = _search_call(_OUTPUT_REDIRECT.sub(" ", stage))
+    text = _OUTPUT_REDIRECT.sub(" ", stage)
+    call = _search_call(text)
     if call is None:
         return False
     name, args, before = call
     if name == "findstr":
         return _findstr_reads_dotenv(args)
-    raw = _raw_search_args(stage, name)
-    raw = args if raw is None else raw  # 글롭 값은 원래 낱말에서 / glob values from the raw words
+    raw = _raw_search_args(text, len(before))  # 글롭 값은 원래 낱말에서 / glob values from the raw words
+    if raw is None:
+        if any(word.split("=", 1)[0] in _SEARCH_GLOB_OPTIONS for word in args):
+            return True  # 글롭 값을 원래대로 못 읽는다 — 막는 쪽 / cannot read the glob values as written: fail closed
+        raw = args
     ask_git = False  # rg 가 git 의 무시 규칙을 따르는가 — rg 갈래가 정한다 / does rg follow git's ignore rules here?
     if name == "git-grep":
         # git grep 은 기본으로 추적 파일만 본다. --no-index(--exclude-standard 없이)와 --no-exclude-standard 는
