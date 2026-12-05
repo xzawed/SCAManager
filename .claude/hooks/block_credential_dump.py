@@ -589,6 +589,11 @@ def _gnu_glob(pattern):
     return re.sub(r"\[\^", "[!", pattern)
 
 
+# fnmatch 가 모르는 POSIX 괄호 식(`[[:alpha:]]` · `[[=p=]]` · `[[.p.]]`) — Bash · GNU 는 이름을 집는데 fnmatch 는 못 집는다(Git
+# Bash 실측). 이 꼴이 든 글롭은 대 보지 않고 막는 쪽으로 본다. POSIX bracket expressions fnmatch cannot read: fail closed.
+_UNMODELLED_GLOB = re.compile(r"\[[:=.]")
+
+
 def _shell_glob(pattern):
     """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이고, PowerShell 와일드카드엔 부정이 없다(`^` 는 글자).
     The shell's own glob: `[^` negates in Bash; PowerShell wildcards have no negation."""
@@ -598,6 +603,8 @@ def _shell_glob(pattern):
 def _name_glob_may_hit_dotenv(pattern):
     """폴더를 읽을 수 없을 때의 막는 쪽 판정 — 이름 와일드카드가 .env 꼴 이름을 집을 수 있는가.
     Fail-closed fallback when the folder cannot be read: could this name glob match a .env-like name?"""
+    if _UNMODELLED_GLOB.search(pattern):
+        return True
     pattern = _shell_glob(pattern.lower())
     dot_ok = _star_hits_dotfiles(pattern)
     return any(fnmatch.fnmatchcase(probe, pattern) for probe in _DOTENV_NAME_PROBES
@@ -659,7 +666,7 @@ def _glob_matches(norm):
     읽는 폴더 · 상한 초과. Entries a glob really matches across every cwd candidate, folder-part wildcards expanded one
     component at a time with the shell's dot rule; None when it cannot be expanded."""
     norm = norm.replace("\\", "/")
-    if _shell_only(norm) or "**" in norm:
+    if _shell_only(norm) or "**" in norm or _UNMODELLED_GLOB.search(norm):
         return None
     parts = norm.split("/")
     first = next(i for i, part in enumerate(parts) if any(ch in part for ch in _GLOB_CHARS))
@@ -1253,7 +1260,10 @@ def _grep_reads(parts, filters):
     구분(좁게) — 막는 쪽. Would grep -r read this file? GNU last-match-wins; with no match the file is skipped
     only when the first filter is --include. Includes match case-insensitively, excludes case-sensitively."""
     *dirs, name = parts
-    filters = [(kind, _gnu_glob(glob)) for kind, glob in filters]
+    if any(kind == "--include" and _UNMODELLED_GLOB.search(glob) for kind, glob in filters):
+        return True  # 대 볼 수 없는 포함 글롭 — 읽는다고 본다 / an unmodelled include: assume it reads
+    # 대 볼 수 없는 제외 글롭은 빼지 않는다(막는 쪽) / an unmodelled exclusion excludes nothing
+    filters = [(kind, _gnu_glob(glob)) for kind, glob in filters if not _UNMODELLED_GLOB.search(glob)]
     if any(kind == "--exclude-dir" and fnmatch.fnmatchcase(d, glob) for kind, glob in filters for d in dirs):
         return False
     verdict = None
@@ -1288,6 +1298,8 @@ def _rg_globs(args):
 def _include_glob_hits(glob, parts):
     """rg 포함 글롭이 맞는가 — 넓게: 대소문자 무시, `/` 가 있으면 상대 경로 전체(앞의 `**/` 는 없어도 맞음), 없으면
     마지막 이름. Does an rg include glob match? Broadly: case-insensitive, whole relative path when it has `/`."""
+    if _UNMODELLED_GLOB.search(glob):
+        return True  # 대 볼 수 없는 포함 글롭 — 맞는다고 본다 / unmodelled: assume it matches
     glob = _gnu_glob(glob.lower().lstrip("/"))
     rel = "/".join(parts).lower()
     if "/" not in glob:
@@ -1313,7 +1325,8 @@ def _rg_reads(parts, globs, no_ignore, hidden, ignored=frozenset()):
         return True
     if includes:
         return False
-    if any("/" not in g and fnmatch.fnmatchcase(name, _gnu_glob(g)) for g in excludes):
+    if any("/" not in g and not _UNMODELLED_GLOB.search(g) and fnmatch.fnmatchcase(name, _gnu_glob(g))
+           for g in excludes):
         return False
     return (hidden or not name.startswith(".")) and (no_ignore or tuple(parts) not in ignored)
 
@@ -1785,7 +1798,7 @@ def _find_may_select(files, start, tests, select_all):
             target = parts[-1] if primary in ("-name", "-iname") else path
             if primary.startswith("-i"):
                 target, pattern = target.lower(), pattern.lower()
-            if fnmatch.fnmatchcase(target, _gnu_glob(pattern)):
+            if _UNMODELLED_GLOB.search(pattern) or fnmatch.fnmatchcase(target, _gnu_glob(pattern)):
                 return True
     return False
 

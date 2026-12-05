@@ -87,6 +87,20 @@ def test_a_caret_class_is_a_negation_in_bash(tree, command):
     assert _bash(command, tree) is not None, command
 
 
+# witness-corpus: 셸 · GNU 글롭이 이름을 집는데 fnmatch 는 그대로 못 읽는 괄호 식 — POSIX 모임 · 동치 모임 · 대조 원소 · 부정
+_GLOB_BEYOND_FNMATCH = ["[[:alpha:]]rod.env", "[[:lower:]]rod.env", "[[=p=]]rod.env", "[[.p.]]rod.env",
+                        "[^x]rod.env", "[!x]rod.env"]
+
+
+@pytest.mark.parametrize("name", _GLOB_BEYOND_FNMATCH)
+def test_a_glob_beyond_fnmatch_never_opens_a_read(tree, name):
+    """🔴 Git Bash 실측 — 이 꼴들은 모두 prod.env 를 집는다. 펼치는 자리 · find 이름 시험 · grep 포함 글롭 어디서든 열리지 않는다."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    for command in (f"cat src/pkg/{name}", f"find src -name '{name}' -exec cat {{}} +",
+                    f"grep -rn KEY --include='{name}' src/"):
+        assert _bash(command, tree) is not None, command
+
+
 def test_a_caret_class_that_misses_reads_nothing(tree):
     """짝 — `s[^r]c` 는 src 를 집지 않는다(셸은 글자 그대로 넘기고 grep 은 없는 경로라 아무것도 안 읽는다)."""
     assert _bash("grep -rn TODO s[^r]c/", tree) is None
