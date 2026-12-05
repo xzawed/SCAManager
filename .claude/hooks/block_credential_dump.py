@@ -589,9 +589,30 @@ def _gnu_glob(pattern):
     return re.sub(r"\[\^", "[!", pattern)
 
 
-# fnmatch 가 모르는 POSIX 괄호 식(`[[:alpha:]]` · `[[=p=]]` · `[[.p.]]`) — Bash · GNU 는 이름을 집는데 fnmatch 는 못 집는다(Git
-# Bash 실측). 이 꼴이 든 글롭은 대 보지 않고 막는 쪽으로 본다. POSIX bracket expressions fnmatch cannot read: fail closed.
-_UNMODELLED_GLOB = re.compile(r"\[[:=.]")
+# fnmatch 가 모르는 글롭 문법 — POSIX 괄호 식(`[[:alpha:]]` · `[[=p=]]` · `[[.p.]]`)과 역빗금 이스케이프(`'\.env'` — GNU 는 다음
+# 글자를 글자로 읽고 fnmatch 는 역빗금 글자로 읽는다). Bash · GNU 는 이름을 집는데 fnmatch 는 못 집는다(Git Bash 실측 · 커밋 보안
+# 검토). 이 꼴이 든 글롭은 대 보지 않고 막는 쪽으로 본다. 경로 낱말의 역빗금은 그 전에 `/` 로 바뀐다.
+# Glob syntax fnmatch cannot read (POSIX bracket expressions, backslash escapes): fail closed.
+_UNMODELLED_GLOB = re.compile(r"\[[:=.]|\\")
+# rg 글롭의 중괄호 교대 펼치기 상한 / cap on rg brace-alternation expansion
+_MAX_BRACE_ALTERNATIVES = 64
+
+
+def _brace_alternatives(glob):
+    """rg 글롭의 `{a,b}` 를 펼친 목록(겹친 중괄호는 안쪽부터) — 짝이 안 맞거나 상한을 넘으면 None(막는 쪽).
+    rg globs support `{a,b}`; expand them (inner first), None when unbalanced or past the cap."""
+    match = re.search(r"\{([^{}]*)\}", glob)
+    if not match:
+        return None if ("{" in glob or "}" in glob) else [glob]
+    out = []
+    for alternative in match.group(1).split(","):
+        sub = _brace_alternatives(glob[:match.start()] + alternative + glob[match.end():])
+        if sub is None:
+            return None
+        out.extend(sub)
+        if len(out) > _MAX_BRACE_ALTERNATIVES:
+            return None
+    return out
 
 
 def _shell_glob(pattern):
@@ -1172,6 +1193,21 @@ def _dotenv_files(target, recursive=True):
     return found
 
 
+def _raw_search_args(stage, name):
+    """검색 명령 뒤의 낱말을 셸 규칙으로만 나눈 것 — 역빗금 · 중괄호를 그대로 둔다. 글롭 값(rg -g · grep --include)은 셸이
+    아니라 도구가 풀므로 `_plain_words` 의 경로 손질(역빗금 → `/` · 앞뒤 중괄호 벗기기)을 거치면 다른 글롭이 된다(커밋 보안
+    검토 · `'{prod.env,x}'` 가 `prod.env,x` 로 읽혔다). 검색 명령을 못 찾으면 None.
+    Words after the search command split by shell rules only, so tool-side glob syntax survives."""
+    try:
+        words = shlex.split(_OUTPUT_REDIRECT.sub(" ", stage), posix=True)
+    except ValueError:
+        return None
+    for k, word in enumerate(words):
+        if _command_name(word) == name or (name == "git-grep" and word == "grep"):
+            return words[k + 1:]
+    return None
+
+
 def _unexpandable(target):
     """셸만 아는 값이 들었거나 와일드카드를 펼치지 못한 대상인가 — 그래서 무엇을 읽는지 셀 수 없다.
     Does the target hold a shell-only value or a glob that cannot be expanded?"""
@@ -1298,13 +1334,26 @@ def _rg_globs(args):
 def _include_glob_hits(glob, parts):
     """rg 포함 글롭이 맞는가 — 넓게: 대소문자 무시, `/` 가 있으면 상대 경로 전체(앞의 `**/` 는 없어도 맞음), 없으면
     마지막 이름. Does an rg include glob match? Broadly: case-insensitive, whole relative path when it has `/`."""
-    if _UNMODELLED_GLOB.search(glob):
+    alternatives = None if _UNMODELLED_GLOB.search(glob) else _brace_alternatives(glob)
+    if alternatives is None:
         return True  # 대 볼 수 없는 포함 글롭 — 맞는다고 본다 / unmodelled: assume it matches
-    glob = _gnu_glob(glob.lower().lstrip("/"))
     rel = "/".join(parts).lower()
-    if "/" not in glob:
-        return fnmatch.fnmatchcase(parts[-1].lower(), glob)
-    return fnmatch.fnmatchcase(rel, glob) or (glob.startswith("**/") and fnmatch.fnmatchcase(rel, glob[3:]))
+    for alternative in alternatives:
+        alternative = _gnu_glob(alternative.lower().lstrip("/"))
+        if "/" not in alternative:
+            if fnmatch.fnmatchcase(parts[-1].lower(), alternative):
+                return True
+        elif fnmatch.fnmatchcase(rel, alternative) or (alternative.startswith("**/")
+                                                        and fnmatch.fnmatchcase(rel, alternative[3:])):
+            return True
+    return False
+
+
+def _rg_exclude_hits(glob, name):
+    """rg 제외 글롭이 이름에 맞는가 — 대 볼 수 없으면 맞지 않는다고 본다(빼지 않는 쪽 · 막는 쪽).
+    Does an rg exclude glob match the name? Unmodelled ones exclude nothing (fail closed)."""
+    alternatives = None if _UNMODELLED_GLOB.search(glob) else _brace_alternatives(glob)
+    return bool(alternatives) and any("/" not in a and fnmatch.fnmatchcase(name, _gnu_glob(a)) for a in alternatives)
 
 
 def _rg_reads(parts, globs, no_ignore, hidden, ignored=frozenset()):
@@ -1325,8 +1374,7 @@ def _rg_reads(parts, globs, no_ignore, hidden, ignored=frozenset()):
         return True
     if includes:
         return False
-    if any("/" not in g and not _UNMODELLED_GLOB.search(g) and fnmatch.fnmatchcase(name, _gnu_glob(g))
-           for g in excludes):
+    if any(_rg_exclude_hits(g, name) for g in excludes):
         return False
     return (hidden or not name.startswith(".")) and (no_ignore or tuple(parts) not in ignored)
 
@@ -1601,6 +1649,8 @@ def _recursive_search_reads_dotenv(stage):
     name, args, before = call
     if name == "findstr":
         return _findstr_reads_dotenv(args)
+    raw = _raw_search_args(stage, name)
+    raw = args if raw is None else raw  # 글롭 값은 원래 낱말에서 / glob values from the raw words
     ask_git = False  # rg 가 git 의 무시 규칙을 따르는가 — rg 갈래가 정한다 / does rg follow git's ignore rules here?
     if name == "git-grep":
         # git grep 은 기본으로 추적 파일만 본다. --no-index(--exclude-standard 없이)와 --no-exclude-standard 는
@@ -1614,12 +1664,12 @@ def _recursive_search_reads_dotenv(stage):
                    + sum(w == "--unrestricted" for w in args))
         no_ignore = u_count >= 1 or any(w.startswith("--no-ignore") for w in args)
         hidden = u_count >= 2 or "--hidden" in args or any(re.match(r"-[A-Za-z]*\.", w) for w in args)
-        reads = functools.partial(_rg_reads, globs=_rg_globs(args), no_ignore=no_ignore, hidden=hidden)
+        reads = functools.partial(_rg_reads, globs=_rg_globs(raw), no_ignore=no_ignore, hidden=hidden)
         ask_git = not no_ignore
     else:
         if not _grep_is_recursive(name, args):
             return False
-        reads = functools.partial(_grep_reads, filters=_grep_filters(args))
+        reads = functools.partial(_grep_reads, filters=_grep_filters(raw))
     if _count_only_words(name, args):
         return False
     # 앞 낱말이 작업 폴더를 바꾸면(`env -C 폴더` · `--chdir`) 그 폴더를 모른다 — 막는 쪽.

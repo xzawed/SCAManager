@@ -101,6 +101,34 @@ def test_a_glob_beyond_fnmatch_never_opens_a_read(tree, name):
         assert _bash(command, tree) is not None, command
 
 
+# witness-corpus: 셸이 아니라 도구(GNU find · grep · rg)가 푸는 글롭 이스케이프 — 다음 글자를 글자로 읽어 prod.env 를 집는다
+_ESCAPED_TOOL_GLOBS = ["prod\\.env", "pr\\od.env", "prod.e\\nv"]
+# witness-corpus: rg 글롭의 중괄호 교대 — 펼친 갈래 하나가 prod.env 를 집는다(겹친 중괄호 포함)
+_RG_BRACE_GLOBS = ["{prod.env,x}", "{x,{prod,y}.env}", "p{r,s}od.env"]
+
+
+@pytest.mark.parametrize("glob", _ESCAPED_TOOL_GLOBS)
+def test_an_escaped_tool_glob_never_opens_a_read(tree, glob):
+    """🔴 커밋 보안 검토 — 패턴 값이 경로 판정에서 빠진 뒤로는 find 모형 · 포함 글롭만 판정한다. 역빗금 이스케이프는 대 보지 않고 막는다."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    for command in (f"find src -name '{glob}' | xargs cat", f"find src -name '{glob}' -print0 | xargs -0 cat",
+                    f"grep -rn KEY --include='{glob}' src/", f"rg -u -g '{glob}' KEY src"):
+        assert _bash(command, tree) is not None, command
+
+
+@pytest.mark.parametrize("glob", _RG_BRACE_GLOBS)
+def test_an_rg_brace_glob_is_expanded(tree, glob):
+    """🔴 rg 는 `{a,b}` 를 푼다 — 펼친 갈래 하나라도 .env 꼴을 집으면 막는다(커밋 보안 검토)."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash(f"rg -u -g '{glob}' KEY src", tree) is not None
+
+
+def test_an_rg_brace_glob_that_misses_passes(tree):
+    """짝 — 펼친 갈래가 모두 .env 꼴을 못 집으면 통과한다(중괄호를 통째로 «모름» 으로 막지 않는다)."""
+    (tree / "src" / "pkg" / "prod.env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
+    assert _bash("rg -u -g '*.{py,md}' KEY src", tree) is None
+
+
 def test_a_caret_class_that_misses_reads_nothing(tree):
     """짝 — `s[^r]c` 는 src 를 집지 않는다(셸은 글자 그대로 넘기고 grep 은 없는 경로라 아무것도 안 읽는다)."""
     assert _bash("grep -rn TODO s[^r]c/", tree) is None
