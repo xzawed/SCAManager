@@ -256,6 +256,16 @@ def test_an_expansion_too_large_to_see_is_denied(hook, tree, monkeypatch):
     assert _verdict(hook, "echo {a,b,c}", tree)
 
 
+def test_nesting_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
+    """🔴 겹친 치환 · 치환 속 중괄호를 따라가는 깊이를 넘으면 막는다(못 재면 막는 쪽) — 한도 안에서는 같은 꼴이 통과한다.
+    Nesting deeper than the followed depth is denied; within the limit the same commands pass."""
+    assert _verdict(hook, "cat $(echo $(date))", tree) is None
+    assert _verdict(hook, "echo $(echo {a,b})", tree) is None
+    monkeypatch.setattr(hook, "_SUBSTITUTION_MAX_DEPTH", 0)
+    assert _verdict(hook, "cat $(echo $(date))", tree)
+    assert _verdict(hook, "echo $(echo {a,b})", tree)
+
+
 @pytest.mark.parametrize(("helper", "command"), [
     ("_brace_segments", "find . | xargs cat"),
     ("_substitution_reads", "echo $(date); find . | xargs cat"),
