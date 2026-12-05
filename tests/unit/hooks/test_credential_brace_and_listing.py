@@ -74,6 +74,18 @@ _READS = [
     "cat $(echo x)#y .env{,.local}",
     "cat `echo x`#y .env{,.local}",
     "cat <(echo x)#y .env{,.local}",
+    # Cursor 검토(#1995) — 겹친 치환 · 몸 속 따옴표 · 이스케이프 괄호 · 몸 속 목록 · 치환을 넘는 중괄호 · 셸 글자를 돌리는 벗기기
+    # Cursor review: nested substitutions, quoted/escaped parens and lists in the body, braces across a substitution
+    "cat $(echo $(find .))",
+    "cat $(printf '%s ' $(find .))",
+    "cat $(echo $(ls -A))",
+    "cat $(echo ')'; find .)",
+    "cat $(echo \\); find .)",
+    "cat $(cd . && find .)",
+    "cat $(true || find .)",
+    "cat $(seq 1; find .)",
+    "cat .e{n,x}$(true)v",
+    "ls -A | flock /tmp/l -c 'xargs cat'",
 ]
 
 
@@ -186,6 +198,9 @@ _HONEST = [
     "ls src 2>/dev/null | xargs wc -l",
     'gh pr comment 1 --body "files: $(find . | wc -l)"',
     "nl $(find src -name '*.py')",
+    "ls -a --directory . | xargs cat",  # Cursor 검토 — `--directory` 는 `-d` 다 / --directory is -d
+    "cat $(cd src && find . -name '*.py')",
+    'echo "$(echo $(date))" | xargs echo',
 ]
 
 
@@ -209,6 +224,11 @@ _EXPANSIONS = [
     ("echo $(cat {a,b})", "echo $(cat a b)"),
     ("echo $'a\\'b'{x,y}", "echo $'a\\'b'x $'a\\'b'y"),
     ("cat $(echo x)#y .env{,.local}", "cat $(echo x)#y .env .env.local"),
+    # 치환은 바깥 낱말 안에서 불투명한 글자다 — 앞뒤 글자가 모든 갈래에 붙는다 / a substitution is opaque in the outer word
+    ("echo $((1))#{a,b}", "echo $((1))#a $((1))#b"),
+    ("echo a$(b){c,d}", "echo a$(b)c a$(b)d"),
+    ("cat .e{n,x}$(true)v", "cat .en$(true)v .ex$(true)v"),
+    ('echo "$(cat {a,b})"x{1,2}', 'echo "$(cat a b)"x1 "$(cat a b)"x2'),
 ]
 
 
