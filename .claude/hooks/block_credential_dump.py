@@ -618,18 +618,21 @@ def _brace_alternatives(glob):
 
 
 def _shell_glob(pattern):
-    """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이고, PowerShell 와일드카드엔 부정이 없다(`[!s]` 는 «! 또는 s» — fnmatch 가 부정으로
-    읽지 않게 `!` 를 모임 끝으로 옮긴다 · 고정 검토 wf_71728fd8-bf0).
-    The shell's own glob: `[^` negates in Bash; PowerShell has no negation, so `[!s]` is «! or s»."""
-    if _CONTEXT["shell"] == "powershell":
-        return re.sub(r"\[!([^\]]+)\]", r"[\1!]", pattern)
-    return _gnu_glob(pattern)
+    """셸이 펼치는 글롭 — Bash 는 `[^` 가 부정이다. PowerShell 와일드카드엔 부정이 없다 — 그 셸의 `[!` 모임은 fnmatch 가 부정으로
+    읽으므로 `_shell_glob_unmodelled` 가 먼저 막는 쪽으로 보낸다. The shell's own glob: `[^` negates in Bash."""
+    return pattern if _CONTEXT["shell"] == "powershell" else _gnu_glob(pattern)
+
+
+def _shell_glob_unmodelled(pattern):
+    """셸 글롭을 fnmatch 로 대 볼 수 없는가 — POSIX 괄호 식 · 역빗금, PowerShell 의 `[!…]`(부정이 아니라 `!` 글자 · `!-x` 범위 —
+    고정 검토 wf_71728fd8-bf0 · 커밋 보안 검토). Can this shell glob not be matched with fnmatch?"""
+    return bool(_UNMODELLED_GLOB.search(pattern)) or (_CONTEXT["shell"] == "powershell" and "[!" in pattern)
 
 
 def _name_glob_may_hit_dotenv(pattern):
     """폴더를 읽을 수 없을 때의 막는 쪽 판정 — 이름 와일드카드가 .env 꼴 이름을 집을 수 있는가.
     Fail-closed fallback when the folder cannot be read: could this name glob match a .env-like name?"""
-    if _UNMODELLED_GLOB.search(pattern):
+    if _shell_glob_unmodelled(pattern):
         return True
     pattern = _shell_glob(pattern.lower())
     dot_ok = _star_hits_dotfiles(pattern)
@@ -694,7 +697,7 @@ def _glob_matches(norm):
     norm = norm.replace("\\", "/")
     # 중괄호는 Bash 가 글롭보다 먼저 펼친다(`apps/*/{src,config}/`) — 대 보지 않는다. 글자 마디로 이어 붙이면 «없는 경로» 로 읽혀
     # main 이 막던 꼴이 열렸다(고정 검토 wf_71728fd8-bf0). Braces expand before globbing: unknown, never «nothing there».
-    if _shell_only(norm) or "**" in norm or _UNMODELLED_GLOB.search(norm) or "{" in norm or "}" in norm:
+    if _shell_only(norm) or "**" in norm or _shell_glob_unmodelled(norm) or "{" in norm or "}" in norm:
         return None
     parts = norm.split("/")
     first = next(i for i, part in enumerate(parts) if any(ch in part for ch in _GLOB_CHARS))
@@ -1049,9 +1052,10 @@ def _without_search_pattern(stage):
         # 넘기는 꼴은 `_find_reads_dotenv` 가 find 의 규칙으로 먼저 잰다. 시작 경로 · 실행 술어의 인자는 남는다(원장 #1963 N06
         # P2-57). Bash 만 — PowerShell 의 `find` 는 글자를 찾아 파일 줄을 내는 find.exe 다.
         # Pattern-test values of a Bash find are not paths to read; start paths and -exec arguments stay.
-        if _FIND_NAMES_TO_FILE.search(stage) or any(word.startswith(("-fprint", "-fls")) for word in words):
-            # 고른 이름을 파일로 남기면 다른 세그먼트가 그 파일로 읽는다 — 패턴 값을 빼지 않는다(main 처럼 · 고정 검토
-            # wf_71728fd8-bf0) / names written to a file can be read by another segment: keep the old check
+        if _CONTEXT.get("names_may_persist"):
+            # 명령 어디서든 출력을 파일로 남기면(뒤 단계 · 다른 세그먼트 · `exec >f` · tee · -fprint) 고른 이름을 다른 명령이 그 파일로
+            # 읽을 수 있다 — 패턴 값을 빼지 않는다(main 처럼 · 고정 검토 wf_71728fd8-bf0 · 커밋 보안 검토)
+            # output may persist the names somewhere in the command: keep the old check
             return stage
         drop = {k + 1 for k, word in enumerate(words[:-1]) if word in _FIND_VALUE_TESTS}
         kept = [word for k, word in enumerate(words) if k not in drop]
@@ -1808,9 +1812,17 @@ _FIND_UNMODELLED_TESTS = frozenset({"-lname", "-ilname"})
 _FIND_RUN_PRIMARIES = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # 값이 패턴인 시험 — 그 값은 경로 판정에서 빠진다(P2-57) / tests whose value is a pattern, not a path
 _FIND_VALUE_TESTS = _FIND_PATTERN_PRIMARIES | _FIND_REGEX_PRIMARIES | _FIND_UNMODELLED_TESTS
-# stdout 을 파일로 보내는 재지정(`>` · `>>` · `1>` · `&>`) — /dev/null · 표준 오류(`2>`) · fd 복제(`>&2`)는 아니다
-# a redirection sending stdout to a file (not /dev/null, not stderr, not an fd duplicate)
-_FIND_NAMES_TO_FILE = re.compile(r"(?<![0-9])(?:&|1)?>>?\s*(?!/dev/null\b|&)\S")
+# 무해한 재지정 — 버리기(`/dev/null`) · 표준 오류를 표준 출력으로 · 그 반대. 이것을 걷은 뒤 `>` 가 남거나 tee · -fprint · -fls 가
+# 있으면 명령의 출력이 어딘가에 남을 수 있다 / harmless redirections; anything else may persist output
+_HARMLESS_REDIRECTS = re.compile(r"(?:[0-9]|&)?>>?\s*/dev/null\b|[12]>&[12]|>&2")
+_PERSISTING_WORDS = re.compile(r"\btee\b|-fprint|-fls\b")
+
+
+def _names_may_persist(command):
+    """명령의 출력이 파일로 남을 수 있는가 — find 패턴 값 빼기를 끄는 조건(넓게 · 따옴표 안 `>` 도 센다).
+    May the command's output persist in a file? (broad: a quoted `>` counts too)"""
+    rest = _HARMLESS_REDIRECTS.sub(" ", command)
+    return ">" in rest or bool(_PERSISTING_WORDS.search(rest))
 # 받은 이름을 글자로만 다루는 뒤 단계 — 닫힌 허용 목록이다. 목록 밖(xargs · 반복문 · 처음 보는 명령)은 읽기로 본다.
 # Later stages that treat the names as text only; a closed allowlist — anything else counts as a read.
 _NAME_ONLY_CONSUMERS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "cut", "tr",
@@ -2533,7 +2545,8 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     cwd and shell come from the hook input. Every cd in the command first grows the cwd candidates (never
     shrinks them); then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell,
-                    dotglob=bool(command and _DOTGLOB.search(command)))
+                    dotglob=bool(command and _DOTGLOB.search(command)),
+                    names_may_persist=bool(command and _names_may_persist(command)))
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands

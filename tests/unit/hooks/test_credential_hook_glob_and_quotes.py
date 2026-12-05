@@ -87,6 +87,10 @@ def test_bash_braces_next_to_a_folder_glob_stay_unknown(tree, command):
 @pytest.mark.parametrize("command", [
     pytest.param("find . -name .env > envs.txt && xargs cat < envs.txt", id="names-redirected-to-a-file"),
     pytest.param("find . -name .env -fprint envs.txt; xargs cat < envs.txt", id="names-fprinted-to-a-file"),
+    # 커밋 보안 검토 — 뒤 단계 · 다른 세그먼트가 이름을 파일로 남겨도 같다 / a later stage or segment persisting the names
+    pytest.param("find . -name .env | sort > envs.txt; xargs cat < envs.txt", id="later-stage-redirects"),
+    pytest.param("find . -name .env | tee envs.txt; xargs cat < envs.txt", id="later-stage-tees"),
+    pytest.param("exec > envs.txt; find . -name .env; exec > /dev/tty; xargs cat < envs.txt", id="exec-redirect"),
 ])
 def test_a_find_that_writes_names_to_a_file_keeps_its_pattern_values(tree, command):
     """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — 고른 이름을 파일로 남기면 다른 세그먼트가 읽는다. 패턴 값을 빼지 않는다(main 처럼)."""
@@ -102,8 +106,9 @@ def test_powershell_bang_class_is_literal(tree):
     """🔴 고정 검토 wf_71728fd8-bf0(EXOTIC) — PowerShell 와일드카드엔 부정이 없다. `[!s]` 는 «! 또는 s» 라 services 를 집는다."""
     (tree / "services" / "api").mkdir(parents=True)
     (tree / "services" / "api" / ".env").write_text("SYNTHETIC_KEY=x\n", encoding="utf-8")
-    decision, _ = _decide("Get-Content [!s]*\\*\\.env*", "PowerShell", tree)
-    assert decision == "deny"
+    for command in ("Get-Content [!s]*\\*\\.env*", "Get-Content [!-x]*\\*\\.env*"):  # 둘째는 `!`..`x` 범위 / a range
+        decision, _ = _decide(command, "PowerShell", tree)
+        assert decision == "deny", command
 
 
 def test_a_find_start_path_with_a_folder_glob_is_expanded_too(tree):
