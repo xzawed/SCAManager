@@ -1768,7 +1768,10 @@ def _ls_call(stage):
     (dot names, recursive, the folder itself only, targets) of an ls stage; unknown options mean dots and recursion."""
     head, words = _command_words(stage)
     if head not in _LS_HEADS:
-        return None
+        # 실행 감싸개 뒤의 ls(`env ls -A` · `timeout 5 ls`) — 운영 판정의 벗기기로 / ls behind a runner, peeled
+        head, words = _audit_stage_head(stage)
+        if head not in _LS_HEADS:
+            return None
     dots = recursive = only_self = False
     targets, take, options_done = [], False, False
     for w in words:
@@ -1798,12 +1801,22 @@ def _ls_call(stage):
     return dots, recursive, only_self, targets or ["."]
 
 
+def _opens_names(stage):
+    """받은 줄을 파일 이름 · 명령으로 여는 단계인가 — 명령 자리 머리와 실행 감싸개(`env` · `nice` · `timeout` …)를 벗긴 머리 중
+    하나가 `_NAME_OPENERS` 다. Does the stage open its input lines, its head or a head behind a runner being an opener?"""
+    if _command_words(stage)[0] in _NAME_OPENERS:
+        return True
+    heads = []
+    _audit_peel(stage, heads)
+    return any(head in _NAME_OPENERS for head in heads)
+
+
 def _ls_reads_dotenv(stages):
     """ls 가 낸 이름을 이름만 다루지 않는 뒤 단계로 넘기고, 그 나열이 .env 꼴 파일을 낼 수 있는가.
     Does an ls hand its names to a non-names-only later stage, and could the listing name a .env-like file?"""
     for i, stage in enumerate(stages):
         call = _ls_call(_OUTPUT_REDIRECT.sub(" ", stage))
-        if call is None or not any(_command_words(s)[0] in _NAME_OPENERS for s in stages[i + 1:]):
+        if call is None or not any(_opens_names(s) for s in stages[i + 1:]):
             continue
         dots, recursive, only_self, targets = call
         if only_self:
@@ -4479,16 +4492,19 @@ def _audit_command_index(head, rest):
     return None
 
 
-def _audit_peel(stage):
+def _audit_peel(stage, heads=None):
     """단계의 명령 자리 (머리, 나머지) — 훑는 머리를 겹쳐도 벗긴다(`if timeout 60 railway status` —
     셋째 패스). watch 와 `flock … -c` 는 셸 글자를 돌리므로 (`sh`, [`-c`, 글자]) 로 낸다 — `-c` 없는 flock 은 낱말을 바로
     실행한다(그것을 셸 글자로 이어 커밋 메시지 속 `;` 뒤를 명령으로 읽었다). PowerShell Start-Process 는 실행 파일과
-    `-ArgumentList` 를 펼친다. PowerShell 의 블록 낱말 뒤는 명령 자리가 아니다.
-    The (head, rest) at a stage's command position, nested scan heads and Start-Process peeled."""
+    `-ArgumentList` 를 펼친다. PowerShell 의 블록 낱말 뒤는 명령 자리가 아니다. `heads` 목록을 주면 벗긴 머리를 차례로
+    담는다(ls 나열 모형이 감싸개 뒤의 xargs 를 본다) — 판정은 그대로다.
+    The (head, rest) at a stage's command position, nested scan heads and Start-Process peeled; heads collects them."""
     words = _audit_words(stage)
     while words:
         # 따옴표 친 Windows 경로(`"C:\\…\\python.exe"`)의 백슬래시도 구분자다(넷째 워크플로 패스) / backslashes separate too
         head, rest = _prod_head(_command_name(words[0].replace("\\", "/"))), words[1:]
+        if heads is not None:
+            heads.append(head)
         if head in _PS_START_HEADS:
             command, args = _audit_start_process(rest)
             if command is None:
