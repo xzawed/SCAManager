@@ -1754,7 +1754,7 @@ _LS_BOOLEAN_SHORTS = frozenset("1aAbBcCdfFgGhHiklLmnNopqQrRsStuUvxXZ")
 _LS_VALUED_SHORTS = frozenset("ITw")
 _LS_VALUED_LONGS = frozenset({"--block-size", "--format", "--hide", "--ignore", "--indicator-style",
                               "--quoting-style", "--sort", "--tabsize", "--time", "--time-style", "--width"})
-_LS_FLAG_LONGS = frozenset({"--author", "--escape", "--ignore-backups", "--directory", "--dired", "--classify",
+_LS_FLAG_LONGS = frozenset({"--author", "--escape", "--ignore-backups", "--dired", "--classify",
                             "--file-type", "--full-time", "--group-directories-first", "--no-group",
                             "--human-readable", "--si", "--dereference-command-line",
                             "--dereference-command-line-symlink-to-dir", "--hide-control-chars", "--inode",
@@ -1785,7 +1785,9 @@ def _ls_call(stage):
             # 값 · 무관한 긴 옵션 밖은 --all · --recursive 와 그 앞부분(`--alm`)까지 모두 «모름» = -a -R(막는 쪽)
             # Longs other than valued or listing-neutral ones (--all, --recursive and their prefixes too) mean -a -R.
             name = w.split("=", 1)[0]
-            if name in _LS_VALUED_LONGS:
+            if name == "--directory":
+                only_self = True  # `-d` 와 같다(Cursor #1995) / same as -d
+            elif name in _LS_VALUED_LONGS:
                 take = "=" not in w
             elif name not in _LS_FLAG_LONGS:
                 dots = recursive = True
@@ -2446,7 +2448,11 @@ def _decide_bash_forms(command, segments):
         found = _decide_bash_segment(segment, _mark_quoted_literals(segment))
         if found:
             return found
-    for segment in (*segments, *expanded):
+    # 치환 몸 안의 `&&` · `;` 에서 자르지 않은 바깥 세그먼트도 넘긴다(`cat $(cd x && find .)` — Cursor #1995)
+    # outer segments not cut at separators inside a substitution body
+    whole = _brace_expanded(command) or command
+    outer = [part for text in dict.fromkeys((command, whole)) for part in _split_outside_substitutions(text, _split_segments)]
+    for segment in dict.fromkeys((*segments, *expanded, *outer)):
         found = _substitution_reads(segment)
         if found:
             return found
@@ -2621,14 +2627,32 @@ def _expand_brace_word(chars, budget):
     return [w for w in out if w]
 
 
-def _brace_expanded(text):
-    """Bash 의 중괄호 확장을 명령 글자에 한 결과 — 따옴표는 조각에 그대로 남는다. 상한을 넘으면 None(막는 쪽).
-    치환을 넘는 앞부분(`a$(b){c,d}` 의 `a$(b)`)은 첫 갈래에만 붙는다 — 치환 출력이 이름을 만드는 꼴은 이 모형 밖이다.
-    The command text after Bash brace expansion; None when the expansion goes over the cap."""
+def _brace_expanded(text, depth=0):
+    """Bash 의 중괄호 확장을 명령 글자에 한 결과 — 따옴표는 조각에 그대로 남는다. 상한 · 깊이를 넘으면 None(막는 쪽).
+    치환 몸은 먼저 따로 펼치고(제 셸에서 펼쳐진다), 바깥 낱말에서는 끊는 글자도 중괄호도 아닌 불투명한 글자로 둔다 — Bash 가
+    치환을 건너뛰고 바깥 중괄호를 펼치듯 `a$(b){c,d}` 는 `a$(b)c a$(b)d` 다(Cursor #1995).
+    The command text after Bash brace expansion; substitution bodies first, then opaque in the outer word."""
     if "{" not in text:
         return text
+    if depth > _SUBSTITUTION_MAX_DEPTH:
+        return None
+    spans = _substitutions(text)
+    if spans:
+        pieces, pos = [], 0
+        for start, _end, body, _kind in spans:
+            inner = _brace_expanded(body, depth + 1)
+            if inner is None:
+                return None
+            opened = start + (1 if text[start] == "`" else 2)
+            pieces += [text[pos:opened], inner]
+            pos = opened + len(body)
+        pieces.append(text[pos:])
+        text = "".join(pieces)
+        spans = _substitutions(text)
     live = [False] * len(text)
     _mark_live(text, 0, live)
+    for start, end, _body, _kind in spans:
+        live[start:end] = [False] * (end - start)
     out, i, n, budget = [], 0, len(text), [_BRACE_MAX_WORDS - 1]  # 펼쳐 늘어난 낱말 수 / words added
     try:
         while i < n:
@@ -2674,6 +2698,7 @@ _NAME_ARGUMENT_HEADS = frozenset({"echo", "printf", "ls", "wc", "du", "stat", "t
 # The value slot of an assignment: the names land in a variable, not in any argument.
 _ASSIGNMENT_VALUE_SLOT = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*\+?=\S*\s+)*[A-Za-z_][A-Za-z0-9_]*\+?=\"?")
 _SUBSTITUTION_READ = ("치환 → 내용 읽기 — 치환이 낸 이름의 .env 까지 읽는다", _SAFE_SEARCH)
+_SUBSTITUTION_MAX_DEPTH = 4  # 겹친 치환을 따라가는 깊이 — 넘으면 막는다 / nesting depth followed; deeper is denied
 
 
 # 뒤에 오는 낱말이 명령인 셸 키워드 — `do echo "$(…)"` 의 명령은 echo 다. `for` 는 넣지 않는다(`for f in $(ls -A)` 의 이름은
@@ -2712,51 +2737,78 @@ def _substitutions(stage):
         if ch == '"':
             double = not double
         elif ch == "`":
-            end = stage.find("`", i + 1)
-            end = n if end < 0 else end
+            end = i + 1
+            while end < n and stage[end] != "`":
+                end += 2 if stage[end] == "\\" else 1
+            end = min(end, n)
             found.append((i, min(end + 1, n), stage[i + 1:end], "args"))
             i = end + 1
             continue
         elif ch in "$<" and stage.startswith("(", i + 1) and not (ch == "<" and double):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                depth += {"(": 1, ")": -1}.get(stage[j], 0)
-                j += 1
-            found.append((i, j, stage[i + 2:j - 1 if depth == 0 else j], "args" if ch == "$" else "file"))
+            # 몸의 끝은 운영 감사의 끝 찾기로 — 몸 속 따옴표 · 이스케이프 · 주석 · case 갈래의 괄호는 세지 않는다(Cursor #1995)
+            # the body ends where the audit's quote-aware end finder says
+            j, closed = _audit_paren_end(stage, i + 2, "\\")
+            found.append((i, j, stage[i + 2:j - 1 if closed else j], "args" if ch == "$" else "file"))
             i = j
             continue
         i += 1
     return found
 
 
-def _substitution_reads(segment):
+def _split_outside_substitutions(text, split):
+    """split 으로 나누되 치환 몸 안의 구분자에서는 나누지 않는다 — 치환 자리를 같은 길이로 가려 나눈 뒤 원래 글자로 되돌린다.
+    Split with substitution bodies masked, so a separator inside `$(…)` does not cut the outer command."""
+    spans = _substitutions(text)
+    if not spans:
+        return split(text)
+    masked = list(text)
+    for start, end, _body, _kind in spans:
+        masked[start:end] = "_" * (end - start)
+    masked = "".join(masked)
+    pieces, pos = [], 0
+    for piece in split(masked):
+        at = masked.find(piece, pos)
+        if at < 0:
+            return split(text)
+        pieces.append(text[at:at + len(piece)])
+        pos = at + len(piece)
+    return pieces
+
+
+def _substitution_reads(segment, depth=0):
     """치환이 넘기는 이름을 다른 명령이 읽는가 — 파이프로 다시 써서 같은 판정을 받는다(N06-b).
     - 인자 자리 `$(B)` · 백틱: `B | xargs <단계>` · 이름만 쓰는 명령이면 이름이 출력으로 흐르니 `B | <뒤 단계들>`.
     - 입력 리디렉션 `< <(B)` · xargs 의 `<(B)`: `B | <단계>`. 그 밖의 `<(B)` 는 나열 글자를 읽을 뿐이다.
-    대입값 자리의 치환(`X=$(find .)`)은 이름을 변수에 담을 뿐 읽지 않는다.
-    Rewrite what a substitution hands over as a pipeline and judge it."""
-    stages = _split_stages(segment)
+    대입값 자리의 치환(`X=$(find .)`)은 이름을 변수에 담을 뿐 읽지 않는다. 몸의 세그먼트(`cd x && find .` · `a; find .`)는 모두
+    출력을 낼 수 있어 하나씩 머리로 본다. 다시 쓴 파이프라인에 남은 치환(`cat $(echo $(find .))`)도 같은 판정을 받는다 — 깊이가
+    한도를 넘으면 막는다(못 재면 막는 쪽). Rewrite what a substitution hands over as a pipeline and judge it, nested too."""
+    if depth > _SUBSTITUTION_MAX_DEPTH:
+        return _SUBSTITUTION_READ if _substitutions(segment) else None
+    stages = _split_outside_substitutions(segment, _split_stages)
     for i, stage in enumerate(stages):
         head = _stage_head(stage)
         rest = stages[i + 1:]
         for start, end, body, kind in _substitutions(stage):
-            body = _split_segments(body)[-1] if body.strip() else ""
             before, after = stage[:start], stage[end:]
-            if not body.strip() or _ASSIGNMENT_VALUE_SLOT.fullmatch(before) or _counts_only(body):
+            if not body.strip() or _ASSIGNMENT_VALUE_SLOT.fullmatch(before):
                 continue
-            if kind == "file":
-                redirect = before.rstrip().endswith("<")
-                if not redirect and head != "xargs":
+            for part in _split_outside_substitutions(body, _split_segments):
+                if not part.strip() or _counts_only(part):
                     continue
-                piped = [body, (before.rstrip()[:-1] if redirect else before) + after, *rest]
-            elif head in _NAME_ARGUMENT_HEADS:
-                if not rest:
-                    continue
-                piped = [body, *rest]
-            else:
-                piped = [body, f"xargs {before}{after}", *rest]
-            if _decide_bash_segment(" | ".join(piped)):
-                return _SUBSTITUTION_READ
+                if kind == "file":
+                    redirect = before.rstrip().endswith("<")
+                    if not redirect and head != "xargs":
+                        continue
+                    piped = [part, (before.rstrip()[:-1] if redirect else before) + after, *rest]
+                elif head in _NAME_ARGUMENT_HEADS:
+                    if not rest:
+                        continue
+                    piped = [part, *rest]
+                else:
+                    piped = [part, f"xargs {before}{after}", *rest]
+                joined = " | ".join(piped)
+                if _decide_bash_segment(joined) or _substitution_reads(joined, depth + 1):
+                    return _SUBSTITUTION_READ
     return None
 
 
@@ -4545,11 +4597,15 @@ def _audit_peel(stage, heads=None):
         if head == "flock":
             shell_text = _flock_shell_text(rest)
             if shell_text is not None:
+                if heads is not None:
+                    heads.append("sh")  # 셸 글자를 돈다 — 그 셸도 머리다(Cursor #1995) / the shell it runs is a head too
                 return "sh", ["-c", shell_text]
         k = _audit_command_index(head, rest)
         if k is None:
             return "", []
         if head == "watch":
+            if heads is not None:
+                heads.append("sh")
             return "sh", ["-c", " ".join(rest[k:])]
         words = _skip_prefixes(rest[k:])
     return "", []
