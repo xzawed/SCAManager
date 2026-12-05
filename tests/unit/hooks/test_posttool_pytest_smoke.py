@@ -130,13 +130,43 @@ def test_only_test_files_change_their_target(path, watched, target):
     assert derive_test_target(path, _ROOT) == target, path
 
 
-def test_a_tests_unit_folder_above_the_checkout_does_not_steal_the_path():
-    """🔴 체크아웃 위 조상에 `tests/unit` 이 있어도 — 원본은 원래 루트로, 시험 파일은 마지막 `tests/unit` 에서 자른다(Grok 70c92947 EXOTIC)."""
-    ancestor = "/x/tests/unit/feature"
-    assert derive_test_target(f"{ancestor}/src/gate/engine.py", _ROOT) == "tests/unit/gate"
-    assert is_watched_file(f"{ancestor}/src/gate/engine.py") is True
-    rel = "tests/unit/gate/test_engine.py"
-    assert derive_test_target(f"{ancestor}/{rel}", _ROOT) == rel
+def _touch(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("def test_x():\n    pass\n", encoding="utf-8")
+    return path
+
+
+def test_a_tests_unit_folder_above_the_checkout_does_not_steal_the_path(tmp_path):
+    """🔴 체크아웃 위 조상에 `tests/unit` 이 있어도 — 원본은 원래 루트로, 시험 파일은 바로 그 파일로(Grok 70c92947 EXOTIC)."""
+    repo = tmp_path / "tests" / "unit" / "feature" / "repo"
+    edited = _touch(repo / "tests" / "unit" / "gate" / "test_engine.py")
+    assert derive_test_target(edited.as_posix(), repo) == "tests/unit/gate/test_engine.py"
+    assert derive_test_target(str(edited), repo) == "tests/unit/gate/test_engine.py"
+    source = (repo / "src" / "gate" / "engine.py").as_posix()
+    assert is_watched_file(source) is True and derive_test_target(source, repo) == "tests/unit/gate"
+
+
+def test_a_nested_tests_unit_never_runs_some_other_test_file(tmp_path):
+    """🔴 거짓 초록 금지 — 고친 파일이 아닌 다른 시험 파일을 돌려 ✅ 를 찍지 않는다(Grok 0163a0ea EXOTIC).
+
+    `tests/unit/FAKE/tests/unit/gate/test_engine.py` 를 마지막 마디에서 자르면 진짜 `tests/unit/gate/test_engine.py` 가
+    돌았다. 대상은 고친 파일과 같은 파일일 때만이고, 아니면 None(정직한 수집 스모크)이다.
+    """
+    repo = tmp_path / "repo"
+    other = _touch(repo / "tests" / "unit" / "gate" / "test_engine.py")
+    nested = repo / "tests" / "unit" / "FAKE" / "tests" / "unit" / "gate" / "test_engine.py"
+    assert derive_test_target(nested.as_posix(), repo) is None, "남의 시험 파일을 겨눴다"
+    _touch(nested)
+    assert derive_test_target(nested.as_posix(), repo) == "tests/unit/FAKE/tests/unit/gate/test_engine.py"
+    assert derive_test_target(other.as_posix(), repo) == "tests/unit/gate/test_engine.py"
+
+
+def test_a_test_file_of_another_checkout_is_not_borrowed(tmp_path):
+    """대조군 — 다른 체크아웃의 같은 이름 시험 파일을 이 체크아웃의 것으로 바꿔 돌리지 않는다."""
+    mine = tmp_path / "mine"
+    _touch(mine / "tests" / "unit" / "gate" / "test_engine.py")
+    theirs = _touch(tmp_path / "theirs" / "tests" / "unit" / "gate" / "test_engine.py")
+    assert derive_test_target(theirs.as_posix(), mine) is None
 
 
 def test_main_runs_the_edited_test_file_with_assertions(monkeypatch, capsys):

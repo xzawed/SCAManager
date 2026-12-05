@@ -26,6 +26,7 @@ Output channel: plain PostToolUse stdout never reaches the agent, so ❌/⚠️ 
 사용법 / Usage: PostToolUse 훅 (stdin 으로 tool_input JSON 수신).
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -186,18 +187,43 @@ def _root_and_rest(path):
     # Longest root first: a multi-segment root must not lose to a shorter prefix.
     is_test_file = p.rsplit("/", 1)[-1].startswith("test_")
     for root in sorted(_WATCHED_ROOTS, key=len, reverse=True):
-        if root == _TESTS_ROOT:
+        if root == _TESTS_ROOT and not is_test_file:
             # 시험 파일만 잡는다 — 도우미 · 패키지 표식은 다음 루트로 넘겨 예전 대상 그대로(Grok 70c92947).
-            # 마지막 `tests/unit` 에서 자른다 — 체크아웃 위 조상 폴더의 같은 이름이 경로를 가로채지 않게.
-            # Test files only (helpers fall through to the old roots); cut at the last occurrence.
-            if is_test_file and (f"/{root}/" in p or p.startswith(f"{root}/")):
-                return root, f"/{p}".rsplit(f"/{root}/", 1)[1]
+            # Test files only; helpers fall through to the old roots.
             continue
         if f"/{root}/" in p:
             return root, p.split(f"/{root}/", 1)[1]
         if p.startswith(f"{root}/"):
             return root, p[len(root) + 1:]
     return None, ""
+
+
+def _own_test_file(path, repo):
+    """고친 시험 파일 자신(repo 상대 경로) — repo 의 그 파일이 **바로 고친 파일**일 때만. 아니면 None(수집 스모크).
+
+    `tests/unit` 마디가 여럿이면(체크아웃 위 조상 폴더 · 안쪽 같은 이름) 자르는 자리마다 대 보고, 고친 파일과 같은
+    파일인 자리만 고른다 — 남의 시험 파일을 돌려 ✅ 를 찍지 않는다(Grok 70c92947 · 0163a0ea EXOTIC). 절대 경로는
+    `os.path.samefile`(대소문자 · 구분자 · 연결 무관), 상대 경로는 repo 상대 글자 그대로만 같다고 본다.
+    The edited test file itself, only when repo's file at that place IS the edited file; else None (collect smoke).
+    """
+    p = _norm(path)
+    edited = Path(p)
+    chunks = f"/{p}".split(f"/{_TESTS_ROOT}/")
+    for i in range(1, len(chunks)):
+        exact = f"{_TESTS_ROOT}/" + f"/{_TESTS_ROOT}/".join(chunks[i:])
+        target = Path(repo) / exact
+        if not target.is_file():
+            continue
+        if not edited.is_absolute():
+            if p == exact:
+                return exact
+            continue
+        try:
+            if os.path.samefile(edited, target):
+                return exact
+        except OSError:
+            continue
+    return None
 
 
 def derive_test_target(path, repo=None):
@@ -223,14 +249,11 @@ def derive_test_target(path, repo=None):
     if root is None:
         return None
     repo = repo or Path(__file__).resolve().parents[2]
+    if root == _TESTS_ROOT:
+        return _own_test_file(path, repo)
     parts = [p for p in rest.split("/") if p]
     if not parts:
         return None
-
-    if root == _TESTS_ROOT:
-        # 고친 시험 파일 자신 — 지워졌으면 대상 없음(수집 스모크) / the edited test file itself, if it still exists
-        exact = "/".join([_TESTS_ROOT, *parts])
-        return exact if (repo / exact).is_file() else None
 
     if root == "alembic":
         return "tests/unit/migrations"
