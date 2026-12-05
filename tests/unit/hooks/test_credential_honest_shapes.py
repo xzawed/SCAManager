@@ -181,6 +181,9 @@ _GRAMMAR_REJECTS = [
     "cat docs/a.md\ncat src/pkg/a.py", "cat $HOME/a", "cat `echo a`", "cat a\\ b", "cat {a,b}.py", "cat [ab].py",
     "(cat a)", "cat a > b", "cat < a", "cat a &", "cat ~/a", "cat 'a", 'echo "$x"', 'echo "a`b"', 'echo "a\\b"',
     "cat a 2>/dev/nullx", "echo !x",
+    # 주석 뒤 줄바꿈 — Bash 는 다음 줄을 돌린다. 한 줄 검사는 주석보다 먼저다(Grok 05271d37).
+    # A newline after a comment: Bash runs the next line, so the one-line check comes before the comment.
+    "#c\ncat src/pkg/a.py", "ls #c\rcat src/pkg/a.py",
 ]
 
 
@@ -190,12 +193,14 @@ def test_a_command_outside_the_grammar_is_not_rewritten(hook, shapes, tree, comm
     assert _rewrite(hook, shapes, command, tree) is None
 
 
-_EMPTY_COMMANDS = ["echo a;; grep -r KEY src/*/", "echo a && && grep -r KEY src/*/", "grep -r KEY src/*/ |"]
+_EMPTY_COMMANDS = ["echo a;; grep -r KEY src/*/", "echo a && && grep -r KEY src/*/", "grep -r KEY src/*/ |",
+                   "true && #x", "true || #x", "ls| #c"]
 
 
 @pytest.mark.parametrize("command", _EMPTY_COMMANDS)
 def test_an_empty_command_is_a_syntax_error_and_not_rewritten(hook, shapes, tree, command):
-    """빈 명령은 Bash 문법 오류다 — 바꿔 쓰지 않는다(Grok A2). 맨 끝 `;` 는 허락한다."""
+    """빈 명령은 Bash 문법 오류다 — 바꿔 쓰지 않는다(Grok A2). 주석을 자른 뒤의 토큰으로 재므로 연산자 바로 뒤 주석도
+    빈 명령이다(Grok 9214000d). 맨 끝 `;` 는 허락한다."""
     assert _rewrite(hook, shapes, command, tree) is None
     assert _rewrite(hook, shapes, "cat docs/a.md;", tree) == "cat docs/a.md;"
 
