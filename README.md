@@ -55,9 +55,9 @@ first boot looks like. The AI cost card reads zero because the seed never called
 | Two reviewers judge the same change differently | Every push and pull request is judged on the same five parts, with the same weights |
 | Linter output is buried in a CI log nobody opens | Findings sit next to the score, per file, on one page — and in the pull request comment |
 | An AI review means pasting a diff into a chat window | Claude reviews the diff on its own, against a checklist for that language |
-| A weak pull request gets merged on a busy afternoon | The optional gate can request changes below a threshold, and holds back whenever the score is not trustworthy |
+| A weak pull request gets merged on a busy afternoon | The optional gate can request changes below a threshold, and holds back when static analysis was incomplete or the AI review failed |
 | Nobody can say whether quality is getting better | The dashboard shows trends, recurring issues and AI-written insights per repository |
-| The code is not allowed to leave your control | It is self-hosted; the only third party that sees a diff is Anthropic, for the review ([what leaves your machine](#data-and-security)) |
+| The code is not allowed to leave your control | It is self-hosted; the only third party that sees a diff by default is Anthropic, for the review ([what leaves your machine](#data-and-security)) |
 
 **It might be for you if** you review pull requests on GitHub, you want a consistent second
 opinion on every one of them, and you would rather not hand your code to someone else's hosted
@@ -114,11 +114,11 @@ closed.</td>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/readme/overview.png" alt="Overview page: one card per repository with its latest score and run count"></td>
+<td width="50%"><img src="docs/readme/overview.png" alt="Overview page: one card per repository with its average score and run count"></td>
 <td width="50%"><img src="docs/readme/repo.png" alt="Repository page: score trend chart, average, highest and lowest score"></td>
 </tr>
 <tr>
-<td><b>Overview</b> — one card per repository, with its latest score and how many runs it has had.</td>
+<td><b>Overview</b> — one card per repository, with its average score and how many runs it has had.</td>
 <td><b>Repository</b> — the score over time, this month's AI cost and the analysis history.</td>
 </tr>
 <tr>
@@ -214,7 +214,7 @@ and draws what it produces on a neutral card.
 | **Telegram** | Score, breakdown, top issues and the AI summary | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
-| **Webhook** · **n8n** | The full result as JSON (n8n requests can be HMAC-signed) | A URL on the settings page |
+| **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown (its requests can be HMAC-signed) | A URL on the settings page |
 | **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
 | **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
 
@@ -436,7 +436,7 @@ not dropped.
 
 ```mermaid
 flowchart TD
-    pr(["Analysis of a pull request"]) --> hold{"Anything that makes<br/>the score untrustworthy?"}
+    pr(["Analysis of a pull request"]) --> hold{"Static analysis incomplete,<br/>AI review failed or cut short,<br/>or the PR moved on?"}
     hold -- "yes" --> stop(["Hold back — report only"])
     hold -- "no" --> mode{"Approve mode"}
     mode -- "disabled" --> report(["Report only"])
@@ -556,7 +556,7 @@ and two service settings that live in the Railway dashboard, not in the reposito
 Also set the service variable `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` long enough for an analysis in
 progress to finish, so a redeploy does not cut one off. Keep it at **one replica**: the background
 jobs assume a single instance. The
-[runbook](docs/runbooks/railway.md) has the specifics.
+[runbook](docs/runbooks/railway.md) and the [deploy steps](docs/workflow/deploy.md) have the specifics.
 
 ### Filling in `.env`
 
@@ -621,8 +621,11 @@ commit message, 👍/👎 buttons for telling the app whether the score was righ
 five-part breakdown, Claude's summary and suggestions, feedback per category, notes per file, and
 every static finding. A finding can be turned into a GitHub issue in one click.
 
-A score marked **unverified** never saw an AI review; one marked **incomplete** did not see every
-file. The gate does not act on either.
+A score marked **incomplete** did not see every file, and the gate holds back on it. A score
+marked **unverified** never saw an AI review — no key, the feature off, or an empty diff — and
+the gate **still acts on it** against your thresholds, so a clean static run can reach 89 and be
+approved or merged without any AI review. Leave `auto` and squash-merge off until the AI review
+runs, unless a static-only score is enough for you.
 
 ### Insights
 
@@ -703,7 +706,7 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 |---|---|---|
 | Startup fails with `SESSION_SECRET must be at least 32 characters long` | `SESSION_SECRET` is empty or short | Generate one with `openssl rand -hex 32` |
 | Startup fails listing `database_url` or `telegram_bot_token` as `Field required` | A required variable is missing | Set `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` |
-| A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; the server must be reachable over `https://` |
+| A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL` |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
 | An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed | Run the Docker image, which installs the whole contract |
@@ -751,7 +754,7 @@ flowchart LR
     app -- "review comment · .scamanager/ commit (private repos) ·<br/>approve or merge if enabled" --> gh["GitHub"]
     app -- "scores · findings · review text" --> db[("Your PostgreSQL")]
     app -- "the diff · analysis summaries for insights" --> an["Anthropic"]
-    app -- "score summaries" --> ch["Channels you turn on"]
+    app -- "score · grade · AI summary · findings" --> ch["Channels you turn on"]
     app -.->|"only with the optional verifier"| oa["OpenAI"]
 ```
 
@@ -760,8 +763,8 @@ flowchart LR
 | **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable |
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
 | **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; in production mode, a small test call to each newly listed Claude model |
-| **Any notification channel you turn on** | Score summaries |
-| **OpenAI** | Only if you enable the optional second-opinion verifier |
+| **Any notification channel you turn on** | The score and grade, Claude's summary and the finding messages; Telegram also carries the suggestions |
+| **OpenAI** | Only if you enable the optional second-opinion verifier — then it also receives the diff |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full list, and how to switch each one off.
 

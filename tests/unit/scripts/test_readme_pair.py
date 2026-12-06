@@ -15,7 +15,7 @@ _READMES = ("README.md", "README.ko.md")
 # markdown images, <img src> and <source srcset> (first URL only)
 _IMAGE = re.compile(
     r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
-    r"|<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']"
+    r"|<img\b[^>]*?\bsrc\s*=\s*(?:[\"']([^\"']+)[\"']|([^\s>\"']+))"
     r"|<source\b[^>]*?\bsrcset\s*=\s*[\"']([^\"'\s,]+)",
     re.IGNORECASE,
 )
@@ -61,16 +61,34 @@ def english_variants_in_korean(text: str, root: Path) -> list[str]:
     return wrong
 
 
-def outline(text: str) -> tuple[int, int, int, int]:
-    """골격 — (`##` 수, `###` 수, mermaid 블록 수, 그림 수). 두 판이 같은 모양인지 견줄 때.
-    Shape of a README: (## count, ### count, mermaid blocks, images)."""
-    body = _FENCE.sub("", text)
-    return (
-        len(re.findall(r"^## ", body, re.MULTILINE)),
-        len(re.findall(r"^### ", body, re.MULTILINE)),
-        len(re.findall(r"^```mermaid\s*$", text, re.MULTILINE)),
-        len(image_refs(text)),
-    )
+def other_locale_variants_in_korean(text: str) -> list[str]:
+    """한글판이 가리키는 그림 중 다른 로케일 변형(`x.ja.png` 등) — `<!-- en-on-purpose -->` 줄은 뺀다.
+    Images in the Korean README carrying another locale's infix, except lines marked on purpose."""
+    kept = "\n".join(line for line in text.splitlines() if _ON_PURPOSE not in line)
+    return [ref for ref in image_refs(kept) if re.search(r"\.(?!ko\.)[a-z]{2}\.[a-z0-9]+$", Path(ref).name)]
+
+
+def outline_tokens(text: str) -> list[str]:
+    """골격 — 문서 순서대로 `##` · `###` · `mermaid` · `img:<경로>`(한글 변형 표기 `.ko` 는 지운다). 코드 블록 안은
+    mermaid 여는 줄 말고는 보지 않는다. 두 판이 같은 순서로 같은 것을 놓았는지 견줄 때.
+    Ordered outline: headings, mermaid blocks and image slots, with the `.ko` infix normalised."""
+    tokens, in_fence = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            if not in_fence and re.fullmatch(r"```mermaid\s*", line.strip()):
+                tokens.append("mermaid")
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        heading = re.match(r"(#{2,3}) ", line)
+        if heading:
+            tokens.append(heading.group(1))
+        tokens += ["img:" + _KO_INFIX.sub(r"\1", ref) for ref in image_refs(line)]
+    return tokens
+
+
+_KO_INFIX = re.compile(r"\.ko(\.[a-z0-9]+)$")
 
 
 @pytest.mark.parametrize("readme", _READMES)
@@ -121,20 +139,50 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
 
 
 def test_both_readmes_have_the_same_outline():
-    """두 판이 같은 골격 — 절 · 하위 절 · 다이어그램 · 그림 수가 같다. 한쪽에만 더한 절은 다른 쪽에서 빠진 것이다.
-    Both READMEs share one outline: section, subsection, diagram and image counts."""
-    english = outline(_text("README.md"))
-    assert all(english), f"README.md 골격의 한 축이 0 이다 — 계기가 비었다: {english}"
-    assert outline(_text("README.ko.md")) == english
+    """두 판이 같은 골격 — 절 · 하위 절 · 다이어그램 · 그림이 같은 순서로 놓인다. 한쪽에만 더한 절, 자리를 바꾼
+    그림은 다른 쪽과 어긋난 것이다. 그림은 한글 변형 표기(`.ko`)를 지운 이름으로 견준다.
+    Both READMEs share one ordered outline: headings, diagrams and image slots, `.ko` names normalised."""
+    for name in _READMES:
+        text = _text(name)
+        kinds = {token.split(":", 1)[0] for token in outline_tokens(text)}
+        assert kinds == {"##", "###", "mermaid", "img"}, f"{name} 골격의 한 축이 비었다 — 계기가 비었다: {kinds}"
+        # 줄 단위로 읽은 그림 수가 문서 전체에서 찾은 그림 수와 같다 — 여러 줄에 걸친 태그를 놓치지 않았다
+        # the per-line reading found every image the whole-text reading found
+        assert sum(t.startswith("img:") for t in outline_tokens(text)) == len(image_refs(text)), name
+    assert outline_tokens(_text("README.ko.md")) == outline_tokens(_text("README.md"))
 
 
-def test_outline_counts_each_axis():
-    """계기 뒤집기 — 축마다 하나씩 더하면 그 축만 늘고, 코드 블록 안의 `##` 는 세지 않는다."""
-    base = "## a\n### b\n```mermaid\nflowchart LR\n```\n![i](docs/readme/i.png)\n"
-    assert outline(base) == (1, 1, 1, 1)
-    assert outline(base + "## c\n") == (2, 1, 1, 1)
-    assert outline(base + "```bash\n## not a heading\n```\n") == (1, 1, 1, 1)
-    assert outline(base + '<img src="docs/readme/j.png">\n') == (1, 1, 1, 2)
+def test_outline_tokens_catch_order_and_variant():
+    """계기 뒤집기 — 그림 두 장의 자리를 바꾸거나, 절을 옮기면 골격이 달라진다. `.ko` 변형은 같은 자리로 본다.
+    코드 블록 안의 `##` 는 머리가 아니다."""
+    base = ("## a\n![x](docs/readme/x.png)\n### b\n```mermaid\nflowchart LR\n```\n"
+            '<img src="docs/readme/y.png">\n```bash\n## not a heading\n```\n')
+    assert outline_tokens(base) == ["##", "img:docs/readme/x.png", "###", "mermaid", "img:docs/readme/y.png"]
+    assert outline_tokens(base.replace("x.png", "x.ko.png")) == outline_tokens(base)
+    swapped = base.replace("x.png", "TMP").replace("y.png", "x.png").replace("TMP", "y.png")
+    assert outline_tokens(swapped) != outline_tokens(base)
+    moved = base.replace("### b\n", "").replace("## a\n", "## a\n### b\n")
+    assert outline_tokens(moved) != outline_tokens(base)
+    assert outline_tokens(base.replace("x.png", "x.ja.png")) != outline_tokens(base)
+
+
+def test_ko_readme_points_at_no_other_locale():
+    assert other_locale_variants_in_korean(_text("README.ko.md")) == []
+
+
+def test_other_locale_detector_flips():
+    """한글판이 일본어 그림을 가리키면 잡는다 — 표식이 붙은 줄은 뺀다 / a Japanese image in the Korean README is caught."""
+    japanese = "![대시보드](docs/readme/dashboard.ja.png)"
+    assert other_locale_variants_in_korean(japanese) == ["docs/readme/dashboard.ja.png"]
+    assert other_locale_variants_in_korean(japanese + " <!-- en-on-purpose -->") == []
+    assert other_locale_variants_in_korean("![대시보드](docs/readme/dashboard.ko.png)") == []
+    assert other_locale_variants_in_korean('<source srcset="docs/readme/banner-dark.svg">') == []
+
+
+def test_an_unquoted_image_source_is_read():
+    """따옴표 없는 `src` 도 그림이다 — 놓치면 깨진 경로도 쓰지 않는 그림도 못 잰다."""
+    assert image_refs("<img src=docs/readme/x.png alt=x>") == ["docs/readme/x.png"]
+    assert image_refs("<img width=10 src=docs/readme/y.png>") == ["docs/readme/y.png"]
 
 
 def test_image_refs_skip_external_urls_and_code_blocks():
