@@ -703,22 +703,37 @@ _SENSITIVE_ROW = {
 }
 
 
+# `*` 가 대신하는 글자 — 파일 이름에 흔한 글자(영숫자 · `.` · `-` · `_`), 빈 것 포함. 다른 글자(`+` · 공백)는 범위 밖.
+# What a star stands for in the row: a run of letters, digits, `.`, `-` or `_`, possibly empty.
+_STAR_FILLS = ("", "-dev", "a.b", "_x")
+
+
 def _sample_paths(span: str) -> tuple[list[str], list[str]]:
-    """README 표기 하나를 (그 표기에 드는 이름들, 표기 밖이라고 README 가 말하는 이름들) 로 — 견본을 여럿 넣어야
-    표기가 가드보다 넓은지 · 좁은지가 드러난다. 표기: `X/` = 그 아래 전부, `X*.ext` = X 로 시작하고 글자로만 된
-    확장자 하나로 끝남(사이에 점이 와도 됨), `X.ext` = 정확히 X 에 그 확장자 하나, 그 밖의 `*` = 비지 않은 아무 글자.
+    """README 표기 하나를 (그 표기에 드는 이름들, 표기 밖 이름들) 로 — 견본을 여럿 넣어야 표기가 가드보다 넓은지 ·
+    좁은지가 드러난다. 표기: 앞 `/` = 저장소 루트에서만(없으면 어느 깊이에서나), 끝 `/` = 그 아래 전부, `X*.ext` = X 로
+    시작하고 글자로만 된 확장자 하나로 끝남(사이에 점이 와도 됨), `X.ext` = 정확히 X 에 그 확장자 하나, 그 밖의 `*` =
+    `_STAR_FILLS` 의 글자. 표기 밖 이름은 앞에 글자를 붙인 이름 · 뒤에 글자를 붙인 이름 · 확장자 꼴이 다른 이름이다.
     Members of a README notation and the near-misses the notation excludes."""
+    if span.startswith("/") and span.endswith("/"):
+        base = span[1:]
+        return [base + "ci.yml", base + "a/b.txt"], ["pkg/" + base + "ci.yml", "x" + base + "ci.yml"]
     if span.endswith("/"):
-        return [span + "sample.py", span + "a/b.txt"], []
+        return ([span + "sample.py", "pkg/" + span + "a/b.txt"],
+                ["x" + span + "notes", span[:-1] + "x/notes"])
     if span.endswith("*.ext"):
         stem = span[:-len("*.ext")]
-        return [stem + ".py", stem + "s.py", stem + "-dev.ts", stem + ".service.ts"], [stem, stem + ".py3"]
+        return ([stem + ".py", stem + "s.py", stem + "-dev.ts", stem + ".service.ts", "pkg/" + stem + "_x.md"],
+                [stem, stem + ".py3", "x" + stem + ".py"])
     if span.endswith(".ext"):
         stem = span[:-len(".ext")]
-        return [stem + ".py", stem + ".ts"], [stem, stem + ".service.ts"]
+        return ([stem + ".py", stem + ".ts", "pkg/" + stem + ".js"],
+                [stem, stem + ".service.ts", stem + ".py3", "x" + stem + ".py"])
     if "*" in span:
-        return [span.replace("*", "-dev"), span.replace("*", "a.b")], []
-    return [span], []
+        # 별표가 이름 줄기를 통째로 비우는 꼴(`providers/.py`)은 파일 이름이 아니다 / an empty stem is not a name
+        members = [span.replace("*", fill) for fill in _STAR_FILLS
+                   if not (fill == "" and span.split("/")[-1].startswith("*."))]
+        return members + ["pkg/" + members[0]], ["x" + members[0], members[0] + "x"]
+    return [span, "pkg/" + span], ["x" + span, span + "x"]
 
 
 def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list[str]:
@@ -821,12 +836,21 @@ def uncovered_sensitive_patterns(text: str, row_key: str, unheld_label: str) -> 
 
 
 def _pattern_variants(pattern: str) -> list[str]:
-    """정규식 안의 대안 묶음 `(a|b|c)` 를 대안 하나씩 남긴 정규식들로 — 줄에서 대안 하나(`jwt`)가 빠져도 같은 묶음의
-    다른 이름이 정규식을 걸어 주는 바람에 가려지지 않게 한다.
-    One pattern per alternative of each alternation group, so a missing alternative is not hidden by a sibling."""
-    groups = [group for group in re.findall(r"\(([\w|?]+)\)", pattern) if "|" in group]
-    return [pattern.replace(f"({group})", f"({alternative})", 1)
-            for group in groups for alternative in group.split("|")] or [pattern]
+    """정규식을 갈래 하나씩 남긴 정규식들로 펼친다 — 대안 묶음 `(a|b)`, 선택 묶음 `(-lock)?`, 선택 글자 `s?` 를 모두.
+    줄에서 갈래 하나(`jwt` · `migration/` · `package-lock.json`)가 빠져도 형제 갈래의 이름이 정규식을 걸어 주는 바람에
+    가려지지 않게 한다. `(^|/)` 같은 앵커 묶음은 펼치지 않는다.
+    Expand alternations, optional groups and optional letters, one branch per pattern."""
+    expansions = (
+        (r"\(([\w-]+)\)\?", lambda m: (m.group(1), "")),
+        (r"\(([\w?-]+(?:\|[\w?-]+)+)\)", lambda m: tuple(m.group(1).split("|"))),
+        (r"([A-Za-z])\?", lambda m: (m.group(1), "")),
+    )
+    for finder, branches in expansions:
+        match = re.search(finder, pattern)
+        if match:
+            return [variant for branch in branches(match)
+                    for variant in _pattern_variants(pattern[:match.start()] + branch + pattern[match.end():])]
+    return [pattern]
 
 
 @pytest.mark.parametrize("readme", sorted(_SENSITIVE_ROW))
@@ -948,6 +972,15 @@ def test_the_sensitive_notation_flips():
     narrower = text.replace("`crypto.ext`", "`crypto.ext`, `secrets.ext`")
     assert narrower != text
     assert any("표기 밖인데 보류됨" in w for w in sensitive_row_mismatches(narrower, key, label))
+    # 선택 글자 · 선택 묶음 갈래도 하나씩 / optional letters and groups are branches too
+    for dropped in ("`migration/`, ", "`package-lock.json`, "):
+        without = text.replace(dropped, "")
+        assert without != text, dropped
+        assert uncovered_sensitive_patterns(without, key, label), dropped
+    # 루트에서만 잡는 폴더를 «어느 깊이에서나» 로 적으면 / a root-only folder written as any-depth
+    any_depth = text.replace("`/.github/workflows/`", "`.github/workflows/`")
+    assert any_depth != text
+    assert any(".github" in w for w in sensitive_row_mismatches(any_depth, key, label))
     no_jwt = text.replace("`jwt*.ext`, ", "")
     assert no_jwt != text
     assert any("jwt" in pattern for pattern in uncovered_sensitive_patterns(no_jwt, key, label))
