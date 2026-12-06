@@ -2842,8 +2842,8 @@ def _grouped_variants(text):
     The text with each producer-only group rewritten as one printf of what it writes; cut one past the budget."""
     variants = []
     for start, end in reversed(_group_spans(text)):
-        produced = _produced_texts(text[start:end])
-        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in produced] or _group_readers(text[start:end])
+        group = text[start:end]
+        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in _produced_texts(group)] or _group_readers(group)
         if words:
             variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
             variants = variants[:_CONTEXT["script_budget"] + 1]
