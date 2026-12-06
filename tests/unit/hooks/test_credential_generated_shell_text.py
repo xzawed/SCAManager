@@ -77,6 +77,8 @@ _PROCESS_READS = [
     ". <(echo 'ls -A | xargs cat')",
     "bash <(echo 'find . | xargs cat')",
     "sh <(printf 'find . | xargs cat')",
+    "source -- <(echo 'find . | xargs cat')",
+    "bash -x <(echo 'find . | xargs cat')",
 ]
 
 # 셸 글자 밖의 ANSI-C · 로캘 따옴표로 만든 이름 / a name built with ANSI-C or locale quotes outside shell text
@@ -112,6 +114,10 @@ _HONEST = [
     "cat $'src/pkg/a\\x2epy'",
     "echo $'a\\tb'",
     "printf $'%s\\n' x",
+    # 프로세스 치환이 스크립트 자리가 아니면 스크립트의 인자다 / outside the script position it is an argument
+    "bash src/run.sh <(echo 'find . | xargs cat')",
+    "source src/lib.sh <(echo 'find . | xargs cat')",
+    "bash -c 'wc -l \"$0\"' <(echo 'find . | xargs cat')",
 ]
 
 
@@ -138,6 +144,19 @@ def test_produced_text_is_what_echo_or_printf_writes(hook, stage, expected):
     """echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식과 뒤 인자 — 이스케이프를 푼 글자도 후보다.
     echo joins its arguments; printf yields its format and arguments; decoded escapes are candidates too."""
     assert hook._produced_texts(stage) == expected  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize(("stage", "expected"), [
+    ("bash -c \"$(echo 'a\"$b')\"", ['bash -c "a\\"\\$b"']),
+    ("eval $(echo \"it's\")", ["eval 'it'\"'\"'s'"]),
+    ("eval `echo a b`", ["eval 'a b'"]),
+    ("bash -c '$(echo a)'", []),  # 홑따옴표 안은 바깥 셸이 펼치지 않는다 / not expanded by the outer shell
+    ("bash -c \\$(echo a)", []),
+])
+def test_a_produced_substitution_is_put_back_quoted_for_where_it_stands(hook, stage, expected):
+    """치환 자리에 생산자가 쓴 글자를 넣는다 — 큰따옴표 안이면 `\\ " $ \\``를 이스케이프하고, 밖이면 홑따옴표 낱말 하나로.
+    The produced text replaces the substitution, escaped inside double quotes, one single-quoted word outside."""
+    assert hook._produced_variants(stage) == expected  # pylint: disable=protected-access
 
 
 @pytest.mark.parametrize("stage", ["cat x", "bash -c 'echo hi'", "echo", "printf"])
