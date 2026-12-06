@@ -217,6 +217,16 @@ def test_real_docs_are_inside_the_total(path):
     assert mod.counts(path) is True, path
 
 
+# witness-corpus: 루트 README 와 이름이 같지만 하위 폴더에 있어 총량에 드는 실제 경로(git ls-files 12-06)
+_NESTED_READMES = ["docs/README.md", "src/scripts/README.md"]
+
+
+@pytest.mark.parametrize("path", _NESTED_READMES)
+def test_nested_readmes_still_count(path):
+    """루트 README 둘만 뺀다 — 이름만 보고 빼면 하위 폴더 안내 문서가 총량에서 조용히 빠진다."""
+    assert mod.counts(path) is True, path
+
+
 @pytest.mark.parametrize("path", ["docs/reports/2026-11-06-retrospective.md", ".claude/agents/doc-consistency-reviewer.md",
                                   "tests/fixtures/x.md", "e2e/notes.md", "src/x.py", "README.md", "README.ko.md"])
 def test_history_prompts_fixtures_readmes_and_code_are_outside(path):
