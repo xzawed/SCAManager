@@ -93,7 +93,27 @@ _PLANTED_REFERENCES = [
     '<table background="https://cdn.example.net/t.png"><tr><td>x</td></tr></table>',
     '<video poster="https://cdn.example.net/p.png"></video>',
     "<object data=//cdn.example.net/o.swf></object>",
+    '<img alt="x"src="https://cdn.example.net/n.png">',
+    '<meta http-equiv="refresh" content="1;url=https://cdn.example.net/">',
+    "<div style=\"background-image:image-set('https://cdn.example.net/is.png' 1x)\">x</div>",
 ]
+
+# 리뷰 글이 흔히 담는, 속성 · CSS 처럼 생긴 글 — 태그가 아니므로 그대로 남아야 한다(생성 함수가 이스케이프한 꼴)
+# review text that merely looks like attributes or CSS; it is not markup and must survive as written
+_TEXT_THAT_LOOKS_LIKE_MARKUP = (
+    "Add alt text to <code>&lt;img src=logo.png&gt;</code> in the header. "
+    "Set src = Path(root) before the loop; href=self.url is unused. "
+    "Prefer url() over @import in CSS."
+)
+
+
+@pytest.mark.parametrize("channel", ["email", "telegram"])
+def test_review_text_that_mentions_attributes_is_left_alone(channel, monkeypatch):
+    """지우기는 태그 · 스타일 블록 안만 본다 — 글에 적힌 `src=` · `url()` · `@import` 를 지우면 생성 함수의 출력이
+    아니게 된다. / The strip touches only tags and style blocks, never text."""
+    target = _BUILDERS[channel][0]
+    monkeypatch.setattr(target, lambda *args, **kwargs: f"<p>{_SENTINEL} {_TEXT_THAT_LOOKS_LIKE_MARKUP}</p>")
+    assert _TEXT_THAT_LOOKS_LIKE_MARKUP in mod.render_channel(channel, "en")
 
 
 @pytest.mark.parametrize("planted", _PLANTED_REFERENCES)

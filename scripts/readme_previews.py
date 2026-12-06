@@ -133,15 +133,38 @@ _ATTR_VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s>]+)"
 _REMOTE_VALUE = r"(?:\"\s*(?:[a-z][a-z0-9+.-]*:)?//[^\"]*\"|'\s*(?:[a-z][a-z0-9+.-]*:)?//[^']*'|(?:[a-z][a-z0-9+.-]*:)?//[^\s>]*)"
 
 
+# 가져오거나 다른 곳으로 옮기기만 하는 요소(새로고침 meta 포함) — 통째로 뺀다
+# elements that only fetch or navigate (a refresh meta included) — dropped whole
+_LOADING_TAGS = re.compile(r"(?is)<(?:meta|base|link)\b[^>]*>")
+_TAG = re.compile(r"<[a-zA-Z][^>]*>")
+_STYLE_BLOCK = re.compile(r"(?is)(<style\b[^>]*>)(.*?)(</style>)")
+
+
+def _strip_css(css: str) -> str:
+    """CSS 안의 `url(…)` 은 none 으로, 따옴표 친 주소(`image-set('https://…')` 등)는 빈 글로, `@import` 는 통째로.
+    url() becomes none, a quoted address becomes empty, @import goes."""
+    css = re.sub(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", "none", css, flags=re.I)
+    css = re.sub(r"([\"'])\s*(?:[a-z][a-z0-9+.-]*:)?//.*?\1", "''", css, flags=re.I)
+    return re.sub(r"@import\b[^;]*;?", "", css, flags=re.I)
+
+
+def _strip_tag(tag: str) -> str:
+    """태그 하나에서 링크 · 이미지 속성과 값이 주소인 속성을 지우고 style 속성의 CSS 를 거른다. 속성 앞은 공백 ·
+    `/`(`<img/src=…>`) · 따옴표(`alt="x"src=…`) 모두 잡는다.
+    Drop link/image attributes and any attribute whose value is an address; filter inline CSS."""
+    tag = re.sub(rf"(?<=[\s/\"'])(?:href|src|srcset)\s*=\s*{_ATTR_VALUE}", "", tag, flags=re.I)
+    tag = re.sub(rf"(?<=[\s/\"'])[^\s\"'<>/=]+\s*=\s*{_REMOTE_VALUE}", "", tag, flags=re.I)
+    return _strip_css(tag)
+
+
 def _strip_links(markup: str) -> str:
-    """바깥을 부를 수 있는 참조를 지운다(글은 남는다) — 링크 · 이미지 속성, 값이 주소인 모든 속성, CSS `url()` ·
-    `@import`. 속성 앞은 공백이든 `/`(`<img/src=…>`)든 잡는다. 놓친 꼴은 페이지의 CSP 가 막는다.
-    Drop every reference that could fetch: link/image attributes, any attribute whose value is an address,
-    CSS url() and @import. The page CSP stops whatever form this misses."""
-    markup = re.sub(rf"(?<=[\s/])(?:href|src|srcset)\s*=\s*{_ATTR_VALUE}", "", markup, flags=re.I)
-    markup = re.sub(rf"(?<=[\s/])[^\s\"'<>/=]+\s*=\s*{_REMOTE_VALUE}", "", markup, flags=re.I)
-    markup = re.sub(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", "none", markup, flags=re.I)
-    return re.sub(r"@import\b[^;<]*;?", "", markup, flags=re.I)
+    """바깥을 부를 수 있는 참조를 지운다 — 태그와 `<style>` 블록 안만 본다. 글에 적힌 `src=` · `url()` · `@import`
+    (리뷰 문장, 생성 함수가 이스케이프한 꼴)는 생성 함수의 출력 그대로 남는다. 놓친 꼴은 페이지의 CSP 가 막는다.
+    Drop references that could fetch, inside tags and style blocks only — text stays as the builder wrote it.
+    The page CSP stops whatever form this misses."""
+    markup = _LOADING_TAGS.sub("", markup)
+    markup = _STYLE_BLOCK.sub(lambda m: m.group(1) + _strip_css(m.group(2)) + m.group(3), markup)
+    return _TAG.sub(lambda m: _strip_tag(m.group(0)), markup)
 
 
 # 재현 화면은 아무것도 가져오지 않는다 — 인라인 스타일만 허용 / the preview fetches nothing; inline styles only
