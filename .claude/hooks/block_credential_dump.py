@@ -2497,8 +2497,12 @@ def _decide_bash_forms(command, segments):
         found = _shell_script_reads(text)
         if found:
             return found
-    # 셸 글자 밖의 ANSI-C · 로캘 따옴표는 Bash 처럼 푼 명령도 판정받는다(`cat $'\x2eenv'`) — 푼 글자는 다시 풀어도 같다
-    # the command with ANSI-C and locale quotes decoded is judged too; decoding it again changes nothing
+    return _decoded_verdict(command)
+
+
+def _decoded_verdict(command):
+    """셸 글자 밖의 ANSI-C · 로캘 따옴표를 Bash 처럼 푼 명령의 판정(`cat $'\\x2eenv'`) — 푼 글자는 다시 풀어도 같다. 치환이
+    너무 깊게 겹쳐 다 못 풀면 막는다. The verdict on the command with ANSI-C and locale quotes decoded; too deep is denied."""
     try:
         decoded = _ansi_c_decoded(command)
     except _ShellTextTooDeep:
@@ -2777,7 +2781,7 @@ def _stage_scripts(stages):
     """파이프라인 단계마다 (원문, 그 자리에서 셸이 돌리는 글자 목록) — 셸 글자(`_shell_script`)와 치환을 바꾼 꼴의 셸 글자 ·
     프로세스 치환의 글자. 표준입력을 명령으로 읽는 단계는 앞 단계들의 echo · printf 가 낸 글자도 돌린다 — 사이 단계(`| cat |`)는
     글자를 그대로 넘긴다고 넓게 본다(Cursor #1998).
-    Per pipeline stage: the raw stage and the texts a shell runs there; a stdin reader also runs every upstream producer's text."""
+    Per pipeline stage: the raw stage and the texts a shell runs there; a stdin reader also runs upstream produced text."""
     items, upstream = [], []
     for stage in stages:
         scripts = [_shell_script(variant) for variant in (stage, *_produced_variants(stage))] + _process_scripts(stage)
