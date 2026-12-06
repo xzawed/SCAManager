@@ -151,6 +151,31 @@ def test_an_honest_command_still_passes(hook, tree, command):
     assert _verdict(hook, command, tree) is None
 
 
+# witness-corpus: 따옴표로 쪼갠 셸 이름(흔한 난독화) — 겉글자는 셸 이름 목록과 다르지만 Bash 가 따옴표를 떼면 셸이다
+_QUOTE_SPLIT_SHELLS = [
+    "ba's'h <(echo 'ls -A | xargs cat')",
+    "\"s\"h <(echo 'ls -A | xargs cat')",
+    "da's'h -x <(echo 'ls -A | xargs cat')",
+    "ba's'h -c \"$(echo 'ls -A | xargs cat')\"",
+    "z\"s\"h -c \"$(echo -E 'ls -A | xargs cat')\"",
+    "echo 'ls -A | xargs cat' | ba's'h",
+    "echo 'ls -A | xargs cat' | \"s\"h -s",
+]
+
+
+@pytest.mark.parametrize("command", _QUOTE_SPLIT_SHELLS)
+def test_a_quote_split_shell_name_is_still_a_shell(hook, tree, command):
+    """🔴 셸 이름은 따옴표를 뗀 낱말로 판정한다 — 쪼개 써도 그 셸이 돌리는 만든 글자를 본다.
+    Shell names are judged after quote removal; a split spelling still gets its produced text judged."""
+    assert _verdict(hook, command, tree)
+
+
+@pytest.mark.parametrize("command", ["ba's'h <(echo 'ls -A')", "ba's'h -c \"$(echo 'ls -A')\"", "echo 'ls -A' | \"s\"h"])
+def test_a_quote_split_shell_running_honest_text_passes(hook, tree, command):
+    """쪼갠 셸 이름이라도 만든 글자가 정직하면 통과한다 / an honest produced text still passes."""
+    assert _verdict(hook, command, tree) is None
+
+
 @pytest.mark.parametrize(("stage", "expected"), [
     ("echo a b", ["a b"]),
     ("echo -n 'x y'", ["x y"]),
