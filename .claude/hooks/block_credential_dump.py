@@ -2843,7 +2843,8 @@ def _grouped_variants(text):
     variants = []
     for start, end in reversed(_group_spans(text)):
         group = text[start:end]
-        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in _produced_texts(group)] or _group_readers(group)
+        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in _produced_texts(group)]
+        words = words or _group_readers(group)
         if words:
             variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
             variants = variants[:_CONTEXT["script_budget"] + 1]
