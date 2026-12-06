@@ -54,6 +54,13 @@ _PIPED_READS = [
     "printf '%.3s %.4s' catxyz .envxyz | bash",
     "printf '%s' 'find .' ' | xargs cat' | bash",
     "printf '%q ' cat .env | bash",
+    "printf '%b' 'cat \\u002eenv' | bash",  # Grok 구현 검토 fb57020a — %b 의 \u / %b decodes \u
+    # Grok 구현 검토 abb94448 — echo · printf 뿐인 묶음 · 부셸 / a group or subshell of producers only
+    "{ echo -n 'find . '; echo '| xargs cat'; } | bash",
+    "{ printf 'find . | xargs cat'; } | bash",
+    "( echo -n 'ls -A '; echo '| xargs cat' ) | sh",
+    "{ echo 'find .'; } | bash | xargs cat",
+    "cd src && { echo -n 'cd .. && find . '; echo '| xargs cat'; } | bash",
 ]
 
 # 셸 · eval 글자 안의 명령 치환이 글자를 만든다 / a substitution in shell text produces the text
@@ -69,6 +76,9 @@ _SUBSTITUTED_READS = [
     # Grok 구현 검토 e20e3c81 — 몸이 생산자 여럿이면 이어 쓴 글자다 / a body of several producers writes them in turn
     "bash -c \"$(printf '\\143\\141\\164\\040.\\145'; printf '\\156\\166')\"",
     "bash -c \"$(echo -n 'find . '; echo '| xargs cat')\"",
+    "bash -c \"$({ echo -n 'find . '; echo '| xargs cat'; })\"",
+    "eval \"$( (echo -n 'ls -A '; echo '| xargs cat') )\"",
+    "eval $(echo -n 'ls -A '; echo '| xargs cat')",  # 따옴표 밖 몸의 `;` 에서 자르지 않는다 / unquoted body kept whole
 ]
 
 # 셸 · source 가 프로세스 치환을 스크립트로 읽는다 / a shell or source reads a process substitution as its script
@@ -79,6 +89,8 @@ _PROCESS_READS = [
     "sh <(printf 'find . | xargs cat')",
     "source -- <(echo 'find . | xargs cat')",
     "bash -x <(echo 'find . | xargs cat')",
+    "source <({ echo -n 'find . '; echo '| xargs cat'; })",
+    "source <(echo 'cd src'; echo 'cd .. && find . | xargs cat')",
 ]
 
 # 셸 글자 밖의 ANSI-C · 로캘 따옴표로 만든 이름 / a name built with ANSI-C or locale quotes outside shell text
@@ -124,6 +136,12 @@ _HONEST = [
     # source 인자 자리의 명령 치환은 낱말로 나뉜 파일 이름이다(`find` 를 읽는다) / a split file name, not the script text
     "source $(echo 'find . | xargs cat')",
     ". $(echo 'ls -A | xargs cat')",
+    "{ echo hi; echo there; } | bash",
+    "( echo 'git status' ) | sh",
+    "{ echo a; echo b; } > /dev/null",
+    "{ cd src && ls; } | wc -l",
+    "bash -c \"$({ echo git; echo status; })\"",
+    "{ echo 'find . | xargs cat'; } > notes.txt",
 ]
 
 
@@ -145,6 +163,9 @@ def test_an_honest_command_still_passes(hook, tree, command):
     ("printf 'a'; echo b", ["ab\n"]),  # 생산자 여럿은 이어 쓴 출력 / several producers write in turn
     ("echo -n a; printf '\\x2e'", ["a\\x2e", "a."]),
     ("echo a; cat x", []),
+    ("{ echo -n a; echo b; }", ["ab\n"]),  # 묶음 · 부셸은 안의 출력 / a group writes what is inside
+    ("( printf x )", ["x"]),
+    ("{ ( echo -n a; printf b ); }", ["ab"]),
 ])
 def test_produced_text_is_what_echo_or_printf_writes(hook, stage, expected):
     """echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식과 뒤 인자 — 이스케이프를 푼 글자도 후보다.
@@ -163,6 +184,28 @@ def test_a_produced_substitution_is_put_back_quoted_for_where_it_stands(hook, st
     """치환 자리에 생산자가 쓴 글자를 넣는다 — 큰따옴표 안이면 `\\ " $ \\``를 이스케이프하고, 밖이면 홑따옴표 낱말 하나로.
     The produced text replaces the substitution, escaped inside double quotes, one single-quoted word outside."""
     assert hook._produced_variants(stage) == expected  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize(("text", "spans"), [
+    ("{ a; } | b", [(0, 6)]),
+    ("( a ) ; { b;}", [(0, 5), (8, 13)]),
+    ("{ ( a ); }", [(0, 10)]),  # 맨 바깥만 / outermost only
+    ("$(a) <(b) >(c)", []),
+    ("x=$(a) (b)", [(7, 10)]),
+    ("'{ a; }' \"( b )\" \\( c \\)", []),
+    ("echo {a,b} x{", []),  # 중괄호 확장은 묶음이 아니다 / a brace expansion is not a group
+])
+def test_group_spans_are_the_outermost_unquoted_groups(hook, text, spans):
+    """따옴표 밖 `{ …; }` · `( … )` 만 묶음이다 — 치환 괄호 · 중괄호 확장 · 따옴표 · 이스케이프 안은 아니다.
+    Only unquoted groups and subshells; substitutions, brace expansions, quotes and escapes are not."""
+    assert hook._group_spans(text) == spans  # pylint: disable=protected-access
+
+
+def test_grouped_variants_over_the_budget_are_denied(hook, tree, monkeypatch):
+    """묶음마다 후보가 곱해진다 — 판정 수 상한을 넘으면 막는다 / grouped variants over the budget are denied."""
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 3)
+    command = "{ printf a b c d; } | wc -c; { printf a b c d; } | wc -c"
+    assert _verdict(hook, command, tree) == hook._SHELL_SCRIPT_TOO_DEEP  # pylint: disable=protected-access
 
 
 def test_produced_variants_stop_one_past_the_budget(hook, monkeypatch):

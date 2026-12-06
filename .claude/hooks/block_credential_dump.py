@@ -2687,7 +2687,7 @@ def _produced_texts(stage):
     채운 글자. 백슬래시가 있으면 이스케이프를 푼 글자도 후보다(`echo -e` · printf). 생산자 여럿을 이은 글자(`printf a; echo b`
     — 치환 몸)는 이어 쓴 출력 그대로와 그것을 푼 글자다. 생산자가 아니면 빈 목록.
     What echo/printf may write: joined words, or format, arguments and filled format; a sequence writes in turn."""
-    pieces = _bash_split(stage, _SEGMENT_SEPARATORS)
+    pieces = _bash_split(_ungrouped(stage), _SEGMENT_SEPARATORS)
     words = [_producer_words(piece) for piece in pieces]
     if not pieces or any(not word or not word[1] for word in words):
         return []
@@ -2761,13 +2761,66 @@ def _stage_scripts(stages):
     return items
 
 
+_GROUP_OPENERS = frozenset(" \t\n;&|(")
+
+
+def _group_spans(text):
+    """따옴표 밖 맨 바깥 묶음 `{ …; }` · 부셸 `( … )` 의 (시작, 끝) — 치환 `$(` · `<(` · `>(` 의 괄호는 짝만 맞춘다.
+    Outermost unquoted `{ …; }` groups and `( … )` subshells; substitution parentheses are only paired."""
+    marks, spans, stack = _bash_quoting(text), [], []
+    for i, ch in enumerate(text):
+        if marks[i]:
+            continue
+        before = text[i - 1:i] or " "
+        if ch == "{" and before in _GROUP_OPENERS and text[i + 1:i + 2].isspace():
+            stack.append(("}", i, True))
+        elif ch == "(":
+            stack.append((")", i, before in _GROUP_OPENERS))
+        elif stack and ch == stack[-1][0] and (ch == ")" or before.isspace() or before == ";"):
+            _close, start, group = stack.pop()
+            if group and not stack:
+                spans.append((start, i + 1))
+    return spans
+
+
+def _ungrouped(text):
+    """글자 전체가 묶음 하나면 그 안 — 겹친 묶음도 깊이 상한까지 벗긴다 / the inside of a text that is one whole group."""
+    for _ in range(_SHELL_SCRIPT_MAX_DEPTH):
+        stripped = text.strip()
+        if (0, len(stripped)) not in _group_spans(stripped):
+            return text
+        text = stripped[1:-1]
+    return text
+
+
+def _grouped_producer_reads(text):
+    """echo · printf 뿐인 묶음(`{ echo …; echo …; } | bash`)을 그 묶음이 쓰는 글자의 `printf %s` 로 바꾼 명령도 셸 글자 판정을
+    받는다 — 세그먼트 나누기는 묶음 안의 `;` 에서 자르므로 묶음이 낸 글자가 파이프 뒤 셸에 닿지 않는다. 상한은 치환과 같다.
+    A group of echo/printf only is rewritten as one printf of what it writes, so the pipe after it sees the text."""
+    variants = []
+    for start, end in reversed(_group_spans(text)):
+        produced = _produced_texts(text[start:end])
+        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in produced]
+        if words:
+            variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
+            variants = variants[:_CONTEXT["script_budget"] + 1]
+    if len(variants) > _CONTEXT["script_budget"]:
+        return _SHELL_SCRIPT_TOO_DEEP
+    return next(filter(None, map(_shell_script_reads, variants)), None)
+
+
 def _shell_script_reads(text):
     """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
     세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
-    단계가 깊이를 먹지 않는다. ANSI-C · 로캘 따옴표는 Bash 처럼 먼저 푼다. 깊이 · 판정 수 상한을 넘으면 막는다.
+    단계가 깊이를 먹지 않는다. echo · printf 뿐인 묶음은 먼저 한 단계로 바꿔 본다. 깊이 · 판정 수 상한을 넘으면 막는다. ANSI-C ·
+    로캘 따옴표는 `_decide_bash_forms` 가 명령마다(셸 글자 포함) 푼 꼴을 다시 판정한다.
     The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
-    for segment in _bash_split(_ansi_c_decoded(text), _SEGMENT_SEPARATORS):
-        items = _stage_scripts(_bash_split(segment, ("|&", "|")))
+    found = _grouped_producer_reads(text)
+    if found:
+        return found
+    # 치환 몸 안의 구분자 · 파이프에서는 자르지 않는다(`source <(echo a; echo b)`) / never cut inside a substitution body
+    for segment in _split_outside_substitutions(text, lambda part: _bash_split(part, _SEGMENT_SEPARATORS)):
+        items = _stage_scripts(_split_outside_substitutions(segment, lambda part: _bash_split(part, ("|&", "|"))))
         if not any(scripts for _stage, scripts in items):
             continue
         texts = [script for _stage, scripts in items for script in scripts]
