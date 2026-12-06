@@ -263,7 +263,7 @@ def _readme_facts() -> dict[str, int]:
     )
     from src.analyzer.pure.review_guides import supported_languages  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
     from src.models.repo_config import RepoConfig  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-    from src.scorer.calculator import calculate_score  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.scorer.calculator import calculate_grade, calculate_score  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     def one(category, severity):
         issue = AnalysisIssue(tool="t", severity=severity, message="m", category=category)
@@ -290,6 +290,17 @@ def _readme_facts() -> dict[str, int]:
         [a for a in registry if a.name in provisioned], ai_languages, names, AnalyzeContext,
     )
     _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages)
+    # 등급 구간 — 0~100 을 등급 함수에 넣어 각 등급의 최솟값 · 최댓값을 낸다
+    # grade bands: run every total through the grade function
+    bands: dict[str, list[int]] = {}
+    for total in range(101):
+        bands.setdefault(calculate_grade(total), []).append(total)
+    # 저장소 인사이트 기간 — 화면이 받는 날 수를 기간 맞춤 함수에 넣어 실제로 닿는 값들
+    # repository insight periods: every day count the route can land on
+    constants = importlib.import_module("src.constants")
+    snap_days = importlib.import_module("src.services.insight_cost_guard").snap_days
+    periods = sorted({snap_days(days, constants.INSIGHT_DAYS_REPO) for days in range(1, 400)})
+    assert len(periods) == 3, f"README 는 기간 셋을 든다 — 코드는 {periods}"
     return {
         "quality": no_ai.breakdown["code_quality"],
         "security": no_ai.breakdown["security"],
@@ -309,6 +320,12 @@ def _readme_facts() -> dict[str, int]:
         "ai_languages": len(ai_languages),
         "static_languages": len(static_languages),
         "image_languages": len(image_languages),
+        "grade_a_min": min(bands["A"]),
+        "grade_b_min": min(bands["B"]), "grade_b_max": max(bands["B"]),
+        "grade_c_min": min(bands["C"]), "grade_c_max": max(bands["C"]),
+        "grade_d_min": min(bands["D"]), "grade_d_max": max(bands["D"]),
+        "grade_f_below": max(bands["F"]) + 1,
+        "period_short": periods[0], "period_mid": periods[1], "period_long": periods[2],
     }
 
 
@@ -322,7 +339,7 @@ _README_NUMBER_SENTENCES = {
         (r"\| Direction \| (\d+) \|", ("direction",)),
         (r"\| Tests \| (\d+) \|", ("tests",)),
         (r"each error costs (\d+), each warning (\d+)", ("cq_error", "cq_warning")),
-        (r"each HIGH finding costs (\d+), each LOW or MEDIUM (\d+)", ("sec_high", "sec_low")),
+        (r"each security finding rated as an error costs (\d+), as a warning (\d+)", ("sec_high", "sec_low")),
         (r"Claude is responsible for (\d+) of those 100 points", ("ai_max",)),
         (r"worth (\d+) of the (\d+)", ("ai_default", "ai_max")),
         (r"tops out at\s+\*\*(\d+)\*\*", ("no_ai_cap",)),
@@ -332,6 +349,14 @@ _README_NUMBER_SENTENCES = {
         (r"\*\*(\d+)\*\* of those also have a static", ("static_languages",)),
         (r"the Docker image ships analyzers for \*\*(\d+)\*\* of them", ("image_languages",)),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
+        (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
+        (r"\| \*\*A\*\* \| (\d+) and above \|", ("grade_a_min",)),
+        (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
+        (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
+        (r"\| \*\*D\*\* \| (\d+) – (\d+) \|", ("grade_d_min", "grade_d_max")),
+        (r"\| \*\*F\*\* \| below (\d+) \|", ("grade_f_below",)),
+        (r"an AI diagnosis over (\d+), (\d+) or (\d+) days", ("period_short", "period_mid", "period_long")),
+        (r"insights page covers (\d+), (\d+) or (\d+) days", ("period_short", "period_mid", "period_long")),
         (r'"Code quality — static" : (\d+)', ("quality",)),
         (r'"Security — static" : (\d+)', ("security",)),
         (r'"Commit message — Claude" : (\d+)', ("commit",)),
@@ -345,7 +370,7 @@ _README_NUMBER_SENTENCES = {
         (r"\| 구현 방향성 \| (\d+) \|", ("direction",)),
         (r"\| 테스트 코드 \| (\d+) \|", ("tests",)),
         (r"error 하나당 (\d+)점, warning 하나당 (\d+)점", ("cq_error", "cq_warning")),
-        (r"HIGH 하나당 (\d+)점, LOW·MEDIUM 하나당 (\d+)점", ("sec_high", "sec_low")),
+        (r"error 로 매긴 보안 지적 하나당 (\d+)점, warning 으로 매긴 것 하나당 (\d+)점", ("sec_high", "sec_low")),
         (r"100점 중 (\d+)점을 Claude 가 맡습니다", ("ai_max",)),
         (r"(\d+)점 중 (\d+)점에 해당하는", ("ai_max", "ai_default")),
         (r"\*\*(\d+)점\*\*에서 멈춥니다", ("no_ai_cap",)),
@@ -355,6 +380,14 @@ _README_NUMBER_SENTENCES = {
         (r"그중 \*\*(\d+)개\*\*는 정적 분석기", ("static_languages",)),
         (r"Docker 이미지에는 그중 \*\*(\d+)개\*\* 언어의 분석기가", ("image_languages",)),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
+        (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
+        (r"\| \*\*A\*\* \| (\d+) 이상 \|", ("grade_a_min",)),
+        (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
+        (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
+        (r"\| \*\*D\*\* \| (\d+) – (\d+) \|", ("grade_d_min", "grade_d_max")),
+        (r"\| \*\*F\*\* \| (\d+) 미만 \|", ("grade_f_below",)),
+        (r"(\d+) · (\d+) · (\d+)일 동안의 반복 이슈", ("period_short", "period_mid", "period_long")),
+        (r"인사이트 페이지는 (\d+) · (\d+) · (\d+)일을", ("period_short", "period_mid", "period_long")),
         (r'"코드 품질 — 정적" : (\d+)', ("quality",)),
         (r'"보안 — 정적" : (\d+)', ("security",)),
         (r'"커밋 메시지 — Claude" : (\d+)', ("commit",)),
@@ -441,3 +474,55 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
     assert readme_language_list(planted, labels["image"]) != image
     assert readme_language_list(planted, labels["optional"]) != optional
     assert readme_language_list("no lists here", labels["image"]) is None
+
+
+# 점수와 무관한 같은 숫자 — 닫기에서 뺀다 / the same digits with nothing to do with scores
+_UNRELATED_NUMBER = re.compile(r"Node\.js \d+")
+# 이보다 작은 수(감점 3 · 1 · 7 · 2)는 «2단계» 같은 글에도 흔해 닫기에서 뺀다 — 그 수는 등록 문장으로만 잰다.
+# Smaller numbers are common in unrelated prose; they are measured only through the registered sentences.
+_CLOSURE_FLOOR = 10
+
+
+def unregistered_numbers(text: str, sentences, facts: dict[str, int]) -> list[str]:
+    """README 에 파생 수치(10 이상)가 등록 문장 밖에 나온 곳 — 그 문장은 상수가 바뀌어도 아무도 고치지 않는다.
+    Places a derived number (10 or more) appears outside every registered sentence."""
+    spans = [m.span() for pattern, _ in sentences for m in re.finditer(pattern, text)]
+    spans += [m.span() for m in _UNRELATED_NUMBER.finditer(text)]
+    found = []
+    for value in sorted({v for v in facts.values() if v >= _CLOSURE_FLOOR}):
+        for m in re.finditer(rf"(?<![\d.]){value}(?![\d.%])", text):
+            if not any(start <= m.start() < end for start, end in spans):
+                found.append(f"{value} — {text.count(chr(10), 0, m.start()) + 1}행")
+    return found
+
+
+@pytest.mark.parametrize("readme", sorted(_README_NUMBER_SENTENCES))
+def test_every_derived_number_in_a_readme_sits_in_a_registered_sentence(readme):
+    """닫기 — 파생 수치가 나오는 문장은 모두 등록돼 있어, 상수가 바뀌면 그 문장도 시험이 짚는다.
+    Closure: every sentence carrying a derived number is registered, so a constant change flags all of them."""
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    facts = _readme_facts()
+    assert any(v >= _CLOSURE_FLOOR for v in facts.values())
+    assert unregistered_numbers(text, _README_NUMBER_SENTENCES[readme], facts) == []
+
+
+def test_the_closure_catches_an_unregistered_sentence():
+    """계기 뒤집기 — 등록하지 않은 꼴로 상한을 다시 말하면 잡고, 무관한 같은 숫자는 놔둔다.
+    Flip: an unregistered sentence repeating the cap is caught; unrelated digits are not."""
+    facts = _readme_facts()
+    sentences = _README_NUMBER_SENTENCES["README.md"]
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    cap = facts["no_ai_cap"]
+    assert unregistered_numbers(text + f"\nScores top out near {cap} here.\n", sentences, facts)
+    assert unregistered_numbers(text + "\nNeeds Node.js 75 or later.\n", sentences, facts) == []
+    ko = (_ROOT / "README.ko.md").read_text(encoding="utf-8")
+    ko_sentences = _README_NUMBER_SENTENCES["README.ko.md"]
+    assert unregistered_numbers(ko + f"\n최고 {cap}점입니다.\n", ko_sentences, facts)
+    # 상한이 바뀌면 «깨끗하면 N점까지» 문장도 어긋남으로 짚힌다 / a changed cap flags that sentence too
+    moved = dict(facts, no_ai_cap=cap - 1)
+    assert any("can reach" in w for w in _readme_number_mismatches(text, sentences, moved))
+    # 등급 표의 위 경계 하나만 틀려도 잡는다 / a wrong upper bound in the grade table is caught
+    b_row = f"| **B** | {facts['grade_b_min']} – {facts['grade_b_max']} |"
+    wrong = text.replace(b_row, f"| **B** | {facts['grade_b_min']} – {facts['grade_b_max'] - 1} |")
+    assert wrong != text
+    assert any(w.startswith("grade_b_max:") for w in _readme_number_mismatches(wrong, sentences, facts))

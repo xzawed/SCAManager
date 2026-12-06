@@ -2,8 +2,8 @@
 
 <!-- 배너 재생성 없음(손으로 쓴 SVG) / hand-written SVG banners -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg">
-  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg"> <!-- en-on-purpose -->
+  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%"> <!-- en-on-purpose -->
 </picture>
 
 **GitHub push·PR 마다 정적 분석 + Claude AI 리뷰 — 점수화·알림·게이트.**
@@ -157,9 +157,9 @@ Railway 프로젝트든 원하는 곳에서 돌아가며, GitHub 과 Anthropic �
 
 <table>
 <tr>
-<td width="33%"><img src="docs/readme/theme-light.png" alt="라이트 테마"></td>
-<td width="33%"><img src="docs/readme/theme-pastel.png" alt="파스텔 테마"></td>
-<td width="33%"><img src="docs/readme/theme-catppuccin.png" alt="Catppuccin 테마(테마 메뉴의 Developer)"></td>
+<td width="33%"><img src="docs/readme/theme-light.ko.png" alt="라이트 테마"></td>
+<td width="33%"><img src="docs/readme/theme-pastel.ko.png" alt="파스텔 테마"></td>
+<td width="33%"><img src="docs/readme/theme-catppuccin.ko.png" alt="Catppuccin 테마(테마 메뉴의 개발자)"></td>
 </tr>
 <tr>
 <td>라이트</td>
@@ -337,7 +337,7 @@ flowchart TD
 | 항목 | 배점 | 출처 |
 |---|---|---|
 | 코드 품질 | 25 | 정적 분석기 — error 하나당 3점, warning 하나당 1점 감점 |
-| 보안 | 20 | 정적 분석기 — HIGH 하나당 7점, LOW·MEDIUM 하나당 2점 감점 |
+| 보안 | 20 | 정적 분석기 — 분석기가 error 로 매긴 보안 지적 하나당 7점, warning 으로 매긴 것 하나당 2점 감점 |
 | 커밋 메시지 | 15 | Claude |
 | 구현 방향성 | 25 | Claude — 변경이 표방한 일을 실제로 하는지, 그 방식이 타당한지 |
 | 테스트 코드 | 15 | Claude |
@@ -498,7 +498,7 @@ GitHub 은 저장소를 추가할 때 앱이 알려 준 주소로 웹훅을 보�
 | **PostgreSQL** | 접속 가능한 DB 가 필요합니다. SQLite 는 테스트 스위트가 쓰고, 앱은 PostgreSQL 로 돌리세요. |
 | **GitHub OAuth 앱** | 웹 UI 로그인에 필요합니다. CLI 만 쓰신다면 없어도 됩니다. |
 | **Telegram 봇** | 봇 토큰과 chat ID 변수가 있어야 서버가 뜹니다. |
-| **Anthropic API 키** | 선택이지만, 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
+| **Anthropic API 키** | 선택이지만, 없으면 서버가 AI 리뷰를 돌리지 않아 어떤 점수도 89점을 넘지 못합니다(자체 리뷰를 보내는 pre-push 훅 검사는 예외). |
 | **Docker** | Docker 방식에만 필요합니다. |
 
 ### 로컬 설치
@@ -563,7 +563,7 @@ Docker Desktop 에서는 `host.docker.internal` 이 내 컴퓨터의 DB 를 가�
 | **`SESSION_SECRET`** | `openssl rand -hex 32` 로 하나 만드세요. 설정하기 전까지는 `SESSION_SECRET must be at least 32 characters long` 으로 기동이 실패합니다 — 개발용 기본값으로 넘어가는 경로는 없습니다. |
 | **`DATABASE_URL`** | 본인의 PostgreSQL. |
 | **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | 기동에 필수입니다. 예시값으로도 로컬 실행은 뜹니다. |
-| **`ANTHROPIC_API_KEY`** | 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
+| **`ANTHROPIC_API_KEY`** | 없으면 서버가 AI 리뷰를 돌리지 않아 어떤 점수도 89점을 넘지 못합니다(자체 리뷰를 보내는 pre-push 훅 검사는 예외). |
 | **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | GitHub OAuth 앱에서 발급받습니다. 웹 UI 로그인에 필요합니다. |
 | **`APP_BASE_URL`** | 공개 `https://` 주소. OAuth 콜백과 웹훅 주소가 이것으로 정해지고, `https://` 값이면 프로덕션 모드가 켜집니다. |
 | **`SMTP_HOST`** 등 | 이메일 채널을 쓸 때만. |
@@ -751,8 +751,8 @@ flowchart LR
 |---|---|
 | **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 머지 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
-| **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 프로덕션 모드에서 새로 나온 Claude 모델마다 짧은 시험 호출 |
-| **켜 두신 알림 채널** | 점수와 등급, Claude 의 요약, 지적 메시지. Telegram 은 제안도 함께 받습니다 |
+| **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
+| **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |
 | **OpenAI** | 선택 기능인 2차 검증기를 켜신 경우에만 — 그때는 diff 도 받습니다 |
 
 전체 목록과 각각을 끄는 방법은 [SECURITY.md](SECURITY.md#data-egress) 에 있습니다.

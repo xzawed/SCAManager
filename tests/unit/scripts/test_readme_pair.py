@@ -20,6 +20,13 @@ _IMAGE = re.compile(
     re.IGNORECASE,
 )
 _FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+# HTML 주석 — GitHub 가 그리지 않는다. 줄 수를 지키려고 줄바꿈만 남긴다.
+# HTML comments are not rendered; keep their newlines so line-based readers stay aligned.
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def _drop_comments(text: str) -> str:
+    return _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
 def _text(name: str) -> str:
@@ -30,7 +37,7 @@ def image_refs(text: str) -> list[str]:
     """README 글에서 리포 안 그림 경로만 — 바깥 주소(배지 등) · 코드 블록 안은 뺀다.
     Repo-relative image paths in a README, skipping external URLs and fenced code."""
     refs = []
-    for match in _IMAGE.finditer(_FENCE.sub("", text)):
+    for match in _IMAGE.finditer(_drop_comments(_FENCE.sub("", text))):
         ref = next(group for group in match.groups() if group)
         if re.match(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", ref, re.IGNORECASE):
             continue
@@ -52,26 +59,12 @@ def is_korean_variant(name: str) -> bool:
     return re.search(r"\.ko\.(?:png|svg|jpe?g|gif|webp)$", name, re.IGNORECASE) is not None
 
 
-def english_variants_in_korean(text: str, root: Path) -> list[str]:
-    """한글판이 가리키는 `x.png` 중 `x.ko.png` 가 있는 것 — 한글 그림이 있는데 영문을 쓴 곳.
-    `<!-- en-on-purpose -->` 가 붙은 줄(다른 언어 화면을 일부러 보이는 곳)은 뺀다.
-    Images the Korean README uses although a `.ko` variant exists, except lines marked on purpose."""
+def unmarked_non_korean_images(text: str) -> list[str]:
+    """한글판이 가리키는 그림 중 한글 변형이 아닌 것 — 한글 형제가 있든 없든, 다른 로케일이든.
+    `<!-- en-on-purpose -->` 가 붙은 줄(다른 언어 화면 · 영문 로고를 일부러 보이는 곳)만 뺀다.
+    Every image in the Korean README that is not a `.ko` variant, except on lines marked on purpose."""
     kept = "\n".join(line for line in text.splitlines() if _ON_PURPOSE not in line)
-    wrong = []
-    for ref in image_refs(kept):
-        path = Path(ref)
-        if is_korean_variant(path.name):
-            continue
-        if (root / path.with_name(f"{path.stem}.ko{path.suffix}")).is_file():
-            wrong.append(ref)
-    return wrong
-
-
-def other_locale_variants_in_korean(text: str) -> list[str]:
-    """한글판이 가리키는 그림 중 다른 로케일 변형(`x.ja.png` 등) — `<!-- en-on-purpose -->` 줄은 뺀다.
-    Images in the Korean README carrying another locale's infix, except lines marked on purpose."""
-    kept = "\n".join(line for line in text.splitlines() if _ON_PURPOSE not in line)
-    return [ref for ref in image_refs(kept) if re.search(r"\.(?!ko\.)[a-z]{2}\.[a-z0-9]+$", Path(ref).name)]
+    return [ref for ref in image_refs(kept) if not is_korean_variant(Path(ref).name)]
 
 
 def outline_tokens(text: str) -> list[str]:
@@ -79,7 +72,7 @@ def outline_tokens(text: str) -> list[str]:
     mermaid 여는 줄 말고는 보지 않는다. 두 판이 같은 순서로 같은 것을 놓았는지 견줄 때.
     Ordered outline: headings, mermaid blocks and image slots, with the `.ko` infix normalised."""
     tokens, in_fence = [], False
-    for line in text.splitlines():
+    for line in _drop_comments(text).splitlines():
         if line.lstrip().startswith("```"):
             if not in_fence and re.fullmatch(r"```mermaid\s*", line.strip()):
                 tokens.append("mermaid")
@@ -116,7 +109,7 @@ def test_every_readme_image_is_used():
 
 
 def test_ko_readme_uses_ko_variants():
-    assert english_variants_in_korean(_text("README.ko.md"), ROOT) == []
+    assert unmarked_non_korean_images(_text("README.ko.md")) == []
 
 
 def test_detectors_catch_a_wrong_reference(tmp_path):
@@ -127,10 +120,14 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
     (shots / "dashboard.png").write_bytes(b"png")
     (shots / "dashboard.ko.png").write_bytes(b"png")
     good = '![대시보드](docs/readme/dashboard.ko.png)\n<img src="docs/readme/dashboard.ko.png">'
-    assert english_variants_in_korean(good, tmp_path) == []
+    assert unmarked_non_korean_images(good) == []
     assert missing_images(good, tmp_path) == []
     english = "![대시보드](docs/readme/dashboard.png)"
-    assert english_variants_in_korean(english, tmp_path) == ["docs/readme/dashboard.png"]
+    assert unmarked_non_korean_images(english) == ["docs/readme/dashboard.png"]
+    # 한글 형제가 없는 영문 전용 화면 · 다른 로케일 화면도 표식 없이는 잡는다
+    # an English-only shot with no Korean sibling, and another locale, are caught too
+    assert unmarked_non_korean_images('<img src="docs/readme/theme-light.png">') == ["docs/readme/theme-light.png"]
+    assert unmarked_non_korean_images("![일본어](docs/readme/dashboard.ja.png)") == ["docs/readme/dashboard.ja.png"]
     gone = '<picture><source srcset="docs/readme/gone.png" media="(x)"><img src="docs/readme/dashboard.ko.png"></picture>'
     assert missing_images(gone, tmp_path) == ["docs/readme/gone.png"]
     # 일부러 다른 언어 화면을 보이는 줄은 표식으로 뺀다 — 표식이 없는 같은 줄은 잡힌다
@@ -138,8 +135,8 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
     assert unused_images([good], shots, tmp_path) == ["dashboard.png"]
     assert unused_images([good, english], shots, tmp_path) == []
     on_purpose = '<img src="docs/readme/dashboard.png" alt="English"> <!-- en-on-purpose -->'
-    assert english_variants_in_korean(on_purpose, tmp_path) == []
-    assert english_variants_in_korean(on_purpose.replace(" <!-- en-on-purpose -->", ""), tmp_path) == [
+    assert unmarked_non_korean_images(on_purpose) == []
+    assert unmarked_non_korean_images(on_purpose.replace(" <!-- en-on-purpose -->", "")) == [
         "docs/readme/dashboard.png"
     ]
 
@@ -172,19 +169,6 @@ def test_outline_tokens_catch_order_and_variant():
     assert outline_tokens(base.replace("x.png", "x.ja.png")) != outline_tokens(base)
 
 
-def test_ko_readme_points_at_no_other_locale():
-    assert other_locale_variants_in_korean(_text("README.ko.md")) == []
-
-
-def test_other_locale_detector_flips():
-    """한글판이 일본어 그림을 가리키면 잡는다 — 표식이 붙은 줄은 뺀다 / a Japanese image in the Korean README is caught."""
-    japanese = "![대시보드](docs/readme/dashboard.ja.png)"
-    assert other_locale_variants_in_korean(japanese) == ["docs/readme/dashboard.ja.png"]
-    assert other_locale_variants_in_korean(japanese + " <!-- en-on-purpose -->") == []
-    assert other_locale_variants_in_korean("![대시보드](docs/readme/dashboard.ko.png)") == []
-    assert other_locale_variants_in_korean('<source srcset="docs/readme/banner-dark.svg">') == []
-
-
 def test_an_unquoted_image_source_is_read():
     """따옴표 없는 `src` 도 그림이다 — 놓치면 깨진 경로도 쓰지 않는 그림도 못 잰다."""
     assert image_refs("<img src=docs/readme/x.png alt=x>") == ["docs/readme/x.png"]
@@ -208,6 +192,27 @@ _IMAGE_FORMS = [
 @pytest.mark.parametrize("markup, expected", _IMAGE_FORMS)
 def test_every_image_form_is_read(markup, expected):
     assert image_refs(markup) == [expected]
+
+
+# witness-corpus: GitHub 가 그리지 않는 HTML 주석 속 그림 — 한 줄 주석, 여러 줄 주석, 칸 안 주석, 마크다운 그림, 주석 뒤에
+# 이어지는 진짜 그림(이것만 센다)
+_HIDDEN_IMAGE_FORMS = [
+    ('<!-- <img src="docs/readme/repo.png"> -->', []),
+    ('<!--\n<img src="docs/readme/repo.png" alt="x">\n-->', []),
+    ('<td width="50%"><!-- <img src="docs/readme/repo.ko.png" alt="저장소"> --></td>', []),
+    ("<!-- ![Repo](docs/readme/repo.png) -->", []),
+    ('<!-- old --> <img src="docs/readme/repo.png">', ["docs/readme/repo.png"]),
+]
+
+
+@pytest.mark.parametrize("markup, expected", _HIDDEN_IMAGE_FORMS)
+def test_an_image_inside_an_html_comment_is_not_counted(markup, expected):
+    assert image_refs(markup) == expected
+
+
+def test_a_commented_out_image_leaves_the_outline():
+    """여러 줄 주석으로 숨긴 그림은 골격의 그림 자리에서도 빠진다 / hidden images leave the outline too."""
+    assert outline_tokens('## A\n<!--\n<img src="docs/readme/repo.png">\n-->\n') == ["##"]
 
 
 def _capture_module():

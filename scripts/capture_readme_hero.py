@@ -106,9 +106,9 @@ SHOTS: tuple[Shot, ...] = (
     Shot("add-repo", "/repos/add", "#repo_full_name:has(option[value^='owner/demo'])"),
     Shot("dashboard-mobile", "/dashboard", ".kpi-row", viewport=_PHONE),
     Shot("analysis-mobile", _ANALYSIS, ".ad-breakdown", viewport=_PHONE),
-    Shot("theme-light", "/dashboard", ".kpi-row", theme="light", locales=("en",)),
-    Shot("theme-pastel", "/dashboard", ".kpi-row", theme="pastel", locales=("en",)),
-    Shot("theme-catppuccin", "/dashboard", ".kpi-row", theme="catppuccin", locales=("en",)),
+    Shot("theme-light", "/dashboard", ".kpi-row", theme="light", locales=("en", "ko")),
+    Shot("theme-pastel", "/dashboard", ".kpi-row", theme="pastel", locales=("en", "ko")),
+    Shot("theme-catppuccin", "/dashboard", ".kpi-row", theme="catppuccin", locales=("en", "ko")),
     # 언어 비교용 일본어 한 장 — 대표 분석이 없는 로케일이라 분석 화면은 찍지 않는다
     # One Japanese shot for the language comparison; ja has no featured analysis.
     Shot("dashboard", "/dashboard", ".kpi-row", locales=("ja",)),

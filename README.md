@@ -342,7 +342,7 @@ A commit starts at 100 points and is judged on five things:
 | Part | Points | Where it comes from |
 |---|---|---|
 | Code quality | 25 | Static analyzers — each error costs 3, each warning 1 |
-| Security | 20 | Static analyzers — each HIGH finding costs 7, each LOW or MEDIUM 2 |
+| Security | 20 | Static analyzers — each security finding rated as an error costs 7, as a warning 2 |
 | Commit message | 15 | Claude |
 | Direction | 25 | Claude — does the change do what it claims, and is this a sensible way to do it |
 | Tests | 15 | Claude |
@@ -505,7 +505,7 @@ if you set it, otherwise the address you opened the app at. A server only reacha
 | **PostgreSQL** | A reachable database. SQLite is what the test suite uses; run the app on PostgreSQL. |
 | **A GitHub OAuth app** | To sign in to the web UI. Not needed if you only want the CLI. |
 | **A Telegram bot** | The bot token and a chat ID are required to start the server. |
-| **An Anthropic API key** | Optional — but without it there is no AI review, and no score can exceed 89. |
+| **An Anthropic API key** | Optional — but without it the server runs no AI review, and no score can exceed 89 (a pre-push hook check that sends its own review is the exception). |
 | **Docker** | Only for the Docker path. |
 
 ### Local install
@@ -570,7 +570,7 @@ required values (Telegram) already have working examples.
 | **`SESSION_SECRET`** | Generate one with `openssl rand -hex 32`. Until it is set, startup fails with `SESSION_SECRET must be at least 32 characters long` — there is no development fallback. |
 | **`DATABASE_URL`** | Your PostgreSQL. |
 | **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Required to start. The example values let a local run boot. |
-| **`ANTHROPIC_API_KEY`** | Without it there is no AI review, and no score can exceed 89. |
+| **`ANTHROPIC_API_KEY`** | Without it the server runs no AI review, and no score can exceed 89 (a pre-push hook check that sends its own review is the exception). |
 | **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | From a GitHub OAuth app, for signing in to the web UI. |
 | **`APP_BASE_URL`** | The public `https://` address. It decides the OAuth callback and the webhook address, and an `https://` value switches on production mode. |
 | **`SMTP_HOST`** and friends | Only for the email channel. |
@@ -762,8 +762,8 @@ flowchart LR
 |---|---|
 | **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable |
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
-| **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; in production mode, a small test call to each newly listed Claude model |
-| **Any notification channel you turn on** | The score and grade, Claude's summary and the finding messages; Telegram also carries the suggestions |
+| **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; when the model list is refreshed, a short fixed test call to each newly listed Claude model |
+| **Any notification channel you turn on** | What that channel's row in [Where results arrive](#where-results-arrive) lists |
 | **OpenAI** | Only if you enable the optional second-opinion verifier — then it also receives the diff |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full list, and how to switch each one off.
