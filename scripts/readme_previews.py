@@ -49,10 +49,6 @@ _LABELS = {
            "email": "이메일 — HTML 보고서", "cli": "터미널 — python -m src.cli review",
            "note": "SCAManager 의 실제 메시지 생성 코드에 시드한 데모 데이터를 넣어 재현한 화면"},
 }
-# Slack 이 그림으로 바꾸는 단축 코드 — 생성 함수가 쓰는 등급 원만(`src/notifier/slack.py`)
-# Slack shortcodes the builder uses for grades, drawn as Slack shows them.
-_SLACK_SHORTCODES = {":large_green_circle:": "🟢", ":large_blue_circle:": "🔵", ":large_yellow_circle:": "🟡",
-                     ":large_orange_circle:": "🟠", ":red_circle:": "🔴", ":white_circle:": "⚪"}
 _ANSI = re.compile(r"\x1b\[([0-9;]*)m")
 _ANSI_STYLE = {"1": "font-weight:700", "2": "opacity:.7", "31": "color:#f38ba8", "32": "color:#a6e3a1",
                "33": "color:#f9e2af", "34": "color:#89b4fa", "35": "color:#cba6f7", "36": "color:#94e2d5",
@@ -136,10 +132,20 @@ def _strip_links(markup: str) -> str:
     return re.sub(r"\s(?:href|src|srcset)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", markup, flags=re.I)
 
 
+def _slack_grade_shortcodes() -> dict[str, str]:
+    """Slack 생성 함수의 등급 단축 코드 → 앱 공용 등급 그림 글자 — 두 표를 등급으로 잇는다(손으로 쓴 목록 없음).
+    The Slack builder's grade shortcodes mapped to the shared grade emoji, joined on the grade."""
+    from src.constants import GRADE_EMOJI
+    from src.notifier import slack
+
+    return {code: GRADE_EMOJI[grade] for grade, code in slack._SLACK_GRADE_EMOJI.items()  # pylint: disable=protected-access
+            if grade in GRADE_EMOJI}
+
+
 def _slack_mrkdwn(text: str) -> str:
     """Slack mrkdwn 의 굵게 · 기울임 · 코드 · `<주소|글>` 을 HTML 로 / a minimal mrkdwn renderer."""
     out = html.escape(text, quote=False)
-    for code, emoji in _SLACK_SHORTCODES.items():
+    for code, emoji in _slack_grade_shortcodes().items():
         out = out.replace(code, emoji)
     out = re.sub(r"&lt;[^|&]*\|([^&]*)&gt;", r"\1", out)
     out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)

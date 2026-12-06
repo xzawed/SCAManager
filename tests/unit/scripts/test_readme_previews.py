@@ -71,6 +71,14 @@ def test_slack_preview_draws_grade_shortcodes_as_slack_shows_them():
     assert ":large_blue_circle:" not in html and "🔵" in html
 
 
+def test_slack_shortcodes_follow_the_builders_grade_table(monkeypatch):
+    """단축 코드 → 그림 글자 변환은 Slack 생성 함수의 등급 표에서 나온다 — 손으로 쓴 목록이면 표가 바뀔 때 남는다.
+    The shortcode map is derived from the Slack builder's grade table, not a hand-written list."""
+    monkeypatch.setattr("src.notifier.slack._SLACK_GRADE_EMOJI", {"B": ":blue_heart:"})
+    html = mod.render_channel("slack", "en")
+    assert ":blue_heart:" not in html and "🔵" in html
+
+
 def test_the_entry_point_prints_one_preview_and_rejects_bad_arguments(capsys):
     """진입점 — `<채널> <로케일>` 로 재현 화면 HTML 한 장을 찍는다(디버깅용). 인자가 틀리면 사용법과 종료 코드 2."""
     assert mod.main([]) == 2
