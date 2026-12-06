@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import os
 import re
+import sys
+import types
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("GITHUB_WEBHOOK_SECRET", "test_secret")
@@ -41,6 +43,7 @@ os.environ.setdefault("TELEGRAM_CHAT_ID", "-100123")
 os.environ.setdefault("SESSION_SECRET", "0123456789abcdef0123456789abcdef")
 
 from pathlib import Path  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -240,6 +243,8 @@ def test_both_readmes_carry_the_derived_provisioned_count():
 # 됐지만 선택 분석기를 따로 깔아야 덮이는 언어.
 # Two groups of statically analyzed languages, filled by `_readme_facts()`.
 _STATIC_LANGUAGE_SETS: dict[str, set[str]] = {}
+# 언어 무리를 낸 재료 — 뒤집기 시험이 흉내 환경만 바꿔 다시 낸다 / inputs the flip test re-runs with another environment
+_LANGUAGE_INPUTS: dict = {}
 
 
 def _languages_covered_by(analyzers, languages, names, context) -> set[str]:
@@ -250,6 +255,42 @@ def _languages_covered_by(analyzers, languages, names, context) -> set[str]:
         if any(a.supports(context(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"))
                for n in names.get(lang, []) for a in analyzers)
     }
+
+
+def _image_environment() -> tuple[set[str], list[str]]:
+    """Docker 이미지의 실행 환경 — PATH 에는 조달 계약의 실행 파일(CI 가 이미지에서 잰다)과 solc-select 의 solc 만
+    있고, 설치된 solc 는 `Dockerfile` 이 `solc-select install` 로 까는 판이다. 그 밖의 런타임은 없다고 본다 —
+    JVM 을 이미지에 넣으면 아래 단언이 red 가 되어 이 흉내를 고치게 한다.
+    The image: the contract's binaries and solc on PATH, the compilers the Dockerfile installs, no other runtime."""
+    from src.analyzer.io.static import PROVISIONED_ANALYZERS, analyzer_binary  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    dockerfile = (_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:java|jre|jdk|openjdk|temurin)\b", dockerfile, re.IGNORECASE), (
+        "이미지에 JVM 이 생겼다 — 흉내의 런타임 가정을 고쳐라"
+    )
+    solc = re.findall(r"solc-select install ([\d.]+)", dockerfile)
+    assert solc, "Dockerfile 에서 solc 판을 못 찾았다 — 계기가 비었다"
+    return {analyzer_binary(tool) for tool in PROVISIONED_ANALYZERS} | {"solc"}, solc
+
+
+def _languages_enabled_in(analyzers, languages, names, context, binaries, solc_versions) -> set[str]:
+    """흉내 낸 환경에서 그 언어의 파일을 받고 **켜지는**(`is_enabled`) 분석기가 하나라도 있는 언어.
+    조달 목록에 들었어도 실행에 필요한 런타임이 없으면 켜지지 않는다(ktlint 는 JVM 이 있어야 돈다).
+    A language counts when an analyzer both accepts its file and is enabled in the simulated environment."""
+    def which(name, *args, **kwargs):  # pylint: disable=unused-argument
+        return f"/usr/bin/{name}" if name in binaries else None
+
+    selector = types.ModuleType("solc_select.solc_select")
+    selector.installed_versions = lambda: list(solc_versions)
+    with mock.patch("shutil.which", which), mock.patch.dict(
+        sys.modules, {"solc_select": types.ModuleType("solc_select"), "solc_select.solc_select": selector},
+    ):
+        return {
+            lang for lang in languages
+            if any(a.supports(ctx) and a.is_enabled(ctx)
+                   for n in names.get(lang, []) for a in analyzers
+                   for ctx in (context(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"),))
+        }
 
 
 def _readme_facts() -> dict[str, int]:
@@ -290,15 +331,17 @@ def _readme_facts() -> dict[str, int]:
     dedicated = [a for a in registry if not getattr(a, "is_generic", False)]
     generic = [a for a in registry if getattr(a, "is_generic", False)]
     static_languages = _languages_covered_by(dedicated, ai_languages, names, AnalyzeContext)
-    provisioned = importlib.import_module("src.analyzer.io.static").PROVISIONED_ANALYZERS
-    image_languages = _languages_covered_by(
-        [a for a in dedicated if a.name in provisioned], ai_languages, names, AnalyzeContext,
-    )
-    # 이미지에서 범용만 보는 언어 — 이미지의 범용 분석기가 덮지만 이미지의 전담 분석기는 없는 언어
-    # (선택 분석기를 깔면 전담이 생기는 swift 도 이미지에서는 범용뿐이다)
-    # Languages the image's generic analyzer covers but no dedicated analyzer in the image does.
-    generic_only = _languages_covered_by(
-        [a for a in generic if a.name in provisioned], ai_languages, names, AnalyzeContext,
+    # 이미지 언어 — 이미지 환경에서 실제로 켜지는 전담 분석기가 있는 언어(조달 목록 소속만으로는 모자라다)
+    # image languages: a dedicated analyzer is actually enabled in the simulated image, not merely provisioned
+    binaries, solc_versions = _image_environment()
+    _LANGUAGE_INPUTS.update(dedicated=dedicated, generic=generic, languages=ai_languages, names=names,
+                            context=AnalyzeContext, binaries=binaries, solc=solc_versions)
+    image_languages = _languages_enabled_in(dedicated, ai_languages, names, AnalyzeContext, binaries, solc_versions)
+    # 이미지에서 범용만 보는 언어 — 이미지에서 켜지는 범용 분석기가 덮지만 켜지는 전담 분석기는 없는 언어
+    # (swift 는 선택 분석기가 없어서, kotlin 은 JVM 이 없어서 이미지에서는 범용뿐이다)
+    # Languages only the image's generic analyzer sees: swift lacks its linter, kotlin lacks a JVM.
+    generic_only = _languages_enabled_in(
+        generic, ai_languages, names, AnalyzeContext, binaries, solc_versions,
     ) - image_languages
     _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages,
                                  generic=generic_only)
@@ -361,10 +404,10 @@ _README_NUMBER_SENTENCES = {
         (r"merge at (\d+) or above", ("merge",)),
         (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
         (r"\*\*(\d+)\*\* of those also have a dedicated static", ("static_languages",)),
-        (r"the Docker image ships one for \*\*(\d+)\*\* of them", ("image_languages",)),
+        (r"the Docker image runs one for \*\*(\d+)\*\* of them", ("image_languages",)),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
         (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
-        (r"\*\*\d+\*\*: an? ([A-F]), never an? ([A-F])\.", ("cap_grade", "top_grade")),
+        (r"\*\*(\d+)\*\*: an? ([A-F]), never an? ([A-F])\.", ("no_ai_cap", "cap_grade", "top_grade")),
         (r"Top score is an? ([A-F]),", ("cap_grade",)),
         (r"Every score stops at an? ([A-F]) ", ("cap_grade",)),
         (r"\| \*\*A\*\* \| (\d+) and above \|", ("grade_a_min",)),
@@ -395,7 +438,7 @@ _README_NUMBER_SENTENCES = {
         (r"켜면 (\d+)점 이상에서 머지", ("merge",)),
         (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
         (r"그중 \*\*(\d+)개\*\*는 전담 정적 분석기", ("static_languages",)),
-        (r"Docker 이미지에는 그중 \*\*(\d+)개\*\* 언어의 분석기가", ("image_languages",)),
+        (r"Docker 이미지에서는 그중 \*\*(\d+)개\*\* 언어의 분석기가 실제로", ("image_languages",)),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
         (r"([A-F]) 가 아니라\s+([A-F]) 입니다", ("top_grade", "cap_grade")),
@@ -419,10 +462,11 @@ _README_NUMBER_SENTENCES = {
 # 두 언어 목록의 머리 — 머리 뒤 첫 코드 조각(`a · b · …`)이 그 무리다.
 # Labels of the two language lists; the first code span after each is that group.
 _README_LANGUAGE_LISTS = {
-    "README.md": {"image": "Analyzed by the Docker image:", "optional": "Only with an optional analyzer you install:",
+    "README.md": {"image": "Analyzed by the Docker image:",
+                  "optional": "Only with an analyzer or runtime you install yourself:",
                   "generic": "In the Docker image, seen only by Semgrep's generic rules, so the score is marked "
                              "unreliable:"},
-    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "선택 분석기를 따로 깔아야 분석하는 언어:",
+    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "분석기나 런타임을 직접 깔아야 분석하는 언어:",
                      "generic": "Docker 이미지에서는 Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:"},
 }
 
@@ -641,3 +685,27 @@ def test_the_grade_letters_flip():
     wrong = text.replace(f"Top score is a {facts['cap_grade']},", "Top score is a C,")
     assert wrong != text
     assert any(w.startswith("cap_grade:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))
+    # 등급 글자 문장 안의 숫자도 잰다 — 숫자를 면제하면 그 문장에 틀린 상한을 써도 닫기까지 비켜 간다
+    # the number inside the grade-letter sentence is measured too
+    cap = f"**{facts['no_ai_cap']}**: a {facts['cap_grade']}, never"
+    assert cap in text
+    wrong = text.replace(cap, f"**{facts['no_ai_cap'] - 5}**: a {facts['cap_grade']}, never")
+    assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))
+
+
+def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():
+    """뒤집기 — 계기가 «조달 목록 소속» 이 아니라 «켜짐» 을 본다. 지금 이미지에서 kotlin 은 범용뿐이고, 흉내에 java 를
+    더하면 이미지 언어로 돌아온다. solc 판을 비우면 solidity 가 빠진다.
+    Flip: kotlin is generic-only in the image but returns once java is added; solidity leaves without a compiler."""
+    _readme_facts()
+    inputs = dict(_LANGUAGE_INPUTS)
+    assert "kotlin" not in _STATIC_LANGUAGE_SETS["image"]
+    assert "kotlin" in _STATIC_LANGUAGE_SETS["generic"]
+    assert "solidity" in _STATIC_LANGUAGE_SETS["image"]
+
+    def image_with(binaries, solc):
+        return _languages_enabled_in(inputs["dedicated"], inputs["languages"], inputs["names"], inputs["context"],
+                                     binaries, solc)
+
+    assert "kotlin" in image_with(inputs["binaries"] | {"java"}, inputs["solc"])
+    assert "solidity" not in image_with(inputs["binaries"], [])

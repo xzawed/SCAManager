@@ -118,11 +118,13 @@ def outline_tokens(text: str) -> list[str]:
 def mermaid_signature(lines: list[str]) -> str:
     """Mermaid 블록의 언어 중립 서명 — 종류 줄(`flowchart TD` 등)과 노드 · 참가자 식별자. 따옴표 · 괄호 속 라벨,
     콜론 뒤 메시지, `as` 별칭, 제목 · 메모 줄, `par` · `opt` 같은 구역 라벨은 번역되므로 뺀다.
-    A language-neutral signature: the diagram type line plus node and participant identifiers, labels removed."""
+    간선(화살표 줄의 식별자 순서)도 넣는다 — 같은 라벨 둘을 맞바꾼 꼴(위상 그대로)은 언어 중립으로 가릴 수 없어 범위 밖이다.
+    A language-neutral signature: the diagram type line, node and participant identifiers and the edges, labels removed."""
     body = [line.strip() for line in lines if line.strip() and not line.strip().startswith("%%")]
     if not body:
         return "-"
     idents: set[str] = set()
+    edges: list[str] = []
     for line in body[1:]:
         if re.match(r"(?:title|Note|note)\b", line):
             continue
@@ -133,8 +135,12 @@ def mermaid_signature(lines: list[str]) -> str:
         bare = re.sub(r'"[^"]*"', "", line)
         bare = re.sub(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|\|[^|]*\|", "", bare)
         bare = re.sub(r"\bas\b.*$|:.*$", "", bare)
-        idents |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", bare))
-    return body[0] + "|" + ",".join(sorted(idents))
+        names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", bare)
+        idents |= set(names)
+        # 간선 — 화살표가 있는 줄의 식별자 순서(라벨은 번역되므로 뺀 뒤) / edges: identifier order on arrow lines
+        if len(names) > 1 and re.search(r"[-=.]{2,}>|->|---|-\)", bare):
+            edges.append(">".join(names))
+    return body[0] + "|" + ",".join(sorted(idents)) + "|" + ";".join(edges)
 
 
 class _SectionPrint:
@@ -425,3 +431,15 @@ def test_swapping_two_real_diagram_sections_changes_the_outline():
     swapped = text[:start_a] + text[start_b:end_b] + text[start_a:start_b] + text[end_b:]
     assert swapped != text
     assert outline_tokens(swapped) != outline_tokens(text)
+
+
+def test_rewiring_a_diagram_edge_changes_the_outline():
+    """뒤집기 — 한글판 다이어그램의 간선 하나를 다른 노드로 바꿔 달면 골격이 영문판과 달라진다.
+    Flip: pointing one edge of a Korean diagram at another node makes the outlines differ."""
+    text = _text("README.ko.md")
+    edge = re.search(r"^(\s*)([A-Za-z_]\w*)(\s*-->\s*)([A-Za-z_]\w*)", text, re.MULTILINE)
+    assert edge, "한글판에서 간선을 못 찾았다 — 계기가 비었다"
+    rewired = text[:edge.start(4)] + edge.group(2) + text[edge.end(4):]
+    assert rewired != text
+    assert outline_tokens(rewired) != outline_tokens(_text("README.md"))
+    assert outline_tokens(text) == outline_tokens(_text("README.md"))

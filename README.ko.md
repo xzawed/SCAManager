@@ -208,7 +208,7 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
 | **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
-| **Discord** · **Slack** | 같은 요약을 embed · attachment 로 | 설정 페이지의 웹훅 URL |
+| **Discord** · **Slack** | 점수 · 항목 점수 · 주요 이슈 · AI 요약을 embed · attachment 로(제안은 빠짐) | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
 | **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(제목 · 본문 · 작성자 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
 | **GitHub 커밋 코멘트** | 푸시의 커밋에 남기는 리뷰 | 설정 페이지의 스위치 |
@@ -393,7 +393,7 @@ AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱�
 <br>
 
 Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **22개**는 전담 정적 분석기까지 붙어
-있고, Docker 이미지에는 그중 **14개** 언어의 분석기가 들어 있습니다.
+있고, Docker 이미지에서는 그중 **13개** 언어의 분석기가 실제로 돕니다.
 등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
 나머지는 해당 바이너리가 `PATH` 에 있을 때만 동작합니다.
 
@@ -403,14 +403,16 @@ Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는
 [docs/STATE.md](docs/STATE.md) 에 있습니다.
 
 Docker 이미지가 분석하는 언어:
-`c · cpp · dockerfile · go · javascript · kotlin · python · ruby · shell · solidity · sql · terraform ·
-typescript · yaml`
+`c · cpp · dockerfile · go · javascript · python · ruby · shell · solidity · sql · terraform · typescript ·
+yaml`
 
-선택 분석기를 따로 깔아야 분석하는 언어:
-`css · dart · html · php · powershell · protobuf · rust · swift`
+분석기나 런타임을 직접 깔아야 분석하는 언어:
+`css · dart · html · kotlin · php · powershell · protobuf · rust · swift`
 
 Docker 이미지에서는 Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:
-`csharp · java · scala · swift`
+`csharp · java · kotlin · scala · swift`
+
+이미지에는 `ktlint` 가 있지만 Java 런타임이 없어서, Kotlin 은 런타임을 직접 깐 곳에서만 전담 분석기가 돕니다.
 
 </details>
 

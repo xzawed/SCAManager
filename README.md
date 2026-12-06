@@ -212,7 +212,7 @@ and draws what it produces on a neutral card.
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
 | **Telegram** | Score, breakdown, top issues, the AI summary and suggestions | On when the bot token and a chat ID are set — an empty token switches it off |
-| **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
+| **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (title, body, sender — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
 | **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
@@ -399,7 +399,7 @@ could not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **22** of those also have a dedicated static
-analyzer behind them, and the Docker image ships one for **14** of them.
+analyzer behind them, and the Docker image runs one for **13** of them.
 There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
 run when their binary happens to be on `PATH`.
 
@@ -409,14 +409,16 @@ image when you want the gate to act on everything. A missing *optional* analyzer
 quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 
 Analyzed by the Docker image:
-`c · cpp · dockerfile · go · javascript · kotlin · python · ruby · shell · solidity · sql · terraform ·
-typescript · yaml`
+`c · cpp · dockerfile · go · javascript · python · ruby · shell · solidity · sql · terraform · typescript ·
+yaml`
 
-Only with an optional analyzer you install:
-`css · dart · html · php · powershell · protobuf · rust · swift`
+Only with an analyzer or runtime you install yourself:
+`css · dart · html · kotlin · php · powershell · protobuf · rust · swift`
 
 In the Docker image, seen only by Semgrep's generic rules, so the score is marked unreliable:
-`csharp · java · scala · swift`
+`csharp · java · kotlin · scala · swift`
+
+The image carries `ktlint` but no Java runtime, so Kotlin gets its dedicated analyzer only where you add one.
 
 </details>
 
