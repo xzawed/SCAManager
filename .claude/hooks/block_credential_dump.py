@@ -2549,7 +2549,7 @@ def _bash_split(text, separators):
 def _shell_scripts(stage):
     """단계가 셸 글자로 돌리는 명령 글자들 — 셸의 `-c` · `<<<` 글자(운영 판정의 해석), eval 의 이은 인자. 운영 판정의 낱말은
     양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례) 떼기 전 낱말로 고친 글자도 낸다.
-    The command texts a stage runs as shell text, also rebuilt from the words before their end brackets were stripped."""
+    The command texts a stage runs as shell text, also rebuilt from the words before their end brackets went."""
     head, rest = _audit_stage_head(stage)
     if head in _PROD_SHELL_WRAPPERS:
         script = _prod_shell_scan(rest)[0]
@@ -2570,7 +2570,7 @@ def _shell_script_reads(text):
     """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
     세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
     단계가 깊이를 먹지 않는다. 깊이 · 판정 수 상한을 넘으면 막는다.
-    The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over the limits is denied."""
+    The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
     for segment in _bash_split(text, _SEGMENT_SEPARATORS):
         stages = _bash_split(segment, ("|&", "|"))
         options = [_shell_scripts(stage) for stage in stages]
