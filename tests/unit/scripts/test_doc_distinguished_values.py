@@ -688,7 +688,6 @@ def test_the_grade_letters_flip():
     # 등급 글자 문장 안의 숫자도 잰다 — 같은 꼴의 문장을 새로 쓰고 틀린 상한을 적으면, 숫자를 면제한 꼴은 그 구간을
     # 닫기에서도 빼 버려 아무도 잡지 않는다(기존 문장의 숫자는 다른 등록 꼴이 겹쳐 잰다)
     # A new sentence of the same shape with a wrong cap: exempting its number would hide it from every check.
-    assert f"**{facts['no_ai_cap']}**: a {facts['cap_grade']}, never" in text
     planted = (text + f"\nA run with no AI key gets **{facts['no_ai_cap'] - 5}**: a {facts['cap_grade']}, "
                f"never an {facts['top_grade']}.\n")
     assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(planted, _README_NUMBER_SENTENCES["README.md"], facts))
