@@ -227,6 +227,17 @@ def test_nested_readmes_still_count(path):
     assert mod.counts(path) is True, path
 
 
+# witness-corpus: 루트에 새로 생길 수 있는 README 판(번역 · 소문자) — 제외 목록이 정확 경로 둘뿐이라 알아보지 못한다
+_OTHER_ROOT_READMES = ["README.ja.md", "readme.md"]
+
+
+@pytest.mark.parametrize("path", _OTHER_ROOT_READMES)
+def test_only_the_two_existing_root_readmes_are_excluded(path):
+    """제외는 지금 있는 두 파일의 정확한 경로뿐이다 — 새 README 판을 더하면 같은 PR 에서 `_EXCLUDED_FILES` 에 넣고
+    이 시험을 고친다(사용자 결정 «README 는 비대화 관리 대상에서 뺀다»)."""
+    assert mod.counts(path) is True, path
+
+
 @pytest.mark.parametrize("path", ["docs/reports/2026-11-06-retrospective.md", ".claude/agents/doc-consistency-reviewer.md",
                                   "tests/fixtures/x.md", "e2e/notes.md", "src/x.py", "README.md", "README.ko.md"])
 def test_history_prompts_fixtures_readmes_and_code_are_outside(path):
