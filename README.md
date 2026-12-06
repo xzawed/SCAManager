@@ -151,7 +151,7 @@ tool and line.</td>
 <tr>
 <td width="25%"><img src="docs/readme/dashboard-mobile.png" alt="Dashboard on a phone-sized screen"></td>
 <td width="25%"><img src="docs/readme/analysis-mobile.png" alt="Analysis page on a phone-sized screen with the score feedback buttons"></td>
-<td width="50%"><img src="docs/readme/dashboard.ko.png" alt="Dashboard in Korean"><br><img src="docs/readme/dashboard.ja.png" alt="Dashboard in Japanese"></td>
+<td width="50%"><img src="docs/readme/dashboard.ko.png" alt="Dashboard in Korean"><br><img src="docs/readme/dashboard.ja.png" alt="Dashboard in Japanese"></td> <!-- locale-on-purpose -->
 </tr>
 <tr>
 <td colspan="2">The layout adapts to a phone, and the app can be installed to the home screen.</td>
@@ -415,8 +415,8 @@ typescript · yaml`
 Only with an optional analyzer you install:
 `css · dart · html · php · powershell · protobuf · rust · swift`
 
-Seen only by Semgrep's generic rules, so the score is marked unreliable:
-`csharp · java · scala`
+In the Docker image, seen only by Semgrep's generic rules, so the score is marked unreliable:
+`csharp · java · scala · swift`
 
 </details>
 
@@ -460,7 +460,7 @@ Some results never act on GitHub, whatever the score:
 | static analysis is **incomplete** | A required analyzer was missing or timed out — the score did not see everything |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
-| the change touches **sensitive paths** (merge only) | Files named for auth, sessions, logins, tokens, passwords, permissions or secrets, and `auth/` folders; any `main.py`; CI workflows, migrations, Dockerfiles and `.dockerignore`; dependency manifests and build configs; and a fixed list of SCAManager's own security files |
+| the change touches **sensitive paths** (merge only) | Files whose names start with a security word (auth, session, login, token, password, permission, secret …) and `auth/` folders; `main.py`; `.github/workflows/`; migrations in `alembic/` or `migrations/`; a file named exactly `Dockerfile`, and `.dockerignore`; `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and a fixed list of SCAManager's own security files. Not held: `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod` |
 | the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge |
 
 <details>

@@ -294,9 +294,12 @@ def _readme_facts() -> dict[str, int]:
     image_languages = _languages_covered_by(
         [a for a in dedicated if a.name in provisioned], ai_languages, names, AnalyzeContext,
     )
+    # 이미지에서 범용만 보는 언어 — 이미지의 범용 분석기가 덮지만 이미지의 전담 분석기는 없는 언어
+    # (선택 분석기를 깔면 전담이 생기는 swift 도 이미지에서는 범용뿐이다)
+    # Languages the image's generic analyzer covers but no dedicated analyzer in the image does.
     generic_only = _languages_covered_by(
         [a for a in generic if a.name in provisioned], ai_languages, names, AnalyzeContext,
-    ) - static_languages
+    ) - image_languages
     _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages,
                                  generic=generic_only)
     # 등급 구간 — 0~100 을 등급 함수에 넣어 각 등급의 최솟값 · 최댓값을 낸다
@@ -335,6 +338,8 @@ def _readme_facts() -> dict[str, int]:
         "grade_d_min": min(bands["D"]), "grade_d_max": max(bands["D"]),
         "grade_f_below": max(bands["F"]) + 1,
         "period_short": periods[0], "period_mid": periods[1], "period_long": periods[2],
+        # 등급 글자 — 키 없을 때 상한의 등급과 맨 위 등급 / the grade letters of the no-AI cap and of a perfect score
+        "cap_grade": calculate_grade(no_ai.total), "top_grade": calculate_grade(100),
     }
 
 
@@ -359,6 +364,9 @@ _README_NUMBER_SENTENCES = {
         (r"the Docker image ships one for \*\*(\d+)\*\* of them", ("image_languages",)),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
         (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
+        (r"\*\*\d+\*\*: an? ([A-F]), never an? ([A-F])\.", ("cap_grade", "top_grade")),
+        (r"Top score is an? ([A-F]),", ("cap_grade",)),
+        (r"Every score stops at an? ([A-F]) ", ("cap_grade",)),
         (r"\| \*\*A\*\* \| (\d+) and above \|", ("grade_a_min",)),
         (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
         (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
@@ -390,6 +398,9 @@ _README_NUMBER_SENTENCES = {
         (r"Docker 이미지에는 그중 \*\*(\d+)개\*\* 언어의 분석기가", ("image_languages",)),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
+        (r"([A-F]) 가 아니라\s+([A-F]) 입니다", ("top_grade", "cap_grade")),
+        (r"최고 점수는 ([A-F]),", ("cap_grade",)),
+        (r"모든 점수가 ([A-F]) 에서 멈추고", ("cap_grade",)),
         (r"\| \*\*A\*\* \| (\d+) 이상 \|", ("grade_a_min",)),
         (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
         (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
@@ -409,9 +420,10 @@ _README_NUMBER_SENTENCES = {
 # Labels of the two language lists; the first code span after each is that group.
 _README_LANGUAGE_LISTS = {
     "README.md": {"image": "Analyzed by the Docker image:", "optional": "Only with an optional analyzer you install:",
-                  "generic": "Seen only by Semgrep's generic rules, so the score is marked unreliable:"},
+                  "generic": "In the Docker image, seen only by Semgrep's generic rules, so the score is marked "
+                             "unreliable:"},
     "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "선택 분석기를 따로 깔아야 분석하는 언어:",
-                     "generic": "Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:"},
+                     "generic": "Docker 이미지에서는 Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:"},
 }
 
 
@@ -436,7 +448,7 @@ def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> li
             wrong.append(f"못 찾음: {pattern}")
         for m in matches:
             for index, name in enumerate(names, start=1):
-                if int(m.group(index)) != facts[name]:
+                if m.group(index) != str(facts[name]):
                     wrong.append(f"{name}: README {m.group(index)} ≠ 코드 {facts[name]} ({pattern})")
     return wrong
 
@@ -502,7 +514,7 @@ def unregistered_numbers(text: str, sentences, facts: dict[str, int]) -> list[st
     spans = [m.span() for pattern, _ in sentences for m in re.finditer(pattern, text)]
     spans += [m.span() for m in _UNRELATED_NUMBER.finditer(text)]
     found = []
-    for value in sorted({v for v in facts.values() if v >= _CLOSURE_FLOOR}):
+    for value in sorted({v for v in facts.values() if isinstance(v, int) and v >= _CLOSURE_FLOOR}):
         # 소수(3.12 · .5)와 백분율만 뺀다 — 문장 끝 마침표(«89.») 는 수의 일부가 아니다
         # skip decimals and percentages only; a sentence-final period is not part of the number
         for m in re.finditer(rf"(?<!\d)(?<!\d\.){value}(?!\d|\.\d|%)", text):
@@ -517,7 +529,7 @@ def test_every_derived_number_in_a_readme_sits_in_a_registered_sentence(readme):
     Closure: every sentence carrying a derived number is registered, so a constant change flags all of them."""
     text = (_ROOT / readme).read_text(encoding="utf-8")
     facts = _readme_facts()
-    assert any(v >= _CLOSURE_FLOOR for v in facts.values())
+    assert any(isinstance(v, int) and v >= _CLOSURE_FLOOR for v in facts.values())
     assert unregistered_numbers(text, _README_NUMBER_SENTENCES[readme], facts) == []
 
 
@@ -569,3 +581,63 @@ def test_gate_defaults_agree_between_the_table_and_a_repository_without_settings
     columns = RepoConfig.__table__.c
     names = ("approve_threshold", "reject_threshold", "merge_threshold")
     assert {n: getattr(no_row, n) for n in names} == {n: columns[n].default.arg for n in names}
+
+
+# 게이트 «민감 경로» 줄 — README 별 (그 줄을 찾는 글, 보류하지 않는 이름 목록의 머리)
+# The gate's sensitive-path row per README: (text that finds the row, label of the not-held list)
+_SENSITIVE_ROW = {
+    "README.md": ("**sensitive paths**", "Not held:"),
+    "README.ko.md": ("**민감한 경로**", "보류하지 않는 것:"),
+}
+
+
+def _sample_path(span: str) -> str:
+    """README 의 이름 조각을 가드에 넣을 경로로 — 폴더는 그 안의 파일, `*` 는 실제 이름 하나.
+    Turn a name from the README into a path to probe the guard with."""
+    name = span.replace("*", "-dev")
+    return name + "sample.py" if name.endswith("/") else name
+
+
+def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list[str]:
+    """줄의 코드 조각 이름 — 머리 앞은 가드가 보류해야 하고, 머리 뒤는 보류하지 않아야 한다(못 찾으면 red).
+    Names before the label must be held by the gate; names after it must not be."""
+    from src.gate.sensitive_paths import sensitive_paths_in  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    rows = [line for line in text.splitlines() if row_key in line and line.startswith("|")]
+    if len(rows) != 1 or unheld_label not in rows[0]:
+        return [f"줄을 못 찾음: {row_key} · {unheld_label}"]
+    held_part, _, unheld_part = rows[0].partition(unheld_label)
+    held = re.findall(r"`([^`]+)`", held_part)
+    unheld = re.findall(r"`([^`]+)`", unheld_part)
+    if not held or not unheld:
+        return ["이름 조각이 비었다 — 계기가 비었다"]
+    wrong = [f"보류 안 됨: {s}" for s in held if not sensitive_paths_in([_sample_path(s)])]
+    wrong += [f"실제로는 보류됨: {s}" for s in unheld if sensitive_paths_in([_sample_path(s)])]
+    return wrong
+
+
+@pytest.mark.parametrize("readme", sorted(_SENSITIVE_ROW))
+def test_the_sensitive_path_row_names_only_what_the_gate_holds(readme):
+    """README 의 민감 경로 줄이 적은 이름은 가드가 실제로 보류하고, «보류하지 않는 것» 은 실제로 보류하지 않는다.
+    The names the README lists as held are held, and the ones it lists as not held are not."""
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    assert sensitive_row_mismatches(text, *_SENSITIVE_ROW[readme]) == []
+
+
+def test_the_sensitive_row_check_flips():
+    """뒤집기 — 보류되지 않는 이름을 보류 쪽에 적거나, 보류되는 이름을 «보류하지 않는 것» 에 적으면 잡는다.
+    Flip: an unheld name listed as held, or a held name listed as not held, is caught."""
+    row = "| x **sensitive paths** | `requirements*.txt`, `auth/` Not held: `go.mod` |"
+    assert sensitive_row_mismatches(row, "**sensitive paths**", "Not held:") == []
+    assert sensitive_row_mismatches(row.replace("`auth/`", "`go.sum`"), "**sensitive paths**", "Not held:")
+    assert sensitive_row_mismatches(row.replace("`go.mod`", "`Dockerfile`"), "**sensitive paths**", "Not held:")
+    assert sensitive_row_mismatches("no row", "**sensitive paths**", "Not held:")
+
+
+def test_the_grade_letters_flip():
+    """뒤집기 — 상한의 등급 글자를 틀리게 적으면 잡는다 / a wrong grade letter for the cap is caught."""
+    facts = _readme_facts()
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    wrong = text.replace(f"Top score is a {facts['cap_grade']},", "Top score is a C,")
+    assert wrong != text
+    assert any(w.startswith("cap_grade:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))

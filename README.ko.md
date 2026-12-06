@@ -2,8 +2,8 @@
 
 <!-- 배너 재생성 없음(손으로 쓴 SVG) / hand-written SVG banners -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg"> <!-- en-on-purpose -->
-  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%"> <!-- en-on-purpose -->
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg"> <!-- locale-on-purpose -->
+  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%"> <!-- locale-on-purpose -->
 </picture>
 
 **GitHub push·PR 마다 정적 분석 + Claude AI 리뷰 — 점수화·알림·게이트.**
@@ -147,7 +147,7 @@ Railway 프로젝트든 원하는 곳에서 돌아가며, GitHub 과 Anthropic �
 <tr>
 <td width="25%"><img src="docs/readme/dashboard-mobile.ko.png" alt="휴대폰 크기 화면의 대시보드"></td>
 <td width="25%"><img src="docs/readme/analysis-mobile.ko.png" alt="휴대폰 크기 화면의 분석 페이지와 점수 피드백 버튼"></td>
-<td width="50%"><img src="docs/readme/dashboard.png" alt="영어 대시보드"><br><img src="docs/readme/dashboard.ja.png" alt="일본어 대시보드"></td> <!-- en-on-purpose -->
+<td width="50%"><img src="docs/readme/dashboard.png" alt="영어 대시보드"><br><img src="docs/readme/dashboard.ja.png" alt="일본어 대시보드"></td> <!-- locale-on-purpose -->
 </tr>
 <tr>
 <td colspan="2">휴대폰 화면에 맞춰 배치가 바뀌고, 홈 화면에 앱으로 설치할 수 있습니다.</td>
@@ -409,8 +409,8 @@ typescript · yaml`
 선택 분석기를 따로 깔아야 분석하는 언어:
 `css · dart · html · php · powershell · protobuf · rust · swift`
 
-Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:
-`csharp · java · scala`
+Docker 이미지에서는 Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:
+`csharp · java · scala · swift`
 
 </details>
 
@@ -453,7 +453,7 @@ flowchart TD
 | 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼습니다 — 점수가 전부를 보지 못했습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
 | 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
-| 변경이 **민감한 경로**에 닿음 (머지만) | 이름이 auth · session · login · token · password · permission · secret 등인 파일과 `auth/` 폴더, 모든 `main.py`, CI 워크플로 · 마이그레이션 · Dockerfile · `.dockerignore`, 의존성 매니페스트와 빌드 설정, SCAManager 자체 보안 파일 목록 |
+| 변경이 **민감한 경로**에 닿음 (머지만) | 이름이 보안 단어(auth · session · login · token · password · permission · secret 등)로 시작하는 파일과 `auth/` 폴더, `main.py`, `.github/workflows/`, `alembic/` · `migrations/` 의 마이그레이션, 이름이 정확히 `Dockerfile` 인 파일과 `.dockerignore`, `requirements*.txt` · `pyproject.toml` · `package.json` · `package-lock.json` · `railway.toml` · `nixpacks.toml`, SCAManager 자체 보안 파일 목록. 보류하지 않는 것: `go.mod` · `Cargo.toml` · `pom.xml` · `build.gradle` · `Gemfile` · `composer.json` · `yarn.lock` · `poetry.lock` · `Dockerfile.prod` |
 | 선택 기능인 **2차 검증기**가 반대 (머지만) | `OPENAI_API_KEY` 를 설정하면 머지 전에 다른 모델이 변경과 리뷰를 한 번 더 봅니다 |
 
 <details>

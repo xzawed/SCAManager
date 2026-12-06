@@ -30,6 +30,10 @@ _FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
+# 인라인 코드 — 렌더되면 글자일 뿐 그림이 아니다 / inline code renders as text, not an image
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+
 def _drop_comments(text: str) -> str:
     return _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
@@ -42,7 +46,7 @@ def image_refs(text: str) -> list[str]:
     """README 글에서 리포 안 그림 경로만 — 바깥 주소(배지 등) · 코드 블록 안은 뺀다.
     Repo-relative image paths in a README, skipping external URLs and fenced code."""
     refs = []
-    for match in _IMAGE.finditer(_drop_comments(_FENCE.sub("", text))):
+    for match in _IMAGE.finditer(_INLINE_CODE.sub("", _drop_comments(_FENCE.sub("", text)))):
         ref = next(group for group in match.groups() if group)
         if re.match(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", ref, re.IGNORECASE):
             continue
@@ -55,7 +59,7 @@ def missing_images(text: str, root: Path) -> list[str]:
     return [ref for ref in image_refs(text) if not (root / ref).is_file()]
 
 
-_ON_PURPOSE = "<!-- en-on-purpose -->"
+_ON_PURPOSE = "<!-- locale-on-purpose -->"
 
 
 def is_korean_variant(name: str) -> bool:
@@ -66,7 +70,7 @@ def is_korean_variant(name: str) -> bool:
 
 def unmarked_non_korean_images(text: str) -> list[str]:
     """한글판이 가리키는 그림 중 한글 변형이 아닌 것 — 한글 형제가 있든 없든, 다른 로케일이든.
-    `<!-- en-on-purpose -->` 가 붙은 줄(다른 언어 화면 · 영문 로고를 일부러 보이는 곳)만 뺀다.
+    `<!-- locale-on-purpose -->` 가 붙은 줄(다른 언어 화면 · 영문 로고를 일부러 보이는 곳)만 뺀다.
     Every image in the Korean README that is not a `.ko` variant, except on lines marked on purpose."""
     kept = "\n".join(line for line in text.splitlines() if _ON_PURPOSE not in line)
     return [ref for ref in image_refs(kept) if not is_korean_variant(Path(ref).name)]
@@ -77,17 +81,23 @@ def outline_tokens(text: str) -> list[str]:
     mermaid 여는 줄 말고는 보지 않는다. 두 판이 같은 순서로 같은 것을 놓았는지 견줄 때.
     Ordered outline: headings, mermaid blocks and image slots, with the `.ko` infix normalised."""
     tokens: list[str] = []
-    fence = None
+    fence, fence_lang, fence_body = None, "", []
     heading_at, print_ = None, _SectionPrint()
     for line in _drop_comments(text).splitlines():
         stripped = line.strip()
         if fence:
-            fence = None if stripped.startswith(fence) else fence
+            if stripped.startswith(fence):
+                if fence_lang == "mermaid":
+                    print_.fences.append("mermaid:" + mermaid_signature(fence_body))
+                fence = None
+            else:
+                fence_body.append(line)
             continue
         opener = re.match(r"(```|~~~)(\S*)", stripped)
         if opener:
-            fence = opener.group(1)
-            print_.fences.append(opener.group(2) or "-")
+            fence, fence_lang, fence_body = opener.group(1), opener.group(2), []
+            if fence_lang != "mermaid":
+                print_.fences.append(fence_lang or "-")
             if opener.group(2) == "mermaid":
                 tokens.append("mermaid")
             continue
@@ -103,6 +113,28 @@ def outline_tokens(text: str) -> list[str]:
     if heading_at is not None:
         tokens[heading_at] += print_.digest()
     return tokens
+
+
+def mermaid_signature(lines: list[str]) -> str:
+    """Mermaid 블록의 언어 중립 서명 — 종류 줄(`flowchart TD` 등)과 노드 · 참가자 식별자. 따옴표 · 괄호 속 라벨,
+    콜론 뒤 메시지, `as` 별칭, 제목 · 메모 줄, `par` · `opt` 같은 구역 라벨은 번역되므로 뺀다.
+    A language-neutral signature: the diagram type line plus node and participant identifiers, labels removed."""
+    body = [line.strip() for line in lines if line.strip() and not line.strip().startswith("%%")]
+    if not body:
+        return "-"
+    idents: set[str] = set()
+    for line in body[1:]:
+        if re.match(r"(?:title|Note|note)\b", line):
+            continue
+        keyword = re.match(r"(par|and|opt|alt|else|loop|critical|break|rect)\b", line)
+        if keyword:
+            idents.add(keyword.group(1))
+            continue
+        bare = re.sub(r'"[^"]*"', "", line)
+        bare = re.sub(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|\|[^|]*\|", "", bare)
+        bare = re.sub(r"\bas\b.*$|:.*$", "", bare)
+        idents |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", bare))
+    return body[0] + "|" + ",".join(sorted(idents))
 
 
 class _SectionPrint:
@@ -184,9 +216,9 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
     # a line marked as English on purpose is skipped; the same line unmarked is caught
     assert unused_images([good], shots, tmp_path) == ["dashboard.png"]
     assert unused_images([good, english], shots, tmp_path) == []
-    on_purpose = '<img src="docs/readme/dashboard.png" alt="English"> <!-- en-on-purpose -->'
+    on_purpose = '<img src="docs/readme/dashboard.png" alt="English"> <!-- locale-on-purpose -->'
     assert unmarked_non_korean_images(on_purpose) == []
-    assert unmarked_non_korean_images(on_purpose.replace(" <!-- en-on-purpose -->", "")) == [
+    assert unmarked_non_korean_images(on_purpose.replace(" <!-- locale-on-purpose -->", "")) == [
         "docs/readme/dashboard.png"
     ]
 
@@ -342,3 +374,54 @@ def test_image_refs_skip_external_urls_and_code_blocks():
         "![local](docs/readme/a.png \"title\")\n"
     )
     assert image_refs(text) == ["docs/readme/a.png"]
+
+
+def test_en_readme_uses_no_korean_images():
+    """영문판은 한글 그림을 가리키지 않는다(한글판 줄을 복사해 붙인 실수) — 여러 언어 화면을 일부러 보이는 표식 줄만 뺀다.
+    The English README shows no `.ko` image except on a line marked on purpose."""
+    kept = "\n".join(line for line in _text("README.md").splitlines() if _ON_PURPOSE not in line)
+    assert image_refs(kept)
+    assert [ref for ref in image_refs(kept) if is_korean_variant(Path(ref).name)] == []
+    planted = kept + '\n<img src="docs/readme/dashboard.ko.png">\n'
+    assert [ref for ref in image_refs(planted) if is_korean_variant(Path(ref).name)] == ["docs/readme/dashboard.ko.png"]
+
+
+def test_an_image_written_in_inline_code_is_not_counted():
+    """인라인 코드 속 태그는 렌더되면 글자다 — 그림으로 세면 렌더되지 않는 언급이 닫기를 통과시킨다.
+    A tag inside inline code renders as text and is not an image."""
+    assert image_refs('Write `<img src="docs/readme/repo.png">` to embed.') == []
+    assert image_refs('`code` then <img src="docs/readme/repo.png">') == ["docs/readme/repo.png"]
+
+
+def _section_groups(text: str) -> list[tuple[str, ...]]:
+    """골격을 머리마다 끊은 무리 — 머리 토큰과 그 절의 다이어그램 · 그림 자리 / the outline cut at each heading."""
+    groups: list[list[str]] = []
+    for token in outline_tokens(text):
+        if token.startswith("#"):
+            groups.append([token])
+        elif groups:
+            groups[-1].append(token)
+    return [tuple(group) for group in groups]
+
+
+def test_real_sections_are_told_apart():
+    """실제 README 에서 내용이 있는 절은 서로 다른 무리다 — 한쪽 판에서 둘을 맞바꾸면 골격이 달라진다.
+    지문도 그림도 다이어그램도 없는 글만의 절은 수준으로만 견준다(한계).
+    In the real README every section with content has its own group, so swapping two changes the outline."""
+    groups = _section_groups(_text("README.md"))
+    rich = [group for group in groups if len(group) > 1 or "@" in group[0]]
+    assert rich
+    duplicates = sorted({group for group in rich if rich.count(group) > 1})
+    assert duplicates == []
+
+
+def test_swapping_two_real_diagram_sections_changes_the_outline():
+    """뒤집기 — 실제 README 에서 다이어그램만 하나씩 든 두 절을 맞바꾸면 골격이 달라진다.
+    Flip: swapping two real diagram-only sections changes the outline."""
+    text = _text("README.md")
+    start_a = text.index("### One commit, start to finish")
+    start_b = text.index("### What the pipeline checks")
+    end_b = text.index("\n### ", start_b + 5) + 1
+    swapped = text[:start_a] + text[start_b:end_b] + text[start_a:start_b] + text[end_b:]
+    assert swapped != text
+    assert outline_tokens(swapped) != outline_tokens(text)
