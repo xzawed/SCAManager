@@ -22,14 +22,18 @@ _DRIVE = re.compile(r"/([A-Za-z])(?=/|$)")
 @functools.lru_cache(maxsize=32)
 def _mount(top: str) -> str | None:
     """Git Bash 의 `/<top>` 이 가리키는 폴더(`cygpath -m /<top>` — fstab 을 따른다 · `top` 이 비면 `/`). 못 물으면 None.
-    The folder Git Bash calls `/<top>` (honours fstab), or None when cygpath cannot be asked."""
+    The folder Git Bash calls `/<top>` (honours fstab), or None when cygpath cannot be asked.
+    cygpath 는 UTF-8 로 답한다 — 콘솔 코드 페이지로 읽으면 Cygwin 이 `|` 등을 바꾼 사설 영역 글자에서 디코딩이 실패하고, Python 은
+    stdout 을 None 으로 준다. 그 예외는 credential 훅의 판정 전체를 «판정 불가» 로 만든다(N06-e). 못 읽은 답은 모름이다.
+    cygpath answers in UTF-8; an unreadable answer is unknown, never an exception that leaves the verdict unjudged."""
     try:
-        done = subprocess.run(["cygpath", "-m", "/" + top], capture_output=True, text=True, timeout=5,  # nosec B603 B607
-                              check=False)
-    except (OSError, subprocess.SubprocessError):
+        done = subprocess.run(["cygpath", "-m", "/" + top], capture_output=True, encoding="utf-8",  # nosec B603 B607
+                              errors="replace", timeout=5, check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError = NUL 이 든 인자 / an argument with NUL
         return None
-    folder = done.stdout.strip().rstrip("/")
-    return folder if done.returncode == 0 and folder else None
+    folder = (done.stdout or "").strip().rstrip("/")
+    # 못 읽은 바이트는 U+FFFD 로 바뀐다 — 그런 경로는 실제 폴더가 아니다(Cursor #1998) / replaced bytes are no real folder
+    return folder if done.returncode == 0 and folder and "\ufffd" not in folder else None
 
 
 def git_bash_to_windows(path: str) -> str | None:

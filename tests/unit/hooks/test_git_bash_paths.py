@@ -4,6 +4,8 @@ Git Bash paths become Windows paths: the helper both blocking hooks share, and i
 Windows 의 Python 은 `/c/x` · `/tmp/x` 를 작업 드라이브 아래로 연다 — Git Bash 는 `C:\\x` · 사용자 임시 폴더로 연다. 그래서 훅이
 정직한 명령을 막고(없는 폴더), `/tmp` 는 다른 파일을 재고 통과시켰다. 규칙 시험은 플랫폼 판정을 바꿔 리눅스 CI 에서도 돈다.
 """
+import functools
+import shutil
 import sys
 from pathlib import Path
 
@@ -56,6 +58,59 @@ def test_a_root_path_is_unknown_without_cygpath(on_windows, monkeypatch):
     """🔴 마운트를 못 물으면 `/usr/…` · `/tmp/…` 은 어디를 여는지 모른다 — None(막는 쪽)이지 작업 드라이브 아래가 아니다."""
     monkeypatch.setattr(git_bash_paths, "_mount", lambda top: None)
     assert [git_bash_paths.git_bash_to_windows(p) for p in ("/usr/bin/env", "/tmp/body.md")] == [None, None]
+
+
+def _unreadable_cygpath(monkeypatch, answer=None):
+    """cygpath 의 답을 못 읽은 Windows — Python 은 출력을 디코딩하지 못하면 예외 없이 stdout 을 None 으로 준다(읽는 스레드가 죽는다).
+    Windows where cygpath's answer cannot be decoded: Python then hands back stdout None (or the given answer)."""
+    real = git_bash_paths.subprocess.run
+
+    def run(args, *rest, **kwargs):
+        if args[:1] == ["cygpath"]:
+            return git_bash_paths.subprocess.CompletedProcess(args, 0, stdout=answer, stderr=None)
+        return real(args, *rest, **kwargs)  # pylint: disable=subprocess-run-check
+
+    monkeypatch.setattr(git_bash_paths, "_ON_WINDOWS", True)
+    monkeypatch.setattr(git_bash_paths.subprocess, "run", run)
+    git_bash_paths._mount.cache_clear()  # pylint: disable=protected-access
+    uncached = git_bash_paths._mount.__wrapped__  # pylint: disable=protected-access
+    monkeypatch.setattr(git_bash_paths, "_mount", functools.lru_cache(maxsize=32)(uncached))
+
+
+def test_an_unreadable_cygpath_answer_is_unknown_not_an_exception(monkeypatch):
+    """🔴 cygpath 의 답을 못 읽으면 그 마운트는 모름(None · 막는 쪽)이다 — 예외는 credential 훅 판정 전체를 «판정 불가» 로 만든다."""
+    _unreadable_cygpath(monkeypatch)
+    assert git_bash_paths.git_bash_to_windows("/usr/bin/env") is None
+
+
+def test_a_segment_after_an_unreadable_cygpath_answer_is_still_judged(tmp_path, monkeypatch):
+    """🔴 앞 세그먼트의 경로를 못 바꿔도 뒤 세그먼트는 판정받는다 — 예외로 «판정 불가» 가 되면 표지 없는 명령은 통과했다(N06-e).
+    Cygwin 은 `\\` 를 구분자로 봐 홑따옴표 안 jq 식 `"\\(a|b)"` 도 `/(a|b)` 맨 위 폴더를 묻는다."""
+    (tmp_path / ".env").write_text("PLANT=1\n", encoding="utf-8")
+    _unreadable_cygpath(monkeypatch)
+    jq = '"\\(.number) commits=\\(.commits|length) files=\\([.files[].path]|join(","))"'
+    assert hook.decide_with_hint(f"gh pr view 1 -q '{jq}'; find . | xargs cat", str(tmp_path), "bash")
+
+
+def test_a_replaced_cygpath_answer_is_unknown(monkeypatch):
+    """🔴 UTF-8 로 못 읽은 바이트는 U+FFFD 로 바뀐다 — 그 경로는 실제 폴더가 아니니 모름이다(Cursor #1998 Bugbot Low).
+    An answer with replaced bytes is not a real folder; it is unknown."""
+    _unreadable_cygpath(monkeypatch, "C:/Program Files/Git/u\ufffdsr\n")
+    assert git_bash_paths.git_bash_to_windows("/usr/bin/env") is None
+
+
+def test_a_top_folder_the_os_cannot_pass_is_unknown_not_an_exception():
+    """🔴 NUL 이 든 맨 위 폴더는 프로세스 인자로 못 넘긴다(ValueError) — 그것도 모름이다(Grok 구현 검토 19a00f01)."""
+    git_bash_paths._mount.cache_clear()  # pylint: disable=protected-access
+    assert git_bash_paths._mount("a\0b") is None  # pylint: disable=protected-access
+
+
+@pytest.mark.skipif(shutil.which("cygpath") is None, reason="Git for Windows 의 cygpath 가 있을 때만 / needs cygpath")
+def test_cygpath_answers_are_read_as_utf8():
+    """🔴 cygpath 는 UTF-8 로 답한다 — Cygwin 은 `|` 같은 글자를 사설 영역 글자(U+F07C)로 바꿔 내므로, 콘솔 코드 페이지(cp949)로
+    읽으면 디코딩이 실패한다. cygpath speaks UTF-8; the console code page cannot decode its private-use characters."""
+    git_bash_paths._mount.cache_clear()  # pylint: disable=protected-access
+    assert git_bash_paths._mount("(a|b)").endswith("(a\uf07cb)")  # pylint: disable=protected-access
 
 
 def test_tmp_follows_the_mount_not_the_python_temp_folder(on_windows, monkeypatch):

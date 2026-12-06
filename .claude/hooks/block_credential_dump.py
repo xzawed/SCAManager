@@ -2497,7 +2497,17 @@ def _decide_bash_forms(command, segments):
         found = _shell_script_reads(text)
         if found:
             return found
-    return None
+    return _decoded_verdict(command)
+
+
+def _decoded_verdict(command):
+    """셸 글자 밖의 ANSI-C · 로캘 따옴표를 Bash 처럼 푼 명령의 판정(`cat $'\\x2eenv'`) — 푼 글자는 다시 풀어도 같다. 치환이
+    너무 깊게 겹쳐 다 못 풀면 막는다. The verdict on the command with ANSI-C and locale quotes decoded; too deep is denied."""
+    try:
+        decoded = _ansi_c_decoded(command)
+    except _ShellTextTooDeep:
+        return _SHELL_SCRIPT_TOO_DEEP
+    return _decide_bash_text(decoded) if decoded != command else None
 
 
 def _decide_bash_segment(segment, marked=None):
@@ -2513,6 +2523,13 @@ def _decide_bash_segment(segment, marked=None):
 _SHELL_SCRIPT_MAX_DEPTH = 4
 _SHELL_SCRIPT_BUDGET = 512  # 한 명령에서 셸 글자로 다시 보는 판정 수 / shell-text judgements per command
 _SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거나 많아 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
+_ANSI_C_NESTING_LIMIT = 32  # 치환 안 치환을 푸는 깊이 / substitutions nested in substitutions
+_BACKTICK_ESCAPE = re.compile(r"\\([\\$`])")  # 백틱 몸에서 Bash 가 백슬래시를 떼는 글자 / escapes a backtick body drops
+
+
+class _ShellTextTooDeep(Exception):
+    """묶음 · 치환이 상한보다 깊어 셸 글자를 다 볼 수 없다 — 잡는 자리가 `_SHELL_SCRIPT_TOO_DEEP` 으로 막는다.
+    Groups or substitutions nest past the limit; the catcher denies with `_SHELL_SCRIPT_TOO_DEEP`."""
 
 
 # ANSI-C 따옴표 `$'…'` 의 이스케이프 — bash 5.2 실측: 모르는 이스케이프는 백슬래시를 남기고(`\z`), 8진은 아래 8비트이고
@@ -2536,13 +2553,30 @@ def _ansi_c_char(found):
     return _ANSI_C_LETTERS.get(escape, "\\" + escape)
 
 
-def _ansi_c_decoded(text):
+def _ansi_c_decoded(text, depth=0):
     """따옴표 밖의 ANSI-C 따옴표 `$'…'` 를 Bash 처럼 푼 홑따옴표 글자로, 로캘 따옴표 `$"…"` 를 겹따옴표로 바꾼 글자 — 따옴표
     안 · 이스케이프된 `$` 는 그대로다. 운영 판정의 낱말 나누기(shlex)는 `$` 를 남겨 셸 글자를 다르게 읽는다(Cursor #1997).
-    Text with ANSI-C quotes decoded into single quotes and locale quotes made double quotes, as Bash reads them."""
+    치환 `$(…)` · 백틱 · `<(…)` 의 몸은 큰따옴표 안에서도 새 따옴표 자리라 같은 규칙으로 푼다(Cursor #1998) — 너무 깊으면 막는다.
+    Text with ANSI-C quotes decoded into single quotes and locale quotes made double quotes, as Bash reads them;
+    substitution bodies are fresh quoting contexts, even inside double quotes."""
+    if depth > _ANSI_C_NESTING_LIMIT:
+        raise _ShellTextTooDeep
+    bodies = {start: (end, body, 1 if text[start] == "`" else 2) for start, end, body, _kind in _substitutions(text)}
     out, i, quote = [], 0, None
     while i < len(text):
         ch = text[i]
+        if quote != "'" and i in bodies:
+            end, body, opener = bodies[i]
+            if opener == 1:
+                # 백틱 몸은 Bash 가 `\\` · `\$` · `` \` `` 의 백슬래시를 먼저 뗀다(Grok 4회차 · bash 5.2 실측) — 바뀌면 `$(…)` 로 적는다
+                # Bash first drops the backslash of \\, \$ and \` in a backtick body; a changed body is written as $(…)
+                inner = _BACKTICK_ESCAPE.sub(r"\1", body)
+                decoded = _ansi_c_decoded(inner, depth + 1)
+                out.append(text[i:end] if decoded == inner else "$(" + decoded + ")")
+            else:
+                out.append(text[i:i + opener] + _ansi_c_decoded(body, depth + 1) + text[i + opener + len(body):end])
+            i = end
+            continue
         found = None if quote else _ANSI_C_QUOTE.match(text, i)
         if found:
             body = _ANSI_C_ESCAPE.sub(_ansi_c_char, found.group(1)).split("\0", 1)[0]
@@ -2614,30 +2648,245 @@ def _shell_script(stage):
     낱말은 양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례 · watch 가 이은 낱말 — Cursor
     #1997) 따옴표 안 괄호는 자리표로 지켰다가 되돌린다.
     The command text a stage runs as shell text, or None; quoted brackets are guarded from word-end stripping."""
+    head, rest = _guarded_head(stage)
+    if head in _PROD_SHELL_WRAPPERS:
+        return _prod_shell_scan(rest)[0]
+    return _audit_unwrap(head, rest) if head == "eval" else None
+
+
+def _guarded_head(stage):
+    """따옴표 안 괄호를 자리표로 지켜 얻은 단계의 (머리, 나머지 낱말) — 낱말의 괄호는 되돌린다.
+    The stage's (head, rest) with quoted brackets guarded from word-end stripping, then restored."""
     guarded = "".join(ch.translate(_BRACKET_MASK) if mark else ch for ch, mark in zip(stage, _bash_quoting(stage)))
     head, rest = _audit_stage_head(guarded)
-    if head in _PROD_SHELL_WRAPPERS:
-        script = _prod_shell_scan(rest)[0]
-    elif head == "eval":
-        script = _audit_unwrap(head, rest)
+    return head, [word.translate(_BRACKET_UNMASK) for word in rest]
+
+
+# ── 다른 명령이 만든 글자를 셸이 돌린다 (원장 #1963 N06-e) ─────────────────────────────────────────────────────────────
+# echo · printf 가 낸 글자를 셸이 명령으로 읽는 세 자리 — 표준입력(`echo '…' | bash`), 셸 글자를 만드는 명령 치환
+# (`bash -c "$(echo '…')"`), 셸 · source 가 스크립트로 읽는 프로세스 치환(`source <(echo …)`). 그 글자도 셸 글자다.
+# Text echo/printf produce that a shell then reads as commands is shell text too.
+_ECHO_OPTION = re.compile(r"-[neE]+")
+_PRINTF_CONVERSION = re.compile(r"%%|%[-#0 +']*\d*(?:\.(\d*))?([diouxXeEfFgGaAcsbq])")
+_PROCESS_MARK = "N06eProcessSubstitution"
+
+
+def _printf_slot(found, args):
+    """printf 변환 하나가 쓰는 글자 — `%c` 는 첫 글자, 글자 변환의 정밀도는 자른다, 그 밖은 인자 그대로(넓게) / one conversion."""
+    if found.group(0) == "%%":
+        return "%"
+    arg = args.pop(0) if args else ""
+    precision, conversion = found.groups()
+    if conversion == "c":
+        return arg[:1]
+    return arg[:int(precision or 0)] if precision is not None and conversion in "sbq" else arg
+
+
+def _printf_filled(fmt, args):
+    """printf 가 서식을 채워 쓰는 글자 — 인자가 남으면 서식을 되풀이한다(bash 5.2 실측 `printf '%s' a b` → `ab`).
+    The text printf writes: the format filled, repeated while arguments remain."""
+    args, out = list(args), []
+    while True:
+        before = len(args)
+        out.append(_PRINTF_CONVERSION.sub(lambda found: _printf_slot(found, args), fmt))
+        if not args or len(args) == before:
+            return "".join(out)
+
+
+def _escapes_decoded(text):
+    """백슬래시 이스케이프를 푼 글자(echo -e · printf) / text with backslash escapes decoded."""
+    return _ANSI_C_ESCAPE.sub(_ansi_c_char, text)
+
+
+def _producer_words(stage):
+    """echo · printf 단계의 (머리, 글자 낱말, echo 가 줄을 바꾸는가) — 아니면 None / an echo or printf stage's words."""
+    head, rest = _guarded_head(stage)
+    newline = True
+    if head == "echo":
+        while rest and _ECHO_OPTION.fullmatch(rest[0]):
+            newline = newline and "n" not in rest[0]
+            rest = rest[1:]
+    elif head == "printf":
+        rest = rest[1:] if rest[:1] == ["--"] else rest
     else:
         return None
-    return script.translate(_BRACKET_UNMASK) if script else None
+    return head, rest, newline
+
+
+def _produced_texts(stage):
+    """echo · printf 가 낼 수 있는 글자 후보 — echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식 · 인자 하나하나와 서식을
+    채운 글자. 백슬래시가 있으면 이스케이프를 푼 글자도 후보다(`echo -e` · printf). 생산자 여럿을 이은 글자(`printf a; echo b`
+    — 치환 몸)는 이어 쓴 출력 그대로와 그것을 푼 글자다. 생산자가 아니면 빈 목록.
+    What echo/printf may write: joined words, or format, arguments and filled format; a sequence writes in turn."""
+    pieces = _bash_split(_ungrouped(stage), _SEGMENT_SEPARATORS)
+    words = [_producer_words(piece) for piece in pieces]
+    # 인자 없는 echo · printf 도 생산자다 — 줄바꿈 하나 · 빈 글자를 쓴다(Cursor #1998) / a bare echo or printf still writes
+    if not pieces or not all(words) or not any(rest for _head, rest, _newline in words):
+        return []
+    if len(words) > 1:
+        out = "".join(_written(head, rest, newline) for head, rest, newline in words)
+        return list(dict.fromkeys((out, _escapes_decoded(out))))
+    head, rest, _newline = words[0]
+    texts = list(dict.fromkeys([" ".join(rest)] if head == "echo" else [*rest, _printf_filled(rest[0], rest[1:])]))
+    return list(dict.fromkeys(texts + [_escapes_decoded(text) for text in texts if "\\" in text]))
+
+
+def _written(head, rest, newline):
+    """생산자 하나가 쓰는 글자 — 인자 없는 printf 는 아무것도 쓰지 않는다 / what one producer writes."""
+    if head == "echo":
+        return " ".join(rest) + "\n" * newline
+    return _printf_filled(rest[0], rest[1:]) if rest else ""
+
+
+def _reads_stdin_commands(stage):
+    """단계가 표준입력 글자를 명령으로 읽는가 — 셸 · `source /dev/stdin` · `bash -c "$(cat)"` · `eval "$(cat)"`.
+    Does the stage read its stdin as commands?"""
+    head, rest = _audit_stage_head(stage)
+    return _audit_reads_commands(head, rest) or _runs_piped_text(head, rest)
+
+
+def _produced_variants(stage):
+    """단계에서 몸이 echo · printf 인 치환을 그 글자로 바꾼 꼴들(프로세스 치환도 넓게 바꾼다 — 셸 · eval 의 그 자리는 이미
+    막히거나 스크립트 파일 자리라 판정이 같다) — 큰따옴표 안이면 큰따옴표 글자로, 밖이면 홑따옴표
+    낱말로 넣는다(`_substitutions` 는 홑따옴표 · 이스케이프 안을 건너뛴다). 바뀐 꼴이 판정 수 상한을 넘으면 상한 하나 위에서
+    자른다(셸 글자 판정이 상한으로 막는다).
+    The stage with each echo/printf command substitution replaced by what it writes, quoted for where it stands."""
+    variants, marks = [], _bash_quoting(stage)
+    for start, end, body, _kind in reversed(_substitutions(stage)):
+        produced = _produced_texts(body)
+        if not produced:
+            continue
+        if marks[start] == '"':
+            words = [re.sub(r'([\\"$`])', r"\\\1", text) for text in produced]
+        else:
+            words = ["'" + text.replace("'", "'\"'\"'") + "'" for text in produced]
+        variants = [variant[:start] + word + variant[end:] for variant in variants or [stage] for word in words]
+        variants = variants[:_CONTEXT["script_budget"] + 1]
+    return variants
+
+
+def _process_scripts(stage):
+    """셸 · source 가 스크립트로 읽는 프로세스 치환(`bash <(…)` · `source <(…)` · `. <(…)`)의 몸이 echo · printf 면 그 글자.
+    The text an echo/printf process substitution hands a shell or source as its script."""
+    scripts = []
+    for start, end, body, kind in _substitutions(stage):
+        produced = _produced_texts(body) if kind == "file" else []
+        head, rest = _audit_stage_head(stage[:start] + _PROCESS_MARK + stage[end:]) if produced else ("", [])
+        at = rest.index(_PROCESS_MARK) if _PROCESS_MARK in rest else -1
+        if at < 0:
+            continue
+        if head in ("source", ".") and at == (1 if rest[:1] == ["--"] else 0):
+            scripts += produced
+        # 그 자리가 첫 위치 인자이고 `-s` · `-` 로 표준입력을 읽지 않을 때만 스크립트다(Cursor #1998)
+        # the script only when it is the first positional and the shell does not read stdin (-s, -)
+        elif head in _PROD_SHELL_WRAPPERS and _prod_shell_scan(rest[:at]) == (None, True) \
+                and _prod_shell_scan(rest[:at + 1]) == (None, False):
+            scripts += produced
+    return scripts
+
+
+def _stage_scripts(stages):
+    """파이프라인 단계마다 (원문, 그 자리에서 셸이 돌리는 글자 목록) — 셸 글자(`_shell_script`)와 치환을 바꾼 꼴의 셸 글자 ·
+    프로세스 치환의 글자. 표준입력을 명령으로 읽는 단계는 앞 단계들의 echo · printf 가 낸 글자도 돌린다 — 사이 단계(`| cat |`)는
+    글자를 그대로 넘긴다고 넓게 본다(Cursor #1998).
+    Per stage: the raw stage and the texts a shell runs there; a stdin reader also runs upstream produced text."""
+    items, upstream = [], []
+    for stage in stages:
+        scripts = [_shell_script(variant) for variant in (stage, *_produced_variants(stage))] + _process_scripts(stage)
+        if upstream and _reads_stdin_commands(stage):
+            scripts += upstream
+        items.append((stage, list(dict.fromkeys(filter(None, scripts)))))
+        upstream += _produced_texts(stage)
+    return items
+
+
+_GROUP_OPENERS = frozenset(" \t\n;&|(")
+
+
+def _group_spans(text):
+    """따옴표 밖 맨 바깥 묶음 `{ …; }` · 부셸 `( … )` 의 (시작, 끝) — 치환 `$(` · `<(` · `>(` 의 괄호는 짝만 맞춘다.
+    Outermost unquoted `{ …; }` groups and `( … )` subshells; substitution parentheses are only paired."""
+    marks, spans, stack = _bash_quoting(text), [], []
+    for i, ch in enumerate(text):
+        if marks[i]:
+            continue
+        before = text[i - 1:i] or " "
+        if ch == "{" and before in _GROUP_OPENERS and text[i + 1:i + 2].isspace():
+            stack.append(("}", i, True))
+        elif ch == "(":
+            stack.append((")", i, before in _GROUP_OPENERS))
+        elif stack and ch == stack[-1][0] and (ch == ")" or before.isspace() or before == ";"):
+            _close, start, group = stack.pop()
+            if group and not stack:
+                spans.append((start, i + 1))
+    return spans
+
+
+def _ungrouped(text):
+    """글자 전체가 묶음 하나면 그 안 — 겹친 묶음도 깊이 상한까지 벗기고, 그보다 깊으면 막는다(Cursor #1998).
+    The inside of a text that is one whole group, peeled up to the depth limit; deeper is denied."""
+    for _ in range(_SHELL_SCRIPT_MAX_DEPTH):
+        stripped = text.strip().rstrip(";").rstrip()  # 안쪽 묶음 뒤의 `;` 는 구분자다 / a `;` after an inner group
+        if (0, len(stripped)) not in _group_spans(stripped):
+            return text
+        text = stripped[1:-1]
+    stripped = text.strip().rstrip(";").rstrip()
+    if (0, len(stripped)) in _group_spans(stripped):
+        raise _ShellTextTooDeep
+    return text
+
+
+def _grouped_variants(text):
+    """echo · printf 뿐인 묶음(`{ echo …; echo …; } | bash`)을 그 묶음이 쓰는 글자의 `printf %s` 로 바꾼 꼴들 — 세그먼트 나누기는
+    묶음 안의 `;` 에서 자르므로 묶음이 낸 글자가 파이프 뒤 셸에 닿지 않는다. 판정 수 상한 하나 위에서 자른다(치환과 같다).
+    The text with each producer-only group rewritten as one printf of what it writes; cut one past the budget."""
+    variants = []
+    for start, end in reversed(_group_spans(text)):
+        group = text[start:end]
+        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in _produced_texts(group)]
+        words = words or _group_readers(group)
+        if words:
+            variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
+            variants = variants[:_CONTEXT["script_budget"] + 1]
+    return variants
+
+
+def _group_readers(group):
+    """묶음 안에서 표준입력을 명령으로 읽는 명령들 — 묶음 자리에 그 명령을 둔 꼴로 본다(`… | { cd src; bash; }` → `… | bash`).
+    세그먼트 나누기는 묶음 안의 `;` 에서 자르므로 앞 단계의 글자가 그 셸에 닿지 않았다(Grok 4회차).
+    The commands inside a group that read stdin as commands; each stands in for the group."""
+    parts = (part.strip() for part in _bash_split(_ungrouped(group), _SEGMENT_SEPARATORS))
+    return [part for part in parts if part and _reads_stdin_commands(part)]
 
 
 def _shell_script_reads(text):
     """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
     세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
-    단계가 깊이를 먹지 않는다. ANSI-C · 로캘 따옴표는 Bash 처럼 먼저 푼다. 깊이 · 판정 수 상한을 넘으면 막는다.
+    단계가 깊이를 먹지 않는다. echo · printf 뿐인 묶음은 먼저 한 단계로 바꿔 본다. 깊이 · 판정 수 상한을 넘으면 막는다. ANSI-C ·
+    로캘 따옴표는 `_decide_bash_forms` 가 명령마다(셸 글자 포함) 푼 꼴을 다시 판정한다.
     The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
-    for segment in _bash_split(_ansi_c_decoded(text), _SEGMENT_SEPARATORS):
-        stages = _bash_split(segment, ("|&", "|"))
-        scripts = [_shell_script(stage) for stage in stages]
-        if not any(scripts):
+    try:
+        return _shell_script_reads_within(text)
+    except _ShellTextTooDeep:  # 상한보다 깊은 묶음 — 예외로 새면 «판정 불가» 라 통과한다 / an escaped exception would allow
+        return _SHELL_SCRIPT_TOO_DEEP
+
+
+def _shell_script_reads_within(text):
+    """`_shell_script_reads` 의 본체 — 너무 깊은 묶음은 예외로 올린다 / the body; groups past the limit raise."""
+    variants = _grouped_variants(text)
+    if variants and len(variants) > _CONTEXT["script_budget"]:
+        return _SHELL_SCRIPT_TOO_DEEP
+    found = next(filter(None, map(_shell_script_reads, variants)), None)
+    if found:
+        return found
+    # 치환 몸 안의 구분자에서는 자르지 않는다(`source <(echo a; echo b)`) / never cut at a separator inside a substitution
+    for segment in _split_outside_substitutions(text, lambda part: _bash_split(part, _SEGMENT_SEPARATORS)):
+        items = _stage_scripts(_bash_split(segment, ("|&", "|")))
+        if not any(scripts for _stage, scripts in items):
             continue
-        texts = [script for script in scripts if script]
-        choices = [_bash_split(script, _SEGMENT_SEPARATORS) if script else [stage]
-                   for stage, script in zip(stages, scripts)] if len(stages) > 1 else []
+        texts = [script for _stage, scripts in items for script in scripts]
+        choices = [list(dict.fromkeys(part for script in scripts for part in _bash_split(script, _SEGMENT_SEPARATORS)))
+                   if scripts else [stage] for stage, scripts in items] if len(items) > 1 else []
         count = len(texts) + (math.prod(map(len, choices)) if choices else 0)
         if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH or count > _CONTEXT["script_budget"]:
             return _SHELL_SCRIPT_TOO_DEEP
