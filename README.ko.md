@@ -429,7 +429,7 @@ Squash 머지는 따로 켜는 스위치입니다(켜면 75점 이상에서 머�
 
 ```mermaid
 flowchart TD
-    pr(["PR 분석 결과"]) --> hold{"정적 분석 미완료,<br/>AI 리뷰 실패 · 잘림,<br/>PR 이 그새 바뀜?"}
+    pr(["PR 분석 결과"]) --> hold{"정적 분석 미완료,<br/>AI 실패 · 잘림,<br/>PR 이 그새 바뀜?"}
     hold -- "있음" --> stop(["멈춤 — 알리기만"])
     hold -- "없음" --> mode{"승인 방식"}
     mode -- "disabled" --> report(["알리기만"])
@@ -438,7 +438,7 @@ flowchart TD
     th -- "거절 기준 미만" --> changes["변경 요청"]
     th -- "그 사이" --> leave["그대로 둠"]
     mode -- "semi-auto" --> tg["Telegram 버튼 —<br/>직접 결정"]
-    pr --> merge{"Squash 머지가 켜져 있고<br/>머지 기준 이상?"}
+    pr --> merge{"Squash 머지가<br/>켜져 있고<br/>머지 기준 이상?"}
     merge -- "예, 머지를 막는 까닭 없음" --> squash["Squash 머지<br/>(CI 가 도는 동안 재시도)"]
     merge -- "아니오" --> nomerge(["머지하지 않음"])
 ```
