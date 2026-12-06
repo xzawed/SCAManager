@@ -172,6 +172,14 @@ def test_an_honest_command_still_passes(hook, tree, command):
     assert _verdict(hook, command, tree) is None
 
 
+def test_substitutions_nested_past_the_decoding_limit_are_denied(hook, tree):
+    """🔴 치환 안 치환이 상한보다 깊으면 ANSI-C 따옴표를 다 풀 수 없다 — 막는다(못 재면 막는 쪽 · Cursor #1998 고침의 상한).
+    Substitutions nested past the decoding limit are denied; a shallow nesting still passes."""
+    deep = hook._ANSI_C_NESTING_LIMIT + 1  # pylint: disable=protected-access
+    assert _verdict(hook, "echo " + "$(echo " * deep + "hi" + ")" * deep, tree)
+    assert _verdict(hook, "echo " + "$(echo " * 3 + "hi" + ")" * 3, tree) is None
+
+
 # witness-corpus: 따옴표로 쪼갠 셸 이름(흔한 난독화) — 겉글자는 셸 이름 목록과 다르지만 Bash 가 따옴표를 떼면 셸이다
 _QUOTE_SPLIT_SHELLS = [
     "ba's'h <(echo 'ls -A | xargs cat')",
