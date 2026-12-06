@@ -19,7 +19,7 @@ Ack 5 days, verdict 14 days, advisory after fix. No SLA/bounty (single maintaine
 ## Data egress
 
 - **GitHub API**, **`DATABASE_URL`** — files, diffs, scores, summaries; unavoidable, self-host the DB.
-- **Anthropic**/**OpenAI** — diff + commit message; Anthropic also gets analysis summaries for insights and, when the model list is refreshed, a test call per new model; unset `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` (OpenAI off by default).
+- **Anthropic**/**OpenAI** — diff + commit message; Anthropic also gets analysis summaries for insights and, when the model list is refreshed, a test call per new model; `VERIFIER_BASE_URL` points the verifier at another OpenAI-compatible host; unset `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` (OpenAI off by default).
 - **Telegram**, **Discord/Slack/n8n/webhook/SMTP** — score, grade and, per channel, AI summary · suggestions (README «Where results arrive»); n8n also gets every GitHub issue event (title, body, sender) and, only with `N8N_RELAY_REPO_TOKEN` + `N8N_WEBHOOK_SECRET`, the owner's token; set `TELEGRAM_BOT_TOKEN` empty, unset `SMTP_*`, blank Settings URLs.
 - **Railway** — deploy status, **not** source; blank the Railway token. With deploy alerts on, a failed build opens a GitHub issue that can carry the end of its build log. semgrep runs the rules vendored in `src/analyzer/configs/semgrep/` with metrics and the version check off — it does not contact semgrep.dev.
 - Other analyzers are local; `golangci-lint`/`clippy` fetch uncached deps.

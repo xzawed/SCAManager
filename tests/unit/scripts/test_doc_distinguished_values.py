@@ -439,6 +439,8 @@ _README_NUMBER_SENTENCES = {
         (r"\*\*(\d+)\*\* of those also have a dedicated static", ("static_languages",)),
         (r"the Docker image runs one for \*\*(\d+)\*\* of them", ("image_languages",)),
         (r"The image installs solc \*\*([\d.]+)\*\* only", ("image_solc",)),
+        # 프리셋 표 줄 — 값은 `test_the_preset_table_matches_the_settings_page` 가 설정 화면에서 잰다
+        (r"(?m)^\| \*\*(?:Minimal|Standard|Strict)\*\* \|.*$", ()),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
         (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
         (r"\*\*(\d+)\*\*: an? ([A-F]), never an? ([A-F])\.", ("no_ai_cap", "cap_grade", "top_grade")),
@@ -474,6 +476,7 @@ _README_NUMBER_SENTENCES = {
         (r"그중 \*\*(\d+)개\*\*는 전담 정적 분석기", ("static_languages",)),
         (r"Docker 이미지에서는 그중 \*\*(\d+)개\*\* 언어의 분석기가 실제로", ("image_languages",)),
         (r"이미지는 solc \*\*([\d.]+)\*\* 하나만", ("image_solc",)),
+        (r"(?m)^\| \*\*(?:최소|표준|엄격)\*\* \|.*$", ()),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
         (r"([A-F]) 가 아니라\s+([A-F]) 입니다", ("top_grade", "cap_grade")),
@@ -515,12 +518,16 @@ def _visible(text: str) -> str:
 
 
 def readme_language_list(text: str, label: str) -> set[str] | None:
-    """`label` 뒤 첫 코드 조각을 `·` 로 나눈 언어 집합 — 머리가 없으면 None(못 재면 red).
-    The language set in the first code span after `label`; None when the label is absent."""
-    m = re.search(re.escape(label) + r"\s*`([^`]+)`", _visible(text))
-    if not m:
+    """`label` 뒤 코드 조각을 `·` 로 나눈 언어 집합 — 머리가 없으면 None(못 재면 red). 같은 머리의 목록이 여럿이면
+    모두 같아야 한다 — 다르면 어느 쪽과도 맞지 않는 표식을 돌려 시험이 red 가 된다(첫 사본만 재면 둘째가 늙는다).
+    The language set after `label`; None when absent; every copy under the same label must agree."""
+    copies = [{part.strip() for part in m.group(1).split("·") if part.strip()}
+              for m in re.finditer(re.escape(label) + r"\s*`([^`]+)`", _visible(text))]
+    if not copies:
         return None
-    return {part.strip() for part in m.group(1).split("·") if part.strip()}
+    if any(copy != copies[0] for copy in copies[1:]):
+        return {"(같은 머리의 목록 사본이 서로 다르다)"}
+    return copies[0]
 
 
 def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> list[str]:
@@ -591,6 +598,11 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
     hidden = (f"<!-- {labels['image']} `{' · '.join(sorted(image))}` -->\n"
               f"{labels['image']} `{' · '.join(sorted(image | {moved}))}`")
     assert readme_language_list(hidden, labels["image"]) == image | {moved}
+    # 같은 머리의 둘째 목록이 낡았으면 첫 목록이 옳아도 어긋난다 / a stale second copy is caught
+    stale = (f"{labels['image']} `{' · '.join(sorted(image))}`\n\n"
+             f"{labels['image']} `{' · '.join(sorted(image | {moved}))}`")
+    assert readme_language_list(stale, labels["image"]) != image
+    assert readme_language_list(stale + "\n" + stale, labels["image"]) != image
 
 
 # 점수와 무관한 같은 숫자 — 닫기에서 뺀다 / the same digits with nothing to do with scores
@@ -687,8 +699,12 @@ _SENSITIVE_ROW = {
 def _sample_path(span: str) -> str:
     """README 의 이름 조각을 가드에 넣을 경로로 — 폴더는 그 안의 파일, `*` 는 실제 이름 하나.
     Turn a name from the README into a path to probe the guard with."""
-    name = span.replace("*", "-dev")
-    return name + "sample.py" if name.endswith("/") else name
+    if span.endswith("/"):
+        return span + "sample.py"
+    name = span.replace(".*", ".py")
+    if name.endswith("*"):
+        name = name[:-1] + "-dev.py"
+    return name.replace("*", "-dev")
 
 
 def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list[str]:
@@ -766,3 +782,108 @@ def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():
     caret = {"solidity": "pragma solidity ^0.8.0;\n"}
     assert "solidity" in image_with(inputs["binaries"], ["0.8.20"], caret)
     assert "solidity" not in image_with(inputs["binaries"], ["0.4.26"], caret)
+
+
+def uncovered_sensitive_patterns(text: str, row_key: str, unheld_label: str) -> list[str]:
+    """가드의 패턴 중 README 줄의 «보류함» 이름 어느 것으로도 걸리지 않는 것 — 줄이 가드가 보류하는 부류를 빼먹은 곳.
+    The guard's patterns that no name the README lists as held would trigger."""
+    from src.gate.sensitive_paths import _SENSITIVE_PATTERNS  # noqa: PLC0415  # pylint: disable=import-outside-toplevel,protected-access
+
+    rows = [line for line in _visible(text).splitlines() if row_key in line and line.startswith("|")]
+    if len(rows) != 1 or unheld_label not in rows[0]:
+        return [f"줄을 못 찾음: {row_key} · {unheld_label}"]
+    samples = [_sample_path(span) for span in re.findall(r"`([^`]+)`", rows[0].partition(unheld_label)[0])]
+    assert _SENSITIVE_PATTERNS and samples, "패턴이나 이름이 비었다 — 계기가 비었다"
+    return [p.pattern for p in _SENSITIVE_PATTERNS if not any(p.search(sample) for sample in samples)]
+
+
+@pytest.mark.parametrize("readme", sorted(_SENSITIVE_ROW))
+def test_the_sensitive_path_row_covers_every_pattern_the_gate_holds(readme):
+    """닫기 — 가드가 보류하는 패턴마다 README 줄에 그 패턴에 걸리는 이름이 있다. «SCAManager 자체 파일» 처럼 뭉뚱그리면
+    고객 리포의 `models/user.py` 가 보류되는 것을 읽는 사람이 예측할 수 없다.
+    Closure: every pattern the gate holds has a name in the README row that triggers it."""
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    assert uncovered_sensitive_patterns(text, *_SENSITIVE_ROW[readme]) == []
+
+
+def test_the_sensitive_pattern_closure_flips():
+    """뒤집기 — 줄에서 이름 하나를 빼면 그 이름만 걸던 패턴이 드러난다 / dropping a name exposes its pattern."""
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    dropped = text.replace("`alembic.ini`, ", "")
+    assert dropped != text
+    assert any("alembic" in pattern and "ini" in pattern
+               for pattern in uncovered_sensitive_patterns(dropped, *_SENSITIVE_ROW["README.md"]))
+
+
+def _settings_presets() -> dict[str, dict]:
+    """설정 화면의 프리셋 — `src/templates/settings.html` 의 `var PRESETS` 객체를 읽는다(값: 참 · 거짓 · 정수 · 글자).
+    The presets the settings page applies, read from its `var PRESETS` object."""
+    html = (_ROOT / "src" / "templates" / "settings.html").read_text(encoding="utf-8")
+    block = re.search(r"var PRESETS = \{(.*?)\n\s*\};", html, re.DOTALL)
+    assert block, "설정 화면에서 PRESETS 를 못 찾았다 — 계기가 비었다"
+    presets: dict[str, dict] = {}
+    for name, body in re.findall(r"(\w+): \{([^}]*)\}", block.group(1)):
+        values: dict = {}
+        for key, raw in re.findall(r"(\w+): ([^,\n]+),", body):
+            raw = raw.strip()
+            values[key] = (raw == "true") if raw in ("true", "false") else int(raw) if raw.isdigit() else raw.strip("'\"")
+        presets[name] = values
+    return presets
+
+
+# 프리셋 표의 낱말 — README 별 / the preset table's words per README
+_PRESET_WORDS = {
+    "README.md": {"names": {"minimal": "Minimal", "standard": "Standard", "strict": "Strict"},
+                  "mode": {"disabled": "Off", "auto": "Automatic"}, True: "On", False: "Off"},
+    "README.ko.md": {"names": {"minimal": "최소", "standard": "표준", "strict": "엄격"},
+                     "mode": {"disabled": "끔", "auto": "자동"}, True: "켬", False: "끔"},
+}
+
+
+def preset_row_mismatches(text: str, words: dict, presets: dict[str, dict]) -> list[str]:
+    """프리셋 줄마다 칸(승인 · 자동 머지 · 기준 셋 · PR 코멘트 · 커밋 코멘트 · GitHub 이슈 · Railway 빌드 알림)을 설정 화면의
+    값과 견준다. 줄이 없거나 둘이면 어긋남이다(못 재면 red).
+    Compare each preset row's cells with what the settings page applies."""
+    wrong = []
+    for key, preset in presets.items():
+        name = words["names"][key]
+        rows = [line for line in _visible(text).splitlines() if line.startswith(f"| **{name}** |")]
+        if len(rows) != 1:
+            wrong.append(f"{name}: 줄 {len(rows)}개")
+            continue
+        cells = [cell.strip() for cell in rows[0].strip().strip("|").split("|")][1:]
+        expected = [
+            words["mode"][preset["approve_mode"]], words[preset["auto_merge"]],
+            f"{preset['approve_threshold']} · {preset['reject_threshold']} · {preset['merge_threshold']}",
+            words[preset["pr_review_comment"]], words[preset["commit_comment"]], words[preset["create_issue"]],
+            words[preset["railway_deploy_alerts"]],
+        ]
+        if cells != expected:
+            wrong.append(f"{name}: README {cells} ≠ 설정 화면 {expected}")
+    return wrong
+
+
+@pytest.mark.parametrize("readme", sorted(_PRESET_WORDS))
+def test_the_preset_table_matches_the_settings_page(readme):
+    """README 프리셋 표의 칸은 설정 화면이 그 프리셋으로 채우는 값과 같다 — «균형 잡힌 기본값» 같은 요약은 자동 승인이
+    켜지는지 알려 주지 않는다.
+    Every cell of the preset table equals what the settings page applies for that preset."""
+    presets = _settings_presets()
+    assert set(presets) == set(_PRESET_WORDS[readme]["names"])
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    assert preset_row_mismatches(text, _PRESET_WORDS[readme], presets) == []
+
+
+def test_the_preset_check_flips():
+    """뒤집기 — 표준 프리셋의 승인 칸을 «끔» 으로 적거나, 설정 화면이 자동 머지를 켜면 잡는다.
+    Flip: a wrong approval cell, or a settings page that changes a preset, is caught."""
+    presets = _settings_presets()
+    words = _PRESET_WORDS["README.md"]
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    assert preset_row_mismatches(text, words, presets) == []
+    wrong = text.replace("| **Standard** | Automatic |", "| **Standard** | Off |")
+    assert wrong != text
+    assert preset_row_mismatches(wrong, words, presets)
+    changed = {key: dict(value) for key, value in presets.items()}
+    changed["standard"]["auto_merge"] = True
+    assert preset_row_mismatches(text, words, changed)

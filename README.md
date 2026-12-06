@@ -211,12 +211,14 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions — plus weekly reports, score-trend and stuck-analysis alerts, merge failures and replies to `/stats` | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (title, body, sender — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
 | **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
 | **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
+
+Discord, Slack, webhook and n8n URLs must be public `https://` addresses: the settings page refuses `http://` and private or loopback IP addresses, and nothing is sent to a host name that resolves to one.
 
 Every channel carries the same warning when a score is unreliable (static analysis incomplete, a
 language no analyzer or only the generic scanner saw, AI review missing or failed). Channels are independent of one another, so a webhook that starts
@@ -466,8 +468,8 @@ Some results never act on GitHub, whatever the score:
 | static analysis is **incomplete** | A required analyzer was missing or timed out — the score did not see everything |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
-| the change touches **sensitive paths** (merge only) | Files whose names start with a security word (auth, session, login, token, password, permission, secret …) and `auth/` folders; `main.py`; `.github/workflows/`; migrations in `alembic/` or `migrations/`; a file named exactly `Dockerfile`, and `.dockerignore`; `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and a fixed list of SCAManager's own security files. Not held: `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod` |
-| the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge |
+| the change touches **sensitive paths** (merge only) | In any repository, not only SCAManager's own: file names starting with `auth*`, `oauth*`, `oidc*`, `saml*`, `session*`, `login*`, `logout*`, `token*`, `jwt*`, `secret*`, `credential*`, `password*`, `passwd*`, `permission*`, `rbac*` or `acl*`; `crypto.*`, `secrets.*`, `credentials.*`; anything under `auth/`, `alembic/`, `migrations/` or `.github/workflows/`; `main.py`, `logging_config.py`, `alembic.ini`, a file named exactly `Dockerfile`, `.dockerignore`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and paths shaped like SCAManager's own security files — `models/user.py`, `api/users.py`, `api/repos.py`, `api/hook.py`, `api/internal_cron.py`, `ui/routes/settings.py`, `ui/routes/add_repo.py`, `webhook/validator.py`, `webhook/providers/*.py`, `gate/telegram_gate.py`, `notifier/n8n.py`, `notifier/_http.py`, `shared/log_safety.py`, `shared/ssrf.py`, `shared/secure_compare.py`. Not held: `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod`, `my_secrets.py` |
+| the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge — and the merge also stops when that check fails or the diff is too large to send |
 
 <details>
 <summary><b>Before you use <code>semi-auto</code></b></summary>
@@ -572,13 +574,14 @@ jobs assume a single instance. The
 `.env.example` ships with working example values for most settings, but **`SESSION_SECRET` is
 deliberately empty and the app will not start until you fill it** — in every environment, not just
 production. Fill that and point `DATABASE_URL` at a real database, and it boots — the other
-required values (Telegram) already have working examples.
+required values (Telegram) have placeholders that let it start — but with them every analysis is still
+sent to Telegram, which rejects the placeholder token. Leave `TELEGRAM_BOT_TOKEN` empty to send nothing.
 
 | Variable | Why |
 |---|---|
 | **`SESSION_SECRET`** | Generate one with `openssl rand -hex 32`. Until it is set, startup fails with `SESSION_SECRET must be at least 32 characters long` — there is no development fallback. |
 | **`DATABASE_URL`** | Your PostgreSQL. |
-| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Required to start. The example values let a local run boot. |
+| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Both variables must exist to start. The placeholders let a local run boot but still send each analysis to Telegram; an empty `TELEGRAM_BOT_TOKEN` switches it off. |
 | **`ANTHROPIC_API_KEY`** | Without it the server runs no AI review, and no score can exceed 89 (a pre-push hook check that sends its own review is the exception). |
 | **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | From a GitHub OAuth app, for signing in to the web UI. |
 | **`APP_BASE_URL`** | The public `https://` address. It decides the OAuth callback and the webhook address, and an `https://` value switches on production mode. |
@@ -647,11 +650,13 @@ most common AI suggestions, and a short diagnosis that Claude writes from those 
 Each repository has its own settings page, in a simple view (the essentials) and an advanced view
 (everything). Three presets fill it in one click — you still press **Save**:
 
-| Preset | In short |
-|---|---|
-| **Minimal** | A PR comment only — the least intervention |
-| **Standard** | Balanced defaults |
-| **Strict** | Security and quality first — turns on automatic approval and merging |
+| Preset | Approval | Auto-merge | Approve ≥ · request changes < · merge ≥ | PR comment | Commit comment | GitHub issue | Railway build alerts |
+|---|---|---|---|---|---|---|---|
+| **Minimal** | Off | Off | 75 · 50 · 75 | On | Off | Off | Off |
+| **Standard** | Automatic | Off | 75 · 50 · 75 | On | On | Off | On |
+| **Strict** | Automatic | On | 85 · 60 · 85 | On | On | On | On |
+
+A preset sets only these switches and thresholds. It leaves the Discord, Slack, email, webhook and n8n settings and the server-wide Telegram bot as they are — so **Minimal** is not silent while those are on, and **Standard** already approves and requests changes on its own.
 
 ### The CLI
 
@@ -773,7 +778,7 @@ flowchart LR
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
 | **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; when the model list is refreshed, a short fixed test call to each newly listed Claude model |
 | **Any notification channel you turn on** | What that channel's row in [Where results arrive](#where-results-arrive) lists |
-| **OpenAI** | Only if you enable the optional second-opinion verifier — then it also receives the diff |
+| **OpenAI** | Only if you enable the optional second-opinion verifier — then it also receives the diff. With `VERIFIER_BASE_URL` set, that goes to the OpenAI-compatible service at that address instead |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full list, and how to switch each one off.
 
