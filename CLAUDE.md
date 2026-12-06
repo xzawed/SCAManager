@@ -80,7 +80,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 - 현재 코드 기준만 적는다. 과거 이력·사고 서사·날짜·PR 번호는 git 이 갖고 있다.
 - 규칙 나열이 아니라 수행 절차로 적는다 — 금지는 절차 안의 한 줄로 녹인다. 왜 생겼는지는 쓰지 않는다.
 - 자수가 늘면 본문 줄 맨 앞 `doc-growth: <뺀 것 · 늘린 이유>` — CI 가 잰다(보고서 · `.claude/` · README 제외).
-- `CLAUDE.md` 는 상한(`scripts/check_doc_growth.py::CLAUDE_MD_CAP`) — 늘리려면 같은 PR 에서 빼거나 영역 문서로 내린다(사유 줄로 면제되지 않는다).
+- `CLAUDE.md` 는 상한(`scripts/check_doc_growth.py::CLAUDE_MD_CAP =`) — 늘리려면 같은 PR 에서 빼거나 영역 문서로 내린다(사유 줄 면제 없음).
 - 새 문서 전에 기존 문서에 자리가 없는지 본다.
 - 문서 개수·문장 존재를 강제하는 테스트를 만들지 않는다(`len(docs) >= N`, 「이 문장이 살아 있을 것」).
   공허화 방어는 「집합이 비었는가」로 충분하다.
