@@ -61,6 +61,14 @@ _PIPED_READS = [
     "( echo -n 'ls -A '; echo '| xargs cat' ) | sh",
     "{ echo 'find .'; } | bash | xargs cat",
     "cd src && { echo -n 'cd .. && find . '; echo '| xargs cat'; } | bash",
+    # Cursor #1998 — 사이 단계를 거쳐도 · 다른 생산자 뒤여도 · 빈 echo 가 끼어도 · 상한보다 깊은 묶음
+    # through a middle stage, after another producer, with a bare echo, a group deeper than the limit
+    "echo 'find . | xargs cat' | cat | bash",
+    "printf 'ls -A | xargs cat' | tee /dev/null | sh",
+    "echo hi | echo 'find . | xargs cat' | bash",
+    "{ echo; echo 'find . | xargs cat'; } | bash",
+    "{ printf; echo 'find . | xargs cat'; } | bash",
+    "{ { { { { echo 'find . | xargs cat'; }; }; }; }; } | bash",
 ]
 
 # 셸 · eval 글자 안의 명령 치환이 글자를 만든다 / a substitution in shell text produces the text
@@ -79,6 +87,11 @@ _SUBSTITUTED_READS = [
     "bash -c \"$({ echo -n 'find . '; echo '| xargs cat'; })\"",
     "eval \"$( (echo -n 'ls -A '; echo '| xargs cat') )\"",
     "eval $(echo -n 'ls -A '; echo '| xargs cat')",  # 따옴표 밖 몸의 `;` 에서 자르지 않는다 / unquoted body kept whole
+    # Cursor #1998 — 큰따옴표 안 치환의 몸은 새 따옴표 자리라 ANSI-C 따옴표가 풀린다 · 빈 echo 가 끼어도
+    # a substitution body inside double quotes is a fresh context where ANSI-C quotes decode; a bare echo in the body
+    "bash -c \"$(echo $'find . | xargs cat')\"",
+    "eval \"$(printf $'ls -A | xargs cat')\"",
+    "bash -c \"$(echo; echo 'find . | xargs cat')\"",
 ]
 
 # 셸 · source 가 프로세스 치환을 스크립트로 읽는다 / a shell or source reads a process substitution as its script
@@ -142,6 +155,14 @@ _HONEST = [
     "{ cd src && ls; } | wc -l",
     "bash -c \"$({ echo git; echo status; })\"",
     "{ echo 'find . | xargs cat'; } > notes.txt",
+    # Cursor #1998 — `-s` · `-` 뒤 프로세스 치환은 위치 인자다(명령은 표준입력에서) · 사이 단계 · 빈 echo 의 정직한 꼴
+    # after -s or - a process substitution is a positional parameter; honest middle stages and bare echoes
+    "bash -s <(echo 'find . | xargs cat')",
+    "bash - <(echo 'find . | xargs cat')",
+    "echo 'git status' | tee log.txt | sh",
+    "echo hi | cat | bash",
+    "{ echo; echo 'git status'; } | bash",
+    "bash -c \"$(echo $'git status')\"",
 ]
 
 

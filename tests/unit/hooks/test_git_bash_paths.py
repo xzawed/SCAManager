@@ -60,14 +60,14 @@ def test_a_root_path_is_unknown_without_cygpath(on_windows, monkeypatch):
     assert [git_bash_paths.git_bash_to_windows(p) for p in ("/usr/bin/env", "/tmp/body.md")] == [None, None]
 
 
-def _unreadable_cygpath(monkeypatch):
+def _unreadable_cygpath(monkeypatch, answer=None):
     """cygpath 의 답을 못 읽은 Windows — Python 은 출력을 디코딩하지 못하면 예외 없이 stdout 을 None 으로 준다(읽는 스레드가 죽는다).
-    Windows where cygpath's answer cannot be decoded: Python then hands back stdout None."""
+    Windows where cygpath's answer cannot be decoded: Python then hands back stdout None (or the given answer)."""
     real = git_bash_paths.subprocess.run
 
     def run(args, *rest, **kwargs):
         if args[:1] == ["cygpath"]:
-            return git_bash_paths.subprocess.CompletedProcess(args, 0, stdout=None, stderr=None)
+            return git_bash_paths.subprocess.CompletedProcess(args, 0, stdout=answer, stderr=None)
         return real(args, *rest, **kwargs)  # pylint: disable=subprocess-run-check
 
     monkeypatch.setattr(git_bash_paths, "_ON_WINDOWS", True)
@@ -90,6 +90,13 @@ def test_a_segment_after_an_unreadable_cygpath_answer_is_still_judged(tmp_path, 
     _unreadable_cygpath(monkeypatch)
     jq = '"\\(.number) commits=\\(.commits|length) files=\\([.files[].path]|join(","))"'
     assert hook.decide_with_hint(f"gh pr view 1 -q '{jq}'; find . | xargs cat", str(tmp_path), "bash")
+
+
+def test_a_replaced_cygpath_answer_is_unknown(monkeypatch):
+    """🔴 UTF-8 로 못 읽은 바이트는 U+FFFD 로 바뀐다 — 그 경로는 실제 폴더가 아니니 모름이다(Cursor #1998 Bugbot Low).
+    An answer with replaced bytes is not a real folder; it is unknown."""
+    _unreadable_cygpath(monkeypatch, "C:/Program Files/Git/u\ufffdsr\n")
+    assert git_bash_paths.git_bash_to_windows("/usr/bin/env") is None
 
 
 def test_a_top_folder_the_os_cannot_pass_is_unknown_not_an_exception():

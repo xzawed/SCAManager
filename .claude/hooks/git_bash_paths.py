@@ -32,7 +32,8 @@ def _mount(top: str) -> str | None:
     except (OSError, ValueError, subprocess.SubprocessError):  # ValueError = NUL 이 든 인자 / an argument with NUL
         return None
     folder = (done.stdout or "").strip().rstrip("/")
-    return folder if done.returncode == 0 and folder else None
+    # 못 읽은 바이트는 U+FFFD 로 바뀐다 — 그런 경로는 실제 폴더가 아니다(Cursor #1998) / replaced bytes are no real folder
+    return folder if done.returncode == 0 and folder and "�" not in folder else None
 
 
 def git_bash_to_windows(path: str) -> str | None:
