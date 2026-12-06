@@ -2786,7 +2786,7 @@ def _group_spans(text):
 def _ungrouped(text):
     """글자 전체가 묶음 하나면 그 안 — 겹친 묶음도 깊이 상한까지 벗긴다 / the inside of a text that is one whole group."""
     for _ in range(_SHELL_SCRIPT_MAX_DEPTH):
-        stripped = text.strip()
+        stripped = text.strip().rstrip(";").rstrip()  # 안쪽 묶음 뒤의 `;` 는 구분자다 / a `;` after an inner group
         if (0, len(stripped)) not in _group_spans(stripped):
             return text
         text = stripped[1:-1]
