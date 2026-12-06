@@ -46,11 +46,8 @@ py -3 scripts/pre_push_gate.py      # CI 가드를 로컬에서 (--full: pylint�
 py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다)
 ```
 
-`make` 이 없는 환경(Windows 등)에서는 `Makefile` 의 그 타깃 명령을 그대로 친다 — `make X` 실패는 환경 문제다.
-
-최초 설정: `cp .env.example .env` → `.env` 의 `SESSION_SECRET` 에 `openssl rand -hex 32` 값(없거나 32자 미만이면 import 에서 멈춘다)
-→ `py -3 -m pip install -r requirements-dev.txt` · semgrep 은 자기 venv(`py -3 scripts/install_semgrep.py` — Makefile `install` 이 부른다)
-→ `npm install && npm run build` → `py -3 -m pre_commit install` → `py -3 -m uvicorn src.main:app --reload`
+최초 설정(`SESSION_SECRET` 이 없으면 import 에서 멈춘다) · `make` 없는 환경(`make X` 실패는 환경 문제 — `Makefile` 타깃을 그대로 친다)
+= [README](README.md) «Running the server».
 
 ## 협업 규칙
 
@@ -82,7 +79,8 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 
 - 현재 코드 기준만 적는다. 과거 이력·사고 서사·날짜·PR 번호는 git 이 갖고 있다.
 - 규칙 나열이 아니라 수행 절차로 적는다 — 금지는 절차 안의 한 줄로 녹인다. 왜 생겼는지는 쓰지 않는다.
-- 자수가 늘면 본문 줄 맨 앞 `doc-growth: <뺀 것 · 늘린 이유>` — CI 가 잰다(보고서 · `.claude/` 제외).
+- 자수가 늘면 본문 줄 맨 앞 `doc-growth: <뺀 것 · 늘린 이유>` — CI 가 잰다(보고서 · `.claude/` · README 제외).
+- `CLAUDE.md` 는 상한(`scripts/check_doc_growth.py::CLAUDE_MD_CAP =`) — 늘리려면 같은 PR 에서 빼거나 영역 문서로 내린다(사유 줄 면제 없음).
 - 새 문서 전에 기존 문서에 자리가 없는지 본다.
 - 문서 개수·문장 존재를 강제하는 테스트를 만들지 않는다(`len(docs) >= N`, 「이 문장이 살아 있을 것」).
   공허화 방어는 「집합이 비었는가」로 충분하다.
