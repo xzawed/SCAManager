@@ -995,3 +995,22 @@ def test_the_solc_reader_takes_every_version():
     assert _solc_versions("RUN solc-select install 0.8.20 0.8.24 \\\n && solc-select use 0.8.20\n") == ["0.8.20", "0.8.24"]
     assert _solc_versions("RUN solc-select install 0.8.20\nRUN solc-select install 0.7.6\n") == ["0.8.20", "0.7.6"]
     assert _solc_versions("RUN pip install slither-analyzer\n") == []
+
+
+def test_the_prefix_notation_catches_a_guard_that_matches_mid_name():
+    """뒤집기 — `auth*.ext` 는 auth 로 «시작» 하는 이름이다. 가드가 이름 가운데의 토큰까지 잡게 바뀌면, «보류하지 않는 것»
+    에 그런 이름이 없어도 표기 밖 견본(`xauth.py`)이 잡는다.
+    Flip: a guard that matches the token mid-name is caught by the near-miss alone."""
+    from src.gate import sensitive_paths  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    original = (_ROOT / "README.md").read_text(encoding="utf-8")
+    text = original.replace(", `my_secrets.py`", "")
+    assert text != original
+    key, label = _SENSITIVE_ROW["README.md"]
+    assert sensitive_row_mismatches(text, key, label) == []
+    mid_name = tuple(re.compile(p.pattern.replace("(^|/)(auth|", "(^|/)[^/]*(auth|"), re.IGNORECASE)
+                     for p in sensitive_paths._SENSITIVE_PATTERNS)  # pylint: disable=protected-access
+    assert any("[^/]*(auth|" in p.pattern for p in mid_name)
+    with mock.patch.object(sensitive_paths, "_SENSITIVE_PATTERNS", mid_name):
+        wrong = sensitive_row_mismatches(text, key, label)
+    assert any(w.startswith("표기 밖인데 보류됨: auth*.ext") for w in wrong)
