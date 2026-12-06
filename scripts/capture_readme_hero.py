@@ -116,6 +116,8 @@ SHOTS: tuple[Shot, ...] = (
 )
 _CARDS_IN_CLIP = 3
 _LOCALES = ("en", "ko", "ja")
+# 앱 밖 재현 화면을 찍는 로케일 — README 두 판의 언어 / the README languages get the out-of-app previews
+_PREVIEW_LOCALES = ("en", "ko")
 # `/api/github/repos` 대신 돌려줄 데모 목록 — 저장소 추가 화면의 선택 칸이 실제 GitHub 계정을 보여 주지 않게.
 # Demo answer for `/api/github/repos`, so the add-repository picker never shows a real GitHub account.
 DEMO_GITHUB_REPOS = [
@@ -291,7 +293,28 @@ def _capture(out_dir: Path, locale: str, analysis_id: int | None) -> list[Path]:
             ctx.close()
             _shrink(out)
             saved.append(out)
+        if locale in _PREVIEW_LOCALES:
+            saved += _capture_previews(browser, out_dir, locale)
         browser.close()
+    return saved
+
+
+def _capture_previews(browser, out_dir: Path, locale: str) -> list[Path]:
+    """앱 밖 재현 화면(`readme_previews.render_channel`)을 `preview-<채널>` 로 찍는다 — 카드(`.preview`)만 담는다.
+    Capture the out-of-app previews as `preview-<channel>`, the card only."""
+    from readme_previews import CHANNELS, render_channel  # noqa: PLC0415 — scripts/ 의 형제 / a sibling
+
+    saved = []
+    for channel in CHANNELS:
+        ctx = browser.new_context(viewport={"width": 920, "height": 900})
+        ctx.route("**/*", _route)
+        page = ctx.new_page()
+        page.set_content(render_channel(channel, locale), wait_until="load")
+        out = out_dir / file_name(f"preview-{channel}", locale)
+        page.locator(".preview").screenshot(path=str(out))
+        ctx.close()
+        _shrink(out)
+        saved.append(out)
     return saved
 
 
