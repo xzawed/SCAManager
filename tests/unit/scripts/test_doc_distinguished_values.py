@@ -236,6 +236,22 @@ def test_both_readmes_carry_the_derived_provisioned_count():
 # 언어는 리뷰 가이드 · 분석기 `supports()` 에서. 상수 값을 옮기면 계산이 상수를 안 쓰게 바뀌어도 초록이다.
 # Derived from behaviour, not copied constants: run the scorer, read the model defaults, probe the analyzers.
 
+# 정적 분석 언어 두 무리 — `_readme_facts()` 가 채운다. image = 출하 이미지 분석기가 덮는 언어, optional = 등록은
+# 됐지만 선택 분석기를 따로 깔아야 덮이는 언어.
+# Two groups of statically analyzed languages, filled by `_readme_facts()`.
+_STATIC_LANGUAGE_SETS: dict[str, set[str]] = {}
+
+
+def _languages_covered_by(analyzers, languages, names, context) -> set[str]:
+    """`analyzers` 중 하나라도 그 언어의 파일 이름 하나를 받으면 덮인 언어다(Semgrep 은 임시 파일 확장자도 본다).
+    A language is covered when any analyzer accepts any file name the detector reads as that language."""
+    return {
+        lang for lang in languages
+        if any(a.supports(context(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"))
+               for n in names.get(lang, []) for a in analyzers)
+    }
+
+
 def _readme_facts() -> dict[str, int]:
     """README 가 드는 수치 — 전부 코드의 동작에서 파생한다 / every number the READMEs quote, derived."""
     import importlib  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
@@ -268,11 +284,12 @@ def _readme_facts() -> dict[str, int]:
         names.setdefault(lang, []).append(f"sample{ext}")
     for filename, lang in language._FILENAME_MAP.items():  # pylint: disable=protected-access
         names.setdefault(lang, []).append(filename)
-    static_languages = {
-        lang for lang in ai_languages
-        if any(a.supports(AnalyzeContext(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"))
-               for n in names.get(lang, []) for a in registry)
-    }
+    static_languages = _languages_covered_by(registry, ai_languages, names, AnalyzeContext)
+    provisioned = importlib.import_module("src.analyzer.io.static").PROVISIONED_ANALYZERS
+    image_languages = _languages_covered_by(
+        [a for a in registry if a.name in provisioned], ai_languages, names, AnalyzeContext,
+    )
+    _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages)
     return {
         "quality": no_ai.breakdown["code_quality"],
         "security": no_ai.breakdown["security"],
@@ -291,6 +308,7 @@ def _readme_facts() -> dict[str, int]:
         "merge": columns.merge_threshold.default.arg,
         "ai_languages": len(ai_languages),
         "static_languages": len(static_languages),
+        "image_languages": len(image_languages),
     }
 
 
@@ -312,6 +330,13 @@ _README_NUMBER_SENTENCES = {
         (r"merge at (\d+) or above", ("merge",)),
         (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
         (r"\*\*(\d+)\*\* of those also have a static", ("static_languages",)),
+        (r"the Docker image ships analyzers for \*\*(\d+)\*\* of them", ("image_languages",)),
+        (r"no score can exceed (\d+)", ("no_ai_cap",)),
+        (r'"Code quality — static" : (\d+)', ("quality",)),
+        (r'"Security — static" : (\d+)', ("security",)),
+        (r'"Commit message — Claude" : (\d+)', ("commit",)),
+        (r'"Direction — Claude" : (\d+)', ("direction",)),
+        (r'"Tests — Claude" : (\d+)', ("tests",)),
     ),
     "README.ko.md": (
         (r"\| 코드 품질 \| (\d+) \|", ("quality",)),
@@ -328,8 +353,31 @@ _README_NUMBER_SENTENCES = {
         (r"켜면 (\d+)점 이상에서 머지", ("merge",)),
         (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
         (r"그중 \*\*(\d+)개\*\*는 정적 분석기", ("static_languages",)),
+        (r"Docker 이미지에는 그중 \*\*(\d+)개\*\* 언어의 분석기가", ("image_languages",)),
+        (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
+        (r'"코드 품질 — 정적" : (\d+)', ("quality",)),
+        (r'"보안 — 정적" : (\d+)', ("security",)),
+        (r'"커밋 메시지 — Claude" : (\d+)', ("commit",)),
+        (r'"구현 방향성 — Claude" : (\d+)', ("direction",)),
+        (r'"테스트 — Claude" : (\d+)', ("tests",)),
     ),
 }
+
+# 두 언어 목록의 머리 — 머리 뒤 첫 코드 조각(`a · b · …`)이 그 무리다.
+# Labels of the two language lists; the first code span after each is that group.
+_README_LANGUAGE_LISTS = {
+    "README.md": {"image": "Analyzed by the Docker image:", "optional": "Only with an optional analyzer you install:"},
+    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "선택 분석기를 따로 깔아야 분석하는 언어:"},
+}
+
+
+def readme_language_list(text: str, label: str) -> set[str] | None:
+    """`label` 뒤 첫 코드 조각을 `·` 로 나눈 언어 집합 — 머리가 없으면 None(못 재면 red).
+    The language set in the first code span after `label`; None when the label is absent."""
+    m = re.search(re.escape(label) + r"\s*`([^`]+)`", text)
+    if not m:
+        return None
+    return {part.strip() for part in m.group(1).split("·") if part.strip()}
 
 
 def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> list[str]:
@@ -337,13 +385,15 @@ def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> li
     Compare each sentence's numbers with the derived facts; a sentence not found is a mismatch too."""
     wrong = []
     for pattern, names in sentences:
-        m = re.search(pattern, text)
-        if not m:
+        # 같은 꼴이 여러 번 나오면 전부 잰다 — 첫 번째만 재면 둘째 사본이 시험 밖에서 늙는다
+        # every occurrence is checked; checking only the first lets a second copy rot
+        matches = list(re.finditer(pattern, text))
+        if not matches:
             wrong.append(f"못 찾음: {pattern}")
-            continue
-        for index, name in enumerate(names, start=1):
-            if int(m.group(index)) != facts[name]:
-                wrong.append(f"{name}: README {m.group(index)} ≠ 코드 {facts[name]} ({pattern})")
+        for m in matches:
+            for index, name in enumerate(names, start=1):
+                if int(m.group(index)) != facts[name]:
+                    wrong.append(f"{name}: README {m.group(index)} ≠ 코드 {facts[name]} ({pattern})")
     return wrong
 
 
@@ -363,3 +413,31 @@ def test_the_readme_number_check_catches_a_wrong_value():
     assert any(w.startswith("approve:") for w in _readme_number_mismatches(wrong_gate, sentences, facts))
     no_cap = re.sub(r"tops out at\s+\*\*\d+\*\*", "tops out early", text)
     assert any(w.startswith("못 찾음") for w in _readme_number_mismatches(no_cap, sentences, facts))
+    # 둘째 사본만 틀려도 잡는다 / a wrong second copy is caught too
+    cap = facts["no_ai_cap"]
+    first = text.index(f"no score can exceed {cap}")
+    second_wrong = text[:first + 1] + text[first + 1:].replace(f"no score can exceed {cap}", f"no score can exceed {cap - 1}", 1)
+    assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(second_wrong, sentences, facts))
+
+
+@pytest.mark.parametrize("readme", sorted(_README_LANGUAGE_LISTS))
+def test_readme_static_language_lists_match_the_analyzers(readme):
+    """README 의 두 언어 목록 — 이미지가 분석하는 언어와 선택 분석기를 깔아야 하는 언어 — 가 분석기 집합에서 낸 것과 같다."""
+    _readme_facts()
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    for group, label in _README_LANGUAGE_LISTS[readme].items():
+        assert readme_language_list(text, label) == _STATIC_LANGUAGE_SETS[group], f"{readme} · {label}"
+
+
+def test_the_language_list_check_catches_a_language_in_the_wrong_group():
+    """계기 뒤집기 — 선택 무리의 언어 하나를 이미지 무리로 옮기면 두 무리 모두 어긋나고, 머리가 없으면 None."""
+    _readme_facts()
+    image, optional = _STATIC_LANGUAGE_SETS["image"], _STATIC_LANGUAGE_SETS["optional"]
+    assert image and optional, "두 무리 중 하나가 비었다 — 계기가 비었다"
+    moved = sorted(optional)[0]
+    labels = _README_LANGUAGE_LISTS["README.md"]
+    planted = (f"{labels['image']} `{' · '.join(sorted(image | {moved}))}`\n"
+               f"{labels['optional']} `{' · '.join(sorted(optional - {moved}))}`")
+    assert readme_language_list(planted, labels["image"]) != image
+    assert readme_language_list(planted, labels["optional"]) != optional
+    assert readme_language_list("no lists here", labels["image"]) is None

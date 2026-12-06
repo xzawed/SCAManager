@@ -1,6 +1,10 @@
 <div align="center">
 
-# 🛡️ SCAManager
+<!-- 배너 재생성 없음(손으로 쓴 SVG) / hand-written SVG banners -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg">
+  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%">
+</picture>
 
 **Static analysis + Claude AI review on every GitHub push and PR — scored, notified, gated.**
 
@@ -10,7 +14,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow?style=flat-square)](LICENSE)
 
-[🇰🇷 한국어](README.ko.md) · [How it works](#how-it-works) · [Quick start](#try-it-without-touching-github) · [Scoring](#how-the-score-works) · [The gate](#the-gate) · [Deploying](#deploying)
+[🇰🇷 한국어](README.ko.md) · [At a glance](#at-a-glance) · [Tour](#a-tour-of-the-app) · [How it works](#how-it-works) · [Scoring](#how-the-score-works) · [The gate](#the-gate) · [Install](#running-the-server) · [Operate](#operating-it) · [Update](#updating)
 
 </div>
 
@@ -23,34 +27,17 @@ that score by itself — approve the pull request, ask for changes, or squash-me
 your laptop, your server, or your own Railway project, and it talks to GitHub and Anthropic using
 your own credentials. The Claude usage is billed to your Anthropic account, not to anyone else.
 
-**It might be for you if** you review pull requests on GitHub, you want a consistent second
-opinion on every one of them, and you would rather not hand your code to someone else's hosted
-service to get it.
+## At a glance
 
 <div align="center">
 
 <!-- 재생성 / regenerate: py -3 scripts/capture_readme_hero.py -->
-![SCAManager dashboard](docs/readme/dashboard.png)
+<img src="docs/readme/dashboard.png" alt="The SCAManager dashboard: average score, analysis count, security issues, active repositories and a seven-day score trend" width="100%">
 
-<sub>A local instance with seven days of seeded history — this is not what first boot looks like.
-The AI cost card sits at zero because the seed data never called the API.</sub>
+<sub>The dashboard of a local instance with seeded demo data for three demo repositories — this is not what
+first boot looks like. The AI cost card reads zero because the seed never called the API.</sub>
 
 </div>
-
-## How it works
-
-```mermaid
-flowchart LR
-    push(["GitHub push<br/>or pull request"]) -->|signed webhook| app["SCAManager"]
-    app --> static["Static analyzers<br/>on the changed files"]
-    app --> claude["Claude<br/>reviews the diff"]
-    static --> score{{"Score out of 100<br/>and a grade"}}
-    claude --> score
-    score --> store[("Your PostgreSQL")]
-    score --> notify["Notifications"]
-    score --> gate["PR gate<br/>(off until you turn it on)"]
-    store --> ui["Web dashboard"]
-```
 
 | | What you get |
 |---|---|
@@ -61,7 +48,22 @@ flowchart LR
 | 📊 **A dashboard** | Trends, insights, a security view and every analysis in detail, in English, Korean or Japanese |
 | 💻 **A CLI** | The same analysis on your working tree before you push — no GitHub involved |
 
-## What it does to your repository
+### How it helps
+
+| In a review today… | …with SCAManager |
+|---|---|
+| Two reviewers judge the same change differently | Every push and pull request is judged on the same five parts, with the same weights |
+| Linter output is buried in a CI log nobody opens | Findings sit next to the score, per file, on one page — and in the pull request comment |
+| An AI review means pasting a diff into a chat window | Claude reviews the diff on its own, against a checklist for that language |
+| A weak pull request gets merged on a busy afternoon | The optional gate can request changes below a threshold, and holds back whenever the score is not trustworthy |
+| Nobody can say whether quality is getting better | The dashboard shows trends, recurring issues and AI-written insights per repository |
+| The code is not allowed to leave your control | It is self-hosted; the only third party that sees a diff is Anthropic, for the review ([what leaves your machine](#data-and-security)) |
+
+**It might be for you if** you review pull requests on GitHub, you want a consistent second
+opinion on every one of them, and you would rather not hand your code to someone else's hosted
+service to get it.
+
+### What it does to your repository
 
 This is the part worth reading before you install anything. Some of it starts the moment you add
 a repository; the rest stays off until you switch it on.
@@ -69,97 +71,269 @@ a repository; the rest stays off until you switch it on.
 | | What happens | Default |
 |---|---|---|
 | **Analyze and score** | Every push and pull request is analyzed and scored. The result is stored and shown in the web UI. | **On** |
-| **AI review** | Claude reviews the diff. Each review is a Claude API call billed to your Anthropic account — skipped when there is no key, the feature is off, or the diff is empty. | **On** |
+| **AI review** | Claude reviews the diff. Each review is a Claude API call billed to your Anthropic account — skipped when there is no key, the feature is off, or the diff is empty. The dashboard and repository insights are Claude calls too, billed the same way. | **On** |
 | **PR review comment** | The review is posted as a comment on the pull request. | **On** |
-| **Telegram** | A summary of every analysis. The bot token and chat ID are required to start the server, so this channel is always on. | **On** |
+| **Telegram** | A summary of every analysis, whenever a bot token and a chat ID (global or per repository) are set. The variables must exist for the server to start; an empty `TELEGRAM_BOT_TOKEN` switches Telegram off. | **On** |
 | **Other notifications** | Discord, Slack, email, webhook, n8n, GitHub commit comment, GitHub issue. | Off |
 | **Approve / request changes** | Acts on GitHub for you, based on the score. | **Off** |
 | **Squash-merge** | Merges the pull request once the score is high enough. | **Off** |
 
-Analysis and scoring always run, and so does the Telegram summary. The other rows are configured
-per repository, on that repository's **⚙️ Settings** page.
+Analysis and scoring always run, and Telegram follows the server variables above. The other rows are
+configured per repository, on that repository's **⚙️ Settings** page.
 
 Two things happen once, when you add a repository, regardless of those settings: a **webhook is
 installed** on it, and — for **private** repositories only — a small `.scamanager/` directory
 (a config file and an opt-in pre-push hook script) is **committed** to it. Public repositories do
 not get that commit.
 
-## Try it without touching GitHub
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 
-Before wiring anything up — once you have cloned the repository and run `make install` (see
-[Install and run](#install-and-run)) — you can run the same analysis over your working tree from
-the command line. It reads local files and never calls GitHub:
+## A tour of the app
 
-```bash
-cp .env.example .env                   # then fill SESSION_SECRET — see below
-python -m src.cli review --base main   # compare against a branch
-python -m src.cli review --staged      # or just what you have staged
-python -m src.cli review --no-ai       # skip Claude entirely — no API key needed
+Every screen below is a real capture of the running app, taken by
+[`scripts/capture_readme_hero.py`](scripts/capture_readme_hero.py) against seeded demo data
+(`owner/demo`, `owner/demo-api`, `owner/demo-web`). The capture runs with every outbound request
+cut off, so the AI insights and security alerts on these screens are seeded demo content too.
+
+### Dashboard
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/dashboard-insight.png" alt="Dashboard insight tab: what went well, what to watch, key numbers and next steps"></td>
+<td width="50%"><img src="docs/readme/dashboard-security.png" alt="Dashboard security tab: open and closed GitHub code-scanning and secret-scanning alerts"></td>
+</tr>
+<tr>
+<td><b>Insight</b> — Claude reads the period's analyses and writes what went well, what to watch and what
+to do next, next to numbers taken straight from the database.</td>
+<td><b>Security</b> — GitHub code-scanning and secret-scanning alerts across your repositories, open and
+closed.</td>
+</tr>
+</table>
+
+### Repositories and analyses
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/overview.png" alt="Overview page: one card per repository with its latest score and run count"></td>
+<td width="50%"><img src="docs/readme/repo.png" alt="Repository page: score trend chart, average, highest and lowest score"></td>
+</tr>
+<tr>
+<td><b>Overview</b> — one card per repository, with its latest score and how many runs it has had.</td>
+<td><b>Repository</b> — the score over time, this month's AI cost and the analysis history.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/analysis.png" alt="Analysis page: the score breakdown, Claude's summary and suggestions"></td>
+<td><img src="docs/readme/analysis-findings.png" alt="Analysis page: category feedback, per-file notes and static analysis findings"></td>
+</tr>
+<tr>
+<td><b>Analysis</b> — the five-part breakdown, Claude's summary and its suggestions.</td>
+<td>Further down the same page — feedback per category, notes per file, and every static finding with its
+tool and line.</td>
+</tr>
+</table>
+
+### Insights and settings
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/insights.png" alt="Repository insights: average score, top recurring issue, an AI diagnosis and a recurring-issue ranking"></td>
+<td width="50%"><img src="docs/readme/settings.png" alt="Repository settings: presets, AI review, PR comment and auto-merge switches"></td>
+</tr>
+<tr>
+<td><b>Insights</b> — recurring issues, problem files and an AI diagnosis over 7, 30 or 90 days.</td>
+<td><b>Settings</b> — one page per repository: presets, notification channels and the gate.</td>
+</tr>
+</table>
+
+### On a phone, in your language, in your colours
+
+<table>
+<tr>
+<td width="25%"><img src="docs/readme/dashboard-mobile.png" alt="Dashboard on a phone-sized screen"></td>
+<td width="25%"><img src="docs/readme/analysis-mobile.png" alt="Analysis page on a phone-sized screen with the score feedback buttons"></td>
+<td width="50%"><img src="docs/readme/dashboard.ko.png" alt="Dashboard in Korean"><br><img src="docs/readme/dashboard.ja.png" alt="Dashboard in Japanese"></td>
+</tr>
+<tr>
+<td colspan="2">The layout adapts to a phone, and the app can be installed to the home screen.</td>
+<td>English, Korean and Japanese — chosen per user.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="33%"><img src="docs/readme/theme-light.png" alt="Light theme"></td>
+<td width="33%"><img src="docs/readme/theme-pastel.png" alt="Pastel theme"></td>
+<td width="33%"><img src="docs/readme/theme-catppuccin.png" alt="Catppuccin theme, listed as Developer in the theme menu"></td>
+</tr>
+<tr>
+<td>Light</td>
+<td>Pastel</td>
+<td>Catppuccin (shown as <i>Developer</i> in the theme menu) — the screens above use Dark</td>
+</tr>
+</table>
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## Where results arrive
+
+The web UI is one place a result shows up. The others are where you already work. The cards below
+are **reproductions, not screenshots of those apps**: [`scripts/readme_previews.py`](scripts/readme_previews.py)
+feeds the demo analysis to SCAManager's own message code (`src/notifier/`, `src/cli/formatter.py`)
+and draws what it produces on a neutral card.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/preview-github.png" alt="Reproduced pull request review comment with the score table, AI summary, feedback and findings"></td>
+<td width="50%"><img src="docs/readme/preview-cli.png" alt="Reproduced terminal output of python -m src.cli review"></td>
+</tr>
+<tr>
+<td><b>Pull request comment</b> — the full review, posted on the pull request.</td>
+<td><b>CLI</b> — the same review in your terminal, before you push.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/preview-telegram.png" alt="Reproduced Telegram summary"></td>
+<td><img src="docs/readme/preview-email.png" alt="Reproduced HTML email report"></td>
+</tr>
+<tr>
+<td><b>Telegram</b> — a summary of every analysis.</td>
+<td><b>Email</b> — an HTML report.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/preview-discord.png" alt="Reproduced Discord embed"></td>
+<td><img src="docs/readme/preview-slack.png" alt="Reproduced Slack attachment"></td>
+</tr>
+<tr>
+<td><b>Discord</b> — an embed through a webhook.</td>
+<td><b>Slack</b> — an attachment through a webhook.</td>
+</tr>
+</table>
+
+| Channel | What arrives | How to turn it on |
+|---|---|---|
+| **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
+| **Telegram** | Score, breakdown, top issues and the AI summary | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
+| **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
+| **Webhook** · **n8n** | The full result as JSON (n8n requests can be HMAC-signed) | A URL on the settings page |
+| **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
+| **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
+
+Every channel carries the same warning when a score is unreliable (static analysis incomplete,
+AI review missing or failed). Channels are independent of one another, so a webhook that starts
+failing does not stop the rest from being delivered.
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## How it works
+
+SCAManager is one FastAPI application. It receives GitHub's webhook, does the work in the
+background, and keeps everything in your PostgreSQL database.
+
+```mermaid
+flowchart LR
+    subgraph gh["GitHub"]
+        repo["Your repository"]
+    end
+    subgraph app["SCAManager (one FastAPI app)"]
+        hook["Webhook receiver<br/>checks the signature"]
+        pipe["Analysis pipeline"]
+        static["Static analyzers"]
+        review["Claude review"]
+        scorer["Scorer"]
+        gate["PR gate"]
+        notify["Notifiers"]
+        ui["Web dashboard<br/>and settings"]
+        sched["Scheduler<br/>(production only)"]
+    end
+    db[("Your PostgreSQL")]
+    anthropic["Anthropic API"]
+    channels["Telegram · Discord · Slack<br/>email · webhook · n8n"]
+
+    repo -- "push / pull request" --> hook
+    hook --> pipe
+    pipe --> static
+    pipe --> review
+    review -- "the diff" --> anthropic
+    static --> scorer
+    review --> scorer
+    scorer --> db
+    scorer --> gate
+    scorer --> notify
+    gate -- "approve · request changes · merge" --> repo
+    notify -- "PR comment" --> repo
+    notify --> channels
+    db --> ui
+    sched --> db
 ```
 
-| Flag | Meaning |
-|---|---|
-| `--base REF` | What to compare against (default `HEAD~1`) |
-| `--staged` | Review only the staged changes (not with `--base`) |
-| `--no-ai` | Static analysis only |
-| `--json` | Machine-readable output |
+### One commit, start to finish
 
-The CLI exits with **2 when the grade is F**, so it can stand in a CI job or a git hook.
-
-The CLI needs the same `.env` as the server, because settings are validated at import — but it
-does not need a running database, a GitHub app, or GitHub at all. Two things to know:
-without `SESSION_SECRET` even `--help` exits with a validation error, and the CLI reads
-`ANTHROPIC_API_KEY` from your **shell environment**, not from `.env` — export it to get the AI part.
-
-On Windows, use `py -3` in place of `python`.
-
-## Running the server
-
-### What you need first
-
-| | |
-|---|---|
-| **Python 3.12** | The version CI runs. Newer usually works; 3.12 is what is tested. |
-| **Node.js 20** | Only to build the CSS bundle, once. |
-| **PostgreSQL** | A reachable database. SQLite is what the test suite uses; run the app on PostgreSQL. |
-| **A GitHub OAuth app** | To sign in to the web UI. Not needed if you only want the CLI above. |
-| **An Anthropic API key** | Optional — but without it there is no AI review, and no score can exceed 89. |
-
-### Install and run
-
-```bash
-git clone https://github.com/xzawed/SCAManager.git && cd SCAManager
-make install         # app deps + npm + semgrep in its own venv + pre-commit hooks
-make css-build       # builds the Tailwind bundle (gitignored, so build it once)
-cp .env.example .env
-make run             # uvicorn on :8000, database migrations run at boot
+```mermaid
+sequenceDiagram
+    autonumber
+    participant GH as GitHub
+    participant W as Webhook receiver
+    participant P as Pipeline
+    participant S as Static analyzers
+    participant C as Claude
+    participant DB as PostgreSQL
+    participant G as PR gate
+    participant N as Notifiers
+    GH->>W: push or pull_request event (signed)
+    W-->>GH: 202 Accepted — the work continues in the background
+    W->>P: start the analysis
+    P->>GH: fetch the changed files
+    par at the same time
+        P->>S: analyze each file
+    and
+        P->>C: review the diff
+    end
+    P->>P: add up the score and the grade
+    P->>DB: save the analysis
+    opt pull requests only
+        P->>G: approve · request changes · merge, or hold back
+        G->>GH: act on the pull request
+    end
+    P->>N: send to every channel that is on
+    N->>GH: review comment
 ```
 
-If `make` is not available — on Windows, for instance — each of those targets is a few plain
-commands. Open the [Makefile](Makefile), run them in order, and substitute `py -3` for `python`.
+### What the pipeline checks along the way
 
-### Filling in `.env`
+```mermaid
+flowchart TD
+    start(["Webhook accepted"]) --> files{"Any files<br/>to analyze?"}
+    files -- "no" --> done(["Nothing to score — ends quietly"])
+    files -- "yes" --> both["Static analysis and Claude review<br/>run side by side"]
+    both --> deadline{"Static analysis<br/>finished in time?"}
+    deadline -- "no" --> incomplete["Keep the finished files,<br/>mark the run incomplete"]
+    deadline -- "yes" --> ai
+    incomplete --> ai{"AI review?"}
+    ai -- "succeeded" --> score["Score from both halves"]
+    ai -- "no key · switched off · empty diff" --> neutral["Fixed neutral AI parts,<br/>marked unverified"]
+    ai -- "API error · unreadable reply" --> noscore["Analysis kept,<br/>no score stored"]
+    neutral --> score
+    score --> save["Save, then gate and notify"]
+    noscore --> save
+```
 
-`.env.example` ships with working example values for most settings, but **`SESSION_SECRET` is
-deliberately empty and the app will not start until you fill it** — in every environment, not just
-production. Fill that and point `DATABASE_URL` at a real database, and it boots — the other
-required values (Telegram) already have working examples.
+### Background jobs
 
-| Variable | Why |
+These run inside the app, and only in production mode — `ENVIRONMENT=production`, or an `https://`
+`APP_BASE_URL`. `SCHEDULER_DISABLED` switches them all off.
+
+| Job | What it does |
 |---|---|
-| **`SESSION_SECRET`** | Generate one with `openssl rand -hex 32`. Until it is set, startup fails with `SESSION_SECRET must be at least 32 characters long` — there is no development fallback. |
-| **`ANTHROPIC_API_KEY`** | Without it there is no AI review, and no score can exceed 89. |
-| **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | From a GitHub OAuth app, for signing in to the web UI. |
-| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Required to start. The example values let a local run boot. |
+| `retry-pending-merges` | Retries merges that GitHub refused because CI was still running |
+| `sweep-orphans` | Finds analyses that were lost mid-run (a restart, a crash) and records them |
+| `trend` | Checks score trends and sends alerts |
+| `retention-sweep` | Deletes data past its retention period |
+| `weekly-reports` | Sends the weekly report |
+| `scan-security` | Pulls GitHub code-scanning and secret-scanning alerts for the security view |
+| `db-heartbeat` | Checks that the database can still be written to, recovers a read-only session and alerts |
+| `sync-claude-models` | Refreshes the list of Claude models the settings page offers |
 
-Everything else is in [docs/reference/env-vars.md](docs/reference/env-vars.md).
-
-### Adding your first repository
-
-Open <http://localhost:8000>, sign in with GitHub, and choose **+ Add Repository**. That installs a
-webhook on the repository (and, for private repositories, commits the `.scamanager/` files noted
-above), and the next push is analyzed. From there, the repository's **⚙️ Settings** page decides
-which notification channels are used and whether the gate may act on GitHub for you.
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 
 ## How the score works
 
@@ -174,7 +348,8 @@ A commit starts at 100 points and is judged on five things:
 | Tests | 15 | Claude |
 
 ```mermaid
-pie showData title Where the 100 points come from
+pie showData
+    title Where the 100 points come from
     "Code quality — static" : 25
     "Security — static" : 20
     "Commit message — Claude" : 15
@@ -190,41 +365,58 @@ pie showData title Where the 100 points come from
 | **D** | 45 – 59 |
 | **F** | below 45 |
 
+### When there is no AI review
+
 Claude is responsible for 55 of those 100 points. When there is no usable AI review — no API key,
 the feature switched off, or an empty diff — those three parts are not zeroed. They are replaced
 by fixed neutral values worth 44 of the 55, which is why a flawless static run then tops out at
 **89**: a B, never an A. The run is also flagged as unverified, so a score that never saw an AI
 review can be told apart from one that did.
 
+```mermaid
+flowchart LR
+    q{"Usable AI review?"}
+    q -- "yes" --> real["Claude scores commit message,<br/>direction and tests"]
+    q -- "no key · off · empty diff" --> fixed["Fixed neutral values<br/>instead of zero"]
+    fixed --> cap["Top score is a B,<br/>flagged unverified"]
+    q -- "the call failed" --> none["Analysis kept,<br/>no score stored"]
+```
+
 If the AI call genuinely failed — an API error, or a response that could not be parsed — the
 analysis is kept but no score is stored.
 
-The static half works the same way. 16 analyzers make up a fixed contract, and the Docker image
-installs all of them. If one of them is missing and it applies to a file in the current change, that
+### When static analysis is incomplete
+
+The static half works the same way. A fixed set of analyzers makes up a contract, and the Docker
+image installs all of them. If one of them is missing and it applies to a file in the current change, that
 analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. A run that
 could not analyze what it was given should not be able to score well.
 
 <details>
-<summary><b>Language coverage</b> — 49 for the AI review, 25 with a static analyzer</summary>
+<summary><b>Language coverage</b></summary>
 
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **25** of those also have a static
-analyzer behind them. There are **24 registered analyzers**; **16** of them are the contract
-described above, and the rest run when their binary happens to be on `PATH`.
+analyzer behind them, and the Docker image ships analyzers for **18** of them.
+There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
+run when their binary happens to be on `PATH`.
 
-The Docker image installs the whole contract. A local `make install` provides only part of it, so
-on such a machine a change in a language whose required analyzer is missing is marked incomplete —
-use the image when you want the gate to act on everything. A missing *optional* analyzer is
-skipped quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
+The Docker image installs the whole contract. A local install provides only part of it, so on such
+a machine a change in a language whose required analyzer is missing is marked incomplete — use the
+image when you want the gate to act on everything. A missing *optional* analyzer is skipped
+quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 
-Languages with static analysis:
+Analyzed by the Docker image:
+`c · cpp · csharp · dockerfile · go · java · javascript · kotlin · python · ruby · scala · shell ·
+solidity · sql · swift · terraform · typescript · yaml`
 
-`c · cpp · csharp · css · dart · dockerfile · go · html · java · javascript · kotlin · php ·
-powershell · protobuf · python · ruby · rust · scala · shell · solidity · sql · swift ·
-terraform · typescript · yaml`
+Only with an optional analyzer you install:
+`css · dart · html · php · powershell · protobuf · rust`
 
 </details>
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 
 ## The gate
 
@@ -240,6 +432,22 @@ off until you decide otherwise on the settings page. It only acts on pull reques
 Squash-merge is a separate switch (merge at 75 or above when enabled). All three thresholds are
 yours to change. A merge that GitHub rejects because CI is still running is queued and retried,
 not dropped.
+
+```mermaid
+flowchart TD
+    pr(["Analysis of a pull request"]) --> hold{"Anything that makes<br/>the score untrustworthy?"}
+    hold -- "yes" --> stop(["Hold back — report only"])
+    hold -- "no" --> mode{"Approve mode"}
+    mode -- "disabled" --> report(["Report only"])
+    mode -- "auto" --> th{"Score vs thresholds"}
+    th -- "at or above approve" --> approve["Approve"]
+    th -- "below reject" --> changes["Request changes"]
+    th -- "in between" --> leave["Leave it"]
+    mode -- "semi-auto" --> tg["Telegram buttons —<br/>you decide"]
+    pr --> merge{"Squash-merge on and<br/>score at or above merge?"}
+    merge -- "yes, and no merge hold" --> squash["Squash-merge<br/>(retried while CI runs)"]
+    merge -- "no" --> nomerge(["No merge"])
+```
 
 Some results never act on GitHub, whatever the score:
 
@@ -262,87 +470,310 @@ secret — register the webhook with Telegram's `setWebhook` yourself.
 
 </details>
 
-Notification channels are independent of one another, so a webhook that starts failing does not
-stop the rest from being delivered.
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 
-## The dashboard
+## Running the server
 
-<div align="center">
+### Which way to run it
 
-<!-- 재생성 / regenerate: py -3 scripts/capture_readme_hero.py -->
-![Part of one analysis: the score breakdown, Claude's summary and its suggestions](docs/readme/analysis.png)
-
-<sub>Part of one analysis — the score breakdown, Claude's summary and its suggestions. Seeded demo data;
-the static findings, per-file notes and feedback buttons sit further down the same page.</sub>
-
-</div>
-
-| Page | What it shows |
-|---|---|
-| **Dashboard** | Overview KPIs and trends, AI-written insights, a security view of GitHub code-scanning and secret-scanning alerts, your usage, and a per-repository report |
-| **Repository** | Analysis history, the score chart and this month's AI cost |
-| **Analysis** | The breakdown, Claude's review, static findings, 👍/👎 feedback, and one-click GitHub issues from a finding |
-| **Insights** | Recurring issues, problem files and the most common AI suggestions over 7, 30 or 90 days |
-| **Settings** | Notification channels, the gate, the review model and presets (`minimal` · `standard` · `strict`) |
-
-The interface comes in **English, Korean and Japanese** and four themes (dark, light, pastel,
-catppuccin), and can be installed to a phone's home screen.
-
-## Notifications
-
-| Channel | What arrives | How to turn it on |
-|---|---|---|
-| **Telegram** | Score, breakdown, top issues and the AI summary | Always on — the bot token and chat ID are required to start |
-| **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
-| **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
-| **Webhook** · **n8n** | The full result as JSON (n8n requests can be HMAC-signed) | A URL on the settings page |
-| **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
-| **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
-
-Every channel carries the same warning when a score is unreliable (static analysis incomplete,
-AI review missing or failed).
-
-## Deploying
-
-**Railway** — connect the repository, add a PostgreSQL database, and set the variables above plus
-`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (required — the app does not start without them),
-`ANTHROPIC_API_KEY` and an `APP_BASE_URL`. That URL has to be `https://`; over plain `http://` both
-the OAuth redirect and GitHub's webhook delivery fail. Two settings live in the Railway dashboard,
-not in the repository: the pre-deploy command `alembic upgrade head` and the healthcheck path
-`/health`. The [runbook](docs/runbooks/railway.md) has the specifics.
-
-**Anywhere else** — it is an ordinary ASGI application. Use the Docker image if you want every
-required analyzer installed:
-
-```bash
-uvicorn src.main:app --host 0.0.0.0 --port 8000 --proxy-headers
+```mermaid
+flowchart TD
+    want{"What do you want?"}
+    want -- "A score for my working tree,<br/>no server" --> cli["CLI only<br/>(local install, no database needed)"]
+    want -- "The whole service" --> where{"Where will it run?"}
+    where -- "My own machine" --> local["Local install<br/>+ PostgreSQL"]
+    where -- "A server with Docker" --> docker["Docker image<br/>(every required analyzer included)"]
+    where -- "A managed platform" --> railway["Railway<br/>(builds the same Dockerfile)"]
+    local --> reach{"Can GitHub reach it<br/>over https?"}
+    reach -- "no" --> tunnel["Put an https address in front<br/>and set APP_BASE_URL — or use<br/>Docker / Railway on a server"]
+    reach -- "yes" --> ready(["Add a repository"])
+    docker --> ready
+    railway --> ready
 ```
 
-Background work — merge retries, the weekly report, trend alerts and the daily security scan —
-runs only in production mode (`ENVIRONMENT=production`, or an `https://` `APP_BASE_URL`).
+GitHub delivers webhooks to the address the app gives it when you add a repository: `APP_BASE_URL`
+if you set it, otherwise the address you opened the app at. A server only reachable as
+`localhost` signs you in and shows the dashboard, but **GitHub cannot deliver pushes to it**.
 
-## What leaves your machine
+### What you need first
+
+| | |
+|---|---|
+| **Python 3.12** | The version CI and the Docker image run. Newer usually works; 3.12 is what is tested. |
+| **Node.js 20** | Only to build the CSS bundle, once. |
+| **PostgreSQL** | A reachable database. SQLite is what the test suite uses; run the app on PostgreSQL. |
+| **A GitHub OAuth app** | To sign in to the web UI. Not needed if you only want the CLI. |
+| **A Telegram bot** | The bot token and a chat ID are required to start the server. |
+| **An Anthropic API key** | Optional — but without it there is no AI review, and no score can exceed 89. |
+| **Docker** | Only for the Docker path. |
+
+### Local install
+
+```bash
+git clone https://github.com/xzawed/SCAManager.git && cd SCAManager
+python3.12 -m venv .venv
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+npm ci && npm run build                # the CSS bundle is not committed — build it once
+cp .env.example .env                   # then fill SESSION_SECRET and DATABASE_URL — see below
+uvicorn src.main:app --port 8000       # migrations run at boot
+```
+
+Open <http://localhost:8000>. The boot log should end with `DB migration completed` and
+`Application startup complete.`; `curl http://localhost:8000/health` answers `{"status":"ok"}`.
+
+On Windows, use `py -3.12` in place of `python3.12`. The [Makefile](Makefile) has the same steps as
+targets — `make install`, `make css-build`, `make run` — and `make install` also sets up the
+contributor tooling (semgrep and the pre-commit hooks). Where `make` is not available, each target is
+a few plain commands: run them in order.
+
+### Docker
+
+The image is built from the repository's own `Dockerfile` and carries every analyzer of the
+contract. Keep PostgreSQL outside the container and pass your `.env`:
+
+```bash
+docker build -t scamanager .
+docker run -d --name scamanager --env-file .env -p 8000:8000 scamanager
+```
+
+`DATABASE_URL` must be reachable **from inside the container** — `localhost` there is the container
+itself. On Docker Desktop, `host.docker.internal` reaches a database on your machine.
+
+### Railway
+
+Connect the repository and add a PostgreSQL database. Railway builds the root `Dockerfile`. Set the
+variables from the next section — including `APP_BASE_URL` with your Railway `https://` address —
+and two service settings that live in the Railway dashboard, not in the repository:
+
+| Railway setting | Value |
+|---|---|
+| Pre-deploy command | `alembic upgrade head` |
+| Healthcheck path | `/health` |
+| Start command | empty — the image's own command runs |
+
+Also set the service variable `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` long enough for an analysis in
+progress to finish, so a redeploy does not cut one off. Keep it at **one replica**: the background
+jobs assume a single instance. The
+[runbook](docs/runbooks/railway.md) has the specifics.
+
+### Filling in `.env`
+
+`.env.example` ships with working example values for most settings, but **`SESSION_SECRET` is
+deliberately empty and the app will not start until you fill it** — in every environment, not just
+production. Fill that and point `DATABASE_URL` at a real database, and it boots — the other
+required values (Telegram) already have working examples.
+
+| Variable | Why |
+|---|---|
+| **`SESSION_SECRET`** | Generate one with `openssl rand -hex 32`. Until it is set, startup fails with `SESSION_SECRET must be at least 32 characters long` — there is no development fallback. |
+| **`DATABASE_URL`** | Your PostgreSQL. |
+| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | Required to start. The example values let a local run boot. |
+| **`ANTHROPIC_API_KEY`** | Without it there is no AI review, and no score can exceed 89. |
+| **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | From a GitHub OAuth app, for signing in to the web UI. |
+| **`APP_BASE_URL`** | The public `https://` address. It decides the OAuth callback and the webhook address, and an `https://` value switches on production mode. |
+| **`SMTP_HOST`** and friends | Only for the email channel. |
+
+Everything else is in [docs/reference/env-vars.md](docs/reference/env-vars.md).
+
+### Create the GitHub OAuth app
+
+In GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App** and fill in:
+
+| Field | Value |
+|---|---|
+| Application name | Anything — for example `SCAManager` |
+| Homepage URL | Your `APP_BASE_URL` (or `http://localhost:8000` for a local try) |
+| Authorization callback URL | The same address followed by `/auth/callback` |
+
+Copy the client ID and a new client secret into `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+Signing in asks for the `repo` and `user:email` scopes: the app needs them to list your
+repositories, install the webhook and act on pull requests.
+
+### Add your first repository
+
+<table>
+<tr>
+<td width="55%"><img src="docs/readme/add-repo.png" alt="Add Repository page with a GitHub repository picker"></td>
+<td>
+
+Sign in with GitHub and choose **+ Add Repository**. Pick a repository from the list and confirm.
+
+That installs a webhook on the repository (and, for private repositories, commits the `.scamanager/`
+files noted above), and the next push is analyzed.
+
+From there, the repository's **⚙️ Settings** page decides which notification channels are used and
+whether the gate may act on GitHub for you.
+
+</td>
+</tr>
+</table>
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## Using it
+
+### Reading an analysis
+
+Open a repository and pick an analysis. From top to bottom the page shows the grade and score, the
+commit message, 👍/👎 buttons for telling the app whether the score was right, the score trend, the
+five-part breakdown, Claude's summary and suggestions, feedback per category, notes per file, and
+every static finding. A finding can be turned into a GitHub issue in one click.
+
+A score marked **unverified** never saw an AI review; one marked **incomplete** did not see every
+file. The gate does not act on either.
+
+### Insights
+
+The dashboard's **Insight** tab covers the period picked at the top of the page; each repository's
+insights page covers 7, 30 or 90 days. Between them they show recurring issues, problem files, the
+most common AI suggestions, and a short diagnosis that Claude writes from those numbers.
+
+### Settings and presets
+
+Each repository has its own settings page, in a simple view (the essentials) and an advanced view
+(everything). Three presets fill it in one click — you still press **Save**:
+
+| Preset | In short |
+|---|---|
+| **Minimal** | A PR comment only — the least intervention |
+| **Standard** | Balanced defaults |
+| **Strict** | Security and quality first — turns on automatic approval and merging |
+
+### The CLI
+
+The same analysis runs over your working tree from the command line. It reads local files and never
+calls GitHub:
+
+```bash
+python -m src.cli review --base main   # compare against a branch
+python -m src.cli review --staged      # or just what you have staged
+python -m src.cli review --no-ai       # skip Claude entirely — no API key needed
+```
+
+| Flag | Meaning |
+|---|---|
+| `--base REF` | What to compare against (default `HEAD~1`) |
+| `--staged` | Review only the staged changes (not with `--base`) |
+| `--no-ai` | Static analysis only |
+| `--json` | Machine-readable output |
+
+The CLI exits with **2 when the grade is F**, so it can stand in a CI job or a git hook.
+
+The CLI needs the same `.env` as the server, because settings are validated at import — but it
+does not need a running database, a GitHub app, or GitHub at all. Two things to know:
+without `SESSION_SECRET` even `--help` exits with a validation error, and the CLI reads
+`ANTHROPIC_API_KEY` from your **shell environment**, not from `.env` — export it to get the AI part.
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## Operating it
+
+### Health and the boot log
+
+`GET /health` answers `{"status":"ok"}` and nothing else — point your load balancer or platform
+healthcheck at it.
+
+A healthy boot logs, in this order:
+
+| Log line | Meaning |
+|---|---|
+| `DB migration completed` | The schema is at the latest version |
+| `scheduler started` | Production mode — the background jobs are running |
+| `scheduler disabled` | Not production mode (or `SCHEDULER_DISABLED`) — no background jobs |
+| `Application startup complete.` | Ready for requests |
+
+### Migrations run at boot
+
+Every start upgrades the database to the latest schema before the app takes requests, so an update
+needs no separate migration step. If the upgrade fails or takes too long, the default is to log the
+error and start anyway; set `STRICT_MIGRATION=true` to refuse to start instead. On Railway the
+pre-deploy command runs the same upgrade first, so a failing migration stops the deploy.
+
+### Back up the database
+
+Everything SCAManager knows lives in PostgreSQL: settings, analyses, scores and the history behind
+the dashboard. Back it up the way you back up any PostgreSQL database (for example with
+`pg_dump`), and always before an update.
+
+### Troubleshooting
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| Startup fails with `SESSION_SECRET must be at least 32 characters long` | `SESSION_SECRET` is empty or short | Generate one with `openssl rand -hex 32` |
+| Startup fails listing `database_url` or `telegram_bot_token` as `Field required` | A required variable is missing | Set `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` |
+| A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; the server must be reachable over `https://` |
+| Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
+| Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
+| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed | Run the Docker image, which installs the whole contract |
+| No weekly report, no merge retries | Not production mode, or `SCHEDULER_DISABLED` | Set `ENVIRONMENT=production` or an `https://` `APP_BASE_URL` |
+| The log says `DB migration timed out` or `DB migration failed` | The database is unreachable or slow at boot | Check `DATABASE_URL` and the database; use `STRICT_MIGRATION=true` to stop instead of serving |
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## Updating
+
+There are no tagged releases: `main` is the release line, and every update is "move to the latest
+`main`". Migrations run at boot, so the steps are the same as a fresh start.
+
+```mermaid
+flowchart LR
+    backup["Back up<br/>the database"] --> pull["Get the latest main"]
+    pull --> path{"How it runs"}
+    path -- "local" --> l["pip install -r requirements.txt<br/>npm ci, then npm run build<br/>restart"]
+    path -- "Docker" --> d["docker build<br/>replace the container"]
+    path -- "Railway" --> r["push to the connected branch<br/>Railway builds and deploys"]
+    l --> boot["Boot upgrades the schema"]
+    d --> boot
+    r --> pre["Pre-deploy upgrades the schema"] --> boot
+    boot --> check["Check /health<br/>and the boot log"]
+```
+
+| Running it… | Update with |
+|---|---|
+| **Locally** | `git pull`, then `pip install -r requirements.txt` and `npm ci && npm run build`, then restart the server |
+| **With Docker** | `git pull`, `docker build -t scamanager .`, then remove the old container and start a new one with the same `docker run` |
+| **On Railway** | Push or merge to the branch Railway deploys; it builds, runs the pre-deploy migration, waits for `/health`, then swaps |
+
+Restarting on the same database after an update upgrades the schema once; restarting again finds it
+already at the latest version and starts straight away.
+
+<p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
+
+## Data and security
 
 Running it yourself is not the same as nothing leaving your network. Your diffs and scores reach:
+
+```mermaid
+flowchart LR
+    app["SCAManager"]
+    app -- "review comment · .scamanager/ commit (private repos) ·<br/>approve or merge if enabled" --> gh["GitHub"]
+    app -- "scores · findings · review text" --> db[("Your PostgreSQL")]
+    app -- "the diff · analysis summaries for insights" --> an["Anthropic"]
+    app -- "score summaries" --> ch["Channels you turn on"]
+    app -.->|"only with the optional verifier"| oa["OpenAI"]
+```
 
 | Destination | What it receives |
 |---|---|
 | **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable |
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
-| **Anthropic** | The diff itself, for the review |
+| **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; in production mode, a small test call to each newly listed Claude model |
 | **Any notification channel you turn on** | Score summaries |
 | **OpenAI** | Only if you enable the optional second-opinion verifier |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full table, and how to switch each one off.
+
+Found a vulnerability? Please open a
+[private advisory](https://github.com/xzawed/SCAManager/security/advisories/new) rather than a
+public issue.
 
 ## Documentation
 
 [Architecture](docs/architecture.md) · [Environment variables](docs/reference/env-vars.md) ·
 [Runbooks](docs/runbooks/) · [Contributing](CONTRIBUTING.md) · [Current numbers](docs/STATE.md)
 
-Found a vulnerability? Please open a
-[private advisory](https://github.com/xzawed/SCAManager/security/advisories/new) rather than a
-public issue.
+The screenshots on this page are regenerated with `py -3 scripts/capture_readme_hero.py`.
 
 ## License
 

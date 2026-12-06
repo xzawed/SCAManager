@@ -19,8 +19,8 @@ Ack 5 days, verdict 14 days, advisory after fix. No SLA/bounty (single maintaine
 ## Data egress
 
 - **GitHub API**, **`DATABASE_URL`** — files, diffs, scores, summaries; unavoidable, self-host the DB.
-- **Anthropic**/**OpenAI** — diff + commit message; unset `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` (OpenAI off by default).
-- **Telegram**, **Discord/Slack/n8n/webhook/SMTP** — score, grade, AI summary; unset `TELEGRAM_BOT_TOKEN`/`SMTP_*`, blank Settings URLs.
+- **Anthropic**/**OpenAI** — diff + commit message; Anthropic also gets analysis summaries for insights and, in production, a test call per new model; unset `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` (OpenAI off by default).
+- **Telegram**, **Discord/Slack/n8n/webhook/SMTP** — score, grade, AI summary; set `TELEGRAM_BOT_TOKEN` empty, unset `SMTP_*`, blank Settings URLs.
 - **Railway** — deploy status, **not** source; blank the Railway token. semgrep runs the rules vendored in `src/analyzer/configs/semgrep/` with metrics and the version check off — it does not contact semgrep.dev.
 - Other analyzers are local; `golangci-lint`/`clippy` fetch uncached deps.
 
