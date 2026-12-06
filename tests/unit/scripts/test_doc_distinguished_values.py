@@ -260,6 +260,13 @@ def _languages_covered_by(analyzers, languages, names, context) -> set[str]:
     }
 
 
+def _solc_versions(dockerfile: str) -> list[str]:
+    """Dockerfile 이 `solc-select install` 로 까는 판 전부 — 한 명령에 여럿을 적어도 모두 읽는다.
+    Every version the Dockerfile installs with `solc-select install`, several per command included."""
+    return [version for group in re.findall(r"solc-select install((?:[ \t]+[\d.]+)+)", dockerfile)
+            for version in group.split()]
+
+
 def _image_environment() -> tuple[set[str], list[str]]:
     """Docker 이미지의 실행 환경 — PATH 에는 조달 계약의 실행 파일(CI 가 이미지에서 잰다)과 solc-select 의 solc 만
     있고, 설치된 solc 는 `Dockerfile` 이 `solc-select install` 로 까는 판이다. 그 밖의 런타임은 없다고 본다 —
@@ -271,7 +278,7 @@ def _image_environment() -> tuple[set[str], list[str]]:
     assert not re.search(r"\b(?:java|jre|jdk|openjdk|temurin)\b", dockerfile, re.IGNORECASE), (
         "이미지에 JVM 이 생겼다 — 흉내의 런타임 가정을 고쳐라"
     )
-    solc = re.findall(r"solc-select install ([\d.]+)", dockerfile)
+    solc = _solc_versions(dockerfile)
     assert solc, "Dockerfile 에서 solc 판을 못 찾았다 — 계기가 비었다"
     return {analyzer_binary(tool) for tool in PROVISIONED_ANALYZERS} | {"solc"}, solc
 
@@ -696,15 +703,22 @@ _SENSITIVE_ROW = {
 }
 
 
-def _sample_path(span: str) -> str:
-    """README 의 이름 조각을 가드에 넣을 경로로 — 폴더는 그 안의 파일, `*` 는 실제 이름 하나.
-    Turn a name from the README into a path to probe the guard with."""
+def _sample_paths(span: str) -> tuple[list[str], list[str]]:
+    """README 표기 하나를 (그 표기에 드는 이름들, 표기 밖이라고 README 가 말하는 이름들) 로 — 견본을 여럿 넣어야
+    표기가 가드보다 넓은지 · 좁은지가 드러난다. 표기: `X/` = 그 아래 전부, `X*.ext` = X 로 시작하고 글자로만 된
+    확장자 하나로 끝남(사이에 점이 와도 됨), `X.ext` = 정확히 X 에 그 확장자 하나, 그 밖의 `*` = 비지 않은 아무 글자.
+    Members of a README notation and the near-misses the notation excludes."""
     if span.endswith("/"):
-        return span + "sample.py"
-    name = span.replace(".*", ".py")
-    if name.endswith("*"):
-        name = name[:-1] + "-dev.py"
-    return name.replace("*", "-dev")
+        return [span + "sample.py", span + "a/b.txt"], []
+    if span.endswith("*.ext"):
+        stem = span[:-len("*.ext")]
+        return [stem + ".py", stem + "s.py", stem + "-dev.ts", stem + ".service.ts"], [stem, stem + ".py3"]
+    if span.endswith(".ext"):
+        stem = span[:-len(".ext")]
+        return [stem + ".py", stem + ".ts"], [stem, stem + ".service.ts"]
+    if "*" in span:
+        return [span.replace("*", "-dev"), span.replace("*", "a.b")], []
+    return [span], []
 
 
 def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list[str]:
@@ -720,8 +734,15 @@ def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list
     unheld = re.findall(r"`([^`]+)`", unheld_part)
     if not held or not unheld:
         return ["이름 조각이 비었다 — 계기가 비었다"]
-    wrong = [f"보류 안 됨: {s}" for s in held if not sensitive_paths_in([_sample_path(s)])]
-    wrong += [f"실제로는 보류됨: {s}" for s in unheld if sensitive_paths_in([_sample_path(s)])]
+    wrong = []
+    for span in held:
+        members, near_misses = _sample_paths(span)
+        wrong += [f"보류 안 됨: {span} → {m}" for m in members if not sensitive_paths_in([m])]
+        # 줄은 대소문자를 가리지 않는다고 적는다 / the row says names match in any letter case
+        wrong += [f"대문자면 보류 안 됨: {span} → {m.upper()}" for m in members if not sensitive_paths_in([m.upper()])]
+        wrong += [f"표기 밖인데 보류됨: {span} → {m}" for m in near_misses if sensitive_paths_in([m])]
+    for span in unheld:
+        wrong += [f"실제로는 보류됨: {span} → {m}" for m in _sample_paths(span)[0] if sensitive_paths_in([m])]
     return wrong
 
 
@@ -792,9 +813,20 @@ def uncovered_sensitive_patterns(text: str, row_key: str, unheld_label: str) -> 
     rows = [line for line in _visible(text).splitlines() if row_key in line and line.startswith("|")]
     if len(rows) != 1 or unheld_label not in rows[0]:
         return [f"줄을 못 찾음: {row_key} · {unheld_label}"]
-    samples = [_sample_path(span) for span in re.findall(r"`([^`]+)`", rows[0].partition(unheld_label)[0])]
+    samples = [member for span in re.findall(r"`([^`]+)`", rows[0].partition(unheld_label)[0])
+               for member in _sample_paths(span)[0]]
     assert _SENSITIVE_PATTERNS and samples, "패턴이나 이름이 비었다 — 계기가 비었다"
-    return [p.pattern for p in _SENSITIVE_PATTERNS if not any(p.search(sample) for sample in samples)]
+    return [variant for p in _SENSITIVE_PATTERNS for variant in _pattern_variants(p.pattern)
+            if not any(re.search(variant, sample, re.IGNORECASE) for sample in samples)]
+
+
+def _pattern_variants(pattern: str) -> list[str]:
+    """정규식 안의 대안 묶음 `(a|b|c)` 를 대안 하나씩 남긴 정규식들로 — 줄에서 대안 하나(`jwt`)가 빠져도 같은 묶음의
+    다른 이름이 정규식을 걸어 주는 바람에 가려지지 않게 한다.
+    One pattern per alternative of each alternation group, so a missing alternative is not hidden by a sibling."""
+    groups = [group for group in re.findall(r"\(([\w|?]+)\)", pattern) if "|" in group]
+    return [pattern.replace(f"({group})", f"({alternative})", 1)
+            for group in groups for alternative in group.split("|")] or [pattern]
 
 
 @pytest.mark.parametrize("readme", sorted(_SENSITIVE_ROW))
@@ -840,12 +872,20 @@ _PRESET_WORDS = {
 }
 
 
+# 프리셋이 채우는 키 — 표의 칸과 같은 집합 / the keys a preset fills, one per table column
+_PRESET_KEYS = {"approve_mode", "auto_merge", "approve_threshold", "reject_threshold", "merge_threshold",
+                "pr_review_comment", "commit_comment", "create_issue", "railway_deploy_alerts"}
+
+
 def preset_row_mismatches(text: str, words: dict, presets: dict[str, dict]) -> list[str]:
     """프리셋 줄마다 칸(승인 · 자동 머지 · 기준 셋 · PR 코멘트 · 커밋 코멘트 · GitHub 이슈 · Railway 빌드 알림)을 설정 화면의
     값과 견준다. 줄이 없거나 둘이면 어긋남이다(못 재면 red).
     Compare each preset row's cells with what the settings page applies."""
     wrong = []
     for key, preset in presets.items():
+        if set(preset) != _PRESET_KEYS:
+            # 표가 모르는 칸이 생기면 «프리셋은 이 스위치와 기준만 바꾼다» 가 거짓이 된다
+            wrong.append(f"{key}: 설정 화면의 키 {sorted(set(preset) ^ _PRESET_KEYS)} 가 표와 다르다")
         name = words["names"][key]
         rows = [line for line in _visible(text).splitlines() if line.startswith(f"| **{name}** |")]
         if len(rows) != 1:
@@ -887,3 +927,38 @@ def test_the_preset_check_flips():
     changed = {key: dict(value) for key, value in presets.items()}
     changed["standard"]["auto_merge"] = True
     assert preset_row_mismatches(text, words, changed)
+    grown = {key: dict(value) for key, value in presets.items()}
+    grown["minimal"]["ai_review_enabled"] = False
+    assert preset_row_mismatches(text, words, grown)
+
+
+def test_the_sensitive_notation_flips():
+    """뒤집기 — 표기가 가드보다 넓거나(`crypto.*` 로 적어 `crypto.service.ts` 까지 보류한다고 알림) 대안 하나가
+    줄에서 빠지면(`jwt*.ext`) 잡는다. «보류하지 않는 것» 에 확장자 없는 이름을 두면 그것도 실제와 견준다.
+    Flip: a notation wider than the guard, or a missing alternative, is caught."""
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    key, label = _SENSITIVE_ROW["README.md"]
+    assert sensitive_row_mismatches(text, key, label) == []
+    assert uncovered_sensitive_patterns(text, key, label) == []
+    wider = text.replace("`crypto.ext`", "`crypto*.ext`")
+    assert wider != text
+    assert any("crypto" in w for w in sensitive_row_mismatches(wider, key, label))
+    # 표기가 가드보다 좁은 꼴 — `secrets.ext`(확장자 하나)라 적어도 `secrets.service.ts` 는 접두 규칙으로 보류된다
+    # a notation narrower than the guard: `secrets.service.ts` is held through the prefix rule
+    narrower = text.replace("`crypto.ext`", "`crypto.ext`, `secrets.ext`")
+    assert narrower != text
+    assert any("표기 밖인데 보류됨" in w for w in sensitive_row_mismatches(narrower, key, label))
+    no_jwt = text.replace("`jwt*.ext`, ", "")
+    assert no_jwt != text
+    assert any("jwt" in pattern for pattern in uncovered_sensitive_patterns(no_jwt, key, label))
+    held_as_unheld = text.replace("Not held: `crypto.service.ts`", "Not held: `crypto.ts`")
+    assert held_as_unheld != text
+    assert sensitive_row_mismatches(held_as_unheld, key, label)
+
+
+def test_the_solc_reader_takes_every_version():
+    """한 명령에 판 여럿을 적으면 모두 읽는다 — 첫 판만 읽으면 «0.8.20 하나만» 이 거짓이 돼도 초록이다.
+    Several versions in one install command are all read."""
+    assert _solc_versions("RUN solc-select install 0.8.20 0.8.24 \\\n && solc-select use 0.8.20\n") == ["0.8.20", "0.8.24"]
+    assert _solc_versions("RUN solc-select install 0.8.20\nRUN solc-select install 0.7.6\n") == ["0.8.20", "0.7.6"]
+    assert _solc_versions("RUN pip install slither-analyzer\n") == []
