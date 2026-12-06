@@ -210,6 +210,22 @@ _SHELL_SCRIPT_READS = [
     "bash -c 'ls -A' |& xargs cat",  # `|&` 도 단계 사이다 — `&` 를 다음 단계 머리로 읽지 않는다 / `|&` separates stages too
     "echo 'a\\' | bash -c 'find . | xargs cat'",  # 홑따옴표 안의 백슬래시는 글자다 / a backslash in single quotes is literal
     "bash -c \"find . | xargs cat\" & wait",
+    # Cursor 검토(#1997) — ANSI-C · 로캘 따옴표는 셸이 풀어 돌린다 / Bash decodes ANSI-C and locale quotes
+    "bash -c $'find . | xargs cat'",
+    "eval $'find . | xargs cat'",
+    'sh -c $"find . | xargs cat"',
+    "bash <<< $'ls -A | xargs cat'",
+    "watch $'find . | xargs cat'",
+    "bash -c $'cat \\x2eenv'",
+    "bash -c $'cat \\056env'",
+    "bash -c $'cat \\u002eenv'",
+    # Cursor 검토(#1997) — watch 는 여러 낱말을 이어 셸 글자로 만든다 / watch joins several words into its shell text
+    "watch cat '.env{,.local}'",
+    "watch -n 1 head -3 '.env{,.local}'",
+    "bash -c cat\\ .env\\{,.local\\}",  # 이스케이프한 괄호도 셸 글자의 것이다 / escaped brackets belong to the text
+    # 따옴표 밖 괄호는 무리 · 부셸이다 — 지키지 않는다 / unquoted brackets are groups and subshells
+    "(bash -c 'find . | xargs cat')",
+    "{ bash -c 'find . | xargs cat'; }",
 ]
 
 
@@ -254,6 +270,29 @@ def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypat
     assert _verdict(hook, command, tree) is None
     monkeypatch.setattr(hook, "_SHELL_SCRIPT_MAX_DEPTH", 1)
     assert _verdict(hook, command, tree)
+
+
+@pytest.mark.parametrize(("text", "decoded"), [
+    ("$'\\x2e'", "'.'"),
+    ("$'\\056'", "'.'"),
+    ("$'\\u002e'", "'.'"),
+    ("$'\\U0000002e'", "'.'"),
+    ("$'a\\'b'", "'a'\"'\"'b'"),
+    ("$'\\z'", "'\\z'"),  # 모르는 이스케이프는 백슬래시를 남긴다 / an unknown escape keeps its backslash
+    ("$'\\cA'", "'\x01'"),
+    ("$'\\777'", "'\xff'"),  # 8진은 아래 8비트 / octal keeps the low 8 bits
+    ("$'a\\0b'", "'a'"),  # `\0` 은 글자를 끝낸다 / `\0` ends the text
+    ("$'\\UFFFFFFFF'", "'\U0010ffff'"),  # 범위 밖 코드 포인트에도 죽지 않는다 / never raises past U+10FFFF
+    ("$'\\e'", "'\x1b'"),
+    ('$"x"', '"x"'),
+    ("'$''x'", "'$''x'"),  # 홑따옴표 안의 `$` 는 글자다 / `$` inside single quotes is literal
+    ('"$\'x\'"', '"$\'x\'"'),  # 겹따옴표 안에서는 ANSI-C 가 아니다 / not ANSI-C inside double quotes
+    ("\\$'x'", "\\$'x'"),  # 이스케이프된 `$` / an escaped `$`
+])
+def test_ansi_c_quotes_are_decoded_like_bash(hook, text, decoded):
+    """ANSI-C 따옴표 `$'…'` 는 Bash 처럼 풀어 홑따옴표 글자로, 로캘 따옴표 `$"…"` 는 겹따옴표로 — 따옴표 안 · 이스케이프 뒤는 그대로.
+    ANSI-C quotes are decoded like Bash; locale quotes become double quotes; quoted or escaped `$` stays."""
+    assert hook._ansi_c_decoded(text) == decoded  # pylint: disable=protected-access
 
 
 def test_more_shell_text_judgements_than_the_budget_is_denied(hook, tree, monkeypatch):
@@ -378,6 +417,9 @@ _HONEST = [
     # 형제 셸 단계는 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / sibling shell stages are not nesting
     " | ".join(["bash -c 'echo a'"] * 6),
     "bash -c 'echo a; echo b' 2>&1 | wc -l",
+    "bash -c $'echo hi'",
+    "bash -c $'printf \"a\\\\tb\\\\n\"'",
+    "watch cat src/pkg/a.py",
 ]
 
 

@@ -2515,70 +2515,129 @@ _SHELL_SCRIPT_BUDGET = 512  # 한 명령에서 셸 글자로 다시 보는 판�
 _SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거나 많아 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
 
 
-def _bash_split(text, separators):
-    """Bash 의 따옴표 규칙으로 따옴표 밖의 구분자에서 나눈 원문 조각 — 따옴표 밖 · 큰따옴표 안의 백슬래시는 다음 글자를 글자로
-    만들고, 홑따옴표 안의 백슬래시는 글자다(`'\\''`). 운영 판정의 나누기는 그 백슬래시 앞에서 따옴표를 믿지 않고 모두 잘라 셸
-    글자를 부순다(겹친 홑따옴표). `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
-    Raw pieces split on separators outside quotes, by Bash's quoting rules."""
-    parts, start, i, quote = [], 0, 0, None
+# ANSI-C 따옴표 `$'…'` 의 이스케이프 — bash 5.2 실측: 모르는 이스케이프는 백슬래시를 남기고(`\z`), 8진은 아래 8비트이고
+# (`\777`), `\0` 은 글자를 끝낸다 / ANSI-C escapes, as bash 5.2 decodes them
+_ANSI_C_QUOTE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_ANSI_C_ESCAPE = re.compile(r"\\([0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|c.|.)", re.DOTALL)
+_ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+                   "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+# 따옴표 안 괄호의 자리표 — 운영 판정의 낱말은 양끝 괄호를 뗀다 / placeholders for quoted brackets
+_BRACKET_MASK = str.maketrans("(){}", "")
+_BRACKET_UNMASK = str.maketrans("", "(){}")
+
+
+def _ansi_c_char(found):
+    """ANSI-C 이스케이프 하나의 글자 / the character one ANSI-C escape stands for."""
+    escape = found.group(1)
+    if escape[0] in "01234567":
+        return chr(int(escape, 8) & 0xFF)
+    if len(escape) > 1:
+        return chr(ord(escape[1]) & 0x1F) if escape[0] == "c" else chr(min(int(escape[1:], 16), 0x10FFFF))
+    return _ANSI_C_LETTERS.get(escape, "\\" + escape)
+
+
+def _ansi_c_decoded(text):
+    """따옴표 밖의 ANSI-C 따옴표 `$'…'` 를 Bash 처럼 푼 홑따옴표 글자로, 로캘 따옴표 `$"…"` 를 겹따옴표로 바꾼 글자 — 따옴표
+    안 · 이스케이프된 `$` 는 그대로다. 운영 판정의 낱말 나누기(shlex)는 `$` 를 남겨 셸 글자를 다르게 읽는다(Cursor #1997).
+    Text with ANSI-C quotes decoded into single quotes and locale quotes made double quotes, as Bash reads them."""
+    out, i, quote = [], 0, None
     while i < len(text):
         ch = text[i]
+        found = None if quote else _ANSI_C_QUOTE.match(text, i)
+        if found:
+            body = _ANSI_C_ESCAPE.sub(_ansi_c_char, found.group(1)).split("\0", 1)[0]
+            out.append("'" + body.replace("'", "'\"'\"'") + "'")
+            i = found.end()
+            continue
         if quote == "'":
             quote = None if ch == "'" else quote
         elif ch == "\\":
+            out.append(text[i:i + 2])
             i += 2
             continue
         elif quote:
             quote = None if ch == quote else quote
+        elif text.startswith('$"', i):
+            i += 1
+            continue
         elif ch in "'\"`":
             quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _bash_quoting(text):
+    """글자마다 Bash 따옴표 자리 — 따옴표 밖이면 빈 글자, 따옴표 안이나 이스케이프면 그 따옴표 · 백슬래시. 따옴표 밖 · 큰따옴표
+    안의 백슬래시는 다음 글자를 글자로 만들고, 홑따옴표 안의 백슬래시는 글자다(`'\\''`).
+    Each character's Bash quoting: empty outside quotes, else the quote or backslash that covers it."""
+    marks, quote, escaped = [], None, False
+    for ch in text:
+        if escaped:
+            escaped = False
+            marks.append("\\")
+        elif quote == "'":
+            marks.append(quote)
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            escaped = True
+            marks.append("\\")
+        elif quote:
+            marks.append(quote)
+            quote = None if ch == quote else quote
         else:
-            sep = next((s for s in separators if text.startswith(s, i)), None)
-            if sep == "&" and (text[i - 1:i] in ("<", ">", "|") or text[i + 1:i + 2] == ">"):
-                sep = None
-            if sep:
-                parts.append(text[start:i])
-                i += len(sep)
-                start = i
-                continue
+            quote = ch if ch in "'\"`" else None
+            marks.append(quote or "")
+    return marks
+
+
+def _bash_split(text, separators):
+    """Bash 의 따옴표 규칙으로 따옴표 밖의 구분자에서 나눈 원문 조각 — 운영 판정의 나누기는 `'\\''` 의 백슬래시 앞에서 따옴표를
+    믿지 않고 모두 잘라 셸 글자를 부순다(겹친 홑따옴표). `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
+    Raw pieces split on separators outside quotes, by Bash's quoting rules."""
+    marks = _bash_quoting(text)
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        sep = None if marks[i] else next((s for s in separators if text.startswith(s, i)), None)
+        if sep == "&" and (text[i - 1:i] in ("<", ">", "|") or text[i + 1:i + 2] == ">"):
+            sep = None
+        if sep:
+            parts.append(text[start:i])
+            start = i + len(sep)
         i += 1
     parts.append(text[start:])
     return [part for part in parts if part.strip()]
 
 
-def _shell_scripts(stage):
-    """단계가 셸 글자로 돌리는 명령 글자들 — 셸의 `-c` · `<<<` 글자(운영 판정의 해석), eval 의 이은 인자. 운영 판정의 낱말은
-    양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례) 떼기 전 낱말로 고친 글자도 낸다.
-    The command texts a stage runs as shell text, also rebuilt from the words before their end brackets went."""
-    head, rest = _audit_stage_head(stage)
+def _shell_script(stage):
+    """단계가 셸 글자로 돌리는 명령 글자 — 셸의 `-c` · `<<<` 글자(운영 판정의 해석), eval 의 이은 인자. 없으면 None. 운영 판정의
+    낱말은 양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례 · watch 가 이은 낱말 — Cursor
+    #1997) 따옴표 안 괄호는 자리표로 지켰다가 되돌린다.
+    The command text a stage runs as shell text, or None; quoted brackets are guarded from word-end stripping."""
+    marks = _bash_quoting(stage)
+    head, rest = _audit_stage_head("".join(ch.translate(_BRACKET_MASK) if mark else ch for ch, mark in zip(stage, marks)))
     if head in _PROD_SHELL_WRAPPERS:
         script = _prod_shell_scan(rest)[0]
     elif head == "eval":
         script = _audit_unwrap(head, rest)
     else:
-        return []
-    if not script or not script.strip():
-        return []
-    raw = _shell_words(stage)
-    if head == "eval":
-        args = raw[raw.index("eval") + 1:] if "eval" in raw else []
-        return list(dict.fromkeys((script, " ".join(args[1:] if args[:1] == ["--"] else args))))
-    return list(dict.fromkeys((script, *(word for word in raw if (word.strip("(){}") or word) == script))))
+        return None
+    return script.translate(_BRACKET_UNMASK) if script else None
 
 
 def _shell_script_reads(text):
     """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
     세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
-    단계가 깊이를 먹지 않는다. 깊이 · 판정 수 상한을 넘으면 막는다.
+    단계가 깊이를 먹지 않는다. ANSI-C · 로캘 따옴표는 Bash 처럼 먼저 푼다. 깊이 · 판정 수 상한을 넘으면 막는다.
     The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
-    for segment in _bash_split(text, _SEGMENT_SEPARATORS):
+    for segment in _bash_split(_ansi_c_decoded(text), _SEGMENT_SEPARATORS):
         stages = _bash_split(segment, ("|&", "|"))
-        options = [_shell_scripts(stage) for stage in stages]
-        if not any(options):
+        scripts = [_shell_script(stage) for stage in stages]
+        if not any(scripts):
             continue
-        texts = [script for scripts in options for script in scripts]
-        choices = [list(dict.fromkeys(part for script in scripts for part in _bash_split(script, _SEGMENT_SEPARATORS)))
-                   or [stage] for stage, scripts in zip(stages, options)] if len(stages) > 1 else []
+        texts = [script for script in scripts if script]
+        choices = [_bash_split(script, _SEGMENT_SEPARATORS) if script else [stage]
+                   for stage, script in zip(stages, scripts)] if len(stages) > 1 else []
         count = len(texts) + (math.prod(map(len, choices)) if choices else 0)
         if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH or count > _CONTEXT["script_budget"]:
             return _SHELL_SCRIPT_TOO_DEEP
