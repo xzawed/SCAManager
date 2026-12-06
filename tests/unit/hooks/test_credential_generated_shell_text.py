@@ -165,7 +165,7 @@ def test_an_honest_command_still_passes(hook, tree, command):
     ("echo a; cat x", []),
     ("{ echo -n a; echo b; }", ["ab\n"]),  # 묶음 · 부셸은 안의 출력 / a group writes what is inside
     ("( printf x )", ["x"]),
-    ("{ ( echo -n a; printf b ); }", ["ab"]),
+    ("{ { echo -n a; printf b; }; }", ["ab"]),  # 겹친 묶음 / nested groups
 ])
 def test_produced_text_is_what_echo_or_printf_writes(hook, stage, expected):
     """echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식과 뒤 인자 — 이스케이프를 푼 글자도 후보다.
@@ -193,6 +193,7 @@ def test_a_produced_substitution_is_put_back_quoted_for_where_it_stands(hook, st
     ("$(a) <(b) >(c)", []),
     ("x=$(a) (b)", [(7, 10)]),
     ("'{ a; }' \"( b )\" \\( c \\)", []),
+    ("echo ' { a; }' \" ( b ) \"", []),  # 따옴표 안의 묶음 모양 / group shapes inside quotes
     ("echo {a,b} x{", []),  # 중괄호 확장은 묶음이 아니다 / a brace expansion is not a group
     ("echo {a,b}; { x; }", [(12, 18)]),
     ("{ echo a}b; }", [(0, 13)]),  # 낱말 안의 `}` 는 닫지 않는다 / a `}` inside a word does not close
