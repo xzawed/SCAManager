@@ -2708,13 +2708,14 @@ def _reads_stdin_commands(stage):
 
 
 def _produced_variants(stage):
-    """단계에서 몸이 echo · printf 인 명령 치환을 그 글자로 바꾼 꼴들 — 큰따옴표 안이면 큰따옴표 글자로, 밖이면 홑따옴표
+    """단계에서 몸이 echo · printf 인 치환을 그 글자로 바꾼 꼴들(프로세스 치환도 넓게 바꾼다 — 셸 · eval 의 그 자리는 이미
+    막히거나 스크립트 파일 자리라 판정이 같다) — 큰따옴표 안이면 큰따옴표 글자로, 밖이면 홑따옴표
     낱말로 넣는다(`_substitutions` 는 홑따옴표 · 이스케이프 안을 건너뛴다). 바뀐 꼴이 판정 수 상한을 넘으면 상한 하나 위에서
     자른다(셸 글자 판정이 상한으로 막는다).
     The stage with each echo/printf command substitution replaced by what it writes, quoted for where it stands."""
     variants, marks = [], _bash_quoting(stage)
-    for start, end, body, kind in reversed(_substitutions(stage)):
-        produced = _produced_texts(body) if kind == "args" else []
+    for start, end, body, _kind in reversed(_substitutions(stage)):
+        produced = _produced_texts(body)
         if not produced:
             continue
         if marks[start] == '"':

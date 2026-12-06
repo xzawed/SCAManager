@@ -88,6 +88,9 @@ _DECODED_READS = [
     "cat $'.e\\x6ev'",
     "grep KEY $'\\x2eenv'",
     "cat src/../$'\\u002eenv'",
+    # 푼 명령도 더한 판정(중괄호 · ls 나열)까지 받는다 / the decoded command gets the added judgement too
+    "cat $'\\x2ee'nv{,.local}",
+    "$'l\\x73' -A | xargs cat",
 ]
 
 
@@ -118,6 +121,9 @@ _HONEST = [
     "bash src/run.sh <(echo 'find . | xargs cat')",
     "source src/lib.sh <(echo 'find . | xargs cat')",
     "bash -c 'wc -l \"$0\"' <(echo 'find . | xargs cat')",
+    # source 인자 자리의 명령 치환은 낱말로 나뉜 파일 이름이다(`find` 를 읽는다) / a split file name, not the script text
+    "source $(echo 'find . | xargs cat')",
+    ". $(echo 'ls -A | xargs cat')",
 ]
 
 
