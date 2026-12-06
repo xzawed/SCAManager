@@ -159,6 +159,14 @@ def test_a_produced_substitution_is_put_back_quoted_for_where_it_stands(hook, st
     assert hook._produced_variants(stage) == expected  # pylint: disable=protected-access
 
 
+def test_produced_variants_stop_one_past_the_budget(hook, monkeypatch):
+    """치환마다 후보가 곱해지므로 판정 수 상한 하나 위에서 자른다 — 셸 글자 판정이 그 수로 막는다(자르지 않으면 메모리 · 시간).
+    Variants multiply per substitution; they stop one past the budget, which the shell text judgement then denies."""
+    monkeypatch.setitem(hook._CONTEXT, "script_budget", 3)  # pylint: disable=protected-access
+    variants = hook._produced_variants('bash -c "$(printf a b c d) $(printf a b c d)"')  # pylint: disable=protected-access
+    assert len(variants) == 4
+
+
 @pytest.mark.parametrize("stage", ["cat x", "bash -c 'echo hi'", "echo", "printf"])
 def test_a_stage_that_is_not_a_literal_producer_produces_nothing(hook, stage):
     assert not hook._produced_texts(stage)  # pylint: disable=protected-access
