@@ -393,7 +393,7 @@ AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱�
 <br>
 
 Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **22개**는 전담 정적 분석기까지 붙어
-있고, Docker 이미지에서는 그중 **13개** 언어의 분석기가 실제로 돕니다.
+있고, Docker 이미지에서는 그중 **12개** 언어의 분석기가 실제로 돕니다 — Solidity 는 컴파일러가 맞는 계약만.
 등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
 나머지는 해당 바이너리가 `PATH` 에 있을 때만 동작합니다.
 
@@ -403,8 +403,12 @@ Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는
 [docs/STATE.md](docs/STATE.md) 에 있습니다.
 
 Docker 이미지가 분석하는 언어:
-`c · cpp · dockerfile · go · javascript · python · ruby · shell · solidity · sql · terraform · typescript ·
-yaml`
+`c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
+
+Docker 이미지가 컴파일러가 맞는 파일만 분석하는 언어:
+`solidity`
+
+이미지는 solc **0.8.20** 하나만 깝니다. pragma 가 이 판을 받지 않는 계약에는 분석기가 하나도 돌지 않고(SCAManager 의 Semgrep 단계는 Solidity 를 보지 않습니다), 점수가 «신뢰 낮음» 으로 표시됩니다.
 
 분석기나 런타임을 직접 깔아야 분석하는 언어:
 `css · dart · html · kotlin · php · powershell · protobuf · rust · swift`
@@ -745,7 +749,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     app["SCAManager"]
-    app -- "리뷰 코멘트 · .scamanager/ 커밋(비공개 저장소) ·<br/>켜 두면 승인 · 머지" --> gh["GitHub"]
+    app -- "리뷰 코멘트 · .scamanager/ 커밋(비공개 저장소) ·<br/>켜 두면 승인 · 머지 ·<br/>켜 두면 Railway 빌드 실패 이슈" --> gh["GitHub"]
     app -- "점수 · 지적사항 · 리뷰 본문" --> db[("본인의 PostgreSQL")]
     app -- "diff · 인사이트용 분석 요약" --> an["Anthropic"]
     app -- "채널 표에 적힌 것" --> ch["켜 두신 채널"]
@@ -754,7 +758,7 @@ flowchart LR
 
 | 받는 곳 | 받는 것 |
 |---|---|
-| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 머지 |
+| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 머지. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
 | **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
 | **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |

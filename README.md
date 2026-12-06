@@ -399,7 +399,7 @@ could not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **22** of those also have a dedicated static
-analyzer behind them, and the Docker image runs one for **13** of them.
+analyzer behind them, and the Docker image runs one for **12** of them — for Solidity only when its compiler fits the contract.
 There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
 run when their binary happens to be on `PATH`.
 
@@ -409,8 +409,12 @@ image when you want the gate to act on everything. A missing *optional* analyzer
 quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 
 Analyzed by the Docker image:
-`c · cpp · dockerfile · go · javascript · python · ruby · shell · solidity · sql · terraform · typescript ·
-yaml`
+`c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
+
+Analyzed by the Docker image only for files its one compiler can build:
+`solidity`
+
+The image installs solc **0.8.20** only. A contract whose pragma rules that version out gets no analyzer at all — SCAManager's Semgrep step does not cover Solidity — and its score is marked unreliable.
 
 Only with an analyzer or runtime you install yourself:
 `css · dart · html · kotlin · php · powershell · protobuf · rust · swift`
@@ -756,7 +760,7 @@ Running it yourself is not the same as nothing leaving your network. Your diffs 
 ```mermaid
 flowchart LR
     app["SCAManager"]
-    app -- "review comment · .scamanager/ commit (private repos) ·<br/>approve or merge if enabled" --> gh["GitHub"]
+    app -- "review comment · .scamanager/ commit (private repos) ·<br/>approve or merge if enabled ·<br/>Railway build-failure issue if on" --> gh["GitHub"]
     app -- "scores · findings · review text" --> db[("Your PostgreSQL")]
     app -- "the diff · analysis summaries for insights" --> an["Anthropic"]
     app -- "what the channel table lists" --> ch["Channels you turn on"]
@@ -765,7 +769,7 @@ flowchart LR
 
 | Destination | What it receives |
 |---|---|
-| **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable |
+| **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approve or merge you enable. With Railway deploy alerts on, an issue for each failed build — carrying the end of its build log when a Railway API token is saved |
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
 | **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; when the model list is refreshed, a short fixed test call to each newly listed Claude model |
 | **Any notification channel you turn on** | What that channel's row in [Where results arrive](#where-results-arrive) lists |

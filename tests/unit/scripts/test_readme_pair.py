@@ -116,31 +116,31 @@ def outline_tokens(text: str) -> list[str]:
 
 
 def mermaid_signature(lines: list[str]) -> str:
-    """Mermaid 블록의 언어 중립 서명 — 종류 줄(`flowchart TD` 등)과 노드 · 참가자 식별자. 따옴표 · 괄호 속 라벨,
-    콜론 뒤 메시지, `as` 별칭, 제목 · 메모 줄, `par` · `opt` 같은 구역 라벨은 번역되므로 뺀다.
-    간선(화살표 줄의 식별자 순서)도 넣는다 — 같은 라벨 둘을 맞바꾼 꼴(위상 그대로)은 언어 중립으로 가릴 수 없어 범위 밖이다.
-    A language-neutral signature: the diagram type line, node and participant identifiers and the edges, labels removed."""
+    """Mermaid 블록의 언어 중립 서명 — 종류 줄과, 줄마다 번역되는 글자를 뺀 뼈대를 **순서대로** 잇는다.
+    뼈대 = 식별자 · 화살표 모양(점선 · 응답 · 동기) · 구역 키워드(`opt` · `par` · `and` · `end` · `subgraph`)의 자리.
+    따옴표 · 괄호 속 라벨, 콜론 뒤 메시지, `as` 별칭, 구역 키워드 뒤 라벨, 제목 · 메모 줄은 번역되므로 뺀다.
+    그래서 줄을 구역 밖으로 옮기거나 subgraph 소속 · 화살표 모양을 바꾸면 서명이 바뀐다. 위상은 그대로 두고 라벨 둘만
+    맞바꾼 꼴은 번역되는 글자라 언어 중립으로 가릴 수 없어 범위 밖이다.
+    A language-neutral signature: the type line plus each line's skeleton in order (identifiers, arrow shapes,
+    block keywords), with translated labels removed."""
     body = [line.strip() for line in lines if line.strip() and not line.strip().startswith("%%")]
     if not body:
         return "-"
-    idents: set[str] = set()
-    edges: list[str] = []
+    skeleton: list[str] = []
     for line in body[1:]:
-        if re.match(r"(?:title|Note|note)\b", line):
+        if re.match(r"(?:title|Note|note|accTitle|accDescr)\b", line):
             continue
-        keyword = re.match(r"(par|and|opt|alt|else|loop|critical|break|rect)\b", line)
+        keyword = re.match(r"(par|and|opt|alt|else|loop|critical|break|rect|end)\b", line)
         if keyword:
-            idents.add(keyword.group(1))
+            skeleton.append(keyword.group(1))
             continue
         bare = re.sub(r'"[^"]*"', "", line)
         bare = re.sub(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|\|[^|]*\|", "", bare)
         bare = re.sub(r"\bas\b.*$|:.*$", "", bare)
-        names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", bare)
-        idents |= set(names)
-        # 간선 — 화살표가 있는 줄의 식별자 순서(라벨은 번역되므로 뺀 뒤) / edges: identifier order on arrow lines
-        if len(names) > 1 and re.search(r"[-=.]{2,}>|->|---|-\)", bare):
-            edges.append(">".join(names))
-    return body[0] + "|" + ",".join(sorted(idents)) + "|" + ";".join(edges)
+        compact = re.sub(r"\s+", "", bare)
+        if compact:
+            skeleton.append(compact)
+    return body[0] + "|" + ";".join(skeleton)
 
 
 class _SectionPrint:
@@ -443,3 +443,41 @@ def test_rewiring_a_diagram_edge_changes_the_outline():
     assert rewired != text
     assert outline_tokens(rewired) != outline_tokens(_text("README.md"))
     assert outline_tokens(text) == outline_tokens(_text("README.md"))
+
+
+def test_the_mermaid_signature_keeps_blocks_and_arrow_shapes():
+    """뒤집기 — 번역만 하면 서명이 같고, 줄을 구역 밖으로 옮기거나 subgraph 소속 · 화살표 모양을 바꾸면 달라진다.
+    Flip: a translation keeps the signature; moving a line out of a block, changing subgraph membership or an
+    arrow shape changes it."""
+    seq = ["sequenceDiagram", "participant G as GitHub", "opt pull requests only", "G->>H: act", "end",
+           "W-->>H: reply"]
+    seq_ko = ["sequenceDiagram", "participant G as 깃허브", "opt PR 일 때만", "G->>H: 행동", "end", "W-->>H: 응답"]
+    assert mermaid_signature(seq_ko) == mermaid_signature(seq)
+    moved = ["sequenceDiagram", "participant G as 깃허브", "opt PR 일 때만", "end", "G->>H: 행동", "W-->>H: 응답"]
+    assert mermaid_signature(moved) != mermaid_signature(seq)
+    assert mermaid_signature(seq_ko[:-1] + ["W->>H: 응답"]) != mermaid_signature(seq)
+    flow = ["flowchart LR", 'subgraph app ["App"]', 'a["A"]', "end", 'b["B"]', "a -.->|calls| b"]
+    flow_ko = ["flowchart LR", 'subgraph app ["앱"]', 'a["가"]', "end", 'b["나"]', "a -.->|부름| b"]
+    assert mermaid_signature(flow_ko) == mermaid_signature(flow)
+    outside = ["flowchart LR", 'subgraph app ["앱"]', "end", 'a["가"]', 'b["나"]', "a -.->|부름| b"]
+    assert mermaid_signature(outside) != mermaid_signature(flow)
+    solid = flow_ko[:-1] + ['a -- "부름" --> b']
+    assert mermaid_signature(solid) != mermaid_signature(flow)
+
+
+def test_the_capture_closure_flips():
+    """뒤집기 — README 에 캡처 표에 없는 그림을 심으면 «찍지 않는 그림» 이 되고, 찍는 그림 하나를 두 판에서 모두
+    빼면 «쓰지 않는 그림» 이 된다. 판독기(`image_refs`)부터 거친다.
+    Flip, through the reader: a planted image is unproduced; an image dropped from both READMEs is unused."""
+    texts = [_text(name) for name in _READMES]
+    produced = _produced_images()
+
+    def used(docs):
+        return {Path(ref).name for doc in docs for ref in image_refs(doc)}
+
+    planted = [texts[0] + '\n<img src="docs/readme/ghost.png" alt="">\n'] + texts[1:]
+    assert "ghost.png" in used(planted) - produced
+    victim = sorted(produced & used(texts))[0]
+    dropped = [re.sub(r"docs/readme/" + re.escape(victim), "docs/readme/banner-light.svg", doc) for doc in texts]
+    assert victim in produced - used(dropped)
+    assert victim not in produced - used(texts)

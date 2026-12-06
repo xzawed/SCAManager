@@ -30,9 +30,12 @@ A path existing does not make a sentence true: these are the values no existing 
 """
 from __future__ import annotations
 
+import ast
+import inspect
 import os
 import re
 import sys
+import textwrap
 import types
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
@@ -273,7 +276,22 @@ def _image_environment() -> tuple[set[str], list[str]]:
     return {analyzer_binary(tool) for tool in PROVISIONED_ANALYZERS} | {"solc"}, solc
 
 
-def _languages_enabled_in(analyzers, languages, names, context, binaries, solc_versions) -> set[str]:
+def _content_probes(solc_versions) -> dict[str, str]:
+    """파일마다 툴체인을 고르는 언어의 탐침 — 이미지에 없는 툴체인을 요구하는 파일 내용. 지금은 Solidity 하나다:
+    설치된 solc 중 가장 새 판보다 높은 판을 요구하는 pragma 라, 이미지의 어떤 컴파일러도 그 계약을 빌드하지 못한다.
+    Probe contents that ask for a toolchain the image lacks; today only a Solidity pragma above the newest solc."""
+    newest = max(solc_versions, key=lambda version: tuple(int(part) for part in version.split(".")))
+    return {"solidity": f"pragma solidity >{newest};\n"}
+
+
+def _reads_content(analyzer) -> bool:
+    """분석기의 `is_enabled` 가 파일 내용(`ctx.content`)을 읽는가 — 읽으면 같은 언어라도 파일마다 켜짐이 다르다.
+    Whether the analyzer's enable rule reads the file content, read from its AST."""
+    source = textwrap.dedent(inspect.getsource(type(analyzer).is_enabled))
+    return any(isinstance(node, ast.Attribute) and node.attr == "content" for node in ast.walk(ast.parse(source)))
+
+
+def _languages_enabled_in(analyzers, languages, names, context, binaries, solc_versions, contents=None) -> set[str]:
     """흉내 낸 환경에서 그 언어의 파일을 받고 **켜지는**(`is_enabled`) 분석기가 하나라도 있는 언어.
     조달 목록에 들었어도 실행에 필요한 런타임이 없으면 켜지지 않는다(ktlint 는 JVM 이 있어야 돈다).
     A language counts when an analyzer both accepts its file and is enabled in the simulated environment."""
@@ -289,7 +307,8 @@ def _languages_enabled_in(analyzers, languages, names, context, binaries, solc_v
             lang for lang in languages
             if any(a.supports(ctx) and a.is_enabled(ctx)
                    for n in names.get(lang, []) for a in analyzers
-                   for ctx in (context(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"),))
+                   for ctx in (context(filename=n, content=(contents or {}).get(lang, ""), language=lang,
+                                       is_test=False, tmp_path=f"/t/{n}"),))
         }
 
 
@@ -334,17 +353,29 @@ def _readme_facts() -> dict[str, int]:
     # 이미지 언어 — 이미지 환경에서 실제로 켜지는 전담 분석기가 있는 언어(조달 목록 소속만으로는 모자라다)
     # image languages: a dedicated analyzer is actually enabled in the simulated image, not merely provisioned
     binaries, solc_versions = _image_environment()
+    probes = _content_probes(solc_versions)
     _LANGUAGE_INPUTS.update(dedicated=dedicated, generic=generic, languages=ai_languages, names=names,
-                            context=AnalyzeContext, binaries=binaries, solc=solc_versions)
-    image_languages = _languages_enabled_in(dedicated, ai_languages, names, AnalyzeContext, binaries, solc_versions)
+                            context=AnalyzeContext, binaries=binaries, solc=solc_versions, probes=probes)
+    # 켜짐이 파일 내용에 달린 분석기의 언어에는 탐침이 있어야 한다 — 없으면 빈 파일로만 재서 «늘 분석» 으로 셈한다
+    # every language whose analyzer's enable rule reads the content needs a probe, or an empty file counts as «always»
+    readers = [a for a in registry if _reads_content(a)]
+    assert readers, "내용을 읽는 분석기를 못 찾았다 — 계기가 비었다"
+    unprobed = _languages_covered_by(readers, ai_languages, names, AnalyzeContext) - set(probes)
+    assert unprobed == set(), f"켜짐이 내용에 달렸는데 탐침이 없는 언어: {sorted(unprobed)}"
+    # 이미지가 늘 분석하는 언어 = 빈 파일에도, 이미지에 없는 툴체인을 요구하는 파일에도 켜지는 분석기가 있는 언어
+    # always analyzed = enabled for an empty file and for a file pinned to a toolchain the image lacks
+    image_any = _languages_enabled_in(dedicated, ai_languages, names, AnalyzeContext, binaries, solc_versions)
+    image_languages = image_any & _languages_enabled_in(
+        dedicated, ai_languages, names, AnalyzeContext, binaries, solc_versions, probes,
+    )
     # 이미지에서 범용만 보는 언어 — 이미지에서 켜지는 범용 분석기가 덮지만 켜지는 전담 분석기는 없는 언어
     # (swift 는 선택 분석기가 없어서, kotlin 은 JVM 이 없어서 이미지에서는 범용뿐이다)
     # Languages only the image's generic analyzer sees: swift lacks its linter, kotlin lacks a JVM.
     generic_only = _languages_enabled_in(
         generic, ai_languages, names, AnalyzeContext, binaries, solc_versions,
-    ) - image_languages
-    _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages,
-                                 generic=generic_only)
+    ) - image_any
+    _STATIC_LANGUAGE_SETS.update(image=image_languages, conditional=image_any - image_languages,
+                                 optional=static_languages - image_any, generic=generic_only)
     # 등급 구간 — 0~100 을 등급 함수에 넣어 각 등급의 최솟값 · 최댓값을 낸다
     # grade bands: run every total through the grade function
     bands: dict[str, list[int]] = {}
@@ -383,6 +414,8 @@ def _readme_facts() -> dict[str, int]:
         "period_short": periods[0], "period_mid": periods[1], "period_long": periods[2],
         # 등급 글자 — 키 없을 때 상한의 등급과 맨 위 등급 / the grade letters of the no-AI cap and of a perfect score
         "cap_grade": calculate_grade(no_ai.total), "top_grade": calculate_grade(100),
+        # 이미지가 까는 solc 판 — 그 판을 받지 않는 계약은 분석기가 돌지 않는다 / the solc the image installs
+        "image_solc": " · ".join(solc_versions),
     }
 
 
@@ -405,6 +438,7 @@ _README_NUMBER_SENTENCES = {
         (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
         (r"\*\*(\d+)\*\* of those also have a dedicated static", ("static_languages",)),
         (r"the Docker image runs one for \*\*(\d+)\*\* of them", ("image_languages",)),
+        (r"The image installs solc \*\*([\d.]+)\*\* only", ("image_solc",)),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
         (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
         (r"\*\*(\d+)\*\*: an? ([A-F]), never an? ([A-F])\.", ("no_ai_cap", "cap_grade", "top_grade")),
@@ -439,6 +473,7 @@ _README_NUMBER_SENTENCES = {
         (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
         (r"그중 \*\*(\d+)개\*\*는 전담 정적 분석기", ("static_languages",)),
         (r"Docker 이미지에서는 그중 \*\*(\d+)개\*\* 언어의 분석기가 실제로", ("image_languages",)),
+        (r"이미지는 solc \*\*([\d.]+)\*\* 하나만", ("image_solc",)),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
         (r"([A-F]) 가 아니라\s+([A-F]) 입니다", ("top_grade", "cap_grade")),
@@ -463,18 +498,26 @@ _README_NUMBER_SENTENCES = {
 # Labels of the two language lists; the first code span after each is that group.
 _README_LANGUAGE_LISTS = {
     "README.md": {"image": "Analyzed by the Docker image:",
+                  "conditional": "Analyzed by the Docker image only for files its one compiler can build:",
                   "optional": "Only with an analyzer or runtime you install yourself:",
                   "generic": "In the Docker image, seen only by Semgrep's generic rules, so the score is marked "
                              "unreliable:"},
-    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "분석기나 런타임을 직접 깔아야 분석하는 언어:",
+    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:",
+                     "conditional": "Docker 이미지가 컴파일러가 맞는 파일만 분석하는 언어:", "optional": "분석기나 런타임을 직접 깔아야 분석하는 언어:",
                      "generic": "Docker 이미지에서는 Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:"},
 }
+
+
+def _visible(text: str) -> str:
+    """렌더되는 글 — HTML 주석을 지운다(줄 수는 그대로). 주석 속 옛 목록 · 수치를 재면 보이는 글이 틀려도 초록이다.
+    The rendered text: HTML comments removed, line count kept."""
+    return re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.DOTALL)
 
 
 def readme_language_list(text: str, label: str) -> set[str] | None:
     """`label` 뒤 첫 코드 조각을 `·` 로 나눈 언어 집합 — 머리가 없으면 None(못 재면 red).
     The language set in the first code span after `label`; None when the label is absent."""
-    m = re.search(re.escape(label) + r"\s*`([^`]+)`", text)
+    m = re.search(re.escape(label) + r"\s*`([^`]+)`", _visible(text))
     if not m:
         return None
     return {part.strip() for part in m.group(1).split("·") if part.strip()}
@@ -484,6 +527,7 @@ def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> li
     """문장 꼴마다 README 의 수치를 파생값과 견준다 — 못 찾은 꼴도 어긋남이다(못 재면 red).
     Compare each sentence's numbers with the derived facts; a sentence not found is a mismatch too."""
     wrong = []
+    text = _visible(text)
     for pattern, names in sentences:
         # 같은 꼴이 여러 번 나오면 전부 잰다 — 첫 번째만 재면 둘째 사본이 시험 밖에서 늙는다
         # every occurrence is checked; checking only the first lets a second copy rot
@@ -543,6 +587,10 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
     assert readme_language_list(planted, labels["image"]) != image
     assert readme_language_list(planted, labels["optional"]) != optional
     assert readme_language_list("no lists here", labels["image"]) is None
+    # 주석 속 옛 목록은 재지 않는다 — 보이는 목록이 틀리면 틀린 값을 읽는다 / a list inside a comment is not read
+    hidden = (f"<!-- {labels['image']} `{' · '.join(sorted(image))}` -->\n"
+              f"{labels['image']} `{' · '.join(sorted(image | {moved}))}`")
+    assert readme_language_list(hidden, labels["image"]) == image | {moved}
 
 
 # 점수와 무관한 같은 숫자 — 닫기에서 뺀다 / the same digits with nothing to do with scores
@@ -555,6 +603,7 @@ _CLOSURE_FLOOR = 10
 def unregistered_numbers(text: str, sentences, facts: dict[str, int]) -> list[str]:
     """README 에 파생 수치(10 이상)가 등록 문장 밖에 나온 곳 — 그 문장은 상수가 바뀌어도 아무도 고치지 않는다.
     Places a derived number (10 or more) appears outside every registered sentence."""
+    text = _visible(text)
     spans = [m.span() for pattern, _ in sentences for m in re.finditer(pattern, text)]
     spans += [m.span() for m in _UNRELATED_NUMBER.finditer(text)]
     found = []
@@ -647,7 +696,7 @@ def sensitive_row_mismatches(text: str, row_key: str, unheld_label: str) -> list
     Names before the label must be held by the gate; names after it must not be."""
     from src.gate.sensitive_paths import sensitive_paths_in  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
-    rows = [line for line in text.splitlines() if row_key in line and line.startswith("|")]
+    rows = [line for line in _visible(text).splitlines() if row_key in line and line.startswith("|")]
     if len(rows) != 1 or unheld_label not in rows[0]:
         return [f"줄을 못 찾음: {row_key} · {unheld_label}"]
     held_part, _, unheld_part = rows[0].partition(unheld_label)
@@ -701,11 +750,19 @@ def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():
     inputs = dict(_LANGUAGE_INPUTS)
     assert "kotlin" not in _STATIC_LANGUAGE_SETS["image"]
     assert "kotlin" in _STATIC_LANGUAGE_SETS["generic"]
-    assert "solidity" in _STATIC_LANGUAGE_SETS["image"]
 
-    def image_with(binaries, solc):
+    def image_with(binaries, solc, contents=None):
         return _languages_enabled_in(inputs["dedicated"], inputs["languages"], inputs["names"], inputs["context"],
-                                     binaries, solc)
+                                     binaries, solc, contents)
 
     assert "kotlin" in image_with(inputs["binaries"] | {"java"}, inputs["solc"])
     assert "solidity" not in image_with(inputs["binaries"], [])
+    # Solidity 는 파일 내용(pragma)이 켜짐을 가른다 — 이미지에 없는 판을 요구하는 계약에는 분석기가 없다
+    # Solidity: the pragma decides; a contract asking for a compiler the image lacks gets no analyzer
+    assert "solidity" in _STATIC_LANGUAGE_SETS["conditional"]
+    assert "solidity" not in _STATIC_LANGUAGE_SETS["image"]
+    assert "solidity" in image_with(inputs["binaries"], inputs["solc"])
+    assert "solidity" not in image_with(inputs["binaries"], inputs["solc"], inputs["probes"])
+    caret = {"solidity": "pragma solidity ^0.8.0;\n"}
+    assert "solidity" in image_with(inputs["binaries"], ["0.8.20"], caret)
+    assert "solidity" not in image_with(inputs["binaries"], ["0.4.26"], caret)
