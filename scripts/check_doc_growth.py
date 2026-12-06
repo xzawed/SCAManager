@@ -38,7 +38,7 @@ _EXCLUDED = ("docs/reports/", ".claude/", "tests/", "e2e/")
 _EXCLUDED_FILES = frozenset({"README.md", "README.ko.md"})
 # 매 세션 읽히는 `CLAUDE.md` 의 글자 수 상한 — 올리는 것은 사용자 결정이다(12-06 · `[WBS]` #2000).
 # Character cap for the always-loaded CLAUDE.md; raising it is the user's decision.
-CLAUDE_MD_CAP = 5284
+CLAUDE_MD_CAP = 5118
 # 사유 줄 — 줄 맨 앞(들여쓰기 허용) · 인용부호로 시작하지 않음 · 자리표시자(`<…>`)가 아님 · 16자 이상
 # The reason line: at line start, not quoted, not a `<placeholder>`, at least 16 characters.
 MARKER = re.compile(r"^[ \t]*(?![`'\"])doc-growth\s*:\s*(?!<)\S.{15,}", re.MULTILINE)
