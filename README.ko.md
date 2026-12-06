@@ -207,7 +207,7 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 | 채널 | 받는 내용 | 켜는 방법 |
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안 — 그리고 주간 리포트 · 점수 추세 경보 · 멈춘 분석 경보 · 머지 실패 알림 · `/stats` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경과 실패 경보 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
 | **Discord** · **Slack** | 점수 · 항목 점수 · 주요 이슈 · AI 요약을 embed · attachment 로(제안은 빠짐) | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
 | **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(제목 · 본문 · 작성자 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
@@ -395,7 +395,7 @@ AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱�
 <br>
 
 Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **22개**는 전담 정적 분석기까지 붙어
-있고, Docker 이미지에서는 그중 **12개** 언어의 분석기가 실제로 돕니다 — Solidity 는 컴파일러가 맞는 계약만.
+있고, Docker 이미지에서는 그중 **12개** 언어의 분석기가 실제로 돌고, 컴파일러가 맞는 Solidity 계약에서는 Solidity 분석기도 돕니다.
 등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
 나머지는 해당 바이너리가 `PATH` 에 있을 때만 동작합니다.
 
@@ -458,7 +458,7 @@ flowchart TD
 
 | 게이트가 멈추는 경우 | 이유 |
 |---|---|
-| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼습니다 — 점수가 전부를 보지 못했습니다 |
+| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다 — 점수가 전부를 보지 못했습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
 | 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
 | 변경이 **민감한 경로**에 닿음 (머지만) | SCAManager 자신만이 아니라 모든 저장소에서. 이름은 어느 깊이에 있어도 걸리고 맨 앞 슬래시는 저장소 루트만 뜻하며, 대소문자는 가리지 않습니다. *ext* 는 글자로만 된 확장자 하나, 별표는 영문자 · 숫자 · 점 · 하이픈 · 밑줄이 이어진 것(없어도 됨)입니다. 보류하는 것: `auth*.ext` · `oauth*.ext` · `oidc*.ext` · `saml*.ext` · `session*.ext` · `login*.ext` · `logout*.ext` · `token*.ext` · `jwt*.ext` · `secret*.ext` · `credential*.ext` · `password*.ext` · `passwd*.ext` · `permission*.ext` · `rbac*.ext` · `acl*.ext`, `crypto.ext`, `auth/` · `alembic/` · `migration/` · `migrations/` · `/.github/workflows/` 아래 전부, `main.py` · `logging_config.py` · `alembic.ini`, 뒤에 붙는 것 없는 `Dockerfile`, `.dockerignore` · `requirements*.txt` · `pyproject.toml` · `package.json` · `package-lock.json` · `railway.toml` · `nixpacks.toml`, 그리고 SCAManager 자체 보안 파일과 같은 모양의 경로 — `models/user.py` · `api/users.py` · `api/repos.py` · `api/hook.py` · `api/internal_cron.py` · `ui/routes/settings.py` · `ui/routes/add_repo.py` · `webhook/validator.py` · `webhook/providers/*.py` · `gate/telegram_gate.py` · `notifier/n8n.py` · `notifier/_http.py` · `shared/log_safety.py` · `shared/ssrf.py` · `shared/secure_compare.py`. 보류하지 않는 것: `crypto.service.ts` · `auth.py3` · 확장자 없는 `credentials` · `pkg/.github/workflows/ci.yml` · `go.mod` · `Cargo.toml` · `pom.xml` · `build.gradle` · `Gemfile` · `composer.json` · `yarn.lock` · `poetry.lock` · `Dockerfile.prod` · `my_secrets.py` |
@@ -711,7 +711,7 @@ SCAManager 가 아는 모든 것 — 설정, 분석, 점수, 대시보드 뒤의
 | 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. GitHub 이 `APP_BASE_URL` 의 주소에 닿을 수 있어야 합니다 |
 | 로그인이 실패하거나 `http://` 주소로 돌아옴 | `APP_BASE_URL` 이 없거나 `https://` 가 아님 | `APP_BASE_URL` 을 공개 `https://` 주소로 두고 OAuth 앱의 콜백도 고치세요 |
 | 모든 점수가 B 에서 멈추고 «검증되지 않음» | AI 리뷰 없음 — 키가 없거나 기능이 꺼짐 | `ANTHROPIC_API_KEY` 를 설정하고, 설정 페이지의 AI 리뷰 스위치를 확인하세요 |
-| 분석이 미완료로 표시되고 게이트가 아무것도 안 함 | 필수 분석기가 설치되지 않음 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요 |
+| 분석이 미완료로 표시되고 게이트가 아무것도 안 함 | 필수 분석기가 설치되지 않았거나 시간을 넘겼거나 실패함 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요. 그래도 그러면 서버 로그에 실패한 분석기 이름이 남습니다 |
 | 주간 리포트도, 머지 재시도도 없음 | 프로덕션 모드가 아니거나 `SCHEDULER_DISABLED` | `ENVIRONMENT=production` 이나 `https://` `APP_BASE_URL` 을 설정하세요 |
 | 로그에 `DB migration timed out` 이나 `DB migration failed` | 기동 때 DB 에 닿지 못하거나 느림 | `DATABASE_URL` 과 DB 를 확인하세요. 서비스 대신 멈추게 하려면 `STRICT_MIGRATION=true` |
 
@@ -766,7 +766,7 @@ flowchart LR
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
 | **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
 | **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |
-| **OpenAI** | 선택 기능인 2차 검증기를 켜신 경우에만 — 그때는 diff 도 받습니다. `VERIFIER_BASE_URL` 을 두면 OpenAI 대신 그 주소의 OpenAI 호환 서비스로 갑니다 |
+| **OpenAI** | 선택 기능인 2차 검증기를 켜신 경우에만 — 그때는 diff · 점수 · AI 리뷰 요약 · 정적 분석 이슈(개수 상한 있음)를 받습니다. `VERIFIER_BASE_URL` 을 두면 OpenAI 대신 그 주소의 OpenAI 호환 서비스로 갑니다 |
 
 전체 목록과 각각을 끄는 방법은 [SECURITY.md](SECURITY.md#data-egress) 에 있습니다.
 

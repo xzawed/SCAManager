@@ -211,7 +211,7 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions — plus weekly reports, score-trend and stuck-analysis alerts, merge failures and replies to `/stats` | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (title, body, sender — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
@@ -401,7 +401,7 @@ could not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **22** of those also have a dedicated static
-analyzer behind them, and the Docker image runs one for **12** of them — for Solidity only when its compiler fits the contract.
+analyzer behind them, and the Docker image runs one for **12** of them, plus Solidity when its compiler fits the contract.
 There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
 run when their binary happens to be on `PATH`.
 
@@ -465,7 +465,7 @@ Some results never act on GitHub, whatever the score:
 
 | The gate holds back when… | Why |
 |---|---|
-| static analysis is **incomplete** | A required analyzer was missing or timed out — the score did not see everything |
+| static analysis is **incomplete** | A required analyzer was missing, timed out or failed — the score did not see everything |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
 | the change touches **sensitive paths** (merge only) | In any repository, not only SCAManager's own. A name matches at any depth unless it starts with a slash, which means the repository root; letter case does not matter; *ext* stands for one extension made of letters only, and a star for any run of letters, digits, dots, dashes or underscores, possibly none. Held: `auth*.ext`, `oauth*.ext`, `oidc*.ext`, `saml*.ext`, `session*.ext`, `login*.ext`, `logout*.ext`, `token*.ext`, `jwt*.ext`, `secret*.ext`, `credential*.ext`, `password*.ext`, `passwd*.ext`, `permission*.ext`, `rbac*.ext`, `acl*.ext`; `crypto.ext`; anything under `auth/`, `alembic/`, `migration/`, `migrations/` or `/.github/workflows/`; `main.py`, `logging_config.py`, `alembic.ini`, `Dockerfile` with no suffix, `.dockerignore`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and paths shaped like SCAManager's own security files — `models/user.py`, `api/users.py`, `api/repos.py`, `api/hook.py`, `api/internal_cron.py`, `ui/routes/settings.py`, `ui/routes/add_repo.py`, `webhook/validator.py`, `webhook/providers/*.py`, `gate/telegram_gate.py`, `notifier/n8n.py`, `notifier/_http.py`, `shared/log_safety.py`, `shared/ssrf.py`, `shared/secure_compare.py`. Not held: `crypto.service.ts`, `auth.py3`, `credentials` with no extension, `pkg/.github/workflows/ci.yml`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod`, `my_secrets.py` |
@@ -723,7 +723,7 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 | A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL` |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
-| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed | Run the Docker image, which installs the whole contract |
+| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed, timed out or failed | Run the Docker image, which installs the whole contract; if it still happens there, the server log names the analyzer that failed |
 | No weekly report, no merge retries | Not production mode, or `SCHEDULER_DISABLED` | Set `ENVIRONMENT=production` or an `https://` `APP_BASE_URL` |
 | The log says `DB migration timed out` or `DB migration failed` | The database is unreachable or slow at boot | Check `DATABASE_URL` and the database; use `STRICT_MIGRATION=true` to stop instead of serving |
 
@@ -778,7 +778,7 @@ flowchart LR
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
 | **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; when the model list is refreshed, a short fixed test call to each newly listed Claude model |
 | **Any notification channel you turn on** | What that channel's row in [Where results arrive](#where-results-arrive) lists |
-| **OpenAI** | Only if you enable the optional second-opinion verifier — then it also receives the diff. With `VERIFIER_BASE_URL` set, that goes to the OpenAI-compatible service at that address instead |
+| **OpenAI** | Only if you enable the optional second-opinion verifier — then it receives the diff, the score, the AI review summary and a capped list of static-analysis findings. With `VERIFIER_BASE_URL` set, that goes to the OpenAI-compatible service at that address instead |
 
 [SECURITY.md](SECURITY.md#data-egress) has the full list, and how to switch each one off.
 

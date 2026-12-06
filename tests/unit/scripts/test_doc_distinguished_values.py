@@ -453,7 +453,7 @@ _README_NUMBER_SENTENCES = {
         (r"\*\*(\d+)\*\*: an? ([A-F]), never an? ([A-F])\.", ("no_ai_cap", "cap_grade", "top_grade")),
         (r"Top score is an? ([A-F]),", ("cap_grade",)),
         (r"Every score stops at an? ([A-F]) ", ("cap_grade",)),
-        (r"\| \*\*A\*\* \| (\d+) and above \|", ("grade_a_min",)),
+        (r"\| \*\*([A-F])\*\* \| (\d+) and above \|", ("top_grade", "grade_a_min")),
         (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
         (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
         (r"\| \*\*D\*\* \| (\d+) – (\d+) \|", ("grade_d_min", "grade_d_max")),
@@ -489,7 +489,7 @@ _README_NUMBER_SENTENCES = {
         (r"([A-F]) 가 아니라\s+([A-F]) 입니다", ("top_grade", "cap_grade")),
         (r"최고 점수는 ([A-F]),", ("cap_grade",)),
         (r"모든 점수가 ([A-F]) 에서 멈추고", ("cap_grade",)),
-        (r"\| \*\*A\*\* \| (\d+) 이상 \|", ("grade_a_min",)),
+        (r"\| \*\*([A-F])\*\* \| (\d+) 이상 \|", ("top_grade", "grade_a_min")),
         (r"\| \*\*B\*\* \| (\d+) – (\d+) \|", ("grade_b_min", "grade_b_max")),
         (r"\| \*\*C\*\* \| (\d+) – (\d+) \|", ("grade_c_min", "grade_c_max")),
         (r"\| \*\*D\*\* \| (\d+) – (\d+) \|", ("grade_d_min", "grade_d_max")),
@@ -792,6 +792,12 @@ def test_the_grade_letters_flip():
     planted = (text + f"\nA run with no AI key gets **{facts['no_ai_cap'] - 5}**: a {facts['cap_grade']}, "
                f"never an {facts['top_grade']}.\n")
     assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(planted, _README_NUMBER_SENTENCES["README.md"], facts))
+    # 맨 위에 등급이 하나 더 생기면 «A 90 and above» 의 «and above» 가 거짓이 된다 / a new top grade breaks «and above»
+    topped = dict(facts, top_grade="S")
+    for readme, above in (("README.md", "and above"), ("README.ko.md", "이상")):
+        readme_text = (_ROOT / readme).read_text(encoding="utf-8")
+        assert any(w.startswith("top_grade:") and above in w
+                   for w in _readme_number_mismatches(readme_text, _README_NUMBER_SENTENCES[readme], topped)), readme
 
 
 def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():
@@ -1014,3 +1020,41 @@ def test_the_prefix_notation_catches_a_guard_that_matches_mid_name():
     with mock.patch.object(sensitive_paths, "_SENSITIVE_PATTERNS", mid_name):
         wrong = sensitive_row_mismatches(text, key, label)
     assert any(w.startswith("표기 밖인데 보류됨: auth*.ext") for w in wrong)
+
+
+# README 가 «컴파일러가 맞지 않는 계약에는 분석기가 하나도 없다» 고 말하는 문장 — 범용 분석기도 그 언어를 보지 않아야 참이다
+# The sentence saying a contract the image's compiler cannot build gets no analyzer at all, generic scanner included.
+_NO_ANALYZER_SENTENCES = {"README.md": "gets no analyzer at all", "README.ko.md": "분석기가 하나도 돌지 않고"}
+
+
+def conditional_languages_with_a_fallback(generic_analyzers=None) -> set[str]:
+    """«컴파일러가 맞는 파일만» 목록의 언어 중, 맞지 않는 파일(탐침)에도 켜지는 분석기 — 전담이든 범용이든 — 가 있는 언어.
+    비어 있어야 README 의 «분석기가 하나도 없다» 가 참이다.
+    Conditional languages that still get some analyzer, dedicated or generic, for a file the compiler cannot build."""
+    _readme_facts()
+    inputs = _LANGUAGE_INPUTS
+    analyzers = list(inputs["dedicated"]) + list(inputs["generic"] if generic_analyzers is None else generic_analyzers)
+    conditional = _STATIC_LANGUAGE_SETS["conditional"]
+    assert conditional, "«컴파일러가 맞는 파일만» 언어가 비었다 — 계기가 비었다"
+    return _languages_enabled_in(analyzers, conditional, inputs["names"], inputs["context"],
+                                 inputs["binaries"], inputs["solc"], inputs["probes"])
+
+
+@pytest.mark.parametrize("readme", sorted(_NO_ANALYZER_SENTENCES))
+def test_a_contract_the_image_cannot_compile_gets_no_analyzer(readme):
+    """README 가 «분석기가 하나도 없다» 고 말하면, 범용 분석기(Semgrep)도 그 언어를 받지 않아야 한다 — 범용 규칙이
+    Solidity 를 보게 되면 그 문장은 거짓이지만 네 언어 목록은 그대로라 아무도 잡지 않는다.
+    If the README says such a contract gets no analyzer at all, no analyzer, generic included, may take it."""
+    text = _visible((_ROOT / readme).read_text(encoding="utf-8"))
+    if _NO_ANALYZER_SENTENCES[readme] not in text:
+        pytest.skip("README 에 그 문장이 없다 — 잴 것이 없다")
+    assert conditional_languages_with_a_fallback() == set()
+
+
+def test_the_no_analyzer_check_flips():
+    """뒤집기 — 범용 분석기가 solidity 를 받게 바꾸면 잡는다 / a generic analyzer taking solidity is caught."""
+    from src.analyzer.io.tools.semgrep import _SemgrepAnalyzer  # noqa: PLC0415  # pylint: disable=import-outside-toplevel,protected-access
+
+    assert conditional_languages_with_a_fallback() == set()
+    with mock.patch.object(_SemgrepAnalyzer, "SUPPORTED_LANGUAGES", _SemgrepAnalyzer.SUPPORTED_LANGUAGES | {"solidity"}):
+        assert "solidity" in conditional_languages_with_a_fallback()
