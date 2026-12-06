@@ -286,6 +286,7 @@ def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypat
     ("$'\\e'", "'\x1b'"),
     ('$"x"', '"x"'),
     ("'$''x'", "'$''x'"),  # 홑따옴표 안의 `$` 는 글자다 / `$` inside single quotes is literal
+    ("'\\'$'\\x2e'", "'\\''.'"),  # 홑따옴표 안의 백슬래시는 글자라 뒤의 `$'…'` 가 풀린다 / a literal backslash in single quotes
     ('"$\'x\'"', '"$\'x\'"'),  # 겹따옴표 안에서는 ANSI-C 가 아니다 / not ANSI-C inside double quotes
     ("\\$'x'", "\\$'x'"),  # 이스케이프된 `$` / an escaped `$`
 ])
