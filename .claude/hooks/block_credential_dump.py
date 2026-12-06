@@ -2747,7 +2747,7 @@ def _process_scripts(stage):
 def _stage_scripts(stages):
     """파이프라인 단계마다 (원문, 그 자리에서 셸이 돌리는 글자 목록) — 셸 글자(`_shell_script`)와 치환을 바꾼 꼴의 셸 글자 ·
     프로세스 치환의 글자. echo · printf 단계 뒤가 표준입력을 명령으로 읽으면 두 단계를 하나로 묶어 앞 단계가 낸 글자를 돌린다.
-    Per pipeline item: the raw stage(s) and the texts a shell runs there; a producer piped into a stdin reader is one item."""
+    Per pipeline item: the raw stage(s) and the texts a shell runs there; producer → stdin reader is one item."""
     items, i = [], 0
     while i < len(stages):
         produced = _produced_texts(stages[i]) if i + 1 < len(stages) and _reads_stdin_commands(stages[i + 1]) else []

@@ -2,7 +2,7 @@
 
 계약: echo · printf 가 글자 그대로 내는 글자를 셸이 명령으로 읽으면(표준입력 · 명령 치환 · 프로세스 치환) 그 글자도 셸 글자처럼
 Bash 판정 전체를 받는다. 셸 글자 밖의 `$'…'` · `$"…"` 도 Bash 처럼 푼 명령이 판정받는다. 둘 다 막는 쪽만 넓힌다.
-Contract: text echo/printf produce and a shell then runs is judged like shell text; decoded ANSI-C quotes are judged too.
+Contract: text echo/printf produce for a shell is judged like shell text; decoded ANSI-C quotes are judged too.
 """
 import importlib.util
 from pathlib import Path
@@ -147,6 +147,7 @@ _HONEST = [
 
 @pytest.mark.parametrize("command", _HONEST)
 def test_an_honest_command_still_passes(hook, tree, command):
+    """같은 꼴의 정직한 명령은 그대로 통과한다 / honest commands of the same shapes still pass."""
     assert _verdict(hook, command, tree) is None
 
 
@@ -229,6 +230,7 @@ def test_produced_variants_stop_one_past_the_budget(hook, monkeypatch):
 
 @pytest.mark.parametrize("stage", ["cat x", "bash -c 'echo hi'", "echo", "printf"])
 def test_a_stage_that_is_not_a_literal_producer_produces_nothing(hook, stage):
+    """echo · printf 가 아니거나 인자가 없으면 글자를 내지 않는다 / no text unless an echo or printf with arguments."""
     assert not hook._produced_texts(stage)  # pylint: disable=protected-access
 
 

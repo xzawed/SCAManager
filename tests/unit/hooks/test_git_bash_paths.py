@@ -68,12 +68,13 @@ def _unreadable_cygpath(monkeypatch):
     def run(args, *rest, **kwargs):
         if args[:1] == ["cygpath"]:
             return git_bash_paths.subprocess.CompletedProcess(args, 0, stdout=None, stderr=None)
-        return real(args, *rest, **kwargs)
+        return real(args, *rest, **kwargs)  # pylint: disable=subprocess-run-check
 
     monkeypatch.setattr(git_bash_paths, "_ON_WINDOWS", True)
     monkeypatch.setattr(git_bash_paths.subprocess, "run", run)
     git_bash_paths._mount.cache_clear()  # pylint: disable=protected-access
-    monkeypatch.setattr(git_bash_paths, "_mount", functools.lru_cache(maxsize=32)(git_bash_paths._mount.__wrapped__))
+    uncached = git_bash_paths._mount.__wrapped__  # pylint: disable=protected-access
+    monkeypatch.setattr(git_bash_paths, "_mount", functools.lru_cache(maxsize=32)(uncached))
 
 
 def test_an_unreadable_cygpath_answer_is_unknown_not_an_exception(monkeypatch):
