@@ -229,3 +229,137 @@ def test_both_readmes_carry_the_derived_provisioned_count():
         )
         checked += 1
     assert checked == 2, "두 README 를 다 재지 못했다 — 공허화"
+
+
+# ── 두 README 의 점수 · 게이트 · 언어 수 ──────────────────────────────────────────
+# 상수를 옮겨 적지 않고 **동작에서** 낸다 — 점수는 `calculate_score` 를 돌려서, 게이트는 저장 모델의 기본값에서,
+# 언어는 리뷰 가이드 · 분석기 `supports()` 에서. 상수 값을 옮기면 계산이 상수를 안 쓰게 바뀌어도 초록이다.
+# Derived from behaviour, not copied constants: run the scorer, read the model defaults, probe the analyzers.
+
+def _readme_facts() -> dict[str, int]:
+    """README 가 드는 수치 — 전부 코드의 동작에서 파생한다 / every number the READMEs quote, derived."""
+    import importlib  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    from src.analyzer.io.ai_review import AiReviewResult  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.analyzer.io.static import StaticAnalysisResult  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.analyzer.pure.registry import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        AnalysisIssue, AnalyzeContext, Category, Severity,
+    )
+    from src.analyzer.pure.review_guides import supported_languages  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.models.repo_config import RepoConfig  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.scorer.calculator import calculate_score  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    def one(category, severity):
+        issue = AnalysisIssue(tool="t", severity=severity, message="m", category=category)
+        return calculate_score([StaticAnalysisResult(filename="a.py", issues=[issue])])
+
+    no_ai = calculate_score([])
+    full_ai = calculate_score([], AiReviewResult(commit_score=20, ai_score=20, test_score=10, summary="s"))
+    ai_parts = ("commit_message", "ai_review", "test_coverage")
+    columns = RepoConfig.__table__.c
+    importlib.import_module("src.analyzer.io.static")  # 등록 부작용 / registration side effect
+    registry = importlib.import_module("src.analyzer.pure.registry").REGISTRY
+    ai_languages = supported_languages()
+    # 언어마다 감지 표가 그 언어로 읽는 파일 이름 전부 — 분석기(Semgrep)는 임시 파일 확장자까지 본다
+    # every file name the detector reads as that language; Semgrep also looks at the temp file suffix
+    language = importlib.import_module("src.analyzer.pure.language")
+    names: dict[str, list[str]] = {}
+    for ext, lang in language._EXTENSION_MAP.items():  # pylint: disable=protected-access
+        names.setdefault(lang, []).append(f"sample{ext}")
+    for filename, lang in language._FILENAME_MAP.items():  # pylint: disable=protected-access
+        names.setdefault(lang, []).append(filename)
+    static_languages = {
+        lang for lang in ai_languages
+        if any(a.supports(AnalyzeContext(filename=n, content="", language=lang, is_test=False, tmp_path=f"/t/{n}"))
+               for n in names.get(lang, []) for a in registry)
+    }
+    return {
+        "quality": no_ai.breakdown["code_quality"],
+        "security": no_ai.breakdown["security"],
+        "commit": full_ai.breakdown["commit_message"],
+        "direction": full_ai.breakdown["ai_review"],
+        "tests": full_ai.breakdown["test_coverage"],
+        "cq_error": no_ai.code_quality_score - one(Category.CODE_QUALITY, Severity.ERROR).code_quality_score,
+        "cq_warning": no_ai.code_quality_score - one(Category.CODE_QUALITY, Severity.WARNING).code_quality_score,
+        "sec_high": no_ai.security_score - one(Category.SECURITY, Severity.ERROR).security_score,
+        "sec_low": no_ai.security_score - one(Category.SECURITY, Severity.WARNING).security_score,
+        "ai_max": sum(full_ai.breakdown[p] for p in ai_parts),
+        "ai_default": sum(no_ai.breakdown[p] for p in ai_parts),
+        "no_ai_cap": no_ai.total,
+        "approve": columns.approve_threshold.default.arg,
+        "reject": columns.reject_threshold.default.arg,
+        "merge": columns.merge_threshold.default.arg,
+        "ai_languages": len(ai_languages),
+        "static_languages": len(static_languages),
+    }
+
+
+# README 별 (문장 꼴, 그 꼴의 무리가 드는 수치) — 문장을 바꾸면 여기도 바꾼다.
+# Per README: (sentence pattern, the facts its groups carry).
+_README_NUMBER_SENTENCES = {
+    "README.md": (
+        (r"\| Code quality \| (\d+) \|", ("quality",)),
+        (r"\| Security \| (\d+) \|", ("security",)),
+        (r"\| Commit message \| (\d+) \|", ("commit",)),
+        (r"\| Direction \| (\d+) \|", ("direction",)),
+        (r"\| Tests \| (\d+) \|", ("tests",)),
+        (r"each error costs (\d+), each warning (\d+)", ("cq_error", "cq_warning")),
+        (r"each HIGH finding costs (\d+), each LOW or MEDIUM (\d+)", ("sec_high", "sec_low")),
+        (r"Claude is responsible for (\d+) of those 100 points", ("ai_max",)),
+        (r"worth (\d+) of the (\d+)", ("ai_default", "ai_max")),
+        (r"tops out at\s+\*\*(\d+)\*\*", ("no_ai_cap",)),
+        (r"Approves at (\d+) or above, requests changes below (\d+)", ("approve", "reject")),
+        (r"merge at (\d+) or above", ("merge",)),
+        (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
+        (r"\*\*(\d+)\*\* of those also have a static", ("static_languages",)),
+    ),
+    "README.ko.md": (
+        (r"\| 코드 품질 \| (\d+) \|", ("quality",)),
+        (r"\| 보안 \| (\d+) \|", ("security",)),
+        (r"\| 커밋 메시지 \| (\d+) \|", ("commit",)),
+        (r"\| 구현 방향성 \| (\d+) \|", ("direction",)),
+        (r"\| 테스트 코드 \| (\d+) \|", ("tests",)),
+        (r"error 하나당 (\d+)점, warning 하나당 (\d+)점", ("cq_error", "cq_warning")),
+        (r"HIGH 하나당 (\d+)점, LOW·MEDIUM 하나당 (\d+)점", ("sec_high", "sec_low")),
+        (r"100점 중 (\d+)점을 Claude 가 맡습니다", ("ai_max",)),
+        (r"(\d+)점 중 (\d+)점에 해당하는", ("ai_max", "ai_default")),
+        (r"\*\*(\d+)점\*\*에서 멈춥니다", ("no_ai_cap",)),
+        (r"(\d+)점 이상이면 승인, (\d+)점 미만이면 변경 요청", ("approve", "reject")),
+        (r"켜면 (\d+)점 이상에서 머지", ("merge",)),
+        (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
+        (r"그중 \*\*(\d+)개\*\*는 정적 분석기", ("static_languages",)),
+    ),
+}
+
+
+def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> list[str]:
+    """문장 꼴마다 README 의 수치를 파생값과 견준다 — 못 찾은 꼴도 어긋남이다(못 재면 red).
+    Compare each sentence's numbers with the derived facts; a sentence not found is a mismatch too."""
+    wrong = []
+    for pattern, names in sentences:
+        m = re.search(pattern, text)
+        if not m:
+            wrong.append(f"못 찾음: {pattern}")
+            continue
+        for index, name in enumerate(names, start=1):
+            if int(m.group(index)) != facts[name]:
+                wrong.append(f"{name}: README {m.group(index)} ≠ 코드 {facts[name]} ({pattern})")
+    return wrong
+
+
+@pytest.mark.parametrize("readme", sorted(_README_NUMBER_SENTENCES))
+def test_readme_score_gate_and_language_numbers_are_derived(readme):
+    """README 의 점수 배점 · 감점 · AI 대체값 · 상한 · 게이트 기본값 · 언어 수가 코드의 동작과 같다."""
+    text = (_ROOT / readme).read_text(encoding="utf-8")
+    assert _readme_number_mismatches(text, _README_NUMBER_SENTENCES[readme], _readme_facts()) == []
+
+
+def test_the_readme_number_check_catches_a_wrong_value():
+    """계기 뒤집기 — 수치 하나를 틀리게 바꾸면 잡고, 문장이 사라져도 잡는다."""
+    facts = _readme_facts()
+    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    sentences = _README_NUMBER_SENTENCES["README.md"]
+    wrong_gate = text.replace(f"Approves at {facts['approve']} or above", f"Approves at {facts['approve'] + 1} or above")
+    assert any(w.startswith("approve:") for w in _readme_number_mismatches(wrong_gate, sentences, facts))
+    no_cap = re.sub(r"tops out at\s+\*\*\d+\*\*", "tops out early", text)
+    assert any(w.startswith("못 찾음") for w in _readme_number_mismatches(no_cap, sentences, facts))
