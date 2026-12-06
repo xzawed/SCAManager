@@ -207,14 +207,14 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 | 채널 | 받는 내용 | 켜는 방법 |
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경과 실패 경보 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청과 버튼 응답 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경과 실패 경보 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
 | **Discord** · **Slack** | 점수 · 항목 점수 · 주요 이슈 · AI 요약을 embed · attachment 로(제안은 빠짐) | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
-| **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(제목 · 본문 · 작성자 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
+| **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(GitHub 이 보낸 이슈 · 작성자 정보 그대로, 본문은 길이 상한 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
 | **GitHub 커밋 코멘트** | 푸시의 커밋에 남기는 리뷰 | 설정 페이지의 스위치 |
 | **GitHub 이슈** | 낮은 점수나 bandit HIGH 지적에 여는 이슈 | 설정 페이지의 스위치 |
 
-Discord · Slack · webhook · n8n URL 은 공개 `https://` 주소여야 합니다. 설정 페이지는 `http://` 와 사설 · 루프백 IP 주소를 거부하고, 그런 주소로 풀리는 호스트 이름에는 아무것도 보내지 않습니다.
+Discord · Slack · webhook · n8n URL 은 공개 `https://` 주소여야 합니다. 설정 페이지는 `http://` 와 사설 · 루프백 IP 주소를 거부하고, 보낼 때마다 호스트 이름이 그런 주소로 풀리지 않는지 다시 확인합니다.
 
 점수를 믿기 어려울 때(정적 분석 미완료, 분석기가 없거나 범용 스캐너만 본 언어, AI 리뷰 없음 · 실패)는 모든 채널이 같은 경고를 함께
 싣습니다. 채널은 서로 독립적이라, 웹훅 하나가 실패하기 시작해도 나머지 채널은 정상적으로 전달됩니다.
@@ -458,7 +458,7 @@ flowchart TD
 
 | 게이트가 멈추는 경우 | 이유 |
 |---|---|
-| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다 — 점수가 전부를 보지 못했습니다 |
+| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다. 또는 GitHub 이 바뀐 파일 내용을 돌려주지 못했습니다 — 점수가 전부를 보지 못했습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
 | 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
 | 변경이 **민감한 경로**에 닿음 (머지만) | SCAManager 자신만이 아니라 모든 저장소에서. 이름은 어느 깊이에 있어도 걸리고 맨 앞 슬래시는 저장소 루트만 뜻하며, 대소문자는 가리지 않습니다. *ext* 는 글자로만 된 확장자 하나, 별표는 영문자 · 숫자 · 점 · 하이픈 · 밑줄이 이어진 것(없어도 됨)입니다. 보류하는 것: `auth*.ext` · `oauth*.ext` · `oidc*.ext` · `saml*.ext` · `session*.ext` · `login*.ext` · `logout*.ext` · `token*.ext` · `jwt*.ext` · `secret*.ext` · `credential*.ext` · `password*.ext` · `passwd*.ext` · `permission*.ext` · `rbac*.ext` · `acl*.ext`, `crypto.ext`, `auth/` · `alembic/` · `migration/` · `migrations/` · `/.github/workflows/` 아래 전부, `main.py` · `logging_config.py` · `alembic.ini`, 뒤에 붙는 것 없는 `Dockerfile`, `.dockerignore` · `requirements*.txt` · `pyproject.toml` · `package.json` · `package-lock.json` · `railway.toml` · `nixpacks.toml`, 그리고 SCAManager 자체 보안 파일과 같은 모양의 경로 — `models/user.py` · `api/users.py` · `api/repos.py` · `api/hook.py` · `api/internal_cron.py` · `ui/routes/settings.py` · `ui/routes/add_repo.py` · `webhook/validator.py` · `webhook/providers/*.py` · `gate/telegram_gate.py` · `notifier/n8n.py` · `notifier/_http.py` · `shared/log_safety.py` · `shared/ssrf.py` · `shared/secure_compare.py`. 보류하지 않는 것: `crypto.service.ts` · `auth.py3` · 확장자 없는 `credentials` · `pkg/.github/workflows/ci.yml` · `go.mod` · `Cargo.toml` · `pom.xml` · `build.gradle` · `Gemfile` · `composer.json` · `yarn.lock` · `poetry.lock` · `Dockerfile.prod` · `my_secrets.py` |
@@ -711,7 +711,7 @@ SCAManager 가 아는 모든 것 — 설정, 분석, 점수, 대시보드 뒤의
 | 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. GitHub 이 `APP_BASE_URL` 의 주소에 닿을 수 있어야 합니다 |
 | 로그인이 실패하거나 `http://` 주소로 돌아옴 | `APP_BASE_URL` 이 없거나 `https://` 가 아님 | `APP_BASE_URL` 을 공개 `https://` 주소로 두고 OAuth 앱의 콜백도 고치세요 |
 | 모든 점수가 B 에서 멈추고 «검증되지 않음» | AI 리뷰 없음 — 키가 없거나 기능이 꺼짐 | `ANTHROPIC_API_KEY` 를 설정하고, 설정 페이지의 AI 리뷰 스위치를 확인하세요 |
-| 분석이 미완료로 표시되고 게이트가 아무것도 안 함 | 필수 분석기가 설치되지 않았거나 시간을 넘겼거나 실패함 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요. 그래도 그러면 서버 로그에 실패한 분석기 이름이 남습니다 |
+| 분석이 미완료로 표시되고 게이트가 아무것도 안 함 | 필수 분석기가 설치되지 않았거나 시간을 넘겼거나 실패함, 또는 GitHub 이 파일 내용을 돌려주지 못함(rate limit · 서버 오류) | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요. 어느 쪽인지는 서버 로그가 알려 줍니다 — 실패한 분석기 이름, 또는 GitHub 이 돌려주지 못한 파일 수. GitHub 쪽이면 GitHub 이 회복된 뒤 다시 push 하세요 |
 | 주간 리포트도, 머지 재시도도 없음 | 프로덕션 모드가 아니거나 `SCHEDULER_DISABLED` | `ENVIRONMENT=production` 이나 `https://` `APP_BASE_URL` 을 설정하세요 |
 | 로그에 `DB migration timed out` 이나 `DB migration failed` | 기동 때 DB 에 닿지 못하거나 느림 | `DATABASE_URL` 과 DB 를 확인하세요. 서비스 대신 멈추게 하려면 `STRICT_MIGRATION=true` |
 
@@ -762,7 +762,7 @@ flowchart LR
 
 | 받는 곳 | 받는 것 |
 |---|---|
-| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 머지. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 끝내 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
+| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 변경 요청 리뷰 · 머지. 게이트가 머지를 보류하면 그 이유(닿은 민감 경로 · 검증기 판정)를 담은 PR 코멘트. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 재시도(기본으로 켜짐)를 다 쓰고도 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
 | **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
 | **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |
