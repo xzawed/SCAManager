@@ -246,6 +246,11 @@ _SHELL_TEXT_RUNNERS = [
     "watch 'cat $(find .)'",
     "flock /tmp/l -c 'cat $(ls -A)'",
     "watch -n 5 'head -3 $(find . -type f)'",
+    # 따옴표 없이 이스케이프로 한 낱말을 만든 꼴 / one word built with escapes, no quotes
+    "watch -n 1 find\\ .\\ \\|\\ xargs\\ cat",
+    "watch ls\\ -A\\ \\|\\ xargs\\ cat",
+    "flock /tmp/l -c find\\ .\\ \\|\\ xargs\\ cat",
+    "watch cat \\$\\(find\\ .\\)",
 ]
 
 
@@ -421,6 +426,7 @@ _HONEST = [
     "bash -c $'echo hi'",
     "bash -c $'printf \"a\\\\tb\\\\n\"'",
     "watch cat src/pkg/a.py",
+    "watch -n 1 ls\\ src\\ \\|\\ wc\\ -l",
 ]
 
 
