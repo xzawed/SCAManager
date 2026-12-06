@@ -2793,10 +2793,10 @@ def _ungrouped(text):
     return text
 
 
-def _grouped_producer_reads(text):
-    """echo · printf 뿐인 묶음(`{ echo …; echo …; } | bash`)을 그 묶음이 쓰는 글자의 `printf %s` 로 바꾼 명령도 셸 글자 판정을
-    받는다 — 세그먼트 나누기는 묶음 안의 `;` 에서 자르므로 묶음이 낸 글자가 파이프 뒤 셸에 닿지 않는다. 상한은 치환과 같다.
-    A group of echo/printf only is rewritten as one printf of what it writes, so the pipe after it sees the text."""
+def _grouped_variants(text):
+    """echo · printf 뿐인 묶음(`{ echo …; echo …; } | bash`)을 그 묶음이 쓰는 글자의 `printf %s` 로 바꾼 꼴들 — 세그먼트 나누기는
+    묶음 안의 `;` 에서 자르므로 묶음이 낸 글자가 파이프 뒤 셸에 닿지 않는다. 판정 수 상한 하나 위에서 자른다(치환과 같다).
+    The text with each producer-only group rewritten as one printf of what it writes; cut one past the budget."""
     variants = []
     for start, end in reversed(_group_spans(text)):
         produced = _produced_texts(text[start:end])
@@ -2804,9 +2804,7 @@ def _grouped_producer_reads(text):
         if words:
             variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
             variants = variants[:_CONTEXT["script_budget"] + 1]
-    if len(variants) > _CONTEXT["script_budget"]:
-        return _SHELL_SCRIPT_TOO_DEEP
-    return next(filter(None, map(_shell_script_reads, variants)), None)
+    return variants
 
 
 def _shell_script_reads(text):
@@ -2815,12 +2813,15 @@ def _shell_script_reads(text):
     단계가 깊이를 먹지 않는다. echo · printf 뿐인 묶음은 먼저 한 단계로 바꿔 본다. 깊이 · 판정 수 상한을 넘으면 막는다. ANSI-C ·
     로캘 따옴표는 `_decide_bash_forms` 가 명령마다(셸 글자 포함) 푼 꼴을 다시 판정한다.
     The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
-    found = _grouped_producer_reads(text)
+    variants = _grouped_variants(text)
+    if len(variants) > _CONTEXT["script_budget"]:
+        return _SHELL_SCRIPT_TOO_DEEP
+    found = next(filter(None, map(_shell_script_reads, variants)), None)
     if found:
         return found
-    # 치환 몸 안의 구분자 · 파이프에서는 자르지 않는다(`source <(echo a; echo b)`) / never cut inside a substitution body
+    # 치환 몸 안의 구분자에서는 자르지 않는다(`source <(echo a; echo b)`) / never cut at a separator inside a substitution
     for segment in _split_outside_substitutions(text, lambda part: _bash_split(part, _SEGMENT_SEPARATORS)):
-        items = _stage_scripts(_split_outside_substitutions(segment, lambda part: _bash_split(part, ("|&", "|"))))
+        items = _stage_scripts(_bash_split(segment, ("|&", "|")))
         if not any(scripts for _stage, scripts in items):
             continue
         texts = [script for _stage, scripts in items for script in scripts]

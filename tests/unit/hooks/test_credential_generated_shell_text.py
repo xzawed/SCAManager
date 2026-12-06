@@ -194,6 +194,8 @@ def test_a_produced_substitution_is_put_back_quoted_for_where_it_stands(hook, st
     ("x=$(a) (b)", [(7, 10)]),
     ("'{ a; }' \"( b )\" \\( c \\)", []),
     ("echo {a,b} x{", []),  # 중괄호 확장은 묶음이 아니다 / a brace expansion is not a group
+    ("echo {a,b}; { x; }", [(12, 18)]),
+    ("{ echo a}b; }", [(0, 13)]),  # 낱말 안의 `}` 는 닫지 않는다 / a `}` inside a word does not close
 ])
 def test_group_spans_are_the_outermost_unquoted_groups(hook, text, spans):
     """따옴표 밖 `{ …; }` · `( … )` 만 묶음이다 — 치환 괄호 · 중괄호 확장 · 따옴표 · 이스케이프 안은 아니다.
@@ -201,11 +203,19 @@ def test_group_spans_are_the_outermost_unquoted_groups(hook, text, spans):
     assert hook._group_spans(text) == spans  # pylint: disable=protected-access
 
 
+_TWO_GROUPS = "{ printf a b c d; } | wc -c; { printf a b c d; } | wc -c"
+
+
 def test_grouped_variants_over_the_budget_are_denied(hook, tree, monkeypatch):
     """묶음마다 후보가 곱해진다 — 판정 수 상한을 넘으면 막는다 / grouped variants over the budget are denied."""
     monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 3)
-    command = "{ printf a b c d; } | wc -c; { printf a b c d; } | wc -c"
-    assert _verdict(hook, command, tree) == hook._SHELL_SCRIPT_TOO_DEEP  # pylint: disable=protected-access
+    assert _verdict(hook, _TWO_GROUPS, tree) == hook._SHELL_SCRIPT_TOO_DEEP  # pylint: disable=protected-access
+
+
+def test_grouped_variants_stop_one_past_the_budget(hook, monkeypatch):
+    """묶음 꼴도 상한 하나 위에서 자른다(자르지 않으면 메모리 · 시간) / grouped variants stop one past the budget."""
+    monkeypatch.setitem(hook._CONTEXT, "script_budget", 3)  # pylint: disable=protected-access
+    assert len(hook._grouped_variants(_TWO_GROUPS)) == 4  # pylint: disable=protected-access
 
 
 def test_produced_variants_stop_one_past_the_budget(hook, monkeypatch):
