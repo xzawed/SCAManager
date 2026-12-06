@@ -323,12 +323,39 @@ def _lists_environment(stage):
     if head in ("declare", "typeset"):
         # 이름 없이 플래그만이면 해당 변수들을 **값과 함께** 나열한다(-x · -p 만이 아니라 -i · -r · -a 등도).
         # 함수만 내는 -f · -F 뿐일 때만 나열이 아니다(증거집합 가드 지적 — 첫 판은 x · p 두 글자만 봤다).
+        # 이름이 있어도 -p · +p 는 그 값을 찍는다(`declare -p SECRET` 은 `printenv SECRET` 과 같다 — bash 5.2 실측).
+        # -f · -F 가 있으면 함수 본문이라 이 덤프가 아니고, 무해 이름만이면 printenv 와 같이 통과한다.
         # With flags only, declare lists matching variables WITH values; only -f/-F (functions) do not.
+        # A named -p/+p still prints that variable's value, same as printenv, unless every name is harmless.
+        named = _declare_named_dump(rest)
+        if named is not None:
+            return named
         if not all(w.startswith("-") for w in rest):
             return False
         letters = {ch for w in rest for ch in w.lstrip("-")}
         return not rest or not letters <= {"f", "F"}
     return False
+
+
+def _declare_named_dump(rest):
+    """이름이 있는 declare · typeset 이 변수 값을 찍는가 — 찍으면 참, 대입 · 함수 · 무해 이름만이면 거짓.
+
+    이름이 하나도 없으면 None(플래그만인 나열은 호출자가 본다). bash 5.2 에서 `declare -p SECRET` ·
+    `declare +p SECRET` · `typeset -p SECRET` 은 `declare -- SECRET="값"` 을 낸다. `-f` · `-F` 는 함수
+    본문이라 환경 값 덤프가 아니다(`declare -pf func`). 대입(`SECRET=value`)은 값을 찍지 않는다.
+    True when a named declare/typeset prints variable values. None when there is no name (flags only)."""
+    flags, names = [], []
+    for word in rest:
+        if word[:1] in "-+":
+            flags.append(word)
+        elif "=" not in word:
+            names.append(word)
+    if not names:
+        return None
+    letters = {ch for word in flags for ch in word.lstrip("-+")}
+    if "f" in letters or "F" in letters or "p" not in letters:
+        return False
+    return not all(_ENV_NAME.fullmatch(name) and _harmless_env_name(name, exact=True) for name in names)
 
 
 # ── 인자를 글자로만 받는 명령 · 무해 env 이름 (원장 #1940 M06 P1-23 · P1-25) ─────────────────────────────────
