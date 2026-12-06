@@ -248,6 +248,13 @@ def _route(route) -> None:
         route.abort()
 
 
+def shows_missing_key_notice(text: str) -> bool:
+    """화면 글에 «AI 키 없음» 안내가 있는가 — 앱의 그 안내 문구(번역 카탈로그 `*.no_api_key`)는 모든 로케일에서
+    환경 변수 이름을 그대로 담는다(시험이 카탈로그 전부로 잰다).
+    Whether the screen shows the missing AI key notice; every catalog notice names the variable."""
+    return "ANTHROPIC_API_KEY" in text
+
+
 def _check_screen(page, shot: Shot, locale: str) -> None:
     """찍기 전 스스로 잰다 — 로케일이 맞고, 내용이 보이고, AI 키 없음 안내가 아니다. 아니면 저장하지 않고 멈춘다.
     Self-check before saving: the locale matches, the content is visible, and no missing-key notice is shown."""
@@ -255,7 +262,7 @@ def _check_screen(page, shot: Shot, locale: str) -> None:
     if lang != locale:
         raise RuntimeError(f"{shot.stem}[{locale}]: 화면 언어가 {lang!r} 이다")
     page.locator(shot.ready).first.wait_for(state="visible", timeout=15_000)
-    if "ANTHROPIC_API_KEY" in page.inner_text("body"):
+    if shows_missing_key_notice(page.inner_text("body")):
         raise RuntimeError(f"{shot.stem}[{locale}]: AI 키 없음 안내가 찍힌다 — 캐시 · 더미 키를 확인")
 
 

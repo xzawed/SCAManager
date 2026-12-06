@@ -62,3 +62,45 @@ def test_isolated_env_stops_an_outbound_call(monkeypatch):
         monkeypatch.setenv(key, value)
     with pytest.raises(httpx.HTTPError):
         httpx.get("https://api.github.com/zen", timeout=3)
+
+
+# witness-corpus: 앱이 AI 키 없음을 알리는 번역 문구 키들 — 화면마다 다른 문장이고 로케일마다 글이 다르다
+_MISSING_KEY_NOTICES = [
+    "dashboard.insight.no_api_key",
+    "analysis_detail.ai_defaults.no_api_key",
+    "errors.no_api_key",
+]
+
+
+def _catalog(locale: str) -> dict:
+    import json  # noqa: PLC0415 — 이 시험들만 쓴다 / only these tests use it
+
+    return json.loads((_ROOT / "src" / "i18n" / "translations" / f"{locale}.json").read_text(encoding="utf-8"))
+
+
+def _flatten(node, path=()):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from _flatten(value, path + (key,))
+    else:
+        yield ".".join(path), node
+
+
+@pytest.mark.parametrize("locale", ["en", "ko", "ja"])
+def test_every_missing_key_notice_is_caught_in_every_locale(locale):
+    """캡처가 «AI 키 없음» 화면을 찍으면 멈춰야 한다 — 앱의 실제 안내 문구 전부를 로케일마다 잡는다."""
+    texts = dict(_flatten(_catalog(locale)))
+    for key in _MISSING_KEY_NOTICES:
+        assert mod.shows_missing_key_notice(f"<main>{texts[key]}</main>"), (locale, key)
+
+
+def test_the_notice_corpus_is_every_no_api_key_entry_in_the_catalog():
+    """닫기 — 코퍼스가 카탈로그의 `*.no_api_key` 전부와 같다(새 안내가 생기면 여기서 red)."""
+    keys = {key for key, _ in _flatten(_catalog("en")) if key.rsplit(".", 1)[-1] == "no_api_key"}
+    assert keys == set(_MISSING_KEY_NOTICES)
+
+
+def test_an_ordinary_screen_is_not_a_missing_key_notice():
+    import readme_seed  # noqa: PLC0415
+
+    assert not mod.shows_missing_key_notice(readme_seed.FEATURED["en"]["result"]["ai_summary"])
