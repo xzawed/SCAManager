@@ -147,6 +147,17 @@ def test_readme_growth_alone_needs_no_reason(repo):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_shrinking_a_readme_does_not_pay_for_growth_elsewhere(repo):
+    """README 는 줄 때도 총량 밖이다 — README 를 줄인 만큼 다른 문서가 늘면 그 증가는 사유를 요구한다(claim-review 반례 1)."""
+    root, _ = repo
+    base = _commit(root, {"README.md": "가나다라\n" * 100})
+    _commit(root, {"README.md": "가\n", "docs/workflow/verify.md": "절차\n한 줄 더\n"})
+    proc = _run(root, base, "본문 — 사유 없음")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    grown = [line.split()[1] for line in proc.stdout.splitlines() if line.startswith("   + ")]
+    assert grown == ["docs/workflow/verify.md"], proc.stdout
+
+
 # ── 5. CLAUDE.md 상한 ────────────────────────────────────────────────────
 
 
