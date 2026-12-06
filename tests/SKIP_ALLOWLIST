@@ -35,6 +35,7 @@ tests/integration/test_retry_concurrency_postgres.py::test_stale_claim_recovery 
 tests/integration/test_session_timezone_postgres.py::test_app_connect_args_pin_the_session_to_utc  # pg 잡
 tests/integration/test_session_timezone_postgres.py::test_aware_value_lands_unshifted_in_a_naive_column  # pg 잡
 tests/integration/test_session_timezone_postgres.py::test_the_shift_is_real_without_the_pin  # pg 잡
+tests/unit/hooks/test_git_bash_paths.py::test_cygpath_answers_are_read_as_utf8  # 로컬 전용 — Git for Windows 의 cygpath 는 훅이 도는 Windows 개발 PC 에만 있다
 tests/unit/migrations/test_0020_round_trip.py::test_migration_0041_force_round_trip_postgres  # pg 잡
 tests/unit/migrations/test_0020_round_trip.py::test_migration_alembic_round_trip  # pg 잡
 tests/unit/migrations/test_0020_round_trip.py::test_migrations_idempotent_over_prod_drift_postgres  # pg 잡
