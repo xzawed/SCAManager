@@ -255,13 +255,24 @@ def shows_missing_key_notice(text: str) -> bool:
     return "ANTHROPIC_API_KEY" in text
 
 
+# 데이터가 없을 때만 그려지는 빈 상태 — 준비 표지(예: `.kpi-row`)는 데이터가 없어도 그려지므로, 이것이 보이면
+# 시드가 화면에 닿지 않은 것이다(`src/templates/dashboard.html` · `repo_detail.html`).
+# Empty states the app draws only without data; ready markers such as `.kpi-row` render either way.
+EMPTY_STATES = (".dash-empty-state", ".repos-empty", ".chart-empty-state")
+
+
 def _check_screen(page, shot: Shot, locale: str) -> None:
-    """찍기 전 스스로 잰다 — 로케일이 맞고, 내용이 보이고, AI 키 없음 안내가 아니다. 아니면 저장하지 않고 멈춘다.
-    Self-check before saving: the locale matches, the content is visible, and no missing-key notice is shown."""
+    """찍기 전 스스로 잰다 — 로케일이 맞고, 내용이 보이고, 빈 상태 · AI 키 없음 안내가 아니다. 아니면 저장하지
+    않고 멈춘다.
+    Self-check before saving: the locale matches, the content is visible, and neither an empty state nor
+    a missing-key notice is shown."""
     lang = page.evaluate("document.documentElement.lang")
     if lang != locale:
         raise RuntimeError(f"{shot.stem}[{locale}]: 화면 언어가 {lang!r} 이다")
     page.locator(shot.ready).first.wait_for(state="visible", timeout=15_000)
+    empty = [sel for sel in EMPTY_STATES if page.locator(f"{sel}:visible").count()]
+    if empty:
+        raise RuntimeError(f"{shot.stem}[{locale}]: 빈 상태가 보인다 {empty} — 시드가 화면에 닿았는지 확인")
     if shows_missing_key_notice(page.inner_text("body")):
         raise RuntimeError(f"{shot.stem}[{locale}]: AI 키 없음 안내가 찍힌다 — 캐시 · 더미 키를 확인")
 

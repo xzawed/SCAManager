@@ -119,15 +119,19 @@ def test_an_ordinary_screen_is_not_a_missing_key_notice():
 # Run `_capture` against a fake Playwright: every context routes requests, and a missing-key screen stops it.
 
 class _FakeLocator:
-    def __init__(self, page):
-        self._page = page
+    def __init__(self, page, selector=""):
+        self._page, self._selector = page, selector
         self.first = self
 
     def nth(self, _index):
         return self
 
     def wait_for(self, **_kwargs):
-        return None
+        if self._page.browser.never_ready:
+            raise TimeoutError(f"준비 표지가 뜨지 않았다: {self._selector}")
+
+    def count(self):
+        return sum(sel in self._selector for sel in self._page.browser.visible_empty)
 
     def scroll_into_view_if_needed(self):
         return None
@@ -139,6 +143,7 @@ class _FakeLocator:
 class _FakePage:
     def __init__(self, ctx):
         self._ctx = ctx
+        self.browser = ctx.browser
 
     def goto(self, url, **_kwargs):
         self._ctx.log.append("goto")
@@ -148,14 +153,14 @@ class _FakePage:
 
     def evaluate(self, expression, _arg=None):
         if "documentElement.lang" in expression:
-            return self._ctx.locale
+            return self._ctx.browser.lang or self._ctx.locale
         return {"x": 0, "y": 0, "width": 10, "height": 10}
 
     def wait_for_function(self, *_args, **_kwargs):
         return None
 
-    def locator(self, _selector):
-        return _FakeLocator(self)
+    def locator(self, selector):
+        return _FakeLocator(self, selector)
 
     def inner_text(self, _selector):
         return self._ctx.browser.body_text
@@ -194,8 +199,11 @@ class _FakeContext:
 
 
 class _FakeBrowser:
-    def __init__(self, body_text):
+    def __init__(self, body_text, *, lang=None, never_ready=False, visible_empty=()):
         self.body_text, self.contexts = body_text, []
+        # 화면이 내는 언어(없으면 쿠키 로케일) · 준비 표지가 끝내 안 뜸 · 보이는 빈 상태 선택자
+        # the page's language (default: the cookie locale), a ready marker that never shows, visible empty states
+        self.lang, self.never_ready, self.visible_empty = lang, never_ready, tuple(visible_empty)
 
     def new_context(self, **_kwargs):
         self.contexts.append(_FakeContext(self))
@@ -244,8 +252,11 @@ class _ServerStarted(Exception):
 def test_main_isolates_the_server_before_starting_it(monkeypatch, tmp_path):
     """서버를 띄우는 순간 바깥 HTTP 를 막는 환경이 이미 걸려 있다 / the isolation env is set when the server starts."""
     expected = mod.isolated_env()
+    # 🔴 delenv(raising=False) 는 없던 열쇠를 기록하지 않아 main 이 넣은 프록시가 뒤 시험들에 남는다 — setenv 로
+    #    기록해 두면 시험이 끝날 때 원래대로(없던 열쇠는 지움) 돌아간다.
+    # delenv records nothing for an absent key, so main()'s proxies would leak into later tests; setenv records it.
     for key in expected:
-        monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv(key, "")
     seen = {}
 
     def fake_start(_db_path):
@@ -258,3 +269,30 @@ def test_main_isolates_the_server_before_starting_it(monkeypatch, tmp_path):
     with pytest.raises(_ServerStarted):
         mod.main()
     assert seen == expected
+
+
+@pytest.mark.parametrize("browser_kwargs, match", [
+    ({"lang": "en"}, "언어"),
+    ({"never_ready": True}, "준비"),
+    ({"visible_empty": [".dash-empty-state"]}, "빈 상태"),
+], ids=["wrong-locale", "content-never-appears", "empty-state"])
+def test_the_capture_stops_before_saving_a_wrong_screen(browser_kwargs, match, monkeypatch, tmp_path):
+    """로케일이 다르거나 · 내용이 끝내 안 뜨거나 · 데이터 없는 빈 상태가 보이면 저장 전에 멈춘다.
+    A wrong locale, content that never shows, or a visible empty state stops the capture before saving."""
+    browser = _FakeBrowser(body_text="Dashboard", **browser_kwargs)
+    _fake_playwright(monkeypatch, browser)
+    with pytest.raises((RuntimeError, TimeoutError), match=match):
+        mod._capture(tmp_path, "ko", analysis_id=1)  # pylint: disable=protected-access
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_every_empty_state_selector_is_a_class_the_app_renders():
+    """빈 상태 선택자마다 앱 템플릿에 실제로 있는 클래스다 — 없는 이름이면 검사가 늘 초록이다.
+    Each empty-state selector is a class some template renders; an unknown name would never fire."""
+    import re  # noqa: PLC0415
+
+    templates = " ".join(p.read_text(encoding="utf-8") for p in (_ROOT / "src" / "templates").glob("*.html"))
+    rendered = set(re.findall(r'class="([^"]+)"', templates))
+    classes = {c for attr in rendered for c in attr.split()}
+    assert mod.EMPTY_STATES
+    assert [sel for sel in mod.EMPTY_STATES if sel.lstrip(".") not in classes] == []
