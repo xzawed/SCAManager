@@ -89,6 +89,9 @@ _READS = [
     "cat `echo \\`date\\`; find .`",  # 백틱 안의 이스케이프된 백틱은 끝이 아니다 / an escaped backtick does not end it
     "cat .e{n,x}$(true)v",
     "ls -A | flock /tmp/l -c 'xargs cat'",
+    # flock 의 셸이 첫 이름을 읽는다 — 글자를 파이프에 넣어도 `read` 뒤의 cat 은 변수만 본다(셸이 나열을 받는 머리여야 막힌다)
+    # the flock shell reads the first name; only the shell as a listing opener catches it
+    "ls -A | flock /tmp/l -c 'read x; cat \"$x\"'",
 ]
 
 
@@ -168,6 +171,148 @@ def test_a_keyword_eval_or_runner_in_front_of_the_listing_is_seen_through(hook, 
     """🔴 키워드 · eval · 감싸개 뒤의 find · ls 도 같은 나열 모형을 받는다 — 셸은 그 뒤 명령을 그대로 돌린다.
     find and ls behind a shell keyword, eval or a runner get the same listing model."""
     assert _verdict(hook, command, tree)
+
+
+# 셸 글자(`bash -c '…'` · `eval '…'`)는 셸이 다시 읽어 돌린다 — 그 글자도 Bash 판정 전체를 받는다(원장 #1963 N06-d).
+# Shell text that a shell re-reads and runs gets the whole Bash verdict too.
+_SHELL_SCRIPT_READS = [
+    "bash -c 'find . | xargs cat'",
+    'sh -c "find . | xargs cat"',
+    "bash -c 'ls -A | xargs cat'",
+    "bash -c 'cat $(find .)'",
+    "env bash -c 'find . | xargs cat'",
+    "bash -c 'cat .env{,.local}'",  # 안쪽 글자도 중괄호를 펼친다(Grok 설계 검토 반례) / the inner text is brace-expanded too
+    "bash -c 'find . -name .env -exec cat {} +'",
+    "bash -lc 'find . | xargs cat'",
+    "bash -o pipefail -c 'find . | xargs cat'",
+    "timeout 5 bash -c 'find . | xargs cat'",
+    "if true; then bash -c 'find . | xargs cat'; fi",
+    "bash -c 'cd src && cd .. && find . | xargs cat'",
+    "bash <<< 'find . | xargs cat'",
+    "bash -c \"bash -c 'find . | xargs cat'\"",
+    # `'\''` 로 겹친 홑따옴표 — 운영 판정의 나누기는 이 백슬래시 앞에서 따옴표를 믿지 않아 글자를 자른다
+    # nested single quotes; the production split distrusts quotes here and cuts the text apart
+    "bash -c 'bash -c '\\''find . | xargs cat'\\'''",
+    "bash -c 'bash -c '\\''find . | xargs cat'\\'' | wc -l' | wc -l",
+    "eval 'cat .env{,.local}'",
+    "eval 'cat $(find .)'",
+    # 셸이 따옴표를 다시 읽어야 이름이 드러난다 — 안쪽 글자의 원래 판정이 잡는다 / the name shows only after the shell re-reads quotes
+    "bash -c \"cat '.e'nv\"",
+    "bash -c 'cat .e\"\"nv'",
+    "eval \"cat '.e'nv\"",
+    # 셸 글자의 출력이 뒤 단계로 흐른다 / the script's output flows on to a later stage
+    "bash -c 'find .' | xargs cat",
+    "sh -c 'ls -A' | xargs cat",
+    "bash -c 'cd src; find ..' | xargs cat",
+    "cat $(bash -c 'find .')",
+    "bash -c 'find .' 2>&1 | xargs cat",  # `>&` 의 `&` 는 구분자가 아니다 / not a separator
+    "bash -c 'find .' |& xargs cat",
+    "bash -c 'ls -A' |& xargs cat",  # `|&` 도 단계 사이다 — `&` 를 다음 단계 머리로 읽지 않는다 / `|&` separates stages too
+    "echo 'a\\' | bash -c 'find . | xargs cat'",  # 홑따옴표 안의 백슬래시는 글자다 / a backslash in single quotes is literal
+    "bash -c \"find . | xargs cat\" & wait",
+    # Cursor 검토(#1997) — ANSI-C · 로캘 따옴표는 셸이 풀어 돌린다 / Bash decodes ANSI-C and locale quotes
+    "bash -c $'find . | xargs cat'",
+    "eval $'find . | xargs cat'",
+    'sh -c $"find . | xargs cat"',
+    "bash <<< $'ls -A | xargs cat'",
+    "watch $'find . | xargs cat'",
+    "bash -c $'cat \\x2eenv'",
+    "bash -c $'cat \\056env'",
+    "bash -c $'cat \\u002eenv'",
+    # Cursor 검토(#1997) — watch 는 여러 낱말을 이어 셸 글자로 만든다 / watch joins several words into its shell text
+    "watch cat '.env{,.local}'",
+    "watch -n 1 head -3 '.env{,.local}'",
+    "bash -c cat\\ .env\\{,.local\\}",  # 이스케이프한 괄호도 셸 글자의 것이다 / escaped brackets belong to the text
+    # 따옴표 밖 괄호는 무리 · 부셸이다 — 지키지 않는다 / unquoted brackets are groups and subshells
+    "(bash -c 'find . | xargs cat')",
+    "{ bash -c 'find . | xargs cat'; }",
+]
+
+
+@pytest.mark.parametrize("command", _SHELL_SCRIPT_READS)
+def test_shell_text_a_shell_runs_is_judged_like_the_command_itself(hook, tree, command):
+    """🔴 셸 · eval 이 다시 읽는 글자도 같은 판정을 받는다 — 맨 위에서 막히는 꼴은 글자 안에서도 막힌다.
+    Text a shell or eval runs gets the same verdict as a command at the top level."""
+    assert _verdict(hook, command, tree)
+
+
+# witness-corpus: 셸 글자를 돌리지만 셸 이름 목록(_PROD_SHELL_WRAPPERS)에 없는 머리 — 운영 판정의 벗기기가 셸로 바꾼다
+_SHELL_TEXT_RUNNERS = [
+    "watch -n 1 'find . | xargs cat'",
+    "watch 'ls -A | xargs cat'",
+    "timeout 5 watch 'find . | xargs cat'",
+    "flock /tmp/l -c 'find . | xargs cat'",
+    "flock /tmp/l --command 'cat $(find .)'",
+    "watch 'cat $(find .)'",
+    "flock /tmp/l -c 'cat $(ls -A)'",
+    "watch -n 5 'head -3 $(find . -type f)'",
+    # 따옴표 없이 이스케이프로 한 낱말을 만든 꼴 / one word built with escapes, no quotes
+    "watch -n 1 find\\ .\\ \\|\\ xargs\\ cat",
+    "watch ls\\ -A\\ \\|\\ xargs\\ cat",
+    "flock /tmp/l -c find\\ .\\ \\|\\ xargs\\ cat",
+    "watch cat \\$\\(find\\ .\\)",
+]
+
+
+@pytest.mark.parametrize("command", _SHELL_TEXT_RUNNERS)
+def test_a_runner_that_hands_its_text_to_a_shell_is_judged_like_one(hook, tree, command):
+    """🔴 watch · `flock -c` 는 글자를 셸로 돌린다 — 셸 이름이 없어도 같은 재판정을 받는다.
+    watch and flock -c run their text through a shell; that text is judged too."""
+    assert _verdict(hook, command, tree)
+
+
+def test_a_cd_inside_shell_text_moves_where_the_listing_runs(hook, tree):
+    """🔴 셸 글자 안의 cd 도 작업 폴더 후보를 늘린다 — src 에서 돈 `cd ..` 뒤의 find 는 뿌리의 .env 를 고른다.
+    A cd inside shell text adds a working-folder candidate too."""
+    assert _verdict(hook, "find . | xargs cat", tree / "src") is None
+    assert _verdict(hook, "bash -c 'cd .. && find . | xargs cat'", tree / "src")
+
+
+def test_shell_text_nested_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
+    """🔴 겹친 셸 글자를 따라가는 깊이를 넘으면 막는다(못 재면 막는 쪽) — 한도 안에서는 같은 꼴이 통과한다.
+    Shell text nested deeper than the followed depth is denied; within the limit the same command passes."""
+    command = "bash -c \"bash -c 'echo hi'\""
+    assert _verdict(hook, command, tree) is None
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_MAX_DEPTH", 1)
+    assert _verdict(hook, command, tree)
+
+
+@pytest.mark.parametrize(("text", "decoded"), [
+    ("$'\\x2e'", "'.'"),
+    ("$'\\056'", "'.'"),
+    ("$'\\u002e'", "'.'"),
+    ("$'\\U0000002e'", "'.'"),
+    ("$'a\\'b'", "'a'\"'\"'b'"),
+    ("$'\\z'", "'\\z'"),  # 모르는 이스케이프는 백슬래시를 남긴다 / an unknown escape keeps its backslash
+    ("$'\\cA'", "'\x01'"),
+    ("$'\\777'", "'\xff'"),  # 8진은 아래 8비트 / octal keeps the low 8 bits
+    ("$'a\\0b'", "'a'"),  # `\0` 은 글자를 끝낸다 / `\0` ends the text
+    ("$'\\UFFFFFFFF'", "'\U0010ffff'"),  # 범위 밖 코드 포인트에도 죽지 않는다 / never raises past U+10FFFF
+    ("$'\\e'", "'\x1b'"),
+    ('$"x"', '"x"'),
+    ("'$''x'", "'$''x'"),  # 홑따옴표 안의 `$` 는 글자다 / `$` inside single quotes is literal
+    ("'\\'$'\\x2e'", "'\\''.'"),  # 홑따옴표 안의 백슬래시는 글자라 뒤의 `$'…'` 가 풀린다 / a literal backslash in single quotes
+    ('"$\'x\'"', '"$\'x\'"'),  # 겹따옴표 안에서는 ANSI-C 가 아니다 / not ANSI-C inside double quotes
+    ("\\$'x'", "\\$'x'"),  # 이스케이프된 `$` / an escaped `$`
+])
+def test_ansi_c_quotes_are_decoded_like_bash(hook, text, decoded):
+    """ANSI-C 따옴표 `$'…'` 는 Bash 처럼 풀어 홑따옴표 글자로, 로캘 따옴표 `$"…"` 는 겹따옴표로 — 따옴표 안 · 이스케이프 뒤는 그대로.
+    ANSI-C quotes are decoded like Bash; locale quotes become double quotes; quoted or escaped `$` stays."""
+    assert hook._ansi_c_decoded(text) == decoded  # pylint: disable=protected-access
+
+
+def test_more_shell_text_judgements_than_the_budget_is_denied(hook, tree, monkeypatch):
+    """🔴 한 명령에서 셸 글자로 다시 보는 판정 수가 상한을 넘으면 막는다(못 재면 막는 쪽) — 상한 안에서는 통과한다.
+    More shell-text judgements than the budget is denied; within the budget the same command passes."""
+    command = "bash -c 'echo a' | bash -c 'echo b'"
+    assert _verdict(hook, command, tree) is None
+    assert _verdict(hook, "bash -c 'echo a'; bash -c 'echo b'", tree) is None
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 2)
+    assert _verdict(hook, command, tree)
+    # 상한은 한 명령 전체에서 줄어든다 — 세그먼트마다 새로 차지 않는다 / the budget is spent across the whole command
+    monkeypatch.setattr(hook, "_SHELL_SCRIPT_BUDGET", 1)
+    assert _verdict(hook, "bash -c 'echo a'", tree) is None
+    assert _verdict(hook, "bash -c 'echo a'; bash -c 'echo b'", tree)
 
 
 def test_a_peeled_find_in_the_original_verdict_is_unchanged(hook, tree):
@@ -259,6 +404,29 @@ _HONEST = [
     "env find src \\( -name '*.py' -o -name '*.md' \\) | xargs wc -l",
     "if true; then find src \\( -name '*.py' \\) | xargs cat; fi",
     "timeout 5 find src \\( -name '*.py' \\) -print | xargs cat",
+    # 셸 글자 안의 정직한 꼴(N06-d) / honest shell text
+    "bash -c 'find src -name \"*.py\" | xargs wc -l'",
+    "bash -c 'ls src | head'",
+    "sh -c 'cd src && ls -A'",
+    "bash -c 'cat src/pkg/a.py'",
+    "bash -c 'echo hi'",
+    "bash -c 'for f in src/pkg/*.py; do wc -l \"$f\"; done'",
+    "bash -c 'git log --oneline -3'",
+    "bash -c 'find src -name \"*.py\"' | xargs wc -l",
+    "bash -c 'ls -A' | wc -l",
+    "eval 'echo hi'",
+    "bash -c 'cat \"$1\"' _ src/pkg/a.py",
+    "bash -n scripts/check.sh",
+    "bash ./scripts/check.sh",
+    "watch -n 1 'ls src | wc -l'",
+    "flock /tmp/l -c 'git status'",
+    # 형제 셸 단계는 겹침이 아니다 — 깊이 한도를 형제 수로 채우지 않는다 / sibling shell stages are not nesting
+    " | ".join(["bash -c 'echo a'"] * 6),
+    "bash -c 'echo a; echo b' 2>&1 | wc -l",
+    "bash -c $'echo hi'",
+    "bash -c $'printf \"a\\\\tb\\\\n\"'",
+    "watch cat src/pkg/a.py",
+    "watch -n 1 ls\\ src\\ \\|\\ wc\\ -l",
 ]
 
 
@@ -329,6 +497,7 @@ def test_nesting_deeper_than_the_limit_is_denied(hook, tree, monkeypatch):
     ("_substitution_reads", "echo $(date); find . | xargs cat"),
     ("_ls_reads_dotenv", "grep -r KEY ."),
     ("_listing_command", "find . | xargs cat"),
+    ("_shell_script_reads", "find . | xargs cat"),
 ])
 def test_a_failure_in_the_added_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch, helper, command):
     """🔴 더한 판정은 원래 판정이 모두 끝난 뒤에만 돈다 — 거기서 예외가 나도 원래 판정의 거부는 선다. 예외는 훅 main() 에서

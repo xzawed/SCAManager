@@ -61,7 +61,9 @@ reports the rest.
 import fnmatch
 import functools
 import hashlib
+import itertools
 import json
+import math
 import os
 import posixpath
 import re
@@ -543,7 +545,8 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 #    cd 추적이 틀려도 판정이 느슨해지지 않도록, 상대 경로는 후보 모두에서 깨끗해야 통과한다(13차 HIGH).
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
-_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False}
+_CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False, "script_depth": 0,
+            "script_budget": 0}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -1763,24 +1766,14 @@ _FIND_HEADS = frozenset({"find"})
 
 def _listing_command(stage, heads):
     """나열 명령(heads)의 (머리, 낱말) — 앞의 셸 키워드(`then find .` · `do find $d` · `! find .`) · 실행 감싸개는 운영 판정의
-    벗기기(`_audit_stage_head`)로, eval 은 여기서 걷는다(«정할 것» 21). eval 은 인자를 공백으로 이어 다시 읽으므로 그 글자로 다시
-    본다(앞의 `--` 하나는 옵션 끝이다) — 걷을 때마다 글자가 줄어 끝난다. 벗긴 낱말의 괄호는 `_command_words` 처럼 걷는다 — find 의
-    묶음 괄호가 시작 경로가 되지 않게(Cursor #1996). 아니면 None.
-    (head, words) of a listing command behind shell keywords, runners (the production peel) and eval; None otherwise."""
-    text = stage
-    while True:
-        head, words = _command_words(text)
-        if head not in heads and head != "eval":
-            head, words = _audit_stage_head(text)
-            words = [w for w in (t.strip("(){}") for t in words) if w]
-        if head in heads:
-            return head, words
-        if head == "eval" and words[:1] == ["--"]:
-            words = words[1:]
-        joined = " ".join(words)
-        if head != "eval" or not words or len(joined) >= len(text):
-            return None
-        text = joined
+    벗기기(`_audit_stage_head`)로 걷는다(«정할 것» 21). 벗긴 낱말의 괄호는 `_command_words` 처럼 걷는다 — find 의 묶음 괄호가
+    시작 경로가 되지 않게(Cursor #1996). eval 뒤의 나열은 셸 글자 재판정(`_shell_script_reads`)이 본다. 아니면 None.
+    (head, words) of a listing command behind shell keywords and runners (the production peel); None otherwise."""
+    head, words = _command_words(stage)
+    if head not in heads:
+        head, words = _audit_stage_head(stage)
+        words = [w for w in (t.strip("(){}") for t in words) if w]
+    return (head, words) if head in heads else None
 
 
 def _bash_listing_read(segment):
@@ -2452,7 +2445,8 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
     The verdict on the command as written. Every cd first grows the cwd candidates (never shrinks them);
     then each segment is judged against all of them."""
     _CONTEXT.update(cwds=[os.path.normpath(cwd or os.getcwd())], shell=shell, certified=certified,
-                    dotglob=bool(command and _DOTGLOB.search(command)))
+                    dotglob=bool(command and _DOTGLOB.search(command)), script_depth=0,
+                    script_budget=_SHELL_SCRIPT_BUDGET)
     if not command:
         return None
     command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
@@ -2497,12 +2491,181 @@ def _decide_bash_forms(command, segments):
         found = _substitution_reads(segment)
         if found:
             return found
+    # 셸 글자는 명령 전체에서도 찾는다 — 세그먼트는 따옴표를 못 믿으면 글자 안에서 잘려 있다(`'\''`)
+    # shell text is looked for in the whole command too; untrusted-quote segments cut through it
+    for text in dict.fromkeys((command, whole, *segments, *expanded, *outer)):
+        found = _shell_script_reads(text)
+        if found:
+            return found
     return None
 
 
 def _decide_bash_segment(segment, marked=None):
-    """원래 세그먼트 판정 + 나열 모형(`_bash_listing_read`) / the segment verdict plus the listing models."""
-    return _decide_segment(segment, marked) or _bash_listing_read(segment)
+    """원래 세그먼트 판정 + 나열 모형(`_bash_listing_read`) + 셸 글자(`_shell_script_reads`).
+    The segment verdict plus the listing models and the shell text it runs."""
+    return _decide_segment(segment, marked) or _bash_listing_read(segment) or _shell_script_reads(segment)
+
+
+# ── 셸 · eval 이 다시 읽는 글자 (원장 #1963 N06-d) ───────────────────────────────────────────────────────────────────
+# `bash -c '…'` · `sh <<< '…'` · `eval '…'` 의 글자는 셸이 명령으로 다시 읽어 돌린다 — 그 글자도 Bash 판정 전체(원래 판정 ·
+# 더한 판정)를 받는다. 그 단계가 다른 단계와 파이프로 이어졌으면 글자의 세그먼트를 그 자리에 넣은 파이프라인도 본다. 깊이 ·
+# 판정 수를 넘으면 막는다. Shell text a shell or eval runs gets the whole Bash verdict; over the limits is denied.
+_SHELL_SCRIPT_MAX_DEPTH = 4
+_SHELL_SCRIPT_BUDGET = 512  # 한 명령에서 셸 글자로 다시 보는 판정 수 / shell-text judgements per command
+_SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거나 많아 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
+
+
+# ANSI-C 따옴표 `$'…'` 의 이스케이프 — bash 5.2 실측: 모르는 이스케이프는 백슬래시를 남기고(`\z`), 8진은 아래 8비트이고
+# (`\777`), `\0` 은 글자를 끝낸다 / ANSI-C escapes, as bash 5.2 decodes them
+_ANSI_C_QUOTE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_ANSI_C_ESCAPE = re.compile(r"\\([0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|c.|.)", re.DOTALL)
+_ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+                   "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+# 따옴표 안 괄호의 자리표 — 운영 판정의 낱말은 양끝 괄호를 뗀다 / placeholders for quoted brackets
+_BRACKET_MASK = str.maketrans("(){}", "")
+_BRACKET_UNMASK = str.maketrans("", "(){}")
+
+
+def _ansi_c_char(found):
+    """ANSI-C 이스케이프 하나의 글자 / the character one ANSI-C escape stands for."""
+    escape = found.group(1)
+    if escape[0] in "01234567":
+        return chr(int(escape, 8) & 0xFF)
+    if len(escape) > 1:
+        return chr(ord(escape[1]) & 0x1F) if escape[0] == "c" else chr(min(int(escape[1:], 16), 0x10FFFF))
+    return _ANSI_C_LETTERS.get(escape, "\\" + escape)
+
+
+def _ansi_c_decoded(text):
+    """따옴표 밖의 ANSI-C 따옴표 `$'…'` 를 Bash 처럼 푼 홑따옴표 글자로, 로캘 따옴표 `$"…"` 를 겹따옴표로 바꾼 글자 — 따옴표
+    안 · 이스케이프된 `$` 는 그대로다. 운영 판정의 낱말 나누기(shlex)는 `$` 를 남겨 셸 글자를 다르게 읽는다(Cursor #1997).
+    Text with ANSI-C quotes decoded into single quotes and locale quotes made double quotes, as Bash reads them."""
+    out, i, quote = [], 0, None
+    while i < len(text):
+        ch = text[i]
+        found = None if quote else _ANSI_C_QUOTE.match(text, i)
+        if found:
+            body = _ANSI_C_ESCAPE.sub(_ansi_c_char, found.group(1)).split("\0", 1)[0]
+            out.append("'" + body.replace("'", "'\"'\"'") + "'")
+            i = found.end()
+            continue
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif quote:
+            quote = None if ch == quote else quote
+        elif text.startswith('$"', i):
+            i += 1
+            continue
+        elif ch in "'\"`":
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _bash_quoting(text):
+    """글자마다 Bash 따옴표 자리 — 따옴표 밖이면 빈 글자, 따옴표 안이나 이스케이프면 그 따옴표 · 백슬래시. 따옴표 밖 · 큰따옴표
+    안의 백슬래시는 다음 글자를 글자로 만들고, 홑따옴표 안의 백슬래시는 글자다(`'\\''`).
+    Each character's Bash quoting: empty outside quotes, else the quote or backslash that covers it."""
+    marks, quote, escaped = [], None, False
+    for ch in text:
+        if escaped:
+            escaped = False
+            marks.append("\\")
+        elif quote == "'":
+            marks.append(quote)
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            escaped = True
+            marks.append("\\")
+        elif quote:
+            marks.append(quote)
+            quote = None if ch == quote else quote
+        else:
+            quote = ch if ch in "'\"`" else None
+            marks.append(quote or "")
+    return marks
+
+
+def _bash_split(text, separators):
+    """Bash 의 따옴표 규칙으로 따옴표 밖의 구분자에서 나눈 원문 조각 — 운영 판정의 나누기는 `'\\''` 의 백슬래시 앞에서 따옴표를
+    믿지 않고 모두 잘라 셸 글자를 부순다(겹친 홑따옴표). `>&` · `&>` · `|&` 의 `&` 는 구분자가 아니다. 빈 조각은 뺀다.
+    Raw pieces split on separators outside quotes, by Bash's quoting rules."""
+    marks = _bash_quoting(text)
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        sep = None if marks[i] else next((s for s in separators if text.startswith(s, i)), None)
+        if sep == "&" and (text[i - 1:i] in ("<", ">", "|") or text[i + 1:i + 2] == ">"):
+            sep = None
+        if sep:
+            parts.append(text[start:i])
+            start = i + len(sep)
+        i += 1
+    parts.append(text[start:])
+    return [part for part in parts if part.strip()]
+
+
+def _shell_script(stage):
+    """단계가 셸 글자로 돌리는 명령 글자 — 셸의 `-c` · `<<<` 글자(운영 판정의 해석), eval 의 이은 인자. 없으면 None. 운영 판정의
+    낱말은 양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례 · watch 가 이은 낱말 — Cursor
+    #1997) 따옴표 안 괄호는 자리표로 지켰다가 되돌린다.
+    The command text a stage runs as shell text, or None; quoted brackets are guarded from word-end stripping."""
+    guarded = "".join(ch.translate(_BRACKET_MASK) if mark else ch for ch, mark in zip(stage, _bash_quoting(stage)))
+    head, rest = _audit_stage_head(guarded)
+    if head in _PROD_SHELL_WRAPPERS:
+        script = _prod_shell_scan(rest)[0]
+    elif head == "eval":
+        script = _audit_unwrap(head, rest)
+    else:
+        return None
+    return script.translate(_BRACKET_UNMASK) if script else None
+
+
+def _shell_script_reads(text):
+    """글자의 파이프라인마다 단계가 돌리는 셸 글자의 Bash 판정 — 글자 하나하나와, 파이프로 이어졌으면 셸 단계들을 한꺼번에 글자의
+    세그먼트로 바꿔 끼운 파이프라인(`bash -c 'find .' | xargs cat` → `find . | xargs cat`)을 본다. 한꺼번에 바꾸므로 형제 셸
+    단계가 깊이를 먹지 않는다. ANSI-C · 로캘 따옴표는 Bash 처럼 먼저 푼다. 깊이 · 판정 수 상한을 넘으면 막는다.
+    The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
+    for segment in _bash_split(_ansi_c_decoded(text), _SEGMENT_SEPARATORS):
+        stages = _bash_split(segment, ("|&", "|"))
+        scripts = [_shell_script(stage) for stage in stages]
+        if not any(scripts):
+            continue
+        texts = [script for script in scripts if script]
+        choices = [_bash_split(script, _SEGMENT_SEPARATORS) if script else [stage]
+                   for stage, script in zip(stages, scripts)] if len(stages) > 1 else []
+        count = len(texts) + (math.prod(map(len, choices)) if choices else 0)
+        if _CONTEXT["script_depth"] >= _SHELL_SCRIPT_MAX_DEPTH or count > _CONTEXT["script_budget"]:
+            return _SHELL_SCRIPT_TOO_DEEP
+        _CONTEXT["script_budget"] -= count
+        texts += [" | ".join(combo) for combo in itertools.product(*choices)] if choices else []
+        certified = _CONTEXT["certified"]
+        _CONTEXT.update(script_depth=_CONTEXT["script_depth"] + 1, certified=False)
+        try:
+            found = next(filter(None, map(_decide_bash_text, texts)), None)
+        finally:
+            _CONTEXT.update(script_depth=_CONTEXT["script_depth"] - 1, certified=certified)
+        if found:
+            return found
+    return None
+
+
+def _decide_bash_text(text):
+    """명령 글자의 Bash 판정 — 원래 판정 다음 더한 판정. 작업 폴더 후보는 늘기만 한다(글자 안의 cd 도 더한다).
+    The Bash verdict on command text: the original one, then the added one; cwd candidates only grow."""
+    text = _without_text_heredocs(text)
+    segments = _all_segments(text)
+    for segment in segments:
+        _follow_directory_change(segment)
+    for segment in segments:
+        found = _decide_segment(segment, _mark_quoted_literals(segment))
+        if found:
+            return found
+    return _decide_bash_forms(text, segments)
 
 
 # ── Bash 가 실제로 돌릴 꼴 — 중괄호 확장 · 치환이 넘기는 이름 (원장 #1963 N06-a · N06-b) ─────────────────────────
