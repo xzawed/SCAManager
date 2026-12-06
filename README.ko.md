@@ -343,6 +343,7 @@ flowchart TD
 | 테스트 코드 | 15 | Claude |
 
 ```mermaid
+%%{init: {"themeVariables": {"pie1": "#1d4ed8", "pie2": "#0f766e", "pie3": "#b45309", "pie4": "#be123c", "pie5": "#6d28d9", "pieSectionTextColor": "#ffffff", "pieStrokeColor": "#ffffff", "pieOpacity": "1"}}}%%
 pie showData
     title 100점은 어디서 오나요
     "코드 품질 — 정적" : 25

@@ -348,6 +348,7 @@ A commit starts at 100 points and is judged on five things:
 | Tests | 15 | Claude |
 
 ```mermaid
+%%{init: {"themeVariables": {"pie1": "#1d4ed8", "pie2": "#0f766e", "pie3": "#b45309", "pie4": "#be123c", "pie5": "#6d28d9", "pieSectionTextColor": "#ffffff", "pieStrokeColor": "#ffffff", "pieOpacity": "1"}}}%%
 pie showData
     title Where the 100 points come from
     "Code quality — static" : 25
