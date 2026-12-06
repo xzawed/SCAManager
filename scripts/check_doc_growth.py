@@ -6,7 +6,9 @@ CLAUDE.md «문서 총량은 늘리지 않는다» 를 재는 곳이 없어, 한
 - 범위 = 추적 `.md` 가운데 `docs/reports/` · `.claude/` · `tests/` · `e2e/` 밖 — 회고가 잰 묶음이다. 보고서(이력) ·
   에이전트 지시 · 시험 픽스처는 «문서 총량» 이 아니다. 루트 `README.md` · `README.ko.md` 도 밖이다(사용자 대상 안내 · 12-06 결정).
 - 먼저 `CLAUDE.md` 상한(`CLAUDE_MD_CAP`)을 잰다 — 매 세션 읽히는 파일이라 총량이 줄어도 · 사유 줄이 있어도 · PR 맥락이
-  없어도 넘으면 red, 없으면 못 잰 것이라 red.
+  없어도 넘으면 red, 없으면 못 잰 것이라 red. 재는 판은 체크아웃한 트리(`HEAD`)다 — CI 의 `pull_request` 체크아웃은
+  머지 결과라 main 이 될 판을 잰다(갈래 head 로 재면 따로는 안이던 두 PR 이 합쳐 넘는 것을 못 보고, main 이 줄인 뒤
+  옛 갈래가 손대지 않은 `CLAUDE.md` 로 red 가 된다).
 - 잰다 = 병합 기점과 HEAD 의 그 묶음 총 글자 수(UTF-8 로 읽은 문자 수).
 - HEAD 에 총량에 드는 문서가 하나도 없으면 red — 줄어든 것이 아니라 범위 붕괴(git · 경로 고장)로 본다(빈 범위 위의 초록 금지).
 - 같거나 줄었으면 통과. 늘었으면 PR 본문 줄 맨 앞(들여쓰기 허용, 인용부호 없이)에
@@ -89,6 +91,7 @@ def _claude_md_within_cap(rev: str) -> bool:
     if chars > CLAUDE_MD_CAP:
         print(f"🔴 CLAUDE.md {chars:,}자 — 상한 {CLAUDE_MD_CAP:,}자를 넘었다(매 세션 읽히는 파일)")
         print("해결: 같은 PR 에서 그만큼 빼거나 영역 문서로 내린다 — `doc-growth:` 사유 줄로 면제되지 않는다.")
+        print("   이 PR 이 CLAUDE.md 를 바꾸지 않았다면 main 이 이미 넘은 것이다 — 줄이는 PR 을 먼저 머지한다.")
         print("   상한을 올리는 것은 사용자 결정이다(`scripts/check_doc_growth.py::CLAUDE_MD_CAP`).")
         return False
     print(f"✅ CLAUDE.md {chars:,}자 — 상한 {CLAUDE_MD_CAP:,}자 안")
@@ -117,7 +120,7 @@ def main() -> int:
     _make_stdout_safe()
     base = (os.environ.get("PR_BASE_SHA") or "").strip()
     head = (os.environ.get("PR_HEAD_SHA") or "").strip()
-    if not _claude_md_within_cap(head or "HEAD"):
+    if not _claude_md_within_cap("HEAD"):
         return 1
     if not base and not head:
         print("⏭️ 문서 총량 — PR 맥락(본문 · base/head)이 없어 안 잼")

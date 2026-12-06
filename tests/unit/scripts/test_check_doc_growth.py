@@ -72,10 +72,10 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
     return tmp_path, base
 
 
-def _run(root: Path, base: str, body: str | None) -> subprocess.CompletedProcess:
+def _run(root: Path, base: str, body: str | None, head: str | None = None) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in ("PR_BODY", "PR_BASE_SHA", "PR_HEAD_SHA")}
     if body is not None:
-        env.update(PR_BODY=body, PR_BASE_SHA=base, PR_HEAD_SHA=_git(root, "rev-parse", "HEAD"))
+        env.update(PR_BODY=body, PR_BASE_SHA=base, PR_HEAD_SHA=head or _git(root, "rev-parse", "HEAD"))
     return subprocess.run([sys.executable, str(_SCRIPT)], cwd=str(root), env=env, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", check=False)
 
@@ -174,6 +174,25 @@ def test_claude_md_cap_holds_without_a_pr_context(repo):
     proc = _run(root, base, None)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "CLAUDE.md" in proc.stdout, proc.stdout
+
+
+def test_the_cap_reads_the_checked_out_merge_result_not_the_branch_head(repo):
+    """CI 는 PR 의 머지 결과를 체크아웃한다 — main 이 이미 줄인 `CLAUDE.md` 를 옛 갈래 head 의 판으로 재면
+    손대지 않은 PR 이 red 가 된다. 상한은 체크아웃한 트리(`HEAD`)에서 잰다."""
+    root, base = repo
+    stale = _commit(root, {"CLAUDE.md": "가" * (mod.CLAUDE_MD_CAP + 1)})   # 갈래 head 의 옛 판 / the branch head
+    _commit(root, {"CLAUDE.md": "가" * mod.CLAUDE_MD_CAP})                # 머지 결과 / the merge result
+    proc = _run(root, base, f"doc-growth: {_REASON}\n", head=stale)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_a_merge_result_over_the_cap_is_red_even_if_the_branch_head_fits(repo):
+    """두 PR 이 각각 상한 안이어도 합치면 넘는다 — 머지 결과가 넘으면 red."""
+    root, base = repo
+    fits = _commit(root, {"CLAUDE.md": "가" * mod.CLAUDE_MD_CAP})
+    _commit(root, {"CLAUDE.md": "가" * (mod.CLAUDE_MD_CAP + 1)})
+    proc = _run(root, base, f"doc-growth: {_REASON}\n", head=fits)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
 def test_missing_claude_md_is_red(repo):
