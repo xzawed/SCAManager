@@ -4,7 +4,9 @@
 CLAUDE.md «문서 총량은 늘리지 않는다» 를 재는 곳이 없어, 한 창에서 +815자가 늘었고 9 PR 이 순증이었다(넷은 «뺀 것 없음»).
 
 - 범위 = 추적 `.md` 가운데 `docs/reports/` · `.claude/` · `tests/` · `e2e/` 밖 — 회고가 잰 묶음이다. 보고서(이력) ·
-  에이전트 지시 · 시험 픽스처는 «문서 총량» 이 아니다.
+  에이전트 지시 · 시험 픽스처는 «문서 총량» 이 아니다. 루트 `README.md` · `README.ko.md` 도 밖이다(사용자 대상 안내 · 12-06 결정).
+- 먼저 `CLAUDE.md` 상한(`CLAUDE_MD_CAP`)을 잰다 — 매 세션 읽히는 파일이라 총량이 줄어도 · 사유 줄이 있어도 · PR 맥락이
+  없어도 넘으면 red, 없으면 못 잰 것이라 red.
 - 잰다 = 병합 기점과 HEAD 의 그 묶음 총 글자 수(UTF-8 로 읽은 문자 수).
 - HEAD 에 총량에 드는 문서가 하나도 없으면 red — 줄어든 것이 아니라 범위 붕괴(git · 경로 고장)로 본다(빈 범위 위의 초록 금지).
 - 같거나 줄었으면 통과. 늘었으면 PR 본문 줄 맨 앞(들여쓰기 허용, 인용부호 없이)에
@@ -32,6 +34,11 @@ from check_claim_review_trace import (  # noqa: E402  # pylint: disable=wrong-im
 
 # 총량에 들지 않는 곳 — 이력(보고서) · 에이전트 지시 · 시험 / not part of the documentation total
 _EXCLUDED = ("docs/reports/", ".claude/", "tests/", "e2e/")
+# 총량에 들지 않는 파일 — 경로가 정확히 같을 때만(하위 폴더 README 는 센다) / exact paths only
+_EXCLUDED_FILES = frozenset({"README.md", "README.ko.md"})
+# 매 세션 읽히는 `CLAUDE.md` 의 글자 수 상한 — 올리는 것은 사용자 결정이다(12-06 · `[WBS]` #2000).
+# Character cap for the always-loaded CLAUDE.md; raising it is the user's decision.
+CLAUDE_MD_CAP = 5284
 # 사유 줄 — 줄 맨 앞(들여쓰기 허용) · 인용부호로 시작하지 않음 · 자리표시자(`<…>`)가 아님 · 16자 이상
 # The reason line: at line start, not quoted, not a `<placeholder>`, at least 16 characters.
 MARKER = re.compile(r"^[ \t]*(?![`'\"])doc-growth\s*:\s*(?!<)\S.{15,}", re.MULTILINE)
@@ -63,7 +70,29 @@ def _git(*args: str) -> str:
 
 def counts(path: str) -> bool:
     """그 추적 경로가 문서 총량에 드는가. / Whether a tracked path counts toward the documentation total."""
-    return path.endswith(".md") and not path.startswith(_EXCLUDED)
+    return path.endswith(".md") and not path.startswith(_EXCLUDED) and path not in _EXCLUDED_FILES
+
+
+def claude_md_chars(rev: str) -> int | None:
+    """그 커밋의 `CLAUDE.md` 글자 수 — 없으면 None(0 이 아니다). / Characters of CLAUDE.md at rev, None if absent."""
+    if not _git("ls-tree", "--name-only", rev, "--", "CLAUDE.md").strip():
+        return None
+    return len(_git("show", f"{rev}:CLAUDE.md"))
+
+
+def _claude_md_within_cap(rev: str) -> bool:
+    """`CLAUDE.md` 상한 판정 — 총량 · 사유 줄 · PR 맥락보다 먼저. / The CLAUDE.md cap, checked before everything else."""
+    chars = claude_md_chars(rev)
+    if chars is None:
+        print(f"🔴 CLAUDE.md 를 못 잰다 — {rev} 에 없다(상한 판정 불가 · fail-closed)")
+        return False
+    if chars > CLAUDE_MD_CAP:
+        print(f"🔴 CLAUDE.md {chars:,}자 — 상한 {CLAUDE_MD_CAP:,}자를 넘었다(매 세션 읽히는 파일)")
+        print("해결: 같은 PR 에서 그만큼 빼거나 영역 문서로 내린다 — `doc-growth:` 사유 줄로 면제되지 않는다.")
+        print("   상한을 올리는 것은 사용자 결정이다(`scripts/check_doc_growth.py::CLAUDE_MD_CAP`).")
+        return False
+    print(f"✅ CLAUDE.md {chars:,}자 — 상한 {CLAUDE_MD_CAP:,}자 안")
+    return True
 
 
 def doc_chars(rev: str) -> dict[str, int]:
@@ -88,6 +117,8 @@ def main() -> int:
     _make_stdout_safe()
     base = (os.environ.get("PR_BASE_SHA") or "").strip()
     head = (os.environ.get("PR_HEAD_SHA") or "").strip()
+    if not _claude_md_within_cap(head or "HEAD"):
+        return 1
     if not base and not head:
         print("⏭️ 문서 총량 — PR 맥락(본문 · base/head)이 없어 안 잼")
         return 0
@@ -102,7 +133,7 @@ def main() -> int:
     total_before, total_after = sum(before.values()), sum(after.values())
     delta = total_after - total_before
     summary = (f"문서 총량 {total_before:,} → {total_after:,} ({delta:+,}자 · 추적 .md {len(after)}개, "
-               "보고서 · .claude · 시험 제외)")
+               "보고서 · .claude · 시험 · 루트 README 제외)")
     if delta <= 0:
         print(f"✅ {summary} — 늘지 않았다")
         return 0
