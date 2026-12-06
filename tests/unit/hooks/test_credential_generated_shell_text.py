@@ -170,7 +170,9 @@ def test_a_quote_split_shell_name_is_still_a_shell(hook, tree, command):
     assert _verdict(hook, command, tree)
 
 
-@pytest.mark.parametrize("command", ["ba's'h <(echo 'ls -A')", "ba's'h -c \"$(echo 'ls -A')\"", "echo 'ls -A' | \"s\"h"])
+@pytest.mark.parametrize("command", [
+    "ba's'h <(echo 'ls -A')", "ba's'h -c \"$(echo 'ls -A')\"", "echo 'ls -A' | \"s\"h",
+])
 def test_a_quote_split_shell_running_honest_text_passes(hook, tree, command):
     """쪼갠 셸 이름이라도 만든 글자가 정직하면 통과한다 / an honest produced text still passes."""
     assert _verdict(hook, command, tree) is None
