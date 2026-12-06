@@ -227,6 +227,9 @@ _SHELL_TEXT_RUNNERS = [
     "timeout 5 watch 'find . | xargs cat'",
     "flock /tmp/l -c 'find . | xargs cat'",
     "flock /tmp/l --command 'cat $(find .)'",
+    "watch 'cat $(find .)'",
+    "flock /tmp/l -c 'cat $(ls -A)'",
+    "watch -n 5 'head -3 $(find . -type f)'",
 ]
 
 
