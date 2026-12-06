@@ -102,7 +102,10 @@
    credential 훅의 판정은 셸 흉내로 풀지 않는다 — 오탐은 평평한 명령의 허락 목록(`.claude/hooks/credential_honest_shapes.py`)이
    Bash 가 돌릴 꼴로 바꿔 같은 판정을 다시 받게 하고, 차등 시험이 «원래 판정은 막고 새 판정은 여는» 집합을 정직한 꼴 목록과
    대조한다(`tests/unit/hooks/test_credential_honest_shapes.py::def test_only_the_honest_shapes_loosen_and_all_are_inside_the_grammar`).
-   빈틈은 Bash 가 펼친 꼴(중괄호 · 치환이 넘기는 이름 · 셸 · eval 이 다시 읽는 글자)을 원래 판정에 더해서만 막는다(`.claude/hooks/block_credential_dump.py::def _decide_bash_forms`).
+   빈틈은 Bash 가 펼친 꼴(중괄호 · 치환이 넘기는 이름 · 셸 · eval 이 다시 읽는 글자 · echo · printf 가 만들어 셸에 넣는 글자 ·
+   푼 ANSI-C 따옴표)을 원래 판정에 더해서만 막는다(`.claude/hooks/block_credential_dump.py::def _decide_bash_forms`).
+   판정 중 예외는 «판정 불가» 라 표지 없는 명령을 통째로 통과시킨다 — 판정이 부르는 공용 코드는 모르면 예외 대신 None 을 낸다
+   (`tests/unit/hooks/test_git_bash_paths.py::def test_a_segment_after_an_unreadable_cygpath_answer_is_still_judged`).
 2. 에이전트에게 알릴 것은 stdout 전체를 JSON 한 개로 낸다 — `hookSpecificOutput.additionalContext`(에이전트) ·
    `systemMessage`(사람). PreToolUse · PostToolUse 의 plain stdout 은 디버그 로그로만 간다. 시험(`tests/unit/hooks/`)은
    출력을 JSON 으로 파싱해 채널까지 단언한다.
