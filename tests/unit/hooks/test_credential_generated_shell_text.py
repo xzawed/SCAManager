@@ -69,6 +69,9 @@ _PIPED_READS = [
     "{ echo; echo 'find . | xargs cat'; } | bash",
     "{ printf; echo 'find . | xargs cat'; } | bash",
     "{ { { { { echo 'find . | xargs cat'; }; }; }; }; } | bash",
+    # Grok 4회차 ff51b9a4 — 표준입력을 읽는 셸이 묶음 · 부셸 안 첫 명령이 아니다 / the reader is not a group's first command
+    "echo 'cd .. && find . | xargs cat' | { cd src; bash; }",
+    "printf 'ls -A | xargs cat' | ( true; sh )",
 ]
 
 # 셸 · eval 글자 안의 명령 치환이 글자를 만든다 / a substitution in shell text produces the text
@@ -92,6 +95,11 @@ _SUBSTITUTED_READS = [
     "bash -c \"$(echo $'find . | xargs cat')\"",
     "eval \"$(printf $'ls -A | xargs cat')\"",
     "bash -c \"$(echo; echo 'find . | xargs cat')\"",
+    # Grok 4회차 0de247e9 — 백틱 몸은 Bash 가 `\$` 의 백슬래시를 먼저 떼어 ANSI-C 따옴표가 열린다(bash 5.2 실측)
+    # in a backtick body Bash first drops the backslash of `\$`, which opens an ANSI-C quote
+    "cat `echo \\$'\\x2eenv'`",
+    "bash -c \"`echo \\$'find . | xargs cat'`\"",
+    "eval `echo \\$'ls -A | xargs cat'`",
 ]
 
 # 셸 · source 가 프로세스 치환을 스크립트로 읽는다 / a shell or source reads a process substitution as its script
@@ -163,6 +171,10 @@ _HONEST = [
     "echo hi | cat | bash",
     "{ echo; echo 'git status'; } | bash",
     "bash -c \"$(echo $'git status')\"",
+    # Grok 4회차 — 백틱 몸의 `\\$` 는 `\$` 가 되어 ANSI-C 가 열리지 않는다(`$\x2eenv` 라는 이름) · 묶음 안 셸의 정직한 글자
+    # `\\$` in a backtick body becomes `\$`, so no ANSI-C quote opens; an honest text for a shell inside a group
+    "cat `echo \\\\$'\\x2eenv'`",
+    "echo 'git status' | { cd src; bash; }",
 ]
 
 

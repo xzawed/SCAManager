@@ -2524,6 +2524,7 @@ _SHELL_SCRIPT_MAX_DEPTH = 4
 _SHELL_SCRIPT_BUDGET = 512  # 한 명령에서 셸 글자로 다시 보는 판정 수 / shell-text judgements per command
 _SHELL_SCRIPT_TOO_DEEP = ("셸 글자 — 겹친 셸 · eval 이 너무 깊거나 많아 다 볼 수 없다", "겹친 bash -c · eval 을 풀어 한 겹으로 적는다")
 _ANSI_C_NESTING_LIMIT = 32  # 치환 안 치환을 푸는 깊이 / substitutions nested in substitutions
+_BACKTICK_ESCAPE = re.compile(r"\\([\\$`])")  # 백틱 몸에서 Bash 가 백슬래시를 떼는 글자 / escapes a backtick body drops
 
 
 class _ShellTextTooDeep(Exception):
@@ -2566,7 +2567,14 @@ def _ansi_c_decoded(text, depth=0):
         ch = text[i]
         if quote != "'" and i in bodies:
             end, body, opener = bodies[i]
-            out.append(text[i:i + opener] + _ansi_c_decoded(body, depth + 1) + text[i + opener + len(body):end])
+            if opener == 1:
+                # 백틱 몸은 Bash 가 `\\` · `\$` · `` \` `` 의 백슬래시를 먼저 뗀다(Grok 4회차 · bash 5.2 실측) — 바뀌면 `$(…)` 로 적는다
+                # Bash first drops the backslash of \\, \$ and \` in a backtick body; a changed body is written as $(…)
+                inner = _BACKTICK_ESCAPE.sub(r"\1", body)
+                decoded = _ansi_c_decoded(inner, depth + 1)
+                out.append(text[i:end] if decoded == inner else "$(" + decoded + ")")
+            else:
+                out.append(text[i:i + opener] + _ansi_c_decoded(body, depth + 1) + text[i + opener + len(body):end])
             i = end
             continue
         found = None if quote else _ANSI_C_QUOTE.match(text, i)
@@ -2835,11 +2843,19 @@ def _grouped_variants(text):
     variants = []
     for start, end in reversed(_group_spans(text)):
         produced = _produced_texts(text[start:end])
-        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in produced]
+        words = ["printf %s '" + item.replace("'", "'\"'\"'") + "'" for item in produced] or _group_readers(text[start:end])
         if words:
             variants = [variant[:start] + word + variant[end:] for variant in variants or [text] for word in words]
             variants = variants[:_CONTEXT["script_budget"] + 1]
     return variants
+
+
+def _group_readers(group):
+    """묶음 안에서 표준입력을 명령으로 읽는 명령들 — 묶음 자리에 그 명령을 둔 꼴로 본다(`… | { cd src; bash; }` → `… | bash`).
+    세그먼트 나누기는 묶음 안의 `;` 에서 자르므로 앞 단계의 글자가 그 셸에 닿지 않았다(Grok 4회차).
+    The commands inside a group that read stdin as commands; each stands in for the group."""
+    parts = (part.strip() for part in _bash_split(_ungrouped(group), _SEGMENT_SEPARATORS))
+    return [part for part in parts if part and _reads_stdin_commands(part)]
 
 
 def _shell_script_reads(text):
