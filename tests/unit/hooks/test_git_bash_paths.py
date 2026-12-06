@@ -91,6 +91,12 @@ def test_a_segment_after_an_unreadable_cygpath_answer_is_still_judged(tmp_path, 
     assert hook.decide_with_hint(f"gh pr view 1 -q '{jq}'; find . | xargs cat", str(tmp_path), "bash")
 
 
+def test_a_top_folder_the_os_cannot_pass_is_unknown_not_an_exception():
+    """🔴 NUL 이 든 맨 위 폴더는 프로세스 인자로 못 넘긴다(ValueError) — 그것도 모름이다(Grok 구현 검토 19a00f01)."""
+    git_bash_paths._mount.cache_clear()  # pylint: disable=protected-access
+    assert git_bash_paths._mount("a\0b") is None  # pylint: disable=protected-access
+
+
 @pytest.mark.skipif(shutil.which("cygpath") is None, reason="Git for Windows 의 cygpath 가 있을 때만 / needs cygpath")
 def test_cygpath_answers_are_read_as_utf8():
     """🔴 cygpath 는 UTF-8 로 답한다 — Cygwin 은 `|` 같은 글자를 사설 영역 글자(U+F07C)로 바꿔 내므로, 콘솔 코드 페이지(cp949)로

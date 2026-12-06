@@ -2636,27 +2636,68 @@ def _guarded_head(stage):
 # (`bash -c "$(echo '…')"`), 셸 · source 가 스크립트로 읽는 프로세스 치환(`source <(echo …)`). 그 글자도 셸 글자다.
 # Text echo/printf produce that a shell then reads as commands is shell text too.
 _ECHO_OPTION = re.compile(r"-[neE]+")
-_PRINTF_SLOT = re.compile(r"%[-#0 +]*\d*(?:\.\d+)?[sb]")
+_PRINTF_CONVERSION = re.compile(r"%%|%[-#0 +']*\d*(?:\.(\d*))?([diouxXeEfFgGaAcsbq])")
 _PROCESS_MARK = "N06eProcessSubstitution"
 
 
-def _produced_texts(stage):
-    """echo · printf 단계가 낼 수 있는 글자 후보 — echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식 · 인자 하나하나와
-    `%s` · `%b` 자리를 인자로 채운 서식. 백슬래시가 있으면 이스케이프를 푼 글자도 후보다(`echo -e` · printf). 아니면 빈 목록.
-    What an echo or printf stage may write: its joined words, or format, arguments and filled format; decoded too."""
+def _printf_slot(found, args):
+    """printf 변환 하나가 쓰는 글자 — `%c` 는 첫 글자, 글자 변환의 정밀도는 자른다, 그 밖은 인자 그대로(넓게) / one conversion."""
+    if found.group(0) == "%%":
+        return "%"
+    arg = args.pop(0) if args else ""
+    precision, conversion = found.groups()
+    if conversion == "c":
+        return arg[:1]
+    return arg[:int(precision or 0)] if precision is not None and conversion in "sbq" else arg
+
+
+def _printf_filled(fmt, args):
+    """printf 가 서식을 채워 쓰는 글자 — 인자가 남으면 서식을 되풀이한다(bash 5.2 실측 `printf '%s' a b` → `ab`).
+    The text printf writes: the format filled, repeated while arguments remain."""
+    args, out = list(args), []
+    while True:
+        before = len(args)
+        out.append(_PRINTF_CONVERSION.sub(lambda found: _printf_slot(found, args), fmt))
+        if not args or len(args) == before:
+            return "".join(out)
+
+
+def _escapes_decoded(text):
+    """백슬래시 이스케이프를 푼 글자(echo -e · printf) / text with backslash escapes decoded."""
+    return _ANSI_C_ESCAPE.sub(_ansi_c_char, text)
+
+
+def _producer_words(stage):
+    """echo · printf 단계의 (머리, 글자 낱말, echo 가 줄을 바꾸는가) — 아니면 None / an echo or printf stage's words."""
     head, rest = _guarded_head(stage)
+    newline = True
     if head == "echo":
         while rest and _ECHO_OPTION.fullmatch(rest[0]):
+            newline = newline and "n" not in rest[0]
             rest = rest[1:]
-        texts = [" ".join(rest)] if rest else []
     elif head == "printf":
         rest = rest[1:] if rest[:1] == ["--"] else rest
-        args = iter(rest[1:])
-        texts = [*rest, _PRINTF_SLOT.sub(lambda _slot: next(args, ""), rest[0])] if rest else []
     else:
+        return None
+    return head, rest, newline
+
+
+def _produced_texts(stage):
+    """echo · printf 가 낼 수 있는 글자 후보 — echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식 · 인자 하나하나와 서식을
+    채운 글자. 백슬래시가 있으면 이스케이프를 푼 글자도 후보다(`echo -e` · printf). 생산자 여럿을 이은 글자(`printf a; echo b`
+    — 치환 몸)는 이어 쓴 출력 그대로와 그것을 푼 글자다. 생산자가 아니면 빈 목록.
+    What echo/printf may write: joined words, or format, arguments and filled format; a sequence writes in turn."""
+    pieces = _bash_split(stage, _SEGMENT_SEPARATORS)
+    words = [_producer_words(piece) for piece in pieces]
+    if not pieces or any(not word or not word[1] for word in words):
         return []
-    texts = list(dict.fromkeys(texts))
-    return list(dict.fromkeys(texts + [_ANSI_C_ESCAPE.sub(_ansi_c_char, text) for text in texts if "\\" in text]))
+    if len(words) > 1:
+        out = "".join(" ".join(rest) + "\n" * newline if head == "echo" else _printf_filled(rest[0], rest[1:])
+                      for head, rest, newline in words)
+        return list(dict.fromkeys((out, _escapes_decoded(out))))
+    head, rest, _newline = words[0]
+    texts = list(dict.fromkeys([" ".join(rest)] if head == "echo" else [*rest, _printf_filled(rest[0], rest[1:])]))
+    return list(dict.fromkeys(texts + [_escapes_decoded(text) for text in texts if "\\" in text]))
 
 
 def _reads_stdin_commands(stage):

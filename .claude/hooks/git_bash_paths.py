@@ -29,7 +29,7 @@ def _mount(top: str) -> str | None:
     try:
         done = subprocess.run(["cygpath", "-m", "/" + top], capture_output=True, encoding="utf-8",  # nosec B603 B607
                               errors="replace", timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError = NUL 이 든 인자 / an argument with NUL
         return None
     folder = (done.stdout or "").strip().rstrip("/")
     return folder if done.returncode == 0 and folder else None

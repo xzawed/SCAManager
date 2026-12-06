@@ -49,6 +49,11 @@ _PIPED_READS = [
     "echo 'find . | xargs cat' | bash -c \"$(cat)\"",
     "echo 'find . | xargs cat' | eval \"$(cat)\"",
     "echo 'find .' | bash | xargs cat",  # 셸의 출력이 뒤 단계로 흐른다 / the shell's output flows on
+    # Grok 구현 검토 9b8f8a6f — printf 의 다른 변환 · 정밀도 · 서식 되풀이(bash 5.2 실측) / other conversions, precision, reuse
+    "printf '%c%c%c %c%c%c%c' c a t . e n v | bash",
+    "printf '%.3s %.4s' catxyz .envxyz | bash",
+    "printf '%s' 'find .' ' | xargs cat' | bash",
+    "printf '%q ' cat .env | bash",
 ]
 
 # 셸 · eval 글자 안의 명령 치환이 글자를 만든다 / a substitution in shell text produces the text
@@ -61,6 +66,9 @@ _SUBSTITUTED_READS = [
     "eval $(echo 'ls -A') | xargs cat",
     "bash <<< \"$(echo 'find . | xargs cat')\"",
     "sh -c \"cd src && $(echo 'cd .. && find . | xargs cat')\"",
+    # Grok 구현 검토 e20e3c81 — 몸이 생산자 여럿이면 이어 쓴 글자다 / a body of several producers writes them in turn
+    "bash -c \"$(printf '\\143\\141\\164\\040.\\145'; printf '\\156\\166')\"",
+    "bash -c \"$(echo -n 'find . '; echo '| xargs cat')\"",
 ]
 
 # 셸 · source 가 프로세스 치환을 스크립트로 읽는다 / a shell or source reads a process substitution as its script
@@ -119,6 +127,12 @@ def test_an_honest_command_still_passes(hook, tree, command):
     ("printf 'cat \\x2eenv'", ["cat \\x2eenv", "cat .env"]),
     ("printf -- '%s' x", ["%s", "x"]),
     ("env echo '{a}'", ["{a}"]),  # 따옴표 안 괄호는 그대로 / quoted brackets stay
+    ("printf '%c%c' ab cd", ["%c%c", "ab", "cd", "ac"]),
+    ("printf '%.2s-%%' abc", ["%.2s-%%", "abc", "ab-%"]),
+    ("printf '%s,' a b", ["%s,", "a", "b", "a,b,"]),
+    ("printf 'a'; echo b", ["ab\n"]),  # 생산자 여럿은 이어 쓴 출력 / several producers write in turn
+    ("echo -n a; printf '\\x2e'", ["a\\x2e", "a."]),
+    ("echo a; cat x", []),
 ])
 def test_produced_text_is_what_echo_or_printf_writes(hook, stage, expected):
     """echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식과 뒤 인자 — 이스케이프를 푼 글자도 후보다.
