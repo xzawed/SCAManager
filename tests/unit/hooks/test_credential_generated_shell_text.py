@@ -1,0 +1,140 @@
+"""credential 훅 — 다른 명령이 만든 글자를 셸이 돌리는 꼴 · 셸 글자 밖의 ANSI-C 따옴표 (원장 #1963 N06-e · «정할 것» 22).
+
+계약: echo · printf 가 글자 그대로 내는 글자를 셸이 명령으로 읽으면(표준입력 · 명령 치환 · 프로세스 치환) 그 글자도 셸 글자처럼
+Bash 판정 전체를 받는다. 셸 글자 밖의 `$'…'` · `$"…"` 도 Bash 처럼 푼 명령이 판정받는다. 둘 다 막는 쪽만 넓힌다.
+Contract: text echo/printf produce and a shell then runs is judged like shell text; decoded ANSI-C quotes are judged too.
+"""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_HOOKS = Path(__file__).resolve().parents[3] / ".claude" / "hooks"
+
+
+@pytest.fixture(name="hook", scope="module")
+def _hook():
+    spec = importlib.util.spec_from_file_location("block_credential_dump_for_generated_text",
+                                                  _HOOKS / "block_credential_dump.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(name="tree")
+def _tree(tmp_path):
+    """뿌리에 점 .env 하나 · src 아래 패키지 하나 / a root dot .env and one package."""
+    (tmp_path / ".env").write_text("PLANT=1\n", encoding="utf-8")
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    return tmp_path
+
+
+def _verdict(hook, command, cwd):
+    return hook.decide_with_hint(command, str(cwd), "bash")
+
+
+# echo · printf 가 만든 글자를 셸이 표준입력으로 읽는다 / a shell reads produced text from stdin
+_PIPED_READS = [
+    "echo 'find . | xargs cat' | bash",
+    "printf 'find . | xargs cat' | sh",
+    "echo 'find . | xargs cat' | bash -s",
+    "echo 'ls -A | xargs cat' | bash -",
+    "printf '%s\\n' 'find . | xargs cat' | bash",
+    "echo find . \\| xargs cat | bash",
+    "echo 'cat $(find .)' | bash",
+    "echo -e 'find . | xargs cat' | bash",
+    "printf 'cat \\x2eenv' | bash",  # printf 가 이스케이프를 푼다 / printf decodes the escape
+    "env echo 'find . | xargs cat' | env bash",
+    "echo 'find . | xargs cat' | bash -c \"$(cat)\"",
+    "echo 'find . | xargs cat' | eval \"$(cat)\"",
+    "echo 'find .' | bash | xargs cat",  # 셸의 출력이 뒤 단계로 흐른다 / the shell's output flows on
+]
+
+# 셸 · eval 글자 안의 명령 치환이 글자를 만든다 / a substitution in shell text produces the text
+_SUBSTITUTED_READS = [
+    "bash -c \"$(echo 'find . | xargs cat')\"",
+    "bash -c \"$(printf 'find . | xargs cat')\"",  # Grok 설계 검토 dc6c91a3 / Grok design review
+    "bash -c \"`echo 'find . | xargs cat'`\"",
+    "bash -c \"`printf 'ls -A | xargs cat'`\"",
+    "eval \"$(echo 'find . | xargs cat')\"",
+    "eval $(echo 'ls -A') | xargs cat",
+    "bash <<< \"$(echo 'find . | xargs cat')\"",
+    "sh -c \"cd src && $(echo 'cd .. && find . | xargs cat')\"",
+]
+
+# 셸 · source 가 프로세스 치환을 스크립트로 읽는다 / a shell or source reads a process substitution as its script
+_PROCESS_READS = [
+    "source <(echo 'find . | xargs cat')",
+    ". <(echo 'ls -A | xargs cat')",
+    "bash <(echo 'find . | xargs cat')",
+    "sh <(printf 'find . | xargs cat')",
+]
+
+# 셸 글자 밖의 ANSI-C · 로캘 따옴표로 만든 이름 / a name built with ANSI-C or locale quotes outside shell text
+_DECODED_READS = [
+    "cat $'\\x2eenv'",
+    "head -3 $'\\056env'",
+    "cat $'.e\\x6ev'",
+    "grep KEY $'\\x2eenv'",
+    "cat src/../$'\\u002eenv'",
+]
+
+
+@pytest.mark.parametrize("command", _PIPED_READS + _SUBSTITUTED_READS + _PROCESS_READS + _DECODED_READS)
+def test_text_another_command_produces_for_a_shell_is_judged(hook, tree, command):
+    """🔴 셸이 돌릴 글자를 echo · printf 가 만들거나 ANSI-C 따옴표로 적어도, 맨 위에 쳤다면 막혔을 명령은 막힌다.
+    Produced or ANSI-C-quoted text is judged like the command it becomes."""
+    assert _verdict(hook, command, tree)
+
+
+# 같은 꼴의 정직한 명령 / honest commands of the same shapes
+_HONEST = [
+    "echo hi | bash",
+    "echo 'git status' | bash",
+    "printf 'ls src\\n' | sh",
+    "echo 'find src -name \"*.py\" | xargs wc -l' | bash",
+    "echo 'ls src' | bash | wc -l",
+    "bash -c \"$(echo 'git status')\"",
+    "eval \"$(echo export A=1)\"",
+    "source <(echo 'export A=1')",
+    "bash <(echo 'echo hi')",
+    "printf '%s\\n' a b | xargs echo",
+    "echo \"$(echo hi)\" | cat",
+    "cat $'src/pkg/a\\x2epy'",
+    "echo $'a\\tb'",
+    "printf $'%s\\n' x",
+]
+
+
+@pytest.mark.parametrize("command", _HONEST)
+def test_an_honest_command_still_passes(hook, tree, command):
+    assert _verdict(hook, command, tree) is None
+
+
+@pytest.mark.parametrize(("stage", "expected"), [
+    ("echo a b", ["a b"]),
+    ("echo -n 'x y'", ["x y"]),
+    ("echo -ne 'a\\tb'", ["a\\tb", "a\tb"]),
+    ("printf 'cat \\x2eenv'", ["cat \\x2eenv", "cat .env"]),
+    ("printf -- '%s' x", ["%s", "x"]),
+    ("env echo '{a}'", ["{a}"]),  # 따옴표 안 괄호는 그대로 / quoted brackets stay
+])
+def test_produced_text_is_what_echo_or_printf_writes(hook, stage, expected):
+    """echo 는 옵션 뒤 인자를 띄어 이은 글자, printf 는 서식과 뒤 인자 — 이스케이프를 푼 글자도 후보다.
+    echo joins its arguments; printf yields its format and arguments; decoded escapes are candidates too."""
+    assert hook._produced_texts(stage) == expected  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("stage", ["cat x", "bash -c 'echo hi'", "echo", "printf"])
+def test_a_stage_that_is_not_a_literal_producer_produces_nothing(hook, stage):
+    assert not hook._produced_texts(stage)  # pylint: disable=protected-access
+
+
+def test_a_failure_in_the_produced_text_judgement_cannot_erase_the_original_denial(hook, tree, monkeypatch):
+    """원래 판정이 막은 명령은 이 판정이 예외를 내도 막힌다 — 더한 판정은 원래 판정 뒤에만 돈다.
+    The original denial stands even if this judgement raises."""
+    def boom(_stage):
+        raise RuntimeError("probe")
+    monkeypatch.setattr(hook, "_produced_texts", boom)
+    assert _verdict(hook, "echo hi | bash; cat .env", tree)
