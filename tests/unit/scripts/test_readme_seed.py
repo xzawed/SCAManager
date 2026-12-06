@@ -90,6 +90,92 @@ def test_the_entry_point_seeds_a_given_file_and_rejects_a_missing_one(db_path, c
     assert _rows(db_path, "SELECT COUNT(*) FROM analyses")[0][0] > 0
 
 
+def _session(db_path):
+    """서비스 함수가 워커 스레드에서 같은 세션을 쓴다 — SQLite 의 같은 스레드 검사를 끈다.
+    Service functions use the session from a worker thread, so SQLite's same-thread check is off."""
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    return engine, sessionmaker(bind=engine)()
+
+
+def test_seed_uses_only_demo_identities(db_path):
+    """README 는 공개 문서다 — 저장소는 데모 이름 셋뿐, 사용자 메일은 example.com 뿐이다."""
+    readme_seed.seed(db_path)
+    names = sorted(row[0] for row in _rows(db_path, "SELECT full_name FROM repositories"))
+    assert names == sorted(readme_seed.DEMO_REPOS), names
+    assert all(name.startswith("owner/demo") for name in names), names
+    emails = [row[0] for row in _rows(db_path, "SELECT email FROM users")]
+    assert emails and all(email.endswith("@example.com") for email in emails), emails
+
+
+def test_every_demo_repository_has_history(db_path):
+    """포트폴리오 · 저장소 목록이 저장소 하나짜리로 찍히지 않게 — 데모 저장소마다 이력이 있다."""
+    readme_seed.seed(db_path)
+    counts = dict(_rows(db_path, "SELECT r.full_name, COUNT(a.id) FROM repositories r"
+                                 " LEFT JOIN analyses a ON a.repo_id = r.id GROUP BY r.full_name"))
+    assert set(counts) == set(readme_seed.DEMO_REPOS), counts
+    assert all(count >= 3 for count in counts.values()), counts
+
+
+def test_seeded_dashboard_insight_is_served_from_cache(db_path):
+    """대시보드 인사이트 카드가 캐시에서 나온다 — `call_claude=False` 라 캐시가 빗나가면 `pending` 이지 호출이 아니다."""
+    import asyncio
+
+    from src.services import dashboard_service
+
+    readme_seed.seed(db_path)
+    engine, db = _session(db_path)
+    try:
+        for locale in ("en", "ko", "ja"):
+            got = asyncio.run(dashboard_service.insight_narrative(
+                db, days=7, user_id=1, language=locale, api_key="readme-capture", call_claude=False))
+            assert got["status"] == "success", (locale, got["status"])
+            assert got["positive_highlights"] and got["focus_areas"] and got["next_actions"], locale
+            assert len(got["key_metrics"]) == 4, (locale, got["key_metrics"])
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_seeded_repo_insight_is_served_from_cache(db_path, monkeypatch):
+    """저장소 인사이트 서술도 캐시에서 나온다(en · ko) — 페이지 기본 창 30일."""
+    import asyncio
+
+    from src.config import settings
+    from src.services.repo_insight_service import repo_insight_narrative
+
+    monkeypatch.setattr(settings, "anthropic_api_key", "readme-capture")
+    readme_seed.seed(db_path)
+    (repo_id,), = _rows(db_path, "SELECT id FROM repositories WHERE full_name = :n", n=readme_seed.REPO)
+    engine, db = _session(db_path)
+    try:
+        for locale in ("en", "ko"):
+            got = asyncio.run(repo_insight_narrative(
+                db, repo_id, 30, repo_full_name=readme_seed.REPO, kpi={}, recurring=[],
+                user_id=1, language=locale, call_claude=False))
+            assert got["status"] == "success" and got["text"], (locale, got)
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_seeded_alerts_fill_the_security_view(db_path):
+    """보안 화면 — 열린 경보 4 · 닫힌 경보 2, 심각도가 섞여 있다. 다시 시드해도 늘지 않는다."""
+    from src.services import dashboard_service
+
+    readme_seed.seed(db_path)
+    readme_seed.seed(db_path)
+    engine, db = _session(db_path)
+    try:
+        view = dashboard_service.dashboard_security(db, user_id=1)
+    finally:
+        db.close()
+        engine.dispose()
+    assert (view["pending_count"], view["closed_count"]) == (4, 2), view
+    assert {row["severity"] for row in view["recent_pending"]} >= {"high", "medium"}, view["recent_pending"]
+
+
 def test_seeding_twice_keeps_one_history(db_path):
     """다시 돌려도 이력이 두 배가 되지 않는다 — 스크립트를 여러 번 돌려 화면을 다시 찍을 수 있다."""
     first = readme_seed.seed(db_path)
