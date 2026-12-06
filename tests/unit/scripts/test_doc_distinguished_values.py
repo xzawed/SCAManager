@@ -685,12 +685,13 @@ def test_the_grade_letters_flip():
     wrong = text.replace(f"Top score is a {facts['cap_grade']},", "Top score is a C,")
     assert wrong != text
     assert any(w.startswith("cap_grade:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))
-    # 등급 글자 문장 안의 숫자도 잰다 — 숫자를 면제하면 그 문장에 틀린 상한을 써도 닫기까지 비켜 간다
-    # the number inside the grade-letter sentence is measured too
-    cap = f"**{facts['no_ai_cap']}**: a {facts['cap_grade']}, never"
-    assert cap in text
-    wrong = text.replace(cap, f"**{facts['no_ai_cap'] - 5}**: a {facts['cap_grade']}, never")
-    assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))
+    # 등급 글자 문장 안의 숫자도 잰다 — 같은 꼴의 문장을 새로 쓰고 틀린 상한을 적으면, 숫자를 면제한 꼴은 그 구간을
+    # 닫기에서도 빼 버려 아무도 잡지 않는다(기존 문장의 숫자는 다른 등록 꼴이 겹쳐 잰다)
+    # A new sentence of the same shape with a wrong cap: exempting its number would hide it from every check.
+    assert f"**{facts['no_ai_cap']}**: a {facts['cap_grade']}, never" in text
+    planted = (text + f"\nA run with no AI key gets **{facts['no_ai_cap'] - 5}**: a {facts['cap_grade']}, "
+               f"never an {facts['top_grade']}.\n")
+    assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(planted, _README_NUMBER_SENTENCES["README.md"], facts))
 
 
 def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():
