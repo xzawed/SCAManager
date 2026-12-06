@@ -95,7 +95,6 @@ SHOTS: tuple[Shot, ...] = (
     Shot("dashboard", "/dashboard", ".kpi-row"),
     Shot("dashboard-insight", "/dashboard?mode=insight", ".dash-insight-metric-value"),
     Shot("dashboard-security", "/dashboard?mode=security", ".dash-insight-grid"),
-    Shot("dashboard-repos", "/dashboard?mode=repos", ".repos-kpi-grid"),
     Shot("overview", "/", "a.repo-card[href='/repos/owner/demo-web']"),
     Shot("repo", "/repos/owner/demo", "canvas"),
     Shot("analysis", _ANALYSIS, ".ad-breakdown", clip=".ad-breakdown, .ad-breakdown ~ .card.reveal"),

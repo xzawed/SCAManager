@@ -1,6 +1,10 @@
 <div align="center">
 
-# 🛡️ SCAManager
+<!-- 배너 재생성 없음(손으로 쓴 SVG) / hand-written SVG banners -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg">
+  <img alt="SCAManager" src="docs/readme/banner-light.svg" width="100%">
+</picture>
 
 **GitHub push·PR 마다 정적 분석 + Claude AI 리뷰 — 점수화·알림·게이트.**
 
@@ -10,7 +14,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow?style=flat-square)](LICENSE)
 
-[🇺🇸 English](README.md) · [동작 방식](#동작-방식) · [먼저 써 보기](#github-을-건드리지-않고-먼저-써-보기) · [점수](#점수는-어떻게-매겨지나요) · [게이트](#게이트) · [배포](#배포)
+[🇺🇸 English](README.md) · [한눈에](#한눈에) · [둘러보기](#앱-둘러보기) · [동작 방식](#동작-방식) · [점수](#점수는-어떻게-매겨지나요) · [게이트](#게이트) · [설치](#서버-실행하기) · [운영](#운영하기) · [업데이트](#업데이트)
 
 </div>
 
@@ -23,33 +27,17 @@ PR 승인, 변경 요청, squash 머지까지 맡길 수 있습니다.
 Railway 프로젝트든 원하는 곳에서 돌아가며, GitHub 과 Anthropic 에는 **본인의 자격증명**으로
 접속합니다. Claude 사용료도 본인 Anthropic 계정에 청구됩니다.
 
-**이런 분께 맞습니다.** GitHub 에서 PR 을 리뷰하시고, 모든 PR 에 일관된 2차 의견을 받고 싶지만,
-그러자고 코드를 남의 호스팅 서비스에 넘기고 싶지는 않은 경우입니다.
+## 한눈에
 
 <div align="center">
 
 <!-- 재생성 / regenerate: py -3 scripts/capture_readme_hero.py -->
-![SCAManager 대시보드](docs/readme/dashboard.ko.png)
+<img src="docs/readme/dashboard.ko.png" alt="SCAManager 대시보드: 평균 점수, 분석 수, 보안 이슈, 활성 저장소, 7일 점수 추세" width="100%">
 
-<sub>7일치 이력을 미리 넣어 둔 로컬 인스턴스입니다 — 처음 띄웠을 때 보이는 화면은 아닙니다.
-AI 비용 카드가 0 인 것은 시드 데이터가 실제 API 를 호출하지 않았기 때문입니다.</sub>
+<sub>데모 저장소 세 개의 이력을 시드해 둔 로컬 인스턴스의 대시보드입니다 — 처음 띄웠을 때 보이는 화면은
+아닙니다. AI 비용 카드가 0 인 것은 시드가 실제 API 를 호출하지 않았기 때문입니다.</sub>
 
 </div>
-
-## 동작 방식
-
-```mermaid
-flowchart LR
-    push(["GitHub 푸시<br/>또는 Pull Request"]) -->|서명된 웹훅| app["SCAManager"]
-    app --> static["정적 분석기<br/>변경된 파일만"]
-    app --> claude["Claude<br/>diff 리뷰"]
-    static --> score{{"100점 만점 점수<br/>와 등급"}}
-    claude --> score
-    score --> store[("본인의 PostgreSQL")]
-    score --> notify["알림"]
-    score --> gate["PR 게이트<br/>(켜기 전까지 꺼짐)"]
-    store --> ui["웹 대시보드"]
-```
 
 | | 얻는 것 |
 |---|---|
@@ -60,7 +48,21 @@ flowchart LR
 | 📊 **대시보드** | 추세, 인사이트, 보안 화면, 모든 분석의 상세 — 영어 · 한국어 · 일본어 |
 | 💻 **CLI** | 푸시하기 전에 작업 트리에서 같은 분석 — GitHub 없이 |
 
-## 내 저장소에 무슨 일이 일어나나요?
+### 이렇게 도움이 됩니다
+
+| 지금의 리뷰에서는… | …SCAManager 와 함께라면 |
+|---|---|
+| 같은 변경을 두 리뷰어가 다르게 판단합니다 | 모든 푸시와 PR 을 같은 다섯 항목, 같은 배점으로 판단합니다 |
+| 린터 출력이 아무도 열지 않는 CI 로그에 묻힙니다 | 지적사항이 점수 옆에, 파일별로, 한 페이지에 — 그리고 PR 코멘트에 — 놓입니다 |
+| AI 리뷰를 받으려면 diff 를 채팅 창에 붙여 넣어야 합니다 | Claude 가 그 언어의 체크리스트로 diff 를 알아서 리뷰합니다 |
+| 바쁜 오후에 약한 PR 이 머지됩니다 | 선택형 게이트가 기준 아래에서 변경을 요청하고, 점수를 믿기 어려우면 멈춥니다 |
+| 품질이 나아지고 있는지 아무도 말하지 못합니다 | 대시보드가 저장소마다 추세 · 반복 이슈 · AI 가 쓴 인사이트를 보여 줍니다 |
+| 코드가 우리 통제 밖으로 나가면 안 됩니다 | 직접 운영합니다. diff 를 보는 제3자는 리뷰를 맡는 Anthropic 뿐입니다([밖으로 나가는 것](#데이터와-보안)) |
+
+**이런 분께 맞습니다.** GitHub 에서 PR 을 리뷰하시고, 모든 PR 에 일관된 2차 의견을 받고 싶지만,
+그러자고 코드를 남의 호스팅 서비스에 넘기고 싶지는 않은 경우입니다.
+
+### 내 저장소에 무슨 일이 일어나나요?
 
 설치 전에 읽어 두실 만한 부분입니다. 저장소를 추가하는 순간 시작되는 동작이 있고, 직접 켜기
 전까지는 꺼져 있는 동작이 있습니다.
@@ -68,96 +70,265 @@ flowchart LR
 | | 동작 | 기본값 |
 |---|---|---|
 | **분석·채점** | 모든 푸시와 PR 을 분석해 점수를 매깁니다. 결과는 저장되고 웹 UI 에 표시됩니다. | **켜짐** |
-| **AI 리뷰** | Claude 가 diff 를 리뷰합니다. 리뷰 한 번이 Claude API 호출 한 번이고 요금은 본인 Anthropic 계정에 청구됩니다. API 키가 없거나 기능을 껐거나 diff 가 비었으면 호출하지 않습니다. | **켜짐** |
+| **AI 리뷰** | Claude 가 diff 를 리뷰합니다. 리뷰 한 번이 Claude API 호출 한 번이고 요금은 본인 Anthropic 계정에 청구됩니다. API 키가 없거나 기능을 껐거나 diff 가 비었으면 호출하지 않습니다. 대시보드와 저장소 인사이트도 Claude 호출이라 같은 방식으로 청구됩니다. | **켜짐** |
 | **PR 리뷰 코멘트** | 리뷰 내용을 PR 코멘트로 게시합니다. | **켜짐** |
-| **Telegram** | 분석마다 요약을 보냅니다. 봇 토큰과 chat ID 가 있어야 서버가 뜨므로 이 채널은 늘 켜져 있습니다. | **켜짐** |
+| **Telegram** | 봇 토큰과 chat ID(전역 또는 저장소별)가 있으면 분석마다 요약을 보냅니다. 변수는 있어야 서버가 뜨지만, `TELEGRAM_BOT_TOKEN` 을 빈 값으로 두면 Telegram 은 꺼집니다. | **켜짐** |
 | **그 밖의 알림** | Discord · Slack · Email · webhook · n8n · GitHub 커밋 코멘트 · GitHub 이슈. | 꺼짐 |
 | **승인 / 변경 요청** | 점수에 따라 GitHub 에서 대신 행동합니다. | **꺼짐** |
 | **Squash 머지** | 점수가 기준을 넘으면 PR 을 머지합니다. | **꺼짐** |
 
-분석·채점은 항상 돌아가고, Telegram 요약도 그렇습니다. 나머지 항목은 저장소마다 따로, 해당
-저장소의 **⚙️ 설정** 페이지에서 정합니다.
+분석·채점은 항상 돌아가고, Telegram 은 위의 서버 변수를 따릅니다. 나머지 항목은 저장소마다 따로,
+해당 저장소의 **⚙️ 설정** 페이지에서 정합니다.
 
 설정과 무관하게, 저장소를 추가할 때 두 가지가 한 번 일어납니다. 저장소에 **웹훅이 설치**되고,
 **비공개 저장소에 한해** 작은 `.scamanager/` 디렉터리(설정 파일과, 직접 켜야 동작하는 pre-push
 훅 스크립트)가 **커밋**됩니다. 공개 저장소에는 이 커밋이 들어가지 않습니다.
 
-## GitHub 을 건드리지 않고 먼저 써 보기
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
 
-무엇을 연결하기 전에 — 저장소를 클론하고 `make install` 을 마친 뒤([설치와 실행](#설치와-실행)
-참고) — 같은 분석을 작업 트리에 대해 커맨드라인에서 돌려 보실 수 있습니다. 로컬 파일만 읽고
-GitHub 은 호출하지 않습니다.
+## 앱 둘러보기
 
-```bash
-cp .env.example .env                   # 그리고 SESSION_SECRET 을 채웁니다 — 아래 참고
-python -m src.cli review --base main   # 특정 브랜치와 비교
-python -m src.cli review --staged      # 또는 staged 변경만
-python -m src.cli review --no-ai       # Claude 호출 생략 — API 키 없이 동작합니다
+아래 화면은 모두 실제로 돌아가는 앱을 [`scripts/capture_readme_hero.py`](scripts/capture_readme_hero.py) 로
+찍은 것입니다. 데이터는 시드한 데모 데이터(`owner/demo` · `owner/demo-api` · `owner/demo-web`)이고,
+찍는 동안 바깥으로 나가는 요청은 모두 끊었습니다. 그래서 화면 속 AI 인사이트와 보안 경보도 시드한
+데모 내용입니다.
+
+### 대시보드
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/dashboard-insight.ko.png" alt="대시보드 인사이트 탭: 잘한 것, 신경 쓸 것, 숫자, 다음 할 일"></td>
+<td width="50%"><img src="docs/readme/dashboard-security.ko.png" alt="대시보드 보안 탭: 열린 · 닫힌 GitHub 코드 스캐닝 · 시크릿 스캐닝 경보"></td>
+</tr>
+<tr>
+<td><b>인사이트</b> — Claude 가 기간 안의 분석을 읽고 잘한 것 · 신경 쓸 것 · 다음 할 일을 씁니다. 옆의 숫자는
+데이터베이스에서 바로 가져옵니다.</td>
+<td><b>보안</b> — 저장소들의 GitHub 코드 스캐닝 · 시크릿 스캐닝 경보를 열린 것과 닫힌 것까지 모아 봅니다.</td>
+</tr>
+</table>
+
+### 저장소와 분석
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/overview.ko.png" alt="개요 페이지: 저장소마다 최근 점수와 실행 횟수가 적힌 카드"></td>
+<td width="50%"><img src="docs/readme/repo.ko.png" alt="저장소 페이지: 점수 추세 차트, 평균 · 최고 · 최저 점수"></td>
+</tr>
+<tr>
+<td><b>개요</b> — 저장소마다 카드 한 장, 최근 점수와 실행 횟수.</td>
+<td><b>저장소</b> — 시간에 따른 점수, 이번 달 AI 비용, 분석 이력.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/analysis.ko.png" alt="분석 페이지: 점수 상세, Claude 요약, 개선 제안"></td>
+<td><img src="docs/readme/analysis-findings.ko.png" alt="분석 페이지: 카테고리별 피드백, 파일별 메모, 정적 분석 지적"></td>
+</tr>
+<tr>
+<td><b>분석</b> — 다섯 항목 점수, Claude 의 요약과 개선 제안.</td>
+<td>같은 페이지 아래쪽 — 카테고리별 피드백, 파일별 메모, 도구 · 줄 번호가 붙은 모든 정적 분석 지적.</td>
+</tr>
+</table>
+
+### 인사이트와 설정
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/insights.ko.png" alt="저장소 인사이트: 평균 점수, 최다 반복 이슈, AI 종합 진단, 반복 이슈 랭킹"></td>
+<td width="50%"><img src="docs/readme/settings.ko.png" alt="저장소 설정: 프리셋, AI 리뷰 · PR 코멘트 · 자동 머지 스위치"></td>
+</tr>
+<tr>
+<td><b>인사이트</b> — 7 · 30 · 90일 동안의 반복 이슈, 문제 파일, AI 종합 진단.</td>
+<td><b>설정</b> — 저장소마다 한 페이지: 프리셋, 알림 채널, 게이트.</td>
+</tr>
+</table>
+
+### 휴대폰에서, 내 언어로, 내 색으로
+
+<table>
+<tr>
+<td width="25%"><img src="docs/readme/dashboard-mobile.ko.png" alt="휴대폰 크기 화면의 대시보드"></td>
+<td width="25%"><img src="docs/readme/analysis-mobile.ko.png" alt="휴대폰 크기 화면의 분석 페이지와 점수 피드백 버튼"></td>
+<td width="50%"><img src="docs/readme/dashboard.png" alt="영어 대시보드"><br><img src="docs/readme/dashboard.ja.png" alt="일본어 대시보드"></td> <!-- en-on-purpose -->
+</tr>
+<tr>
+<td colspan="2">휴대폰 화면에 맞춰 배치가 바뀌고, 홈 화면에 앱으로 설치할 수 있습니다.</td>
+<td>영어 · 한국어 · 일본어 — 사용자마다 고릅니다.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="33%"><img src="docs/readme/theme-light.png" alt="라이트 테마"></td>
+<td width="33%"><img src="docs/readme/theme-pastel.png" alt="파스텔 테마"></td>
+<td width="33%"><img src="docs/readme/theme-catppuccin.png" alt="Catppuccin 테마(테마 메뉴의 Developer)"></td>
+</tr>
+<tr>
+<td>라이트</td>
+<td>파스텔</td>
+<td>Catppuccin(테마 메뉴에는 <i>Developer</i> 로 나옵니다) — 테마 화면은 영어 UI 로, 위의 화면들은 다크 테마로 찍었습니다</td>
+</tr>
+</table>
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 결과가 도착하는 곳
+
+결과는 웹 UI 에만 나타나지 않습니다. 이미 일하고 계신 곳으로도 갑니다. 아래 카드는 **각 앱의 스크린샷이
+아니라 재현 화면**입니다. [`scripts/readme_previews.py`](scripts/readme_previews.py) 가 데모 분석을
+SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatter.py`)에 넣고, 그 출력을 중립적인
+카드 위에 그립니다.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/preview-github.ko.png" alt="재현한 PR 리뷰 코멘트: 점수 표, AI 요약, 피드백, 지적사항"></td>
+<td width="50%"><img src="docs/readme/preview-cli.ko.png" alt="재현한 python -m src.cli review 의 터미널 출력"></td>
+</tr>
+<tr>
+<td><b>PR 코멘트</b> — 전체 리뷰를 PR 에 게시합니다.</td>
+<td><b>CLI</b> — 푸시하기 전에 터미널에서 같은 리뷰.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/preview-telegram.ko.png" alt="재현한 Telegram 요약"></td>
+<td><img src="docs/readme/preview-email.ko.png" alt="재현한 HTML 이메일 리포트"></td>
+</tr>
+<tr>
+<td><b>Telegram</b> — 분석마다 요약.</td>
+<td><b>이메일</b> — HTML 리포트.</td>
+</tr>
+<tr>
+<td><img src="docs/readme/preview-discord.ko.png" alt="재현한 Discord embed"></td>
+<td><img src="docs/readme/preview-slack.ko.png" alt="재현한 Slack attachment"></td>
+</tr>
+<tr>
+<td><b>Discord</b> — 웹훅으로 보내는 embed.</td>
+<td><b>Slack</b> — 웹훅으로 보내는 attachment.</td>
+</tr>
+</table>
+
+| 채널 | 받는 내용 | 켜는 방법 |
+|---|---|---|
+| **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Discord** · **Slack** | 같은 요약을 embed · attachment 로 | 설정 페이지의 웹훅 URL |
+| **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
+| **Webhook** · **n8n** | 전체 결과 JSON (n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
+| **GitHub 커밋 코멘트** | 푸시의 커밋에 남기는 리뷰 | 설정 페이지의 스위치 |
+| **GitHub 이슈** | 낮은 점수나 bandit HIGH 지적에 여는 이슈 | 설정 페이지의 스위치 |
+
+점수를 믿기 어려울 때(정적 분석 미완료, AI 리뷰 없음 · 실패)는 모든 채널이 같은 경고를 함께
+싣습니다. 채널은 서로 독립적이라, 웹훅 하나가 실패하기 시작해도 나머지 채널은 정상적으로 전달됩니다.
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 동작 방식
+
+SCAManager 는 FastAPI 애플리케이션 하나입니다. GitHub 웹훅을 받아 일을 백그라운드에서 처리하고,
+모든 것을 본인의 PostgreSQL 에 보관합니다.
+
+```mermaid
+flowchart LR
+    subgraph gh["GitHub"]
+        repo["내 저장소"]
+    end
+    subgraph app["SCAManager (FastAPI 앱 하나)"]
+        hook["웹훅 수신<br/>서명 확인"]
+        pipe["분석 파이프라인"]
+        static["정적 분석기"]
+        review["Claude 리뷰"]
+        scorer["채점"]
+        gate["PR 게이트"]
+        notify["알림"]
+        ui["웹 대시보드<br/>와 설정"]
+        sched["스케줄러<br/>(프로덕션만)"]
+    end
+    db[("본인의 PostgreSQL")]
+    anthropic["Anthropic API"]
+    channels["Telegram · Discord · Slack<br/>이메일 · webhook · n8n"]
+
+    repo -- "push / pull request" --> hook
+    hook --> pipe
+    pipe --> static
+    pipe --> review
+    review -- "diff" --> anthropic
+    static --> scorer
+    review --> scorer
+    scorer --> db
+    scorer --> gate
+    scorer --> notify
+    gate -- "승인 · 변경 요청 · 머지" --> repo
+    notify -- "PR 코멘트" --> repo
+    notify --> channels
+    db --> ui
+    sched --> db
 ```
 
-| 플래그 | 뜻 |
-|---|---|
-| `--base REF` | 비교 기준 (기본값 `HEAD~1`) |
-| `--staged` | staged 변경만 리뷰 (`--base` 와 함께 쓰지 않습니다) |
-| `--no-ai` | 정적 분석만 |
-| `--json` | 기계가 읽는 출력 |
+### 커밋 하나가 처리되는 과정
 
-등급이 **F 면 종료 코드 2** 로 끝나므로, CI 잡이나 git 훅에 그대로 세울 수 있습니다.
-
-CLI 도 서버와 같은 `.env` 가 필요합니다 — 설정이 임포트 시점에 검증되기 때문입니다. 하지만 돌아가는
-DB 도, GitHub 앱도, GitHub 자체도 필요 없습니다. 알아 두실 것이 두 가지 있습니다. `SESSION_SECRET` 이
-없으면 `--help` 조차 검증 오류로 멈추고, CLI 는 `ANTHROPIC_API_KEY` 를 `.env` 가 아니라 **셸 환경
-변수**에서 읽습니다 — AI 리뷰까지 받으시려면 export 해 두세요.
-
-Windows 에서는 `python` 대신 `py -3` 을 쓰시면 됩니다.
-
-## 서버 실행하기
-
-### 먼저 준비할 것
-
-| | |
-|---|---|
-| **Python 3.12** | CI 가 쓰는 버전입니다. 상위 버전도 대개 동작하지만, 검증된 것은 3.12 입니다. |
-| **Node.js 20** | CSS 번들을 한 번 빌드할 때만 필요합니다. |
-| **PostgreSQL** | 접속 가능한 DB 가 필요합니다. SQLite 는 테스트 스위트가 쓰고, 앱은 PostgreSQL 로 돌리세요. |
-| **GitHub OAuth 앱** | 웹 UI 로그인에 필요합니다. 위의 CLI 만 쓰신다면 없어도 됩니다. |
-| **Anthropic API 키** | 선택이지만, 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
-
-### 설치와 실행
-
-```bash
-git clone https://github.com/xzawed/SCAManager.git && cd SCAManager
-make install         # 앱 의존성 · npm · semgrep 자기 venv · pre-commit 훅
-make css-build       # Tailwind 번들 빌드 (gitignore 대상이라 한 번 만들어 둡니다)
-cp .env.example .env
-make run             # uvicorn :8000, 부팅 시 DB 마이그레이션 실행
+```mermaid
+sequenceDiagram
+    autonumber
+    participant GH as GitHub
+    participant W as 웹훅 수신
+    participant P as 파이프라인
+    participant S as 정적 분석기
+    participant C as Claude
+    participant DB as PostgreSQL
+    participant G as PR 게이트
+    participant N as 알림
+    GH->>W: push 또는 pull_request 이벤트 (서명됨)
+    W-->>GH: 202 Accepted — 나머지는 백그라운드에서
+    W->>P: 분석 시작
+    P->>GH: 변경된 파일 가져오기
+    par 동시에
+        P->>S: 파일마다 분석
+    and
+        P->>C: diff 리뷰
+    end
+    P->>P: 점수와 등급 합산
+    P->>DB: 분석 저장
+    opt PR 일 때만
+        P->>G: 승인 · 변경 요청 · 머지, 또는 멈춤
+        G->>GH: PR 에 행동
+    end
+    P->>N: 켜진 채널마다 전송
+    N->>GH: 리뷰 코멘트
 ```
 
-Windows 처럼 `make` 가 없는 환경이라면, 위 타깃은 각각 몇 줄짜리 명령입니다.
-[Makefile](Makefile) 을 열어 순서대로 실행하시고, `python` 은 `py -3` 으로 바꿔 주세요.
+### 파이프라인이 중간에 확인하는 것
 
-### `.env` 채우기
+```mermaid
+flowchart TD
+    start(["웹훅 수락"]) --> files{"분석할 파일이<br/>있나?"}
+    files -- "없음" --> done(["채점할 것 없음 — 조용히 끝"])
+    files -- "있음" --> both["정적 분석과 Claude 리뷰를<br/>나란히 실행"]
+    both --> deadline{"정적 분석이<br/>제시간에 끝났나?"}
+    deadline -- "아니오" --> incomplete["끝난 파일은 남기고<br/>실행을 미완료로 표시"]
+    deadline -- "예" --> ai
+    incomplete --> ai{"AI 리뷰는?"}
+    ai -- "성공" --> score["두 쪽 결과로 채점"]
+    ai -- "키 없음 · 꺼짐 · 빈 diff" --> neutral["AI 항목은 고정 중립값,<br/>검증되지 않음 표시"]
+    ai -- "API 오류 · 읽을 수 없는 응답" --> noscore["분석은 남기고<br/>점수는 저장하지 않음"]
+    neutral --> score
+    score --> save["저장한 뒤 게이트와 알림"]
+    noscore --> save
+```
 
-`.env.example` 에는 대부분의 설정에 동작하는 예시값이 들어 있지만, **`SESSION_SECRET` 은 일부러
-비워 두었고 채우기 전까지는 앱이 뜨지 않습니다** — 프로덕션만이 아니라 모든 환경에서 그렇습니다.
-그것을 채우고 `DATABASE_URL` 을 실제 DB 로 바꾸면 뜹니다 — 나머지 필수값(Telegram)은 예시값으로도
-동작합니다.
+### 백그라운드 작업
 
-| 변수 | 이유 |
+앱 안에서 돌며, 프로덕션 모드(`ENVIRONMENT=production` 이거나 `APP_BASE_URL` 이 `https://`)에서만
+동작합니다. `SCHEDULER_DISABLED` 로 모두 끌 수 있습니다.
+
+| 작업 | 하는 일 |
 |---|---|
-| **`SESSION_SECRET`** | `openssl rand -hex 32` 로 하나 만드세요. 설정하기 전까지는 `SESSION_SECRET must be at least 32 characters long` 으로 기동이 실패합니다 — 개발용 기본값으로 넘어가는 경로는 없습니다. |
-| **`ANTHROPIC_API_KEY`** | 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
-| **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | GitHub OAuth 앱에서 발급받습니다. 웹 UI 로그인에 필요합니다. |
-| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | 기동에 필수입니다. 예시값으로도 로컬 실행은 뜹니다. |
+| `retry-pending-merges` | CI 가 아직 돌고 있어 GitHub 이 거절한 머지를 다시 시도합니다 |
+| `sweep-orphans` | 도중에 끊긴 분석(재시작 · 충돌)을 찾아 기록합니다 |
+| `trend` | 점수 추세를 확인해 경보를 보냅니다 |
+| `retention-sweep` | 보존 기간이 지난 데이터를 지웁니다 |
+| `weekly-reports` | 주간 리포트를 보냅니다 |
+| `scan-security` | 보안 화면에 쓸 GitHub 코드 스캐닝 · 시크릿 스캐닝 경보를 가져옵니다 |
+| `db-heartbeat` | 데이터베이스에 아직 쓸 수 있는지 확인하고, 읽기 전용이 된 세션을 되돌리고 알립니다 |
+| `sync-claude-models` | 설정 페이지가 보여 주는 Claude 모델 목록을 갱신합니다 |
 
-나머지 항목은 [docs/reference/env-vars.md](docs/reference/env-vars.md) 에 정리돼 있습니다.
-
-### 첫 저장소 등록하기
-
-<http://localhost:8000> 을 열고 GitHub 으로 로그인한 뒤 **+ 리포 추가**를 선택하세요. 해당
-저장소에 웹훅이 설치되고(비공개 저장소라면 위에서 말한 `.scamanager/` 파일도 커밋됩니다),
-그다음 푸시부터 분석이 시작됩니다. 이후에는 저장소의 **⚙️ 설정** 페이지에서 어떤 알림 채널을
-쓸지, 게이트가 GitHub 에서 대신 행동해도 되는지를 정하시면 됩니다.
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
 
 ## 점수는 어떻게 매겨지나요?
 
@@ -172,12 +343,13 @@ Windows 처럼 `make` 가 없는 환경이라면, 위 타깃은 각각 몇 줄�
 | 테스트 코드 | 15 | Claude |
 
 ```mermaid
-pie showData title 100점은 어디서 오나요
-    "코드 품질 — 정적 분석" : 25
-    "보안 — 정적 분석" : 20
+pie showData
+    title 100점은 어디서 오나요
+    "코드 품질 — 정적" : 25
+    "보안 — 정적" : 20
     "커밋 메시지 — Claude" : 15
     "구현 방향성 — Claude" : 25
-    "테스트 코드 — Claude" : 15
+    "테스트 — Claude" : 15
 ```
 
 | 등급 | 점수 |
@@ -188,40 +360,57 @@ pie showData title 100점은 어디서 오나요
 | **D** | 45 – 59 |
 | **F** | 45 미만 |
 
+### AI 리뷰가 없을 때
+
 100점 중 55점을 Claude 가 맡습니다. 쓸 만한 AI 리뷰가 없을 때 — API 키가 없거나, 기능을 껐거나,
 diff 가 비었을 때 — 이 세 항목이 0점이 되지는 않습니다. 대신 55점 중 44점에 해당하는 고정
 중립값으로 대체됩니다. 그래서 정적 분석이 만점이어도 총점은 **89점**에서 멈춥니다. A 가 아니라
 B 입니다. 이런 실행에는 «검증되지 않음» 표시가 남아서, AI 리뷰를 거친 점수와 구분됩니다.
 
+```mermaid
+flowchart LR
+    q{"쓸 만한 AI 리뷰?"}
+    q -- "있음" --> real["Claude 가 커밋 메시지 ·<br/>구현 방향성 · 테스트를 채점"]
+    q -- "키 없음 · 꺼짐 · 빈 diff" --> fixed["0점 대신<br/>고정 중립값"]
+    fixed --> cap["최고 점수는 B,<br/>검증되지 않음 표시"]
+    q -- "호출 실패" --> none["분석은 남기고<br/>점수는 저장하지 않음"]
+```
+
 AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱할 수 없는 경우 — 분석은 남기되 점수는
 저장하지 않습니다.
 
-정적 분석 쪽도 같은 원칙입니다. 분석기 16종은 필수 설치분으로 정해져 있고, Docker 이미지가 모두
+### 정적 분석이 미완료일 때
+
+정적 분석 쪽도 같은 원칙입니다. 정해진 분석기 묶음이 필수 설치분이고, Docker 이미지가 모두
 설치합니다. 그중 하나가 없는데 마침 이번 변경의 어떤 파일이 그 분석기의 대상이라면, 해당 분석을
 **미완료(incomplete)** 로 표시하고 게이트가 자동 승인과 자동 머지를 하지 않습니다. 주어진 코드를
 제대로 분석하지 못한 실행이 좋은 점수를 받아서는 안 되기 때문입니다.
 
 <details>
-<summary><b>언어 지원 범위</b> — AI 리뷰 49개, 정적 분석 25개</summary>
+<summary><b>언어 지원 범위</b></summary>
 
 <br>
 
 Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **25개**는 정적 분석기까지 붙어
-있습니다. 등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
+있고, Docker 이미지에는 그중 **18개** 언어의 분석기가 들어 있습니다.
+등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
 나머지는 해당 바이너리가 `PATH` 에 있을 때만 동작합니다.
 
-Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 `make install` 은 그 일부만 갖추므로, 그런
-환경에서는 필수 분석기가 없는 언어의 변경이 미완료로 표시됩니다 — 게이트가 모든 변경에 대해
-행동하길 원하시면 이미지를 쓰세요. *선택* 분석기가 없으면 조용히 건너뜁니다. 현재 수치는
+Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는 그 일부만 갖추므로, 그런 환경에서는
+필수 분석기가 없는 언어의 변경이 미완료로 표시됩니다 — 게이트가 모든 변경에 대해 행동하길
+원하시면 이미지를 쓰세요. *선택* 분석기가 없으면 조용히 건너뜁니다. 현재 수치는
 [docs/STATE.md](docs/STATE.md) 에 있습니다.
 
-정적 분석이 지원하는 언어:
+Docker 이미지가 분석하는 언어:
+`c · cpp · csharp · dockerfile · go · java · javascript · kotlin · python · ruby · scala · shell ·
+solidity · sql · swift · terraform · typescript · yaml`
 
-`c · cpp · csharp · css · dart · dockerfile · go · html · java · javascript · kotlin · php ·
-powershell · protobuf · python · ruby · rust · scala · shell · solidity · sql · swift ·
-terraform · typescript · yaml`
+선택 분석기를 따로 깔아야 분석하는 언어:
+`css · dart · html · php · powershell · protobuf · rust`
 
 </details>
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
 
 ## 게이트
 
@@ -236,6 +425,22 @@ terraform · typescript · yaml`
 
 Squash 머지는 따로 켜는 스위치입니다(켜면 75점 이상에서 머지). 세 기준값은 모두 바꾸실 수
 있습니다. CI 가 아직 돌고 있어 GitHub 이 거절한 머지는 버리지 않고 큐에 넣어 다시 시도합니다.
+
+```mermaid
+flowchart TD
+    pr(["PR 분석 결과"]) --> hold{"점수를 믿기 어려운<br/>까닭이 있나?"}
+    hold -- "있음" --> stop(["멈춤 — 알리기만"])
+    hold -- "없음" --> mode{"승인 방식"}
+    mode -- "disabled" --> report(["알리기만"])
+    mode -- "auto" --> th{"점수와 기준값"}
+    th -- "승인 기준 이상" --> approve["승인"]
+    th -- "거절 기준 미만" --> changes["변경 요청"]
+    th -- "그 사이" --> leave["그대로 둠"]
+    mode -- "semi-auto" --> tg["Telegram 버튼 —<br/>직접 결정"]
+    pr --> merge{"Squash 머지가 켜져 있고<br/>머지 기준 이상?"}
+    merge -- "예, 머지를 막는 까닭 없음" --> squash["Squash 머지<br/>(CI 가 도는 동안 재시도)"]
+    merge -- "아니오" --> nomerge(["머지하지 않음"])
+```
 
 점수와 상관없이 GitHub 에서 행동하지 않는 결과가 있습니다.
 
@@ -258,86 +463,306 @@ Squash 머지는 따로 켜는 스위치입니다(켜면 75점 이상에서 머�
 
 </details>
 
-알림 채널은 서로 독립적이라, 웹훅 하나가 실패하기 시작해도 나머지 채널은 정상적으로 전달됩니다.
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
 
-## 대시보드
+## 서버 실행하기
 
-<div align="center">
+### 어떤 방식으로 돌릴까
 
-<!-- 재생성 / regenerate: py -3 scripts/capture_readme_hero.py -->
-![분석 하나의 일부: 항목 점수, Claude 의 요약과 개선 제안](docs/readme/analysis.ko.png)
-
-<sub>분석 하나의 일부 — 항목 점수, Claude 의 요약과 개선 제안입니다. 미리 넣어 둔 데모 데이터이며,
-정적 분석 지적 · 파일별 피드백 · 피드백 버튼은 같은 페이지 아래쪽에 있습니다.</sub>
-
-</div>
-
-| 화면 | 보여 주는 것 |
-|---|---|
-| **대시보드** | 개요 KPI 와 추세, AI 가 쓴 인사이트, GitHub code scanning · secret scanning 경보를 모은 보안 화면, 사용량, 저장소별 리포트 |
-| **저장소** | 분석 이력, 점수 차트, 이번 달 AI 비용 |
-| **분석** | 항목 점수, Claude 의 리뷰, 정적 분석 지적, 👍/👎 피드백, 지적 하나로 바로 만드는 GitHub 이슈 |
-| **인사이트** | 7 · 30 · 90일 동안 반복된 이슈, 문제 파일, 가장 많이 나온 AI 제안 |
-| **설정** | 알림 채널, 게이트, 리뷰 모델, 프리셋(`minimal` · `standard` · `strict`) |
-
-화면은 **영어 · 한국어 · 일본어**와 네 가지 테마(dark · light · pastel · catppuccin)로 제공되고,
-휴대폰 홈 화면에 앱처럼 설치할 수 있습니다.
-
-## 알림
-
-| 채널 | 받는 내용 | 켜는 방법 |
-|---|---|---|
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약 | 늘 켜짐 — 봇 토큰과 chat ID 가 기동에 필수입니다 |
-| **Discord** · **Slack** | 같은 요약을 embed · attachment 로 | 설정 페이지의 웹훅 URL |
-| **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
-| **Webhook** · **n8n** | 전체 결과 JSON (n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
-| **GitHub 커밋 코멘트** | 푸시의 커밋에 남기는 리뷰 | 설정 페이지의 스위치 |
-| **GitHub 이슈** | 낮은 점수나 bandit HIGH 지적에 여는 이슈 | 설정 페이지의 스위치 |
-
-점수를 믿기 어려울 때(정적 분석 미완료, AI 리뷰 없음 · 실패)는 모든 채널이 같은 경고를 함께
-싣습니다.
-
-## 배포
-
-**Railway** — 저장소를 연결하고 PostgreSQL 데이터베이스를 추가한 뒤, 위의 변수들과 함께
-`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`(필수 — 없으면 앱이 뜨지 않습니다), `ANTHROPIC_API_KEY` ·
-`APP_BASE_URL` 을 설정합니다. 이 URL 은 반드시 `https://` 여야 합니다. `http://` 로 두면 OAuth
-리다이렉트와 GitHub 웹훅 전달이 둘 다 실패합니다. 두 설정은 저장소가 아니라 Railway 대시보드에
-있습니다 — pre-deploy 명령 `alembic upgrade head` 와 헬스체크 경로 `/health`. 자세한 절차는
-[런북](docs/runbooks/railway.md)에 있습니다.
-
-**그 밖의 환경** — 평범한 ASGI 애플리케이션입니다. 필수 분석기를 모두 갖추시려면 Docker 이미지를
-쓰세요.
-
-```bash
-uvicorn src.main:app --host 0.0.0.0 --port 8000 --proxy-headers
+```mermaid
+flowchart TD
+    want{"무엇이 필요하신가요?"}
+    want -- "서버 없이 작업 트리의<br/>점수만" --> cli["CLI 만<br/>(로컬 설치, DB 불필요)"]
+    want -- "서비스 전체" --> where{"어디서 돌리나요?"}
+    where -- "내 컴퓨터" --> local["로컬 설치<br/>+ PostgreSQL"]
+    where -- "Docker 가 있는 서버" --> docker["Docker 이미지<br/>(필수 분석기 모두 포함)"]
+    where -- "관리형 플랫폼" --> railway["Railway<br/>(같은 Dockerfile 로 빌드)"]
+    local --> reach{"GitHub 이 https 로<br/>닿을 수 있나?"}
+    reach -- "아니오" --> tunnel["앞에 https 주소를 두고<br/>APP_BASE_URL 을 설정 — 또는<br/>서버에서 Docker / Railway"]
+    reach -- "예" --> ready(["저장소 추가"])
+    docker --> ready
+    railway --> ready
 ```
 
-머지 재시도, 주간 리포트, 추세 경보, 매일의 보안 스캔 같은 백그라운드 작업은 프로덕션
-모드(`ENVIRONMENT=production` 이거나 `APP_BASE_URL` 이 `https://`)에서만 동작합니다.
+GitHub 은 저장소를 추가할 때 앱이 알려 준 주소로 웹훅을 보냅니다. `APP_BASE_URL` 을 설정했으면
+그 주소, 아니면 앱을 연 주소입니다. `localhost` 로만 닿는 서버에서도 로그인과 대시보드는 되지만,
+**GitHub 은 그 서버로 푸시를 전달하지 못합니다**.
 
-## 어떤 데이터가 밖으로 나가나요?
+### 먼저 준비할 것
+
+| | |
+|---|---|
+| **Python 3.12** | CI 와 Docker 이미지가 쓰는 버전입니다. 상위 버전도 대개 동작하지만, 검증된 것은 3.12 입니다. |
+| **Node.js 20** | CSS 번들을 한 번 빌드할 때만 필요합니다. |
+| **PostgreSQL** | 접속 가능한 DB 가 필요합니다. SQLite 는 테스트 스위트가 쓰고, 앱은 PostgreSQL 로 돌리세요. |
+| **GitHub OAuth 앱** | 웹 UI 로그인에 필요합니다. CLI 만 쓰신다면 없어도 됩니다. |
+| **Telegram 봇** | 봇 토큰과 chat ID 변수가 있어야 서버가 뜹니다. |
+| **Anthropic API 키** | 선택이지만, 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
+| **Docker** | Docker 방식에만 필요합니다. |
+
+### 로컬 설치
+
+```bash
+git clone https://github.com/xzawed/SCAManager.git && cd SCAManager
+python3.12 -m venv .venv
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+npm ci && npm run build                # CSS 번들은 커밋돼 있지 않습니다 — 한 번 빌드합니다
+cp .env.example .env                   # 그다음 SESSION_SECRET 과 DATABASE_URL 을 채웁니다 — 아래 참고
+uvicorn src.main:app --port 8000       # 기동 때 마이그레이션이 돕니다
+```
+
+<http://localhost:8000> 을 여세요. 기동 로그가 `DB migration completed` 와
+`Application startup complete.` 로 끝나야 하고, `curl http://localhost:8000/health` 는
+`{"status":"ok"}` 를 돌려줍니다.
+
+Windows 에서는 `python3.12` 대신 `py -3.12` 를 쓰세요. [Makefile](Makefile) 에 같은 단계가 타깃으로
+있습니다 — `make install` · `make css-build` · `make run`. `make install` 은 기여자 도구(semgrep 과
+pre-commit 훅)까지 준비합니다. `make` 가 없는 환경이라면 각 타깃은 몇 줄짜리 명령이니 순서대로
+실행하세요.
+
+### Docker
+
+이미지는 저장소의 `Dockerfile` 로 빌드하며, 필수 분석기를 모두 담고 있습니다. PostgreSQL 은 컨테이너
+밖에 두고 `.env` 를 넘기세요.
+
+```bash
+docker build -t scamanager .
+docker run -d --name scamanager --env-file .env -p 8000:8000 scamanager
+```
+
+`DATABASE_URL` 은 **컨테이너 안에서** 닿아야 합니다 — 그 안의 `localhost` 는 컨테이너 자신입니다.
+Docker Desktop 에서는 `host.docker.internal` 이 내 컴퓨터의 DB 를 가리킵니다.
+
+### Railway
+
+저장소를 연결하고 PostgreSQL 데이터베이스를 추가하세요. Railway 는 루트의 `Dockerfile` 로 빌드합니다.
+다음 절의 변수 — `APP_BASE_URL` 에는 Railway 의 `https://` 주소 — 와 함께, 저장소가 아니라 Railway
+대시보드에 있는 서비스 설정을 맞춥니다.
+
+| Railway 설정 | 값 |
+|---|---|
+| Pre-deploy 명령 | `alembic upgrade head` |
+| 헬스체크 경로 | `/health` |
+| 시작 명령 | 비워 둡니다 — 이미지의 명령이 돕니다 |
+
+서비스 변수 `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` 도 진행 중인 분석 한 건이 끝날 만큼 길게 잡아,
+재배포가 분석을 끊지 않게 하세요. **레플리카는 하나**로 둡니다 — 백그라운드 작업은 인스턴스가
+하나라고 가정합니다. 자세한 내용은 [런북](docs/runbooks/railway.md)에 있습니다.
+
+### `.env` 채우기
+
+`.env.example` 에는 대부분의 설정에 동작하는 예시값이 들어 있지만, **`SESSION_SECRET` 은 일부러
+비워 두었고 채우기 전까지는 앱이 뜨지 않습니다** — 프로덕션만이 아니라 모든 환경에서 그렇습니다.
+그것을 채우고 `DATABASE_URL` 을 실제 DB 로 바꾸면 뜹니다 — 나머지 필수값(Telegram)은 예시값으로도
+동작합니다.
+
+| 변수 | 이유 |
+|---|---|
+| **`SESSION_SECRET`** | `openssl rand -hex 32` 로 하나 만드세요. 설정하기 전까지는 `SESSION_SECRET must be at least 32 characters long` 으로 기동이 실패합니다 — 개발용 기본값으로 넘어가는 경로는 없습니다. |
+| **`DATABASE_URL`** | 본인의 PostgreSQL. |
+| **`TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`** | 기동에 필수입니다. 예시값으로도 로컬 실행은 뜹니다. |
+| **`ANTHROPIC_API_KEY`** | 없으면 AI 리뷰가 돌지 않아 어떤 점수도 89점을 넘지 못합니다. |
+| **`GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET`** | GitHub OAuth 앱에서 발급받습니다. 웹 UI 로그인에 필요합니다. |
+| **`APP_BASE_URL`** | 공개 `https://` 주소. OAuth 콜백과 웹훅 주소가 이것으로 정해지고, `https://` 값이면 프로덕션 모드가 켜집니다. |
+| **`SMTP_HOST`** 등 | 이메일 채널을 쓸 때만. |
+
+나머지 항목은 [docs/reference/env-vars.md](docs/reference/env-vars.md) 에 정리돼 있습니다.
+
+### GitHub OAuth 앱 만들기
+
+GitHub 에서 **Settings → Developer settings → OAuth Apps → New OAuth App** 을 열고 채웁니다.
+
+| 칸 | 값 |
+|---|---|
+| Application name | 아무 이름 — 예: `SCAManager` |
+| Homepage URL | 본인의 `APP_BASE_URL` (로컬에서 써 보신다면 `http://localhost:8000`) |
+| Authorization callback URL | 같은 주소 뒤에 `/auth/callback` |
+
+client ID 와 새로 만든 client secret 을 `GITHUB_CLIENT_ID` · `GITHUB_CLIENT_SECRET` 에 넣으세요.
+로그인할 때 `repo` 와 `user:email` 권한을 요청합니다 — 저장소 목록을 읽고, 웹훅을 설치하고, PR 에
+행동하는 데 필요합니다.
+
+### 첫 저장소 등록하기
+
+<table>
+<tr>
+<td width="55%"><img src="docs/readme/add-repo.ko.png" alt="GitHub 저장소를 고르는 리포지토리 추가 페이지"></td>
+<td>
+
+GitHub 으로 로그인한 뒤 **+ 리포 추가**를 선택하세요. 목록에서 저장소를 골라 확인합니다.
+
+해당 저장소에 웹훅이 설치되고(비공개 저장소라면 위에서 말한 `.scamanager/` 파일도 커밋됩니다),
+그다음 푸시부터 분석이 시작됩니다.
+
+이후에는 저장소의 **⚙️ 설정** 페이지에서 어떤 알림 채널을 쓸지, 게이트가 GitHub 에서 대신 행동해도
+되는지를 정하시면 됩니다.
+
+</td>
+</tr>
+</table>
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 사용하기
+
+### 분석 결과 읽기
+
+저장소를 열고 분석 하나를 고르세요. 페이지에는 위에서부터 등급과 점수, 커밋 메시지, 점수가 맞았는지
+앱에 알려 주는 👍/👎 버튼, 점수 추세, 다섯 항목 점수, Claude 의 요약과 개선 제안, 카테고리별 피드백,
+파일별 메모, 모든 정적 분석 지적이 나옵니다. 지적 하나를 클릭 한 번으로 GitHub 이슈로 만들 수 있습니다.
+
+**검증되지 않음** 표시는 AI 리뷰를 거치지 않은 점수, **미완료** 표시는 모든 파일을 보지 못한 점수입니다.
+게이트는 둘 다에 행동하지 않습니다.
+
+### 인사이트
+
+대시보드의 **인사이트** 탭은 페이지 위에서 고른 기간을, 저장소마다의 인사이트 페이지는 7 · 30 · 90일을
+다룹니다. 둘이 함께 반복 이슈, 문제 파일, 가장 흔한 AI 제안, 그리고 그 숫자로 Claude 가 쓰는 짧은
+진단을 보여 줍니다.
+
+### 설정과 프리셋
+
+저장소마다 설정 페이지가 있고, 간단 보기(필수 항목)와 고급 보기(전체)가 있습니다. 프리셋 세 개가
+클릭 한 번으로 채워 줍니다 — 반영은 **저장**을 눌러야 됩니다.
+
+| 프리셋 | 한 줄 요약 |
+|---|---|
+| **최소** | PR 댓글만 — 최소 개입 |
+| **표준** | 균형 잡힌 기본 설정 |
+| **엄격** | 보안 · 품질 최우선 — 자동 승인과 머지를 켭니다 |
+
+### CLI
+
+같은 분석을 작업 트리에 대해 커맨드라인에서 돌릴 수 있습니다. 로컬 파일만 읽고 GitHub 은 호출하지
+않습니다.
+
+```bash
+python -m src.cli review --base main   # 특정 브랜치와 비교
+python -m src.cli review --staged      # 또는 staged 변경만
+python -m src.cli review --no-ai       # Claude 호출 생략 — API 키 없이 동작합니다
+```
+
+| 플래그 | 뜻 |
+|---|---|
+| `--base REF` | 비교 기준 (기본값 `HEAD~1`) |
+| `--staged` | staged 변경만 리뷰 (`--base` 와 함께 쓰지 않습니다) |
+| `--no-ai` | 정적 분석만 |
+| `--json` | 기계가 읽는 출력 |
+
+등급이 **F 면 종료 코드 2** 로 끝나므로, CI 잡이나 git 훅에 그대로 세울 수 있습니다.
+
+CLI 도 서버와 같은 `.env` 가 필요합니다 — 설정이 임포트 시점에 검증되기 때문입니다. 하지만 돌아가는
+DB 도, GitHub 앱도, GitHub 자체도 필요 없습니다. 알아 두실 것이 두 가지 있습니다. `SESSION_SECRET` 이
+없으면 `--help` 조차 검증 오류로 멈추고, CLI 는 `ANTHROPIC_API_KEY` 를 `.env` 가 아니라 **셸 환경
+변수**에서 읽습니다 — AI 리뷰까지 받으시려면 export 해 두세요.
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 운영하기
+
+### 헬스체크와 기동 로그
+
+`GET /health` 는 `{"status":"ok"}` 만 돌려줍니다 — 로드 밸런서나 플랫폼 헬스체크를 여기에 거세요.
+
+정상 기동은 이 순서로 로그를 남깁니다.
+
+| 로그 줄 | 뜻 |
+|---|---|
+| `DB migration completed` | 스키마가 최신 버전입니다 |
+| `scheduler started` | 프로덕션 모드 — 백그라운드 작업이 돕니다 |
+| `scheduler disabled` | 프로덕션 모드가 아니거나 `SCHEDULER_DISABLED` — 백그라운드 작업 없음 |
+| `Application startup complete.` | 요청을 받을 준비가 됐습니다 |
+
+### 마이그레이션은 기동 때 돈다
+
+기동할 때마다 요청을 받기 전에 데이터베이스를 최신 스키마로 올리므로, 업데이트에 따로 마이그레이션
+단계가 필요 없습니다. 업그레이드가 실패하거나 너무 오래 걸리면 기본 동작은 오류를 로그에 남기고 그대로
+뜨는 것입니다. `STRICT_MIGRATION=true` 로 두면 대신 기동을 거부합니다. Railway 에서는 pre-deploy 명령이
+같은 업그레이드를 먼저 돌리므로, 마이그레이션이 실패하면 배포가 멈춥니다.
+
+### 데이터베이스 백업
+
+SCAManager 가 아는 모든 것 — 설정, 분석, 점수, 대시보드 뒤의 이력 — 은 PostgreSQL 에 있습니다.
+여느 PostgreSQL 처럼(예: `pg_dump`) 백업하시고, 업데이트 전에는 꼭 백업하세요.
+
+### 문제 해결
+
+| 증상 | 흔한 원인 | 할 일 |
+|---|---|---|
+| `SESSION_SECRET must be at least 32 characters long` 으로 기동 실패 | `SESSION_SECRET` 이 비었거나 짧음 | `openssl rand -hex 32` 로 만드세요 |
+| `database_url` 이나 `telegram_bot_token` 이 `Field required` 로 나오며 기동 실패 | 필수 변수가 없음 | `DATABASE_URL` · `TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID` 를 설정하세요 |
+| 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. 서버는 `https://` 로 닿아야 합니다 |
+| 로그인이 실패하거나 `http://` 주소로 돌아옴 | `APP_BASE_URL` 이 없거나 `https://` 가 아님 | `APP_BASE_URL` 을 공개 `https://` 주소로 두고 OAuth 앱의 콜백도 고치세요 |
+| 모든 점수가 B 에서 멈추고 «검증되지 않음» | AI 리뷰 없음 — 키가 없거나 기능이 꺼짐 | `ANTHROPIC_API_KEY` 를 설정하고, 설정 페이지의 AI 리뷰 스위치를 확인하세요 |
+| 분석이 미완료로 표시되고 게이트가 아무것도 안 함 | 필수 분석기가 설치되지 않음 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요 |
+| 주간 리포트도, 머지 재시도도 없음 | 프로덕션 모드가 아니거나 `SCHEDULER_DISABLED` | `ENVIRONMENT=production` 이나 `https://` `APP_BASE_URL` 을 설정하세요 |
+| 로그에 `DB migration timed out` 이나 `DB migration failed` | 기동 때 DB 에 닿지 못하거나 느림 | `DATABASE_URL` 과 DB 를 확인하세요. 서비스 대신 멈추게 하려면 `STRICT_MIGRATION=true` |
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 업데이트
+
+태그를 단 릴리스는 없습니다. `main` 이 릴리스 줄기이고, 업데이트는 «최신 `main` 으로 옮기기» 입니다.
+마이그레이션이 기동 때 돌기 때문에 처음 띄울 때와 단계가 같습니다.
+
+```mermaid
+flowchart LR
+    backup["데이터베이스<br/>백업"] --> pull["최신 main 받기"]
+    pull --> path{"돌리는 방식"}
+    path -- "로컬" --> l["pip install -r requirements.txt<br/>npm ci, 이어서 npm run build<br/>재시작"]
+    path -- "Docker" --> d["docker build<br/>컨테이너 교체"]
+    path -- "Railway" --> r["연결된 브랜치에 push<br/>Railway 가 빌드 · 배포"]
+    l --> boot["기동 때 스키마 업그레이드"]
+    d --> boot
+    r --> pre["pre-deploy 가 스키마 업그레이드"] --> boot
+    boot --> check["/health 와<br/>기동 로그 확인"]
+```
+
+| 돌리는 방식 | 업데이트 방법 |
+|---|---|
+| **로컬** | `git pull` 뒤 `pip install -r requirements.txt` 와 `npm ci && npm run build`, 그리고 서버 재시작 |
+| **Docker** | `git pull`, `docker build -t scamanager .`, 옛 컨테이너를 지우고 같은 `docker run` 으로 새로 띄우기 |
+| **Railway** | Railway 가 배포하는 브랜치에 push 하거나 머지 — 빌드하고, pre-deploy 마이그레이션을 돌리고, `/health` 를 기다린 뒤 바꿉니다 |
+
+업데이트 뒤 같은 DB 로 다시 띄우면 스키마를 한 번 올리고, 그다음 기동부터는 이미 최신이라 바로 뜹니다.
+
+<p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
+
+## 데이터와 보안
 
 직접 운영한다는 것이 곧 네트워크 밖으로 아무것도 나가지 않는다는 뜻은 아닙니다. diff 와 점수는
 다음으로 전달됩니다.
+
+```mermaid
+flowchart LR
+    app["SCAManager"]
+    app -- "리뷰 코멘트 · .scamanager/ 커밋(비공개 저장소) ·<br/>켜 두면 승인 · 머지" --> gh["GitHub"]
+    app -- "점수 · 지적사항 · 리뷰 본문" --> db[("본인의 PostgreSQL")]
+    app -- "diff · 인사이트용 분석 요약" --> an["Anthropic"]
+    app -- "점수 요약" --> ch["켜 두신 채널"]
+    app -.->|"선택 검증기를 켤 때만"| oa["OpenAI"]
+```
 
 | 받는 곳 | 받는 것 |
 |---|---|
 | **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 머지 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
-| **Anthropic** | 리뷰를 받기 위한 diff 자체 |
+| **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 프로덕션 모드에서 새로 나온 Claude 모델마다 짧은 시험 호출 |
 | **켜 두신 알림 채널** | 점수 요약 |
 | **OpenAI** | 선택 기능인 2차 검증기를 켜신 경우에만 |
 
-전체 표와 각각을 끄는 방법은 [SECURITY.md](SECURITY.md#data-egress) 에 있습니다.
+전체 목록과 각각을 끄는 방법은 [SECURITY.md](SECURITY.md#data-egress) 에 있습니다.
+
+취약점을 발견하셨다면 공개 이슈 대신
+[비공개 advisory](https://github.com/xzawed/SCAManager/security/advisories/new) 로 알려 주세요.
 
 ## 문서
 
 [아키텍처](docs/architecture.md) · [환경변수](docs/reference/env-vars.md) ·
 [런북](docs/runbooks/) · [기여 안내](CONTRIBUTING.md) · [현재 수치](docs/STATE.md)
 
-취약점을 발견하셨다면 공개 이슈 대신
-[비공개 advisory](https://github.com/xzawed/SCAManager/security/advisories/new) 로 알려 주세요.
+이 페이지의 스크린샷은 `py -3 scripts/capture_readme_hero.py` 로 다시 찍습니다.
 
 ## 라이선스
 

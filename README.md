@@ -762,7 +762,7 @@ flowchart LR
 | **Any notification channel you turn on** | Score summaries |
 | **OpenAI** | Only if you enable the optional second-opinion verifier |
 
-[SECURITY.md](SECURITY.md#data-egress) has the full table, and how to switch each one off.
+[SECURITY.md](SECURITY.md#data-egress) has the full list, and how to switch each one off.
 
 Found a vulnerability? Please open a
 [private advisory](https://github.com/xzawed/SCAManager/security/advisories/new) rather than a

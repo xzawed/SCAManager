@@ -43,11 +43,16 @@ def missing_images(text: str, root: Path) -> list[str]:
     return [ref for ref in image_refs(text) if not (root / ref).is_file()]
 
 
+_ON_PURPOSE = "<!-- en-on-purpose -->"
+
+
 def english_variants_in_korean(text: str, root: Path) -> list[str]:
     """한글판이 가리키는 `x.png` 중 `x.ko.png` 가 있는 것 — 한글 그림이 있는데 영문을 쓴 곳.
-    Images the Korean README uses although a `.ko` variant exists."""
+    `<!-- en-on-purpose -->` 가 붙은 줄(다른 언어 화면을 일부러 보이는 곳)은 뺀다.
+    Images the Korean README uses although a `.ko` variant exists, except lines marked on purpose."""
+    kept = "\n".join(line for line in text.splitlines() if _ON_PURPOSE not in line)
     wrong = []
-    for ref in image_refs(text):
+    for ref in image_refs(kept):
         path = Path(ref)
         if ".ko." in path.name:
             continue
@@ -75,6 +80,17 @@ def test_readme_images_resolve(readme):
     assert missing_images(text, ROOT) == []
 
 
+def unused_images(texts: list[str], folder: Path, root: Path) -> list[str]:
+    """`folder` 의 그림 중 어느 README 도 가리키지 않는 것 — 캡처 표에 남은 화면이 다시 찍혀 쌓인다.
+    Images in `folder` no README references."""
+    used = {(root / ref).resolve() for text in texts for ref in image_refs(text)}
+    return sorted(p.name for p in folder.iterdir() if p.is_file() and p.resolve() not in used)
+
+
+def test_every_readme_image_is_used():
+    assert unused_images([_text(name) for name in _READMES], ROOT / "docs" / "readme", ROOT) == []
+
+
 def test_ko_readme_uses_ko_variants():
     assert english_variants_in_korean(_text("README.ko.md"), ROOT) == []
 
@@ -93,6 +109,32 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
     assert english_variants_in_korean(english, tmp_path) == ["docs/readme/dashboard.png"]
     gone = '<picture><source srcset="docs/readme/gone.png" media="(x)"><img src="docs/readme/dashboard.ko.png"></picture>'
     assert missing_images(gone, tmp_path) == ["docs/readme/gone.png"]
+    # 일부러 다른 언어 화면을 보이는 줄은 표식으로 뺀다 — 표식이 없는 같은 줄은 잡힌다
+    # a line marked as English on purpose is skipped; the same line unmarked is caught
+    assert unused_images([good], shots, tmp_path) == ["dashboard.png"]
+    assert unused_images([good, english], shots, tmp_path) == []
+    on_purpose = '<img src="docs/readme/dashboard.png" alt="English"> <!-- en-on-purpose -->'
+    assert english_variants_in_korean(on_purpose, tmp_path) == []
+    assert english_variants_in_korean(on_purpose.replace(" <!-- en-on-purpose -->", ""), tmp_path) == [
+        "docs/readme/dashboard.png"
+    ]
+
+
+def test_both_readmes_have_the_same_outline():
+    """두 판이 같은 골격 — 절 · 하위 절 · 다이어그램 · 그림 수가 같다. 한쪽에만 더한 절은 다른 쪽에서 빠진 것이다.
+    Both READMEs share one outline: section, subsection, diagram and image counts."""
+    english = outline(_text("README.md"))
+    assert all(english), f"README.md 골격의 한 축이 0 이다 — 계기가 비었다: {english}"
+    assert outline(_text("README.ko.md")) == english
+
+
+def test_outline_counts_each_axis():
+    """계기 뒤집기 — 축마다 하나씩 더하면 그 축만 늘고, 코드 블록 안의 `##` 는 세지 않는다."""
+    base = "## a\n### b\n```mermaid\nflowchart LR\n```\n![i](docs/readme/i.png)\n"
+    assert outline(base) == (1, 1, 1, 1)
+    assert outline(base + "## c\n") == (2, 1, 1, 1)
+    assert outline(base + "```bash\n## not a heading\n```\n") == (1, 1, 1, 1)
+    assert outline(base + '<img src="docs/readme/j.png">\n') == (1, 1, 1, 2)
 
 
 def test_image_refs_skip_external_urls_and_code_blocks():
