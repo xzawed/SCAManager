@@ -2614,8 +2614,8 @@ def _shell_script(stage):
     낱말은 양끝 괄호를 떼므로(`'cat .env{,.local}'` → `cat .env{,.local` — Grok 설계 검토 반례 · watch 가 이은 낱말 — Cursor
     #1997) 따옴표 안 괄호는 자리표로 지켰다가 되돌린다.
     The command text a stage runs as shell text, or None; quoted brackets are guarded from word-end stripping."""
-    marks = _bash_quoting(stage)
-    head, rest = _audit_stage_head("".join(ch.translate(_BRACKET_MASK) if mark else ch for ch, mark in zip(stage, marks)))
+    guarded = "".join(ch.translate(_BRACKET_MASK) if mark else ch for ch, mark in zip(stage, _bash_quoting(stage)))
+    head, rest = _audit_stage_head(guarded)
     if head in _PROD_SHELL_WRAPPERS:
         script = _prod_shell_scan(rest)[0]
     elif head == "eval":
