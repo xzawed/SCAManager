@@ -901,3 +901,48 @@ def test_session_start_reports_unreferenced_memory_as_a_count_not_an_inventory(c
     out = capsys.readouterr().out
     assert "메모리 3개" in out, out
     assert not any(n in out for n in names), f"재고 이름을 찍었다:\n{out}"
+
+
+# ── 메모리 리포 색인 상한 훅 — PC 마다 설치해야 돈다 / the memory repo's index-cap hook is per clone ──
+
+
+def _hooked_mem(tmp_path):
+    """색인 상한 훅 파일이 든 메모리 리포(설치 전). / A memory repo carrying the hook file, not yet installed."""
+    mem = _mem(tmp_path, {"MEMORY.md": "- [규칙](r.md) — 한 줄\n"})
+    subprocess.run(["git", "init", "-q"], cwd=mem, check=True, capture_output=True)
+    (mem / "tools" / "hooks").mkdir(parents=True)
+    (mem / "tools" / "hooks" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+    return mem
+
+
+def test_an_uninstalled_memory_hook_prints_the_exact_install_command(tmp_path):
+    """🔴 설치 안 된 PC 는 조용히 무보호다 — 세션 시작에 실제 경로로 된 설치 명령을 찍는다(자리표시자 없이)."""
+    mem = _hooked_mem(tmp_path)
+    warning = mod.memory_hook_warning(mem)
+    assert warning is not None
+    assert f'git -C "{mem.as_posix()}" config core.hooksPath tools/hooks' in warning
+    assert "<" not in warning
+
+
+def test_no_warning_once_the_memory_hook_is_installed(tmp_path):
+    mem = _hooked_mem(tmp_path)
+    subprocess.run(["git", "config", "core.hooksPath", "tools/hooks"], cwd=mem, check=True, capture_output=True)
+    assert mod.memory_hook_warning(mem) is None
+
+
+def test_no_warning_for_a_memory_dir_without_the_hook(tmp_path):
+    """훅을 쓰지 않는 메모리 폴더(다른 PC 의 옛 구조 · 다른 프로젝트)는 대상이 아니다."""
+    assert mod.memory_hook_warning(_mem(tmp_path, {"MEMORY.md": "- 한 줄\n"})) is None
+
+
+def test_session_start_shows_the_hook_warning_without_failing(tmp_path, monkeypatch, capsys):
+    """경고는 찍되 판정은 바꾸지 않는다 — 메모리 리포 설정이 이 리포의 커밋을 막지 않는다."""
+    mem = _hooked_mem(tmp_path)
+    monkeypatch.setenv("CLAUDE_PROJECT_MEMORY_DIR", str(mem))
+    root = Path(__file__).resolve().parents[3]
+    before = mod.main(project_root=root, advisory=False)
+    assert "core.hooksPath tools/hooks" in capsys.readouterr().out
+    subprocess.run(["git", "config", "core.hooksPath", "tools/hooks"], cwd=mem, check=True, capture_output=True)
+    after = mod.main(project_root=root, advisory=False)
+    assert "core.hooksPath tools/hooks" not in capsys.readouterr().out
+    assert before == after

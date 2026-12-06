@@ -458,6 +458,26 @@ def print_report(
     return ok
 
 
+def memory_hook_warning(memory_dir: Path) -> str | None:
+    """메모리 리포의 색인 상한 훅이 이 PC 에 설치되지 않았으면 설치 명령 한 줄 — 아니면 None.
+
+    훅(`tools/hooks/pre-commit`)은 리포에 실리지만 `core.hooksPath` 는 clone 마다 따로라, 설치 안 된 PC 는
+    색인 상한이 조용히 꺼진다. 실행을 정의하는 git 설정이라 사용자가 `!` 로 친다 — 실제 경로를 넣어 찍는다.
+    The memory repo ships its hook, but core.hooksPath is per clone; print the exact command the user runs.
+    """
+    if not (memory_dir / "tools" / "hooks" / "pre-commit").is_file():
+        return None
+    try:
+        res = subprocess.run(["git", "-C", str(memory_dir), "config", "--get", "core.hooksPath"],
+                             capture_output=True, text=True, check=False)
+    except (OSError, subprocess.SubprocessError):
+        res = None
+    if res is not None and res.stdout.strip() == "tools/hooks":
+        return None
+    return ("⚠️ 메모리 리포 색인 상한 훅이 이 PC 에 설치되지 않았다 — 사용자에게 `!` 로 부탁한다:\n"
+            f'   git -C "{memory_dir.as_posix()}" config core.hooksPath tools/hooks')
+
+
 def main(project_root: Path | None = None, advisory: bool = False) -> int:
     # 리포 루트는 주입 가능 — 테스트가 전역 `Path.resolve` 를 패치하지 않아도 되게 한다.
     # Injectable so tests need not monkeypatch Path.resolve globally.
@@ -520,6 +540,10 @@ def main(project_root: Path | None = None, advisory: bool = False) -> int:
     stale = collect_stale(project_root, actual)
 
     print(f"메모리 디렉토리 / memory dir: {memory_dir}\n")
+    # 판정은 바꾸지 않는다 — 메모리 리포 설정이 이 리포의 커밋을 막지 않게 / warn only, never fail
+    hook_warning = memory_hook_warning(memory_dir)
+    if hook_warning:
+        print(hook_warning + "\n")
     forward_ok = print_report(referenced, actual, stale)
 
     reverse = reverse_dangling(memory_dir, project_root)
