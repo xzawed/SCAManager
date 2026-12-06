@@ -2781,7 +2781,7 @@ def _stage_scripts(stages):
     """파이프라인 단계마다 (원문, 그 자리에서 셸이 돌리는 글자 목록) — 셸 글자(`_shell_script`)와 치환을 바꾼 꼴의 셸 글자 ·
     프로세스 치환의 글자. 표준입력을 명령으로 읽는 단계는 앞 단계들의 echo · printf 가 낸 글자도 돌린다 — 사이 단계(`| cat |`)는
     글자를 그대로 넘긴다고 넓게 본다(Cursor #1998).
-    Per pipeline stage: the raw stage and the texts a shell runs there; a stdin reader also runs upstream produced text."""
+    Per stage: the raw stage and the texts a shell runs there; a stdin reader also runs upstream produced text."""
     items, upstream = [], []
     for stage in stages:
         scripts = [_shell_script(variant) for variant in (stage, *_produced_variants(stage))] + _process_scripts(stage)
