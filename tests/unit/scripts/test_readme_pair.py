@@ -46,6 +46,12 @@ def missing_images(text: str, root: Path) -> list[str]:
 _ON_PURPOSE = "<!-- en-on-purpose -->"
 
 
+def is_korean_variant(name: str) -> bool:
+    """한글 그림 이름인가 — 캡처 스크립트의 `file_name(stem, "ko")` 꼴(`x.ko.png`), 확장자 바로 앞의 `.ko` 만.
+    Whether a file name is the Korean variant the capture script writes."""
+    return re.search(r"\.ko\.(?:png|svg|jpe?g|gif|webp)$", name, re.IGNORECASE) is not None
+
+
 def english_variants_in_korean(text: str, root: Path) -> list[str]:
     """한글판이 가리키는 `x.png` 중 `x.ko.png` 가 있는 것 — 한글 그림이 있는데 영문을 쓴 곳.
     `<!-- en-on-purpose -->` 가 붙은 줄(다른 언어 화면을 일부러 보이는 곳)은 뺀다.
@@ -54,7 +60,7 @@ def english_variants_in_korean(text: str, root: Path) -> list[str]:
     wrong = []
     for ref in image_refs(kept):
         path = Path(ref)
-        if ".ko." in path.name:
+        if is_korean_variant(path.name):
             continue
         if (root / path.with_name(f"{path.stem}.ko{path.suffix}")).is_file():
             wrong.append(ref)
@@ -183,6 +189,68 @@ def test_an_unquoted_image_source_is_read():
     """따옴표 없는 `src` 도 그림이다 — 놓치면 깨진 경로도 쓰지 않는 그림도 못 잰다."""
     assert image_refs("<img src=docs/readme/x.png alt=x>") == ["docs/readme/x.png"]
     assert image_refs("<img width=10 src=docs/readme/y.png>") == ["docs/readme/y.png"]
+
+
+# witness-corpus: README 가 그림을 넣는 서로 다른 표기 — GitHub 마크다운 · HTML 이 받는 꼴(테마별 `#gh-dark-mode-only`,
+# 꺾쇠로 감싼 경로, 제목 붙은 마크다운, 속성이 앞선 img, 홑따옴표, srcset 의 크기 표기)
+_IMAGE_FORMS = [
+    ('![Dashboard](docs/readme/a.png "Dashboard")', "docs/readme/a.png"),
+    ("![Dashboard](<docs/readme/b.png>)", "docs/readme/b.png"),
+    ("![Dark](docs/readme/c.png#gh-dark-mode-only)", "docs/readme/c.png"),
+    ('<img width="49%" alt="Settings" src="docs/readme/d.png">', "docs/readme/d.png"),
+    ("<img src='docs/readme/e.png' alt='x'>", "docs/readme/e.png"),
+    ('<source media="(prefers-color-scheme: dark)" srcset="docs/readme/f.svg 2x, docs/readme/g.svg">',
+     "docs/readme/f.svg"),
+    ("<IMG SRC=docs/readme/h.png>", "docs/readme/h.png"),
+]
+
+
+@pytest.mark.parametrize("markup, expected", _IMAGE_FORMS)
+def test_every_image_form_is_read(markup, expected):
+    assert image_refs(markup) == [expected]
+
+
+def _capture_module():
+    import sys  # noqa: PLC0415
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import capture_readme_hero  # noqa: PLC0415 — scripts/ 의 캡처 스크립트 / the capture script
+    import readme_previews  # noqa: PLC0415
+
+    return capture_readme_hero, readme_previews
+
+
+def _produced_images() -> set[str]:
+    """캡처 스크립트가 찍는 파일 이름 전부 — 화면 표 × 로케일, 재현 화면 × README 로케일.
+    Every file name the capture script writes."""
+    cap, previews = _capture_module()
+    names = {cap.file_name(shot.stem, locale) for shot in cap.SHOTS for locale in shot.locales}
+    return names | {cap.file_name(f"preview-{channel}", locale)
+                    for channel in previews.CHANNELS for locale in cap._PREVIEW_LOCALES}  # pylint: disable=protected-access
+
+
+def test_the_capture_table_makes_only_images_a_readme_shows():
+    """닫기 — 캡처 표가 찍는 그림은 모두 어느 README 가 쓰고, README 그림은 모두 캡처 표나 손으로 그린 배너에서 온다.
+    표에만 남은 화면은 다시 찍을 때마다 쓰지 않는 그림을 쌓는다.
+    Closure: every captured file is used by a README, and every README image is captured or a hand-made banner."""
+    used = {Path(ref).name for name in _READMES for ref in image_refs(_text(name))}
+    produced = _produced_images()
+    assert produced and used
+    assert sorted(produced - used) == []
+    assert sorted(used - produced) == ["banner-dark.svg", "banner-light.svg"]
+
+
+def test_korean_variant_names_match_what_the_capture_writes():
+    """한글 그림 판정은 캡처 스크립트가 실제로 쓰는 이름과 맞는다 — ko 로케일 이름만 한글 변형이다.
+    The Korean-variant check agrees with the names the capture script writes."""
+    cap, _ = _capture_module()
+    stems = {shot.stem for shot in cap.SHOTS}
+    assert stems
+    for stem in stems:
+        for locale in ("en", "ko", "ja"):
+            assert is_korean_variant(cap.file_name(stem, locale)) == (locale == "ko"), (stem, locale)
+    assert not is_korean_variant("banner-dark.svg")
+    assert not is_korean_variant("notes.ko.backup")
 
 
 def test_image_refs_skip_external_urls_and_code_blocks():
