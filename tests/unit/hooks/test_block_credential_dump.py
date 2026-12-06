@@ -217,6 +217,15 @@ _BLOCKED = [
     pytest.param("declare", id="declare-bare"),
     pytest.param("declare -i", id="declare-integer-listing"),
     pytest.param("typeset -r", id="typeset-readonly-listing"),
+    # 🔴 이름이 있어도 -p · +p 는 그 값을 찍는다(`declare -p NAME` = printenv NAME). 무해 이름만 통과.
+    # A named -p/+p still prints the value (same as printenv). Only harmless names pass.
+    pytest.param("declare -p DATABASE_URL", id="declare-p-named"),
+    pytest.param("typeset -p DATABASE_URL", id="typeset-p-named"),
+    pytest.param("declare +p DATABASE_URL", id="declare-plus-p-named"),
+    pytest.param("declare -px SECRET", id="declare-px-named"),
+    pytest.param("declare -p PATH SECRET", id="declare-p-mixed-harmless-and-secret"),
+    pytest.param("builtin declare -p DATABASE_URL", id="declare-p-builtin-prefix"),
+    pytest.param("railway run -- declare -p DATABASE_URL", id="run-inner-declare-p-named"),
     pytest.param("cmd /c set", id="cmd-set"),
     # cmd 의 `set NAME` 은 접두어로 나열한다(`set A` → A 로 시작하는 변수 전부) — 보안 리뷰 지적.
     # cmd's `set NAME` is a prefix listing (security review).
@@ -436,6 +445,13 @@ _ALLOWED = [
     pytest.param("declare -f", id="declare-functions-only"),
     pytest.param("cmd /c set FOO=bar", id="cmd-set-assignment"),
     pytest.param("declare -F", id="declare-function-names-only"),
+    # -p 여도 무해 이름 · 대입 · 함수 본문은 값을 찍는 덤프가 아니다.
+    # -p of a harmless name, an assignment, and a function body are not env-value dumps.
+    pytest.param("declare -p PATH", id="declare-p-harmless-path"),
+    pytest.param("declare -p LANG", id="declare-p-harmless-lang"),
+    pytest.param("typeset -p PYTHONUTF8", id="typeset-p-harmless-prefix"),
+    pytest.param("declare -x SECRET=value", id="declare-x-assignment"),
+    pytest.param("declare -pf myfunc", id="declare-pf-one-function"),
 ]
 
 
