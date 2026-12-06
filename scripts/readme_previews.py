@@ -127,9 +127,25 @@ def _builder(path: str):
     return getattr(importlib.import_module(module), name)
 
 
+_ATTR_VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s>]+)"
+# 값이 `//호스트`(스킴이 붙든 아니든)로 시작하는 속성 — 이름과 상관없이(background · poster · data …)
+# an attribute whose value starts with `//host`, with or without a scheme, whatever its name
+_REMOTE_VALUE = r"(?:\"\s*(?:[a-z][a-z0-9+.-]*:)?//[^\"]*\"|'\s*(?:[a-z][a-z0-9+.-]*:)?//[^']*'|(?:[a-z][a-z0-9+.-]*:)?//[^\s>]*)"
+
+
 def _strip_links(markup: str) -> str:
-    """링크 · 이미지 주소를 지운다(글은 남는다) — 그림이 바깥을 부르지 않게 / drop link and image targets, keep text."""
-    return re.sub(r"\s(?:href|src|srcset)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", markup, flags=re.I)
+    """바깥을 부를 수 있는 참조를 지운다(글은 남는다) — 링크 · 이미지 속성, 값이 주소인 모든 속성, CSS `url()` ·
+    `@import`. 속성 앞은 공백이든 `/`(`<img/src=…>`)든 잡는다. 놓친 꼴은 페이지의 CSP 가 막는다.
+    Drop every reference that could fetch: link/image attributes, any attribute whose value is an address,
+    CSS url() and @import. The page CSP stops whatever form this misses."""
+    markup = re.sub(rf"(?<=[\s/])(?:href|src|srcset)\s*=\s*{_ATTR_VALUE}", "", markup, flags=re.I)
+    markup = re.sub(rf"(?<=[\s/])[^\s\"'<>/=]+\s*=\s*{_REMOTE_VALUE}", "", markup, flags=re.I)
+    markup = re.sub(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", "none", markup, flags=re.I)
+    return re.sub(r"@import\b[^;<]*;?", "", markup, flags=re.I)
+
+
+# 재현 화면은 아무것도 가져오지 않는다 — 인라인 스타일만 허용 / the preview fetches nothing; inline styles only
+_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 
 
 def _slack_grade_shortcodes() -> dict[str, str]:
@@ -222,7 +238,8 @@ def render_channel(channel: str, locale: str) -> str:
         raise ValueError(f"모르는 채널: {channel!r}")
     labels = _LABELS[locale if locale in _LABELS else "en"]
     body = _strip_links(_body(channel, locale, demo_inputs(locale)))
-    return (f'<!DOCTYPE html><html lang="{locale}"><head><meta charset="utf-8"><style>{_CSS}</style></head><body>'
+    return (f'<!DOCTYPE html><html lang="{locale}"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><style>{_CSS}</style></head><body>'
             f'<div class="preview"><div class="preview__head"><b>{html.escape(labels[channel])}</b>'
             f'<span>{readme_seed.REPO}</span></div><div class="preview__body">{body}</div>'
             f'<div class="preview__note">{html.escape(labels["note"])}</div></div></body></html>')

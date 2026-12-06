@@ -4,6 +4,7 @@ README "where results arrive" previews: they embed the real builders' output, lo
 재현 화면이 손으로 쓴 흉내라면 코드가 바뀌어도 그림은 그대로라 README 가 거짓을 그린다. 그래서 생성 함수를 바꿔 끼워
 그 출력이 화면에 실리는지 잰다.
 """
+import importlib
 import re
 import sys
 from pathlib import Path
@@ -45,19 +46,186 @@ def test_every_channel_renders_differently_per_locale(channel):
     assert mod.render_channel(channel, "en") != mod.render_channel(channel, "ko")
 
 
-@pytest.mark.parametrize("channel", mod.CHANNELS)
-def test_previews_load_nothing_external(channel):
-    html = mod.render_channel(channel, "en")
-    assert re.findall(r'(?:src|href|srcset)\s*=\s*["\']?\s*(?:https?:)?//', html, flags=re.I) == []
-    assert "url(http" not in html.replace(" ", "").lower()
+def remote_references(html: str) -> list[str]:
+    """페이지 어디든 `//호스트` 꼴(스킴이 붙든 아니든) — 속성 · CSS · 글 어디에 있든 잡는다.
+    Any `//host` reference anywhere in the page, with or without a scheme."""
+    return re.findall(r"(?:[a-z][a-z0-9+.-]*:)?//[\w-][^\s\"'<>)]*", html, flags=re.I)
 
 
+def foreign_identities(html: str) -> list[str]:
+    """`example.com` 밖의 전자우편 주소와 `@이름` 멘션 — 스타일 블록(`@media`)은 뺀다.
+    E-mail addresses outside example.com and @mentions, ignoring style blocks."""
+    body = re.sub(r"(?is)<style\b.*?</style>", "", html)
+    emails = re.findall(r"[\w.+-]+@(?!example\.com\b)[\w-]+\.[\w.-]+", body)
+    mentions = re.findall(r"(?<![\w@/.+-])@[A-Za-z0-9][\w-]*", body)
+    return emails + mentions
+
+
+@pytest.mark.parametrize("locale", ["en", "ko"])
 @pytest.mark.parametrize("channel", mod.CHANNELS)
-def test_previews_name_only_demo_identities(channel):
-    html = mod.render_channel(channel, "en")
-    assert re.findall(r"[\w.+-]+@(?!example\.com\b)[\w-]+\.[\w.-]+", html) == []
+def test_previews_load_nothing_external(channel, locale):
+    assert remote_references(mod.render_channel(channel, locale)) == []
+
+
+@pytest.mark.parametrize("locale", ["en", "ko"])
+@pytest.mark.parametrize("channel", mod.CHANNELS)
+def test_previews_name_only_demo_identities(channel, locale):
+    html = mod.render_channel(channel, locale)
+    assert foreign_identities(html) == []
     if channel != "cli":  # CLI 출력에는 저장소 이름이 없다 / the CLI output carries no repository name
         assert "owner/demo" in html
+
+
+# 생성 함수가 낼 법한 바깥 참조 — 꼴마다 하나. 오늘의 생성 함수는 하나도 내지 않아서(실측) 위 두 시험만으로는
+# 빈 집합을 잰다. 바꿔 끼운 생성 함수로 심어 지워지는지 잰다.
+# Plausible outbound references, one per form. Today's builders emit none, so plant them through a swapped builder.
+_PLANTED_REFERENCES = [
+    '<img src="https://cdn.example.net/a.png">',
+    '<img/src="https://cdn.example.net/b.png">',
+    "<a href='https://example.net/x'>link</a>",
+    '<img srcset="https://cdn.example.net/c.png 2x">',
+    '<link rel="stylesheet" href="//cdn.example.net/s.css">',
+    '<div style="background-image:url(\'https://cdn.example.net/bg.png\')">x</div>',
+    '<div style=\'background:url("https://cdn.example.net/bg2.png")\'>x</div>',
+    '<div style="background:url(https://cdn.example.net/bg3.png)">x</div>',
+    "<style>@import 'https://fonts.example.net/f.css';</style>",
+    '<style>@import url("https://fonts.example.net/g.css");</style>',
+    '<table background="https://cdn.example.net/t.png"><tr><td>x</td></tr></table>',
+    '<video poster="https://cdn.example.net/p.png"></video>',
+    "<object data=//cdn.example.net/o.swf></object>",
+]
+
+
+@pytest.mark.parametrize("planted", _PLANTED_REFERENCES)
+@pytest.mark.parametrize("channel", ["email", "telegram"])
+def test_a_planted_outbound_reference_is_removed(channel, planted, monkeypatch):
+    """HTML 을 내는 생성 함수가 바깥 참조를 심어도 재현 화면에서는 지워진다 — 계기는 먼저 그 꼴을 잡는다.
+    A reference planted through an HTML builder is gone from the preview; the detector catches the form first."""
+    assert remote_references(planted), f"계기가 이 꼴을 못 잡는다: {planted}"
+    target = _BUILDERS[channel][0]
+    monkeypatch.setattr(target, lambda *args, **kwargs: f"<p>{_SENTINEL}</p>{planted}")
+    html = mod.render_channel(channel, "en")
+    assert _SENTINEL in html
+    assert remote_references(html) == []
+
+
+@pytest.mark.parametrize("planted", ["alice@corp.example.org", "@alice", "cc @alice-b"])
+@pytest.mark.parametrize("channel", sorted(_BUILDERS))
+def test_a_planted_identity_is_caught(channel, planted, monkeypatch):
+    """데모가 아닌 신원이 생성 함수에서 나오면 신원 계기가 렌더된 페이지에서 잡는다 / a non-demo identity is caught."""
+    target, marker = _BUILDERS[channel]
+    if isinstance(marker, dict):
+        marker = {**marker, ("title" if channel == "discord" else "text"): f"{_SENTINEL} {planted}"}
+    else:
+        marker = marker.replace(_SENTINEL, f"{_SENTINEL} {planted}")
+    monkeypatch.setattr(target, lambda *args, **kwargs: marker)
+    html = mod.render_channel(channel, "en")
+    assert _SENTINEL in html
+    assert foreign_identities(html)
+
+
+def test_the_preview_page_forbids_every_fetch():
+    """페이지 머리의 첫 요소가 모든 가져오기를 막는 CSP 다 — 지우기가 놓친 꼴도 브라우저가 부르지 않는다.
+    The first thing in the head after the charset is a CSP that forbids every fetch."""
+    html = mod.render_channel("email", "en")
+    head = re.search(r"(?is)<head>(.*?)</head>", html).group(1)
+    first = re.match(r"\s*<meta charset=\"utf-8\">\s*(<meta [^>]*>)", head)
+    assert first, head[:200]
+    csp = first.group(1)
+    assert 'http-equiv="Content-Security-Policy"' in csp
+    policy = re.search(r'content="([^"]*)"', csp).group(1)
+    directives = {d.split()[0]: d.split()[1:] for d in policy.split(";") if d.strip()}
+    assert directives["default-src"] == ["'none'"]
+    assert set(directives) <= {"default-src", "style-src", "img-src", "font-src"}
+    assert all("http" not in " ".join(v) and "*" not in " ".join(v) for v in directives.values())
+
+
+# Discord · Slack 생성 함수는 사전을 낸다 — 재현 화면이 그 열쇠 하나라도 빠뜨리면 카드가 비어도 시험은 모른다.
+# 그래서 읽는 열쇠마다 다른 표식을 심고, 실제 생성 함수가 내는 열쇠가 모두 그 안에 있는지도 잰다.
+# Dict builders: a distinct marker in every key the preview draws, and the real builder's keys all among them.
+_FULL_MARKERS = {
+    "discord": {
+        "title": f"{_SENTINEL}-title", "description": f"{_SENTINEL}-description", "color": 0x123456,
+        "fields": [{"name": f"{_SENTINEL}-field-name", "value": f"{_SENTINEL}-field-value", "inline": True}],
+        "footer": {"text": f"{_SENTINEL}-footer"},
+    },
+    "slack": {
+        "text": f"{_SENTINEL}-text",
+        "attachments": [{"color": "#654321", "pretext": f"{_SENTINEL}-pretext", "text": f"{_SENTINEL}-att-text",
+                         "fallback": "plain fallback",
+                         "fields": [{"title": f"{_SENTINEL}-field-title", "value": f"{_SENTINEL}-field-value",
+                                     "short": True}]}],
+    },
+}
+# 화면에 그리지 않는 열쇠 — 배치 표시(inline · short)와 알림용 평문(fallback, Slack 앱 화면에 안 보인다)
+# keys that are not drawn: layout flags and the notification-only fallback text
+_UNDRAWN_KEYS = {"fields[].inline", "attachments[].fields[].short", "attachments[].fallback"}
+
+
+def _key_paths(value, prefix: str = "") -> set[str]:
+    """사전 · 목록 안의 열쇠 경로 — `attachments[].fields[].title` 꼴 / key paths inside nested dicts and lists."""
+    if isinstance(value, dict):
+        out = set()
+        for key, inner in value.items():
+            path = f"{prefix}{key}"
+            out |= {path} | _key_paths(inner, path + ".")
+        return out
+    if isinstance(value, list):
+        return set().union(*(_key_paths(item, prefix[:-1] + "[].") for item in value))
+    return set()
+
+
+def _sentinels(value) -> list[str]:
+    """표식 사전 안의 표식 글 전부 / every marker string inside a marker dict."""
+    if isinstance(value, dict):
+        return [s for inner in value.values() for s in _sentinels(inner)]
+    if isinstance(value, list):
+        return [s for inner in value for s in _sentinels(inner)]
+    return [value] if isinstance(value, str) and value.startswith(_SENTINEL) else []
+
+
+@pytest.mark.parametrize("channel", sorted(_FULL_MARKERS))
+def test_dict_previews_draw_every_key(channel, monkeypatch):
+    marker = _FULL_MARKERS[channel]
+    monkeypatch.setattr(_BUILDERS[channel][0], lambda *args, **kwargs: marker)
+    html = mod.render_channel(channel, "en")
+    assert _sentinels(marker)
+    assert [s for s in _sentinels(marker) if s not in html] == []
+    assert ("#123456" if channel == "discord" else "#654321") in html
+
+
+@pytest.mark.parametrize("channel", sorted(_FULL_MARKERS))
+def test_the_real_dict_builders_emit_only_drawn_keys(channel, monkeypatch):
+    """실제 생성 함수의 출력 열쇠가 모두 위 표식이 그려 보인 열쇠 안에 있다 — 새 열쇠(예: Slack `blocks`)는 빨강이다.
+    The real builder's keys are all drawn keys; a new key such as Slack `blocks` turns this red."""
+    target = _BUILDERS[channel][0]
+    module, _, name = target.rpartition(".")
+    real = getattr(importlib.import_module(module), name)
+    seen = []
+    monkeypatch.setattr(target, lambda *args, **kwargs: seen.append(real(*args, **kwargs)) or seen[-1])
+    mod.render_channel(channel, "en")
+    assert seen and _key_paths(seen[0])
+    assert _key_paths(seen[0]) - _key_paths(_FULL_MARKERS[channel]) - _UNDRAWN_KEYS == set()
+
+
+def test_the_key_paths_flip():
+    """계기 뒤집기 — 새 열쇠 하나 · 목록 안 새 열쇠 하나가 경로 차집합에 나타난다."""
+    base = _key_paths(_FULL_MARKERS["slack"])
+    assert "attachments[].fields[].title" in base
+    grown = {**_FULL_MARKERS["slack"], "blocks": [{"type": "section"}]}
+    assert _key_paths(grown) - base == {"blocks", "blocks[].type"}
+
+
+@pytest.mark.parametrize("locale", ["en", "ko"])
+@pytest.mark.parametrize("channel", [c for c in sorted(_BUILDERS) if c != "cli"])
+def test_each_builder_is_asked_for_the_preview_locale(channel, locale, monkeypatch):
+    """재현 화면의 로케일이 생성 함수의 `language` 로 간다 — 한글 화면에 영어 메시지가 실리지 않게.
+    CLI 출력에는 언어 인자가 없다. / The preview locale reaches the builder; the CLI formatter takes none."""
+    target, marker = _BUILDERS[channel]
+    asked = []
+    monkeypatch.setattr(target, lambda *args, **kwargs: asked.append(kwargs.get("language")) or marker)
+    mod.render_channel(channel, locale)
+    assert asked == [locale]
 
 
 def test_cli_preview_turns_ansi_into_spans():
