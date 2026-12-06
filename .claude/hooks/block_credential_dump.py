@@ -2814,7 +2814,7 @@ def _shell_script_reads(text):
     로캘 따옴표는 `_decide_bash_forms` 가 명령마다(셸 글자 포함) 푼 꼴을 다시 판정한다.
     The Bash verdict on the shell text each stage runs, alone and spliced into its pipeline; over limits, denied."""
     variants = _grouped_variants(text)
-    if len(variants) > _CONTEXT["script_budget"]:
+    if variants and len(variants) > _CONTEXT["script_budget"]:
         return _SHELL_SCRIPT_TOO_DEEP
     found = next(filter(None, map(_shell_script_reads, variants)), None)
     if found:
