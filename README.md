@@ -211,15 +211,15 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues and the AI summary | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | The same summary as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
-| **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown (its requests can be HMAC-signed) | A URL on the settings page |
+| **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (title, body, sender — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
 | **GitHub commit comment** | The review on the commit, for pushes | A switch on the settings page |
 | **GitHub issue** | An issue for a low score or a bandit HIGH finding | A switch on the settings page |
 
-Every channel carries the same warning when a score is unreliable (static analysis incomplete,
-AI review missing or failed). Channels are independent of one another, so a webhook that starts
+Every channel carries the same warning when a score is unreliable (static analysis incomplete, a
+language no analyzer or only the generic scanner saw, AI review missing or failed). Channels are independent of one another, so a webhook that starts
 failing does not stop the rest from being delivered.
 
 <p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
@@ -398,8 +398,8 @@ could not analyze what it was given should not be able to score well.
 
 <br>
 
-Claude reviews **49 languages**, each against its own checklist. **25** of those also have a static
-analyzer behind them, and the Docker image ships analyzers for **18** of them.
+Claude reviews **49 languages**, each against its own checklist. **22** of those also have a dedicated static
+analyzer behind them, and the Docker image ships one for **14** of them.
 There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
 run when their binary happens to be on `PATH`.
 
@@ -409,11 +409,14 @@ image when you want the gate to act on everything. A missing *optional* analyzer
 quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 
 Analyzed by the Docker image:
-`c · cpp · csharp · dockerfile · go · java · javascript · kotlin · python · ruby · scala · shell ·
-solidity · sql · swift · terraform · typescript · yaml`
+`c · cpp · dockerfile · go · javascript · kotlin · python · ruby · shell · solidity · sql · terraform ·
+typescript · yaml`
 
 Only with an optional analyzer you install:
-`css · dart · html · php · powershell · protobuf · rust`
+`css · dart · html · php · powershell · protobuf · rust · swift`
+
+Seen only by Semgrep's generic rules, so the score is marked unreliable:
+`csharp · java · scala`
 
 </details>
 
@@ -457,7 +460,7 @@ Some results never act on GitHub, whatever the score:
 | static analysis is **incomplete** | A required analyzer was missing or timed out — the score did not see everything |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
-| the change touches **sensitive paths** (merge only) | Workflows, migrations, Dockerfiles, dependency manifests, secrets-like files |
+| the change touches **sensitive paths** (merge only) | Files named for auth, sessions, logins, tokens, passwords, permissions or secrets, and `auth/` folders; any `main.py`; CI workflows, migrations, Dockerfiles and `.dockerignore`; dependency manifests and build configs; and a fixed list of SCAManager's own security files |
 | the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge |
 
 <details>
@@ -754,7 +757,7 @@ flowchart LR
     app -- "review comment · .scamanager/ commit (private repos) ·<br/>approve or merge if enabled" --> gh["GitHub"]
     app -- "scores · findings · review text" --> db[("Your PostgreSQL")]
     app -- "the diff · analysis summaries for insights" --> an["Anthropic"]
-    app -- "score · grade · AI summary · findings" --> ch["Channels you turn on"]
+    app -- "what the channel table lists" --> ch["Channels you turn on"]
     app -.->|"only with the optional verifier"| oa["OpenAI"]
 ```
 

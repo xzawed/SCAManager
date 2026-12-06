@@ -284,12 +284,21 @@ def _readme_facts() -> dict[str, int]:
         names.setdefault(lang, []).append(f"sample{ext}")
     for filename, lang in language._FILENAME_MAP.items():  # pylint: disable=protected-access
         names.setdefault(lang, []).append(filename)
-    static_languages = _languages_covered_by(registry, ai_languages, names, AnalyzeContext)
+    # 전담 분석기만 «분석» 으로 센다 — 범용(`is_generic`) 분석기만 본 언어는 파이프라인이 «겨우 훑음» 으로 표시하고
+    # 점수를 신뢰 불가로 돌린다(`src/analyzer/io/static.py` 의 dedicated_ran 과 같은 규칙).
+    # Only dedicated analyzers count; a language only the generic scanner saw is flagged unreliable by the pipeline.
+    dedicated = [a for a in registry if not getattr(a, "is_generic", False)]
+    generic = [a for a in registry if getattr(a, "is_generic", False)]
+    static_languages = _languages_covered_by(dedicated, ai_languages, names, AnalyzeContext)
     provisioned = importlib.import_module("src.analyzer.io.static").PROVISIONED_ANALYZERS
     image_languages = _languages_covered_by(
-        [a for a in registry if a.name in provisioned], ai_languages, names, AnalyzeContext,
+        [a for a in dedicated if a.name in provisioned], ai_languages, names, AnalyzeContext,
     )
-    _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages)
+    generic_only = _languages_covered_by(
+        [a for a in generic if a.name in provisioned], ai_languages, names, AnalyzeContext,
+    ) - static_languages
+    _STATIC_LANGUAGE_SETS.update(image=image_languages, optional=static_languages - image_languages,
+                                 generic=generic_only)
     # 등급 구간 — 0~100 을 등급 함수에 넣어 각 등급의 최솟값 · 최댓값을 낸다
     # grade bands: run every total through the grade function
     bands: dict[str, list[int]] = {}
@@ -346,8 +355,8 @@ _README_NUMBER_SENTENCES = {
         (r"Approves at (\d+) or above, requests changes below (\d+)", ("approve", "reject")),
         (r"merge at (\d+) or above", ("merge",)),
         (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
-        (r"\*\*(\d+)\*\* of those also have a static", ("static_languages",)),
-        (r"the Docker image ships analyzers for \*\*(\d+)\*\* of them", ("image_languages",)),
+        (r"\*\*(\d+)\*\* of those also have a dedicated static", ("static_languages",)),
+        (r"the Docker image ships one for \*\*(\d+)\*\* of them", ("image_languages",)),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
         (r"a clean static run can reach (\d+)", ("no_ai_cap",)),
         (r"\| \*\*A\*\* \| (\d+) and above \|", ("grade_a_min",)),
@@ -377,7 +386,7 @@ _README_NUMBER_SENTENCES = {
         (r"(\d+)점 이상이면 승인, (\d+)점 미만이면 변경 요청", ("approve", "reject")),
         (r"켜면 (\d+)점 이상에서 머지", ("merge",)),
         (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
-        (r"그중 \*\*(\d+)개\*\*는 정적 분석기", ("static_languages",)),
+        (r"그중 \*\*(\d+)개\*\*는 전담 정적 분석기", ("static_languages",)),
         (r"Docker 이미지에는 그중 \*\*(\d+)개\*\* 언어의 분석기가", ("image_languages",)),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
@@ -399,8 +408,10 @@ _README_NUMBER_SENTENCES = {
 # 두 언어 목록의 머리 — 머리 뒤 첫 코드 조각(`a · b · …`)이 그 무리다.
 # Labels of the two language lists; the first code span after each is that group.
 _README_LANGUAGE_LISTS = {
-    "README.md": {"image": "Analyzed by the Docker image:", "optional": "Only with an optional analyzer you install:"},
-    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "선택 분석기를 따로 깔아야 분석하는 언어:"},
+    "README.md": {"image": "Analyzed by the Docker image:", "optional": "Only with an optional analyzer you install:",
+                  "generic": "Seen only by Semgrep's generic rules, so the score is marked unreliable:"},
+    "README.ko.md": {"image": "Docker 이미지가 분석하는 언어:", "optional": "선택 분석기를 따로 깔아야 분석하는 언어:",
+                     "generic": "Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:"},
 }
 
 
@@ -459,7 +470,9 @@ def test_readme_static_language_lists_match_the_analyzers(readme):
     _readme_facts()
     text = (_ROOT / readme).read_text(encoding="utf-8")
     for group, label in _README_LANGUAGE_LISTS[readme].items():
-        assert readme_language_list(text, label) == _STATIC_LANGUAGE_SETS[group], f"{readme} · {label}"
+        # 무리가 비면 README 에도 그 목록이 없어야 한다 / an empty group means the README drops that list
+        expected = _STATIC_LANGUAGE_SETS[group] or None
+        assert readme_language_list(text, label) == expected, f"{readme} · {label}"
 
 
 def test_the_language_list_check_catches_a_language_in_the_wrong_group():
@@ -490,7 +503,9 @@ def unregistered_numbers(text: str, sentences, facts: dict[str, int]) -> list[st
     spans += [m.span() for m in _UNRELATED_NUMBER.finditer(text)]
     found = []
     for value in sorted({v for v in facts.values() if v >= _CLOSURE_FLOOR}):
-        for m in re.finditer(rf"(?<![\d.]){value}(?![\d.%])", text):
+        # 소수(3.12 · .5)와 백분율만 뺀다 — 문장 끝 마침표(«89.») 는 수의 일부가 아니다
+        # skip decimals and percentages only; a sentence-final period is not part of the number
+        for m in re.finditer(rf"(?<!\d)(?<!\d\.){value}(?!\d|\.\d|%)", text):
             if not any(start <= m.start() < end for start, end in spans):
                 found.append(f"{value} — {text.count(chr(10), 0, m.start()) + 1}행")
     return found
@@ -514,6 +529,9 @@ def test_the_closure_catches_an_unregistered_sentence():
     text = (_ROOT / "README.md").read_text(encoding="utf-8")
     cap = facts["no_ai_cap"]
     assert unregistered_numbers(text + f"\nScores top out near {cap} here.\n", sentences, facts)
+    assert unregistered_numbers(text + f"\nWithout a key, the best possible score is {cap}.\n", sentences, facts)
+    assert unregistered_numbers(text + f"\nThe default approve threshold is {facts['approve']}.\n", sentences, facts)
+    assert unregistered_numbers(text + f"\nPython 3.{cap} and {cap}% are not scores.\n", sentences, facts) == []
     assert unregistered_numbers(text + "\nNeeds Node.js 75 or later.\n", sentences, facts) == []
     ko = (_ROOT / "README.ko.md").read_text(encoding="utf-8")
     ko_sentences = _README_NUMBER_SENTENCES["README.ko.md"]
@@ -526,3 +544,28 @@ def test_the_closure_catches_an_unregistered_sentence():
     wrong = text.replace(b_row, f"| **B** | {facts['grade_b_min']} – {facts['grade_b_max'] - 1} |")
     assert wrong != text
     assert any(w.startswith("grade_b_max:") for w in _readme_number_mismatches(wrong, sentences, facts))
+
+
+def test_warning_deductions_can_drain_the_whole_code_quality_part():
+    """README 는 warning 감점에 상한을 적지 않는다 — warning 만으로 코드 품질 점수가 0 까지 내려가야 그 문장이 참이다.
+    The README states no cap on warning deductions; warnings alone must be able to drain the code-quality part."""
+    from src.analyzer.io.static import StaticAnalysisResult  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.analyzer.pure.registry import AnalysisIssue, Category, Severity  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.scorer.calculator import calculate_score  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    warning = AnalysisIssue(tool="t", severity=Severity.WARNING, message="m", category=Category.CODE_QUALITY)
+    drained = calculate_score([StaticAnalysisResult(filename="a.py", issues=[warning] * 500)])
+    assert calculate_score([]).code_quality_score > 0
+    assert drained.code_quality_score == 0
+
+
+def test_gate_defaults_agree_between_the_table_and_a_repository_without_settings():
+    """README 의 게이트 기본값은 하나다 — 저장 모델 기본값과 설정 행이 없는 저장소가 쓰는 기본값이 같아야 참이다.
+    The README gives one set of gate defaults; the column defaults and the no-row defaults must agree."""
+    from src.config_manager.manager import RepoConfigData  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.models.repo_config import RepoConfig  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    no_row = RepoConfigData(repo_full_name="demo/app")
+    columns = RepoConfig.__table__.c
+    names = ("approve_threshold", "reject_threshold", "merge_threshold")
+    assert {n: getattr(no_row, n) for n in names} == {n: columns[n].default.arg for n in names}

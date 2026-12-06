@@ -164,7 +164,7 @@ Railway 프로젝트든 원하는 곳에서 돌아가며, GitHub 과 Anthropic �
 <tr>
 <td>라이트</td>
 <td>파스텔</td>
-<td>Catppuccin(테마 메뉴에는 <i>Developer</i> 로 나옵니다) — 테마 화면은 영어 UI 로, 위의 화면들은 다크 테마로 찍었습니다</td>
+<td>Catppuccin(테마 메뉴에는 <i>개발자</i> 로 나옵니다) — 위의 화면들은 다크 테마로 찍었습니다</td>
 </tr>
 </table>
 
@@ -207,14 +207,14 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 | 채널 | 받는 내용 | 켜는 방법 |
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
 | **Discord** · **Slack** | 같은 요약을 embed · attachment 로 | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
-| **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
+| **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(제목 · 본문 · 작성자 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
 | **GitHub 커밋 코멘트** | 푸시의 커밋에 남기는 리뷰 | 설정 페이지의 스위치 |
 | **GitHub 이슈** | 낮은 점수나 bandit HIGH 지적에 여는 이슈 | 설정 페이지의 스위치 |
 
-점수를 믿기 어려울 때(정적 분석 미완료, AI 리뷰 없음 · 실패)는 모든 채널이 같은 경고를 함께
+점수를 믿기 어려울 때(정적 분석 미완료, 분석기가 없거나 범용 스캐너만 본 언어, AI 리뷰 없음 · 실패)는 모든 채널이 같은 경고를 함께
 싣습니다. 채널은 서로 독립적이라, 웹훅 하나가 실패하기 시작해도 나머지 채널은 정상적으로 전달됩니다.
 
 <p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
@@ -392,8 +392,8 @@ AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱�
 
 <br>
 
-Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **25개**는 정적 분석기까지 붙어
-있고, Docker 이미지에는 그중 **18개** 언어의 분석기가 들어 있습니다.
+Claude 는 **49개 언어**를 각각의 체크리스트로 리뷰합니다. 그중 **22개**는 전담 정적 분석기까지 붙어
+있고, Docker 이미지에는 그중 **14개** 언어의 분석기가 들어 있습니다.
 등록된 분석기는 모두 **24종**이고, 그중 **16종**이 위에서 말한 필수 설치분입니다.
 나머지는 해당 바이너리가 `PATH` 에 있을 때만 동작합니다.
 
@@ -403,11 +403,14 @@ Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는
 [docs/STATE.md](docs/STATE.md) 에 있습니다.
 
 Docker 이미지가 분석하는 언어:
-`c · cpp · csharp · dockerfile · go · java · javascript · kotlin · python · ruby · scala · shell ·
-solidity · sql · swift · terraform · typescript · yaml`
+`c · cpp · dockerfile · go · javascript · kotlin · python · ruby · shell · solidity · sql · terraform ·
+typescript · yaml`
 
 선택 분석기를 따로 깔아야 분석하는 언어:
-`css · dart · html · php · powershell · protobuf · rust`
+`css · dart · html · php · powershell · protobuf · rust · swift`
+
+Semgrep 범용 규칙만 봐서 점수가 «신뢰 낮음» 으로 표시되는 언어:
+`csharp · java · scala`
 
 </details>
 
@@ -450,7 +453,7 @@ flowchart TD
 | 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼습니다 — 점수가 전부를 보지 못했습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
 | 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
-| 변경이 **민감한 경로**에 닿음 (머지만) | 워크플로 · 마이그레이션 · Dockerfile · 의존성 매니페스트 · 비밀값처럼 보이는 파일 |
+| 변경이 **민감한 경로**에 닿음 (머지만) | 이름이 auth · session · login · token · password · permission · secret 등인 파일과 `auth/` 폴더, 모든 `main.py`, CI 워크플로 · 마이그레이션 · Dockerfile · `.dockerignore`, 의존성 매니페스트와 빌드 설정, SCAManager 자체 보안 파일 목록 |
 | 선택 기능인 **2차 검증기**가 반대 (머지만) | `OPENAI_API_KEY` 를 설정하면 머지 전에 다른 모델이 변경과 리뷰를 한 번 더 봅니다 |
 
 <details>
@@ -743,7 +746,7 @@ flowchart LR
     app -- "리뷰 코멘트 · .scamanager/ 커밋(비공개 저장소) ·<br/>켜 두면 승인 · 머지" --> gh["GitHub"]
     app -- "점수 · 지적사항 · 리뷰 본문" --> db[("본인의 PostgreSQL")]
     app -- "diff · 인사이트용 분석 요약" --> an["Anthropic"]
-    app -- "점수 · 등급 · AI 요약 · 지적" --> ch["켜 두신 채널"]
+    app -- "채널 표에 적힌 것" --> ch["켜 두신 채널"]
     app -.->|"선택 검증기를 켤 때만"| oa["OpenAI"]
 ```
 

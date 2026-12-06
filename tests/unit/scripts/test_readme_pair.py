@@ -4,6 +4,7 @@ The two READMEs: every image path resolves, and the Korean one points at the Kor
 README 의 그림은 캡처 스크립트가 다시 찍으면서 이름이 바뀔 수 있다. 깨진 경로는 GitHub 에서 빈 상자로만 보여
 리뷰에서 놓치기 쉽다. 한글판이 영문 그림(`x.png`)을 가리키면 글은 한국어인데 화면은 영어가 된다.
 """
+import hashlib
 import re
 from pathlib import Path
 
@@ -13,13 +14,17 @@ ROOT = Path(__file__).resolve().parents[3]
 _READMES = ("README.md", "README.ko.md")
 # `![..](경로)` · `<img src="경로">` · `<source srcset="경로">` — 첫 번째 주소만(srcset 의 크기 표기는 버린다)
 # markdown images, <img src> and <source srcset> (first URL only)
+# 태그 속성 — 따옴표 값은 통째로 건너뛴다(alt 안의 `>` 에서 태그가 끝나지 않게)
+# tag attributes; quoted values are skipped whole so a `>` inside alt does not end the tag
+_ATTRS = r"""(?:[^>"']|"[^"]*"|'[^']*')*?"""
 _IMAGE = re.compile(
-    r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
-    r"|<img\b[^>]*?\bsrc\s*=\s*(?:[\"']([^\"']+)[\"']|([^\s>\"']+))"
-    r"|<source\b[^>]*?\bsrcset\s*=\s*[\"']([^\"'\s,]+)",
+    r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+    r"|<img\b" + _ATTRS + r"\bsrc\s*=\s*(?:[\"']([^\"']+)[\"']|([^\s>\"']+))"
+    r"|<source\b" + _ATTRS + r"\bsrcset\s*=\s*[\"']([^\"'\s,]+)",
     re.IGNORECASE,
 )
-_FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+# 코드 블록 — ``` 와 ~~~ 둘 다, 연 표시로 닫는다 / fenced code, backticks or tildes, closed by the same marker
+_FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
 # HTML 주석 — GitHub 가 그리지 않는다. 줄 수를 지키려고 줄바꿈만 남긴다.
 # HTML comments are not rendered; keep their newlines so line-based readers stay aligned.
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -71,20 +76,59 @@ def outline_tokens(text: str) -> list[str]:
     """골격 — 문서 순서대로 `##` · `###` · `mermaid` · `img:<경로>`(한글 변형 표기 `.ko` 는 지운다). 코드 블록 안은
     mermaid 여는 줄 말고는 보지 않는다. 두 판이 같은 순서로 같은 것을 놓았는지 견줄 때.
     Ordered outline: headings, mermaid blocks and image slots, with the `.ko` infix normalised."""
-    tokens, in_fence = [], False
+    tokens: list[str] = []
+    fence = None
+    heading_at, print_ = None, _SectionPrint()
     for line in _drop_comments(text).splitlines():
-        if line.lstrip().startswith("```"):
-            if not in_fence and re.fullmatch(r"```mermaid\s*", line.strip()):
-                tokens.append("mermaid")
-            in_fence = not in_fence
+        stripped = line.strip()
+        if fence:
+            fence = None if stripped.startswith(fence) else fence
             continue
-        if in_fence:
+        opener = re.match(r"(```|~~~)(\S*)", stripped)
+        if opener:
+            fence = opener.group(1)
+            print_.fences.append(opener.group(2) or "-")
+            if opener.group(2) == "mermaid":
+                tokens.append("mermaid")
             continue
         heading = re.match(r"(#{2,3}) ", line)
         if heading:
+            if heading_at is not None:
+                tokens[heading_at] += print_.digest()
+            heading_at, print_ = len(tokens), _SectionPrint()
             tokens.append(heading.group(1))
+            continue
+        print_.read(line)
         tokens += ["img:" + _KO_INFIX.sub(r"\1", ref) for ref in image_refs(line)]
+    if heading_at is not None:
+        tokens[heading_at] += print_.digest()
     return tokens
+
+
+class _SectionPrint:
+    """절의 언어 중립 지문 — 코드 블록 언어 · 표 줄 수 · 링크 대상(그림 · 페이지 안 앵커 제외) · 인라인 코드.
+    번역은 바꾸지 않고, 절을 맞바꾸거나 다른 절로 갈아 끼우면 바뀐다. 넷 다 없는 절은 수준으로만 견준다.
+    A language-neutral fingerprint of a section: code-block languages, table rows, link targets, inline code."""
+
+    def __init__(self):
+        self.fences: list[str] = []
+        self.rows = 0
+        self.links: set[str] = set()
+        self.inline: set[str] = set()
+
+    def read(self, line: str) -> None:
+        stripped = line.strip()
+        if stripped.startswith("|") and not re.match(r"\|\s*:?-", stripped):
+            self.rows += 1
+        targets = re.findall(r"(?<!!)\[[^\]]*\]\(([^)\s]+)", line) + re.findall(r'<a\b[^>]*\bhref="([^"]+)"', line)
+        self.links |= {target for target in targets if not target.startswith("#")}
+        self.inline |= set(re.findall(r"`([^`]+)`", line))
+
+    def digest(self) -> str:
+        if not (self.fences or self.rows or self.links or self.inline):
+            return ""
+        raw = repr((self.fences, self.rows, sorted(self.links), sorted(self.inline)))
+        return "@" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
 
 
 _KO_INFIX = re.compile(r"\.ko(\.[a-z0-9]+)$")
@@ -128,6 +172,12 @@ def test_detectors_catch_a_wrong_reference(tmp_path):
     # an English-only shot with no Korean sibling, and another locale, are caught too
     assert unmarked_non_korean_images('<img src="docs/readme/theme-light.png">') == ["docs/readme/theme-light.png"]
     assert unmarked_non_korean_images("![일본어](docs/readme/dashboard.ja.png)") == ["docs/readme/dashboard.ja.png"]
+    # alt 안의 `>` 뒤에 숨은 영문 그림도 잡는다 / an English image behind a `>` in alt is caught too
+    hidden = '<img alt="설정 > 게이트" src="docs/readme/settings.png">'
+    assert unmarked_non_korean_images(hidden) == ["docs/readme/settings.png"]
+    assert missing_images(hidden, tmp_path) == ["docs/readme/settings.png"]
+    # ~~~ 코드 블록 안의 그림은 그림이 아니다 / an image inside a tilde fence is not an image
+    assert image_refs("~~~\n![x](docs/readme/x.png)\n~~~\n") == []
     gone = '<picture><source srcset="docs/readme/gone.png" media="(x)"><img src="docs/readme/dashboard.ko.png"></picture>'
     assert missing_images(gone, tmp_path) == ["docs/readme/gone.png"]
     # 일부러 다른 언어 화면을 보이는 줄은 표식으로 뺀다 — 표식이 없는 같은 줄은 잡힌다
@@ -147,8 +197,12 @@ def test_both_readmes_have_the_same_outline():
     Both READMEs share one ordered outline: headings, diagrams and image slots, `.ko` names normalised."""
     for name in _READMES:
         text = _text(name)
-        kinds = {token.split(":", 1)[0] for token in outline_tokens(text)}
+        tokens = outline_tokens(text)
+        kinds = {token.split(":", 1)[0].split("@", 1)[0] for token in tokens}
         assert kinds == {"##", "###", "mermaid", "img"}, f"{name} 골격의 한 축이 비었다 — 계기가 비었다: {kinds}"
+        # 절 지문이 실제로 붙었다 — 지문 없는 머리만 남으면 절 맞바꿈을 못 본다
+        # section fingerprints are present; without them swapped sections go unseen
+        assert sum("@" in token for token in tokens) > len([t for t in tokens if t.startswith("#")]) // 2, name
         # 줄 단위로 읽은 그림 수가 문서 전체에서 찾은 그림 수와 같다 — 여러 줄에 걸친 태그를 놓치지 않았다
         # the per-line reading found every image the whole-text reading found
         assert sum(t.startswith("img:") for t in outline_tokens(text)) == len(image_refs(text)), name
@@ -160,13 +214,31 @@ def test_outline_tokens_catch_order_and_variant():
     코드 블록 안의 `##` 는 머리가 아니다."""
     base = ("## a\n![x](docs/readme/x.png)\n### b\n```mermaid\nflowchart LR\n```\n"
             '<img src="docs/readme/y.png">\n```bash\n## not a heading\n```\n')
-    assert outline_tokens(base) == ["##", "img:docs/readme/x.png", "###", "mermaid", "img:docs/readme/y.png"]
+    assert [token.split("@")[0] for token in outline_tokens(base)] == [
+        "##", "img:docs/readme/x.png", "###", "mermaid", "img:docs/readme/y.png"]
     assert outline_tokens(base.replace("x.png", "x.ko.png")) == outline_tokens(base)
     swapped = base.replace("x.png", "TMP").replace("y.png", "x.png").replace("TMP", "y.png")
     assert outline_tokens(swapped) != outline_tokens(base)
     moved = base.replace("### b\n", "").replace("## a\n", "## a\n### b\n")
     assert outline_tokens(moved) != outline_tokens(base)
     assert outline_tokens(base.replace("x.png", "x.ja.png")) != outline_tokens(base)
+
+
+def test_outline_sees_two_sections_swapped():
+    """절 지문 — 같은 수준의 절 둘을 맞바꾸거나 한 절을 다른 내용으로 갈아 끼우면 골격이 달라진다. 머리 글만 번역하면 같다.
+    Swapped or replaced same-level sections change the outline; translating a heading does not."""
+    docker = "### Docker\n```bash\ndocker build .\n```\n"
+    railway = "### Railway\nSet `APP_BASE_URL` in the [dashboard](docs/deploy.md).\n"
+    settings = "### Settings\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+    base = "## Run\n" + docker + railway + settings
+    assert outline_tokens(base.replace("### Docker", "### 도커")) == outline_tokens(base)
+    assert outline_tokens("## Run\n" + railway + docker + settings) != outline_tokens(base)
+    assert outline_tokens("## Run\n" + docker + settings + railway) != outline_tokens(base)
+    assert outline_tokens(base.replace("`APP_BASE_URL`", "`DATABASE_URL`")) != outline_tokens(base)
+    assert outline_tokens(base.replace("| 1 | 2 |\n", "")) != outline_tokens(base)
+    # ~~~ 다이어그램도 다이어그램이고, ~~~ 안의 머리는 머리가 아니다 / tilde fences count, and hide headings
+    tilde = "## a\n~~~mermaid\nflowchart LR\n~~~\n~~~\n## not a heading\n~~~\n"
+    assert [token.split("@")[0] for token in outline_tokens(tilde)] == ["##", "mermaid"]
 
 
 def test_an_unquoted_image_source_is_read():
@@ -186,6 +258,11 @@ _IMAGE_FORMS = [
     ('<source media="(prefers-color-scheme: dark)" srcset="docs/readme/f.svg 2x, docs/readme/g.svg">',
      "docs/readme/f.svg"),
     ("<IMG SRC=docs/readme/h.png>", "docs/readme/h.png"),
+    ('<img alt="Settings > Gate" src="docs/readme/i.png">', "docs/readme/i.png"),
+    ("<img alt='a > b' width=\"50%\" src='docs/readme/j.png'>", "docs/readme/j.png"),
+    ("![Gate](docs/readme/k.png 'the gate')", "docs/readme/k.png"),
+    ("![Gate](docs/readme/l.png (the gate))", "docs/readme/l.png"),
+    ('<picture><source srcset="docs/readme/m.svg" media="(x > 1)"></picture>', "docs/readme/m.svg"),
 ]
 
 
