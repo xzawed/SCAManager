@@ -468,11 +468,13 @@ def memory_hook_warning(memory_dir: Path) -> str | None:
     if not (memory_dir / "tools" / "hooks" / "pre-commit").is_file():
         return None
     try:
+        # 값이 비ASCII 일 수 있다 — 로케일(cp949)로 읽다 넘어지면 경고가 판정을 바꾼다
+        # The value may be non-ASCII; decoding with the locale codec must not crash the check
         res = subprocess.run(["git", "-C", str(memory_dir), "config", "--get", "core.hooksPath"],
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     except (OSError, subprocess.SubprocessError):
         res = None
-    if res is not None and res.stdout.strip() == "tools/hooks":
+    if res is not None and (res.stdout or "").strip() == "tools/hooks":
         return None
     return ("⚠️ 메모리 리포 색인 상한 훅이 이 PC 에 설치되지 않았다 — 사용자에게 `!` 로 부탁한다:\n"
             f'   git -C "{memory_dir.as_posix()}" config core.hooksPath tools/hooks')

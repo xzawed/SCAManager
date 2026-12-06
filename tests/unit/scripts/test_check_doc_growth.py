@@ -205,6 +205,26 @@ def test_missing_claude_md_is_red(repo):
     assert "CLAUDE.md" in proc.stdout and "못 잰다" in proc.stdout, proc.stdout
 
 
+@pytest.mark.parametrize("shape", ["symlink", "directory"])
+def test_a_claude_md_that_is_not_a_regular_file_is_red(repo, shape):
+    """`CLAUDE.md` 가 symlink · 디렉토리면 `git show` 가 링크 대상 문자열 · 트리 목록을 내준다 — 그 길이는 상한과 무관하니
+    일반 파일이 아니면 못 잰 것이다(claim-review 반례: `AGENTS.md` 6,000자를 가리키는 링크가 «9자 · 상한 안» 으로 통과)."""
+    root, base = repo
+    big = "가" * 6000 + "\n"
+    _git(root, "rm", "-q", "CLAUDE.md")
+    if shape == "symlink":
+        _commit(root, {"AGENTS.md": big})
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=root, input="AGENTS.md",
+                              check=True, capture_output=True, text=True).stdout.strip()
+        _git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},CLAUDE.md")
+        _git(root, "commit", "-q", "-m", "link")
+    else:
+        _commit(root, {"CLAUDE.md/big.md": big})
+    proc = _run(root, base, f"doc-growth: {_REASON}\n")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "CLAUDE.md" in proc.stdout and "못 잰다" in proc.stdout, proc.stdout
+
+
 # ── 1. 범위가 회고가 잰 묶음과 같다 ───────────────────────────────────────
 
 # witness-corpus: 총량에 드는 추적 문서 — 빼는 목록이 알아보지 못해야 할 실제 경로(git ls-files 11-16)

@@ -76,8 +76,13 @@ def counts(path: str) -> bool:
 
 
 def claude_md_chars(rev: str) -> int | None:
-    """그 커밋의 `CLAUDE.md` 글자 수 — 없으면 None(0 이 아니다). / Characters of CLAUDE.md at rev, None if absent."""
-    if not _git("ls-tree", "--name-only", rev, "--", "CLAUDE.md").strip():
+    """그 커밋의 `CLAUDE.md` 글자 수 — 일반 파일로 없으면 None(0 이 아니다).
+
+    symlink · 디렉토리면 `git show` 가 링크 대상 문자열 · 트리 목록을 내주니 재지 않는다.
+    Characters of CLAUDE.md at rev; None unless it is a regular file (a symlink or a tree would measure the wrong text).
+    """
+    mode = _git("ls-tree", rev, "--", "CLAUDE.md").partition(" ")[0]
+    if mode not in ("100644", "100755"):
         return None
     return len(_git("show", f"{rev}:CLAUDE.md"))
 
@@ -86,7 +91,7 @@ def _claude_md_within_cap(rev: str) -> bool:
     """`CLAUDE.md` 상한 판정 — 총량 · 사유 줄 · PR 맥락보다 먼저. / The CLAUDE.md cap, checked before everything else."""
     chars = claude_md_chars(rev)
     if chars is None:
-        print(f"🔴 CLAUDE.md 를 못 잰다 — {rev} 에 없다(상한 판정 불가 · fail-closed)")
+        print(f"🔴 CLAUDE.md 를 못 잰다 — {rev} 에 일반 파일로 없다(없음 · symlink · 디렉토리 — 상한 판정 불가 · fail-closed)")
         return False
     if chars > CLAUDE_MD_CAP:
         print(f"🔴 CLAUDE.md {chars:,}자 — 상한 {CLAUDE_MD_CAP:,}자를 넘었다(매 세션 읽히는 파일)")

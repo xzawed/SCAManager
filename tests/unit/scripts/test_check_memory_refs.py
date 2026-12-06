@@ -946,3 +946,20 @@ def test_session_start_shows_the_hook_warning_without_failing(tmp_path, monkeypa
     after = mod.main(project_root=root, advisory=False)
     assert "core.hooksPath tools/hooks" not in capsys.readouterr().out
     assert before == after
+
+
+def test_hook_warning_survives_a_git_answer_it_cannot_decode(tmp_path, monkeypatch):
+    """git 답을 못 읽으면(디코드 실패 → `stdout` None) 넘어지지 않고 경고한다 — 경고가 세션 시작 · pre-commit 판정을 바꾸지 않는다."""
+    mem = _hooked_mem(tmp_path)
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: subprocess.CompletedProcess(args, 0, stdout=None, stderr=None))
+    assert "core.hooksPath tools/hooks" in mod.memory_hook_warning(mem)
+
+
+def test_a_non_ascii_hooks_path_is_read_without_breaking_the_check(tmp_path):
+    """비ASCII `core.hooksPath`(한글 사용자 폴더의 전역 훅 경로 등)도 읽는다 — cp949 로케일 Windows 에서 디코드가 실패해
+    넘어졌다(UTF-8 로케일에서는 고치기 전에도 초록이다)."""
+    mem = _hooked_mem(tmp_path)
+    subprocess.run(["git", "config", "core.hooksPath", "C:/Users/홍길동/.githooks"], cwd=mem, check=True,
+                   capture_output=True)
+    assert "core.hooksPath tools/hooks" in mod.memory_hook_warning(mem)
