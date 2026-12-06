@@ -31,6 +31,7 @@ A path existing does not make a sentence true: these are the values no existing 
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
 import os
 import re
@@ -1052,9 +1053,14 @@ def test_a_contract_the_image_cannot_compile_gets_no_analyzer(readme):
 
 
 def test_the_no_analyzer_check_flips():
-    """뒤집기 — 범용 분석기가 solidity 를 받게 바꾸면 잡는다 / a generic analyzer taking solidity is caught."""
-    from src.analyzer.io.tools.semgrep import _SemgrepAnalyzer  # noqa: PLC0415  # pylint: disable=import-outside-toplevel,protected-access
-
+    """뒤집기 — 범용 분석기가 solidity 를 받게 바꾸면 잡는다. import 한 클래스가 아니라 레지스트리가 쥔 인스턴스를
+    바꾼다 — 다른 시험이 분석기 모듈을 다시 불러오면 그 클래스는 레지스트리 인스턴스의 클래스와 다른 객체다.
+    Flip: a generic analyzer taking solidity is caught (patch the registry's instances, not a re-importable class)."""
     assert conditional_languages_with_a_fallback() == set()
-    with mock.patch.object(_SemgrepAnalyzer, "SUPPORTED_LANGUAGES", _SemgrepAnalyzer.SUPPORTED_LANGUAGES | {"solidity"}):
+    scanners = [a for a in _LANGUAGE_INPUTS["generic"] if hasattr(a, "SUPPORTED_LANGUAGES")]
+    assert scanners, "범용 분석기를 못 찾았다 — 계기가 비었다"
+    with contextlib.ExitStack() as stack:
+        for scanner in scanners:
+            stack.enter_context(mock.patch.object(scanner, "SUPPORTED_LANGUAGES",
+                                                  scanner.SUPPORTED_LANGUAGES | {"solidity"}, create=True))
         assert "solidity" in conditional_languages_with_a_fallback()
