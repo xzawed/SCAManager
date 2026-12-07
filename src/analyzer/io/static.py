@@ -93,8 +93,10 @@ def _binary_is_absent(tool: str) -> bool:
     - `slither.py::    def is_enabled(self, ctx: AnalyzeContext) -> bool:` = which 통과 뒤 **설치된 solc 아티팩트와 pragma** 까지 본다
       → 바이너리는 있고 **이 파일을 못 도는** 것이다. 조달은 멀쩡하다.
 
-    둘을 합치면 후자가 조달 회귀로 승격돼 auto-merge 가 막힌다 — 고칠 것이 없는데.
-    `PROVISIONED_ANALYZERS` 안 도구일수록 그 오판의 폭발 반경이 크다.
+    둘을 합치면 후자가 조달 회귀로 오판된다 — 조달은 멀쩡한데.
+    `PROVISIONED_ANALYZERS` 안 도구일수록 그 오판의 폭발 반경이 크다. 후자는 조달 회귀가 아니고,
+    그 파일에 다른 분석기가 하나도 돌지 않았고 운영자가 그 파일의 분석기를 끄지 않았을 때만
+    `analyze_file` 이 «이 파일 미분석» 으로 따로 `incomplete` 를 세운다.
 
     🔴 「이 파일엔 정책상 해당 없음」은 여기가 아니라 `supports` 다(실측: `is_enabled` 가
     정책 술어를 읽는 어댑터는 **0개**). `python.py::        return ctx.language == "python" and not ctx.is_test` 가 그 자리를 보여준다 —
@@ -156,7 +158,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     커버리지 판정 3 축을 분리해 센다 — 셋이 섞이면 "안 돌았다" 의 사유를 구별할 수 없다:
       - `supported` : 이 언어를 지원한다고 선언한 분석기 수 (0 = 제품이 이 언어를 커버 안 함)
       - `ran`       : 실제로 실행된 수
-      - `opted_out` : 운영자가 `disabled_tools` 로 끈 수 (의도된 미분석)
+      - `opted_out` : 운영자가 `disabled_tools` 로 끈 수 (의도된 미분석 — 바이너리 판정보다 먼저 센다)
     """
     disabled = getattr(ctx.repo_config, 'disabled_tools', None) or []
     ran = opted_out = supported = 0
@@ -170,17 +172,24 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             continue
         supported += 1
         is_generic = getattr(analyzer, "is_generic", False)
-        if not analyzer.is_enabled(ctx):
-            # 바이너리 부재 = 배포 이미지에 조달되지 않음. 기록만 하고 계속 — 승격 판정은
-            # 호출부가 한다. 🔴 조달 계약(`PROVISIONED_ANALYZERS`) 안 도구면 `ran` 과 무관하게
-            # 승격하고, 계약 밖 도구는 «실행 0개» 일 때만 `uncovered_language` 로 가시화한다.
-            # Binary absent. Record only; the caller decides — provisioned tools promote
-            # regardless of `ran`, unprovisioned ones only surface when ZERO analyzers ran.
-            result.unavailable_tools.append(analyzer.name)
-            continue
         if analyzer.name in disabled:
             # 운영자가 명시적으로 끈 것 — 의도된 opt-out. "내가 껐다" 를 결함으로 되돌려주지 않는다.
+            # 🔴 바이너리 판정보다 **먼저** 센다 — 끈 도구는 바이너리가 없어도 «못 돎» 목록에 들어가지 않으므로,
+            #    호출부의 «미완료» 판정은 끈 도구를 따로 거르지 않는다.
+            # Counted before the binary check: a disabled tool never lands in `unavailable_tools`,
+            # so the caller's incomplete judgement need not filter opt-outs itself.
             opted_out += 1
+            continue
+        if not analyzer.is_enabled(ctx):
+            # 바이너리 부재이거나, 바이너리는 있는데 이 파일을 못 돎(slither 의 solc · ktlint 의 JVM).
+            # 기록만 하고 계속 — 승격 판정은 호출부가 한다. 🔴 조달 도구의 **바이너리 부재**는 `ran` 과
+            # 무관하게 승격하고, 조달 도구가 «있는데 못 돎» 이면 실행 0개 · opt-out 0개일 때만 승격하며,
+            # 계약 밖 도구는 그때 `uncovered_language` 로 가시화만 한다.
+            # Absent binary, or present but unable to run this file. Record only; the caller decides:
+            # a missing provisioned binary promotes regardless of `ran`; a provisioned tool that cannot run
+            # this file promotes only when zero analyzers ran and none was opted out; unprovisioned ones
+            # then only surface.
+            result.unavailable_tools.append(analyzer.name)
             continue
         # 부르기 **전에** 남긴다 — 크래시한 도구의 판도 원인을 읽는 데 쓴다.
         # Recorded before the call: a crashed tool's version still explains the failure.
@@ -298,12 +307,13 @@ def analyze_file(  # pylint: disable=too-many-locals
     # 하나가 없다고 영구 차단하면 과차단이다(경계는 "부분 미실행" 이 아니라 "전무").
     # 🔴 Promote only when ZERO analyzers ran AND the reason was an absent binary. Zero executions is
     # indistinguishable from "no issues" (= full 45/45 static marks) and reached auto-merge.
-    # 🔴 `opted_out == 0` 조건 (Grok claim-review P1) — `is_enabled()` 는 "바이너리 부재" 와
-    # "이 파일엔 해당 없음"(예: bandit 은 테스트 파일에서 False)을 **구별하지 않는다**. 운영자가
-    # 나머지 도구를 disabled_tools 로 끈 상태면 `ran==0` 이 의도된 결과인데 이를 결함으로
-    # 되돌려주게 된다(Grok 재현). 명시적 opt-out 이 하나라도 있으면 승격하지 않는다.
-    # 🔴 is_enabled() conflates "binary absent" with "not applicable here"; skip promotion when the
-    # operator explicitly disabled tools, otherwise their own opt-out is reported back as a defect.
+    # 🔴 `ran == 0` 갈래의 `opted_out == 0` 조건 — 운영자가 이 파일을 보는 분석기를 하나라도 끄면
+    # `ran==0` 은 운영자가 줄인 분석이라 결함으로 되돌려주지 않는다. 남은 조달 분석기가 이 파일을
+    # 못 돌아도 그렇다(예: semgrep 을 끈 저장소의 Kotlin — 이미지에 JVM 이 없다). 새 벽을 세우지
+    # 않는다는 설계 결정이고 `test_opting_out_of_an_analyzer_this_file_relies_on_does_not_block` 이
+    # 지킨다. 조달 회귀(아래 `provisioned_missing`)는 이 조건과 무관하다.
+    # 🔴 When the operator disabled any analyzer for this file, zero analyzers is their reduced
+    # analysis, not a defect, even if a remaining provisioned tool cannot run this file.
     # 🔴 미커버 언어 기록 — **차단하지 않는다** (사용자 결정: 가시화만).
     # 인식 언어의 **절반 가까이**(lua·perl·haskell·r·julia·elm·erlang·zig·ocaml·graphql·toml·xml 등)는
     # 지원 분석기가 **애초에 등록돼 있지 않다**(수치는 적지 않는다 — 언어 맵과 REGISTRY 가
@@ -333,14 +343,16 @@ def analyze_file(  # pylint: disable=too-many-locals
     # `score_is_unreliable()` False → `auto_merge.py` 의 incomplete 차단 미발동.
     # 결과: 그 세 언어 PR 이 **전용 분석기 0회 실행**으로 정적 만점을 받고 auto-merge 에 도달.
     #
-    # 🔴 `opted_out == 0` 은 유지한다 — 운영자가 명시적으로 끈 것을 결함으로 되돌려주면 안 된다.
+    # 🔴 운영자가 끈 도구는 `_run_analyzers` 가 먼저 opt-out 으로 세서 여기 오지 않는다 — 결함으로 되돌려주지 않는다.
+    #    다른 도구를 끈 것(`opted_out`)은 이 도구가 돌지 않았다는 사실을 덮지 않으므로 조건에 넣지 않는다.
     # A provisioned tool going missing is a deployment regression regardless of what else ran;
-    # the `ran == 0` gate only ever protected *optional* tools.
+    # the `ran == 0` gate only ever protected *optional* tools. Disabled tools never reach this list,
+    # and opting out of *another* tool does not excuse this one.
     provisioned_missing = [
         t for t in result.unavailable_tools
         if t in PROVISIONED_ANALYZERS and _binary_is_absent(t)
     ]
-    if provisioned_missing and opted_out == 0:
+    if provisioned_missing:
         result.incomplete = True
         logger.warning(
             "provisioned analyzer missing for %s (language=%s, ran=%d) — %s",
@@ -359,13 +371,26 @@ def analyze_file(  # pylint: disable=too-many-locals
         #
         # 갈라치는 기준은 **의도**다:
         #   · 조달 대상인데 없다 → 실제 배포 회귀 → incomplete (**위 블록이 처리한다**)
+        #   · 조달 대상이고 바이너리도 있는데 이 파일을 못 돈다(예: 맞는 solc 가 없는 계약)
+        #     → 이 파일은 분석기 0개 = 미분석 → incomplete (**여기서 처리한다**)
         #   · 애초에 조달 대상이 아니다 → 제품 미제공 → `uncovered_language` 와 동급, 가시화만
         # 🔴 조달 회귀 판정을 여기서 **다시 하지 않는다** — 같은 로직을 두 곳에 두면 한쪽만
         #    고쳐지고 다른 쪽이 조용히 낡는다(정책 16). 위 블록이 `ran` 과 무관하게 판정하므로
-        #    여기 남는 것은 «조달 대상이 아닌 도구만 부재» 경우뿐이다.
-        # Split by procurement intent; the regression axis is decided above (independent of `ran`),
-        # so only the never-provisioned case remains here.
-        if not provisioned_missing:
+        #    여기서는 그 목록 밖의 조달 도구(«있는데 못 돎»)만 본다.
+        # Split by procurement intent; the regression axis is decided above (independent of `ran`).
+        # Here: a provisioned tool that is present but cannot run on this file leaves the file with
+        # zero analyzers — incomplete. Only never-provisioned absences are surfaced without blocking.
+        cannot_run = [
+            t for t in result.unavailable_tools
+            if t in PROVISIONED_ANALYZERS and t not in provisioned_missing
+        ]
+        if cannot_run:
+            result.incomplete = True
+            logger.warning(
+                "no analyzer ran for %s (language=%s) — provisioned but cannot run this file: %s",
+                filename, language, ", ".join(sorted(cannot_run)),
+            )
+        elif not provisioned_missing:
             # 조달 대상이 아닌 도구만 부재 — 차단하지 않고 미커버로 표면화한다.
             # Only never-provisioned tools are absent: surface as uncovered, do not block.
             result.uncovered_language = result.uncovered_language or language

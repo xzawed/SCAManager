@@ -221,7 +221,8 @@ and draws what it produces on a neutral card.
 Discord, Slack, webhook and n8n URLs must be public `https://` addresses: the settings page refuses `http://` and private or loopback IP addresses, and every send checks again that the host name does not resolve to one.
 
 Every channel carries the same warning when a score is unreliable (static analysis incomplete, a
-language no analyzer or only the generic scanner saw, AI review missing or failed). Channels are independent of one another, so a webhook that starts
+language no analyzer or only the generic scanner saw, AI review missing or failed). A file nothing analyzed
+because you turned its analyzer off gets no such warning. Channels are independent of one another, so a webhook that starts
 failing does not stop the rest from being delivered.
 
 <p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
@@ -392,8 +393,10 @@ analysis is kept but no score is stored.
 
 The static half works the same way. A fixed set of analyzers makes up a contract, and the Docker
 image installs all of them. If one of them is missing and it applies to a file in the current change, that
-analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. A run that
-could not analyze what it was given should not be able to score well.
+analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. The same
+holds when a required analyzer is installed but cannot run on a file and nothing else analyzed it —
+a Solidity contract none of the image's compilers fits — unless you turned off an analyzer that
+covers that file. A run that could not analyze what it was given should not be able to score well.
 
 <details>
 <summary><b>Language coverage</b></summary>
@@ -401,7 +404,7 @@ could not analyze what it was given should not be able to score well.
 <br>
 
 Claude reviews **49 languages**, each against its own checklist. **22** of those also have a dedicated static
-analyzer behind them, and the Docker image runs one for **12** of them, plus Solidity when its compiler fits the contract.
+analyzer behind them, and the Docker image runs one for **12** of them, plus Solidity when one of its compilers fits the contract.
 There are **24 registered analyzers**; **16** of them are the contract described above, and the rest
 run when their binary happens to be on `PATH`.
 
@@ -413,10 +416,10 @@ quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 Analyzed by the Docker image:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
-Analyzed by the Docker image only for files its one compiler can build:
+Analyzed by the Docker image only for files one of its compilers can build:
 `solidity`
 
-The image installs solc **0.8.20** only. A contract whose pragma rules that version out gets no analyzer at all — SCAManager's Semgrep step does not cover Solidity — and its score is marked unreliable.
+The image installs solc **0.4.26 · 0.5.17 · 0.6.12 · 0.7.6 · 0.8.20 · 0.8.39**. A contract whose pragma none of them satisfies gets no analyzer at all — SCAManager's Semgrep step does not cover Solidity — so its static analysis is marked **incomplete** and the gate holds back. Pin a version one of them satisfies.
 
 Only with an analyzer or runtime you install yourself:
 `css · dart · html · kotlin · php · powershell · protobuf · rust · swift`
@@ -465,7 +468,7 @@ Some results never act on GitHub, whatever the score:
 
 | The gate holds back when… | Why |
 |---|---|
-| static analysis is **incomplete** | A required analyzer was missing, timed out or failed, or GitHub could not return a changed file — the score did not see everything |
+| static analysis is **incomplete** | A required analyzer was missing, timed out or failed, a Solidity contract asked for a compiler the image does not carry, or GitHub could not return a changed file — the score did not see everything |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
 | the change touches **sensitive paths** (merge only) | In any repository, not only SCAManager's own. A name matches at any depth unless it starts with a slash, which means the repository root; letter case does not matter; *ext* stands for one extension made of letters only, and a star for any run of letters, digits, dots, dashes or underscores, possibly none. Held: `auth*.ext`, `oauth*.ext`, `oidc*.ext`, `saml*.ext`, `session*.ext`, `login*.ext`, `logout*.ext`, `token*.ext`, `jwt*.ext`, `secret*.ext`, `credential*.ext`, `password*.ext`, `passwd*.ext`, `permission*.ext`, `rbac*.ext`, `acl*.ext`; `crypto.ext`; anything under `auth/`, `alembic/`, `migration/`, `migrations/` or `/.github/workflows/`; `main.py`, `logging_config.py`, `alembic.ini`, `Dockerfile` with no suffix, `.dockerignore`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and paths shaped like SCAManager's own security files — `models/user.py`, `api/users.py`, `api/repos.py`, `api/hook.py`, `api/internal_cron.py`, `ui/routes/settings.py`, `ui/routes/add_repo.py`, `webhook/validator.py`, `webhook/providers/*.py`, `gate/telegram_gate.py`, `notifier/n8n.py`, `notifier/_http.py`, `shared/log_safety.py`, `shared/ssrf.py`, `shared/secure_compare.py`. Not held: `crypto.service.ts`, `auth.py3`, `credentials` with no extension, `pkg/.github/workflows/ci.yml`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod`, `my_secrets.py` |
@@ -723,7 +726,7 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 | A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL` |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
-| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed, timed out or failed — or GitHub could not return a changed file (rate limit, server error) | Run the Docker image, which installs the whole contract. The server log says which happened — it names an analyzer that failed, or counts the files GitHub did not return; for the latter, push again once GitHub recovers |
+| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed, timed out or failed — a Solidity contract asks for a compiler the image does not carry — or GitHub could not return a changed file (rate limit, server error) | Run the Docker image, which installs the whole contract; for a contract, pin a pragma one of the image's compilers satisfies. The server log says which happened — it names an analyzer that failed or could not run on a file, or counts the files GitHub did not return; for the latter, push again once GitHub recovers |
 | No weekly report, no merge retries | Not production mode, or `SCHEDULER_DISABLED` | Set `ENVIRONMENT=production` or an `https://` `APP_BASE_URL` |
 | The log says `DB migration timed out` or `DB migration failed` | The database is unreachable or slow at boot | Check `DATABASE_URL` and the database; use `STRICT_MIGRATION=true` to stop instead of serving |
 

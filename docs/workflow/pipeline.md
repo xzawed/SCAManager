@@ -22,7 +22,7 @@
 
 미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다.
 
-- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 전량 실패 · 도구 타임아웃 · fetch 실패.
+- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 전량 실패 · fetch 실패 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎).
 - `ai_review_truncated`(`::ai_review_truncated"`) — 입출력 절단. 점수는 유지한다.
 - `static_uncovered_languages`(`::"static_uncovered_languages": sorted({`) — 지원 분석기 없음. 차단하지 않고 가시화만.
 - `static_no_dedicated_observers`(`::def _aggregate_no_dedicated_observers`) — 지원은 되나 전담 분석기가
@@ -37,6 +37,7 @@
 2. `run` 은 `subprocess.run(..., timeout=STATIC_ANALYSIS_TIMEOUT, check=False)`. `TimeoutExpired` 는 `ctx.timed_out = True` 후 `[]` 반환(예외 금지). 비-JSON stdout 과 도구가 실패로 쓰는 종료 코드는 JSON 이 와도 `RuntimeError`(`src/analyzer/io/tools/semgrep.py::if r.returncode != 0:`).
 3. 모듈 하단 `register(...)` + `static.py` 상단 import 1줄(로드 시 자동 등록).
 4. 조달한 바이너리는 `src/analyzer/io/static.py::PROVISIONED_ANALYZERS:` 에 등재. 등재분 부재 = 배포 회귀 → `incomplete` 차단, 미등재분 부재 = 미제공 → 가시화만.
+   등재분이 바이너리는 있는데 그 파일을 못 돌아 분석기가 0개여도 `incomplete` — 단 그 파일을 보는 도구를 `disabled_tools` 로 하나라도 껐으면 올리지 않는다. 끈 도구 자체는 부재로도 세지 않는다.
 5. 새 언어면 `src/analyzer/pure/language.py::_EXTENSION_MAP:` 확장자 맵 + `review_guides/tier{N}/<lang>.py` + `src/analyzer/pure/review_guides/__init__.py::_GUIDE_MAP:` 1줄.
 6. `tests/unit/scripts/test_analyzer_provenance.py::_PROVENANCE = ` 에 `(바이너리, 조달모드, optional 사유)` 를 등재한다 — 미등재는 CI FAIL. 조달하지 않으면 `optional_absent_ok` + 사유. 바이너리 이름이 도구명과 다르면
    `src/analyzer/io/static.py::_BINARY_OVERRIDES:` 에 매핑한다 — 없으면 조달했는데 부재로 판정되고 행의 판도 null 이다.

@@ -790,6 +790,32 @@ async def test_run_static_with_timeout_incomplete_on_tool_subprocess_timeout():
     assert incomplete is True
 
 
+async def test_one_incomplete_file_in_a_mixed_batch_marks_the_run_incomplete(caplog):
+    """🔴 파일 하나만 «미완료» 여도 실행 전체가 «미완료» 다 — 나머지가 멀쩡해도.
+    로그는 원인을 타임아웃으로 단정하지 않는다(조달 분석기가 그 파일을 못 돈 경우도 여기로 온다).
+    One incomplete file among healthy ones marks the whole run incomplete, and the log does not
+    claim every incomplete file was a subprocess timeout."""
+    import logging
+    from src.analyzer.io.static import StaticAnalysisResult
+    from src.github_client.diff import ChangedFile
+    from src.worker.pipeline import _run_static_with_timeout
+
+    async def _fake(files, repo_config=None):  # pylint: disable=unused-argument
+        return [StaticAnalysisResult(filename=f.filename, incomplete=f.filename.endswith(".sol"))
+                for f in files]
+
+    files = [ChangedFile(filename="app.py", content="x = 1\n", patch="@@"),
+             ChangedFile(filename="contracts/V.sol", content="contract V {}\n", patch="@@")]
+    with patch("src.worker.pipeline._run_static_analysis", side_effect=_fake), \
+            caplog.at_level(logging.WARNING, logger="src.worker.pipeline"):
+        _results, incomplete = await _run_static_with_timeout(files)
+
+    assert incomplete is True, "파일 하나의 «미완료» 가 실행에 전파되지 않았다"
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("1/2 files had incomplete static analysis" in m for m in messages), messages
+    assert not any("subprocess timeouts" in m for m in messages), "원인을 타임아웃으로 단정했다"
+
+
 async def test_run_static_with_timeout_incomplete_when_content_fetch_failed():
     """content fetch 실패(transient 403/5xx) 파일이 있으면 incomplete=True 여야 한다 (#6 fail-closed).
 

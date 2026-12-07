@@ -4,7 +4,7 @@
 //   1) reentrancy-eth (HIGH) — 외부 호출 후 상태 변경
 //   2) tx-origin (MEDIUM) — tx.origin 인증
 //   3) weak-prng (MEDIUM) — block.timestamp/difficulty 기반 난수
-// pragma ^0.8.0 는 Railway buildCommand 사전 설치 solc 0.8.20 과 호환.
+// pragma ^0.8.0 는 이미지의 0.8 설치본(Dockerfile 의 solc-select install)이 맞춘다.
 pragma solidity ^0.8.0;
 
 contract Vulnerable {

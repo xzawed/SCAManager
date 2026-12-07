@@ -146,7 +146,7 @@ def test_the_three_tools_this_issue_names_are_provisioned(tool):
 # 두 환경이 같은 값을 가져야 하는 핀 — 계약 도구 + 그 런타임(solc·node).
 # Pins both environments must share: contracted tools plus the runtimes they need.
 _PINNED = ("hadolint", "ktlint", "tflint", "rubocop", "rubocop-ast", "golangci-lint",
-           "typescript", "eslint", "solc", "node")
+           "typescript", "eslint", "solc", "solc-default", "node")
 _RELEASE_PIN = re.compile(r"(hadolint|ktlint|tflint)/releases/download/([^/]+)/")
 
 
@@ -158,8 +158,12 @@ def _pins(text: str) -> dict:
     if (m := _GOLANGCI_RELEASE.search(text)):
         pins["golangci-lint"] = m.group(1)
     pins |= _npm_globals(text)
-    if (m := re.search(r"solc-select install (\S+)", text)):
-        pins["solc"] = m.group(1)
+    # solc 는 판을 여럿 깐다 — 첫 판만 읽으면 뒤의 판이 두 환경에서 갈려도 초록이다. 전역 기본판은 따로 읽는다.
+    # Every solc version on the install line, not just the first; the global default separately.
+    if (m := re.search(r"solc-select install((?:[ \t]+[\d.]+)+)", text)):
+        pins["solc"] = " ".join(m.group(1).split())
+    if (m := re.search(r"solc-select use (\S+)", text)):
+        pins["solc-default"] = m.group(1)
     nodes = set(re.findall(r'node-version:\s*"?(\d+)', text)) | set(re.findall(r"node_(\d+)\.x", text))
     if nodes:
         # 둘 이상이면 어느 쪽과도 같지 않게 — 한 환경 안에서 갈린 것도 red 다.
@@ -192,9 +196,12 @@ def test_pin_reader_on_planted_text():
           "golangci-lint-1.55.2-linux-amd64.tar.gz \\\n"
           "  -o /tmp/golangci-lint.tar.gz\n"
           "npm install -g 'typescript@>=6.0.3 <6.1.0'\n"
+          "solc-select install 0.4.26 0.8.20\n"
+          "solc-select use 0.8.20\n"
           'node-version: "20"\n')
     assert _pins(ci) == {"rubocop": "1.57.2", "golangci-lint": "v1.55.2",
-                         "typescript": ">=6.0.3 <6.1.0", "node": "20"}
+                         "typescript": ">=6.0.3 <6.1.0", "solc": "0.4.26 0.8.20",
+                         "solc-default": "0.8.20", "node": "20"}
     planted = "# RUN gem install rubocop -v 9.9.9\nRUN gem install rubocop -v 1.57.2\n"
     assert _pins("\n".join(run_steps(planted))) == {"rubocop": "1.57.2"}
 
@@ -353,9 +360,11 @@ def _npm_fetches(text: str) -> list[tuple[str, str]]:
 
 
 def _inexact(text: str) -> list[str]:
-    """정확한 버전이 아닌 설치 — 범위 · 메이저만 · 버전 없음. node 는 메이저 고정이 설계라 뺀다."""
+    """정확한 버전이 아닌 설치 — 범위 · 메이저만 · 버전 없음. node 는 메이저 고정이 설계라 뺀다.
+    solc 는 판 목록이라 판마다 잰다(다른 도구의 범위 표기는 공백을 품으므로 나누지 않는다)."""
     bad = {f"{tool}={spec}" for tool, spec in _pins(text).items()
-           if tool != "node" and not _EXACT.fullmatch(spec)}
+           if tool != "node"
+           and not all(_EXACT.fullmatch(part) for part in (spec.split() if tool == "solc" else [spec]))}
     bad |= {f"{name}={spec}" if spec else f"{name}(버전 없음)"
             for name, spec in _npm_fetches(text) if not _EXACT.fullmatch(spec)}
     return sorted(bad)
@@ -406,6 +415,9 @@ def test_inexact_reader_on_planted_text():
         "eslint(버전 없음)", "prettier=^3.0.0"]
     assert _inexact("sudo /usr/bin/npm install -g eslint@latest\n") == ["eslint=latest"]
     assert _inexact("npm i -g x@1.2.3#y eslint\n") == ["eslint(버전 없음)", "x=1.2.3#y"]
+    # solc 판 목록 — 판마다 정확해야 한다 / every solc version on the list must be exact
+    assert _inexact("solc-select install 0.4.26 0.8.20\nsolc-select use 0.8.20\n") == []
+    assert _inexact("solc-select install 0.4.26 0.8\n") == ["solc=0.4.26 0.8"]
 
 
 # witness-corpus: npm CLI 문서에서 레지스트리 패키지를 받는 명령 중 install 이 아닌 것 — update · exec · npx · link · install-test
