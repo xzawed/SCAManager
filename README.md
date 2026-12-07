@@ -221,7 +221,8 @@ and draws what it produces on a neutral card.
 Discord, Slack, webhook and n8n URLs must be public `https://` addresses: the settings page refuses `http://` and private or loopback IP addresses, and every send checks again that the host name does not resolve to one.
 
 Every channel carries the same warning when a score is unreliable (static analysis incomplete, a
-language no analyzer or only the generic scanner saw, AI review missing or failed). Channels are independent of one another, so a webhook that starts
+language no analyzer or only the generic scanner saw, AI review missing or failed). A file nothing analyzed
+because you turned its analyzer off gets no such warning. Channels are independent of one another, so a webhook that starts
 failing does not stop the rest from being delivered.
 
 <p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
