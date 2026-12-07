@@ -111,8 +111,12 @@ RUN python3.12 -m venv /opt/semgrep \
  && ln -s /opt/semgrep/bin/semgrep /usr/local/bin/semgrep
 
 # slither 가 Solidity 를 컴파일할 solc — solc-select 는 slither-analyzer 의 전이 의존이다.
-# The solc compiler slither needs; solc-select arrives transitively with slither-analyzer.
-RUN solc-select install 0.8.20 \
+# 0.4 ~ 0.7 은 계열마다 마지막 판, 0.8 은 기본판(0.8.20 — 분석기 오라클 시료가 고정)과 최신판.
+# pragma 를 맞추는 판이 없는 계약은 분석기가 돌지 않아 «미완료» 다.
+# The solc compilers slither needs; solc-select arrives transitively with slither-analyzer.
+# The last release of each line up to 0.7, the default 0.8.20 (the oracle sample pins it) and the newest 0.8.
+# A contract no installed version satisfies gets no analyzer and is marked incomplete.
+RUN solc-select install 0.4.26 0.5.17 0.6.12 0.7.6 0.8.20 0.8.39 \
  && solc-select use 0.8.20
 
 # npm 의존성 — Tailwind 빌드 + 런타임 eslint 분석기 설정이 리포 node_modules 를 읽는다.

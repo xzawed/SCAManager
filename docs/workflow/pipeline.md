@@ -37,6 +37,7 @@
 2. `run` 은 `subprocess.run(..., timeout=STATIC_ANALYSIS_TIMEOUT, check=False)`. `TimeoutExpired` 는 `ctx.timed_out = True` 후 `[]` 반환(예외 금지). 비-JSON stdout 과 도구가 실패로 쓰는 종료 코드는 JSON 이 와도 `RuntimeError`(`src/analyzer/io/tools/semgrep.py::if r.returncode != 0:`).
 3. 모듈 하단 `register(...)` + `static.py` 상단 import 1줄(로드 시 자동 등록).
 4. 조달한 바이너리는 `src/analyzer/io/static.py::PROVISIONED_ANALYZERS:` 에 등재. 등재분 부재 = 배포 회귀 → `incomplete` 차단, 미등재분 부재 = 미제공 → 가시화만.
+   등재분이 바이너리는 있는데 그 파일을 못 돌아 분석기가 0개여도 `incomplete`. `disabled_tools` 로 끈 도구는 어느 쪽에도 세지 않는다.
 5. 새 언어면 `src/analyzer/pure/language.py::_EXTENSION_MAP:` 확장자 맵 + `review_guides/tier{N}/<lang>.py` + `src/analyzer/pure/review_guides/__init__.py::_GUIDE_MAP:` 1줄.
 6. `tests/unit/scripts/test_analyzer_provenance.py::_PROVENANCE = ` 에 `(바이너리, 조달모드, optional 사유)` 를 등재한다 — 미등재는 CI FAIL. 조달하지 않으면 `optional_absent_ok` + 사유. 바이너리 이름이 도구명과 다르면
    `src/analyzer/io/static.py::_BINARY_OVERRIDES:` 에 매핑한다 — 없으면 조달했는데 부재로 판정되고 행의 판도 null 이다.

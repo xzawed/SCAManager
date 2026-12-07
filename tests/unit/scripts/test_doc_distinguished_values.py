@@ -446,7 +446,7 @@ _README_NUMBER_SENTENCES = {
         (r"Claude reviews \*\*(\d+) languages\*\*", ("ai_languages",)),
         (r"\*\*(\d+)\*\* of those also have a dedicated static", ("static_languages",)),
         (r"the Docker image runs one for \*\*(\d+)\*\* of them", ("image_languages",)),
-        (r"The image installs solc \*\*([\d.]+)\*\* only", ("image_solc",)),
+        (r"The image installs solc \*\*([\d. ·]+)\*\*\.", ("image_solc",)),
         # 프리셋 표 줄 — 값은 `test_the_preset_table_matches_the_settings_page` 가 설정 화면에서 잰다
         (r"(?m)^\| \*\*(?:Minimal|Standard|Strict)\*\* \|.*$", ()),
         (r"no score can exceed (\d+)", ("no_ai_cap",)),
@@ -483,7 +483,7 @@ _README_NUMBER_SENTENCES = {
         (r"\*\*(\d+)개 언어\*\*", ("ai_languages",)),
         (r"그중 \*\*(\d+)개\*\*는 전담 정적 분석기", ("static_languages",)),
         (r"Docker 이미지에서는 그중 \*\*(\d+)개\*\* 언어의 분석기가 실제로", ("image_languages",)),
-        (r"이미지는 solc \*\*([\d.]+)\*\* 하나만", ("image_solc",)),
+        (r"이미지는 solc \*\*([\d. ·]+)\*\* 를 깝니다", ("image_solc",)),
         (r"(?m)^\| \*\*(?:최소|표준|엄격)\*\* \|.*$", ()),
         (r"(\d+)점을 넘지 못합니다", ("no_ai_cap",)),
         (r"정적 분석이 깨끗하면 (\d+)점까지 올라", ("no_ai_cap",)),
@@ -509,7 +509,7 @@ _README_NUMBER_SENTENCES = {
 # Labels of the two language lists; the first code span after each is that group.
 _README_LANGUAGE_LISTS = {
     "README.md": {"image": "Analyzed by the Docker image:",
-                  "conditional": "Analyzed by the Docker image only for files its one compiler can build:",
+                  "conditional": "Analyzed by the Docker image only for files one of its compilers can build:",
                   "optional": "Only with an analyzer or runtime you install yourself:",
                   "generic": "In the Docker image, seen only by Semgrep's generic rules, so the score is marked "
                              "unreliable:"},

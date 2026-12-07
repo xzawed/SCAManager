@@ -534,7 +534,7 @@ jobs:
           #    부재 시에만 명시 설치한다. 있으면 no-op 이라 운영과 갈리지 않는다.
           # solc-select is only a transitive dep; install it explicitly if that ever breaks.
           command -v solc-select >/dev/null || pip install solc-select
-          solc-select install 0.8.20
+          solc-select install 0.4.26 0.5.17 0.6.12 0.7.6 0.8.20 0.8.39
           solc-select use 0.8.20
           # semgrep — 이미지처럼 자기 venv. 그 bin 을 PATH 에 올리지 않고 `semgrep` 만 링크한다
           # (올리면 그 venv 의 python · pip 이 앱 시험을 가린다). 실바이너리 시험이 이것을 쓴다.
@@ -695,8 +695,10 @@ jobs:
       # 🔴 목록은 코드에서, 기대 버전은 이미지 안의 Dockerfile 에서 읽는다 — 여기에 사본을 두지 않는다.
       #    ktlint 는 JVM 이 없으면 실행하지 않는다 — 어댑터도 같은 이유로 게이트한다(#1578).
       #    분석 행에 싣는 판(static_provenance)도 제품 함수 그대로 이미지 안에서 읽어 핀과 대조한다.
+      #    Dockerfile 이 까는 solc 판마다 slither 가 실제로 돌고, 설치본 밖 판을 고정한 계약은 «미완료» 다.
       # Tools come from the code and expected versions from the image's own Dockerfile: no copies here.
       # The versions recorded on analysis rows are read here with the product function too.
+      # Every solc version the Dockerfile installs runs slither; a contract pinning one outside it is incomplete.
       - name: Analyzers run as the runtime user with the pinned versions
         run: |
           docker run --rm -i scam-ci:local python - <<'PY'
@@ -708,7 +710,7 @@ jobs:
           pins = dict(re.findall(r"(hadolint|tflint)/releases/download/v([\d.]+)/", steps))
           pins |= dict(re.findall(r"gem\s+install\s+(rubocop)\s+-v\s+([\d.]+)", steps))
           pins |= {"golangci-lint": re.search(r"golangci-lint/releases/download/v([\d.]+)/", steps).group(1),
-                   "solc": re.search(r"solc-select\s+install\s+([\d.]+)", steps).group(1)}
+                   "solc": re.search(r"solc-select\s+use\s+([\d.]+)", steps).group(1)}
           for chunk in re.findall(r"npm\s+install\s+-g\s+([^&|\n]+)", steps):
               pins |= {("tsc" if n == "typescript" else n): v
                        for n, v in re.findall(r"(?<![\w/@-])(eslint|typescript)@([\d.]+)", chunk)}
@@ -738,6 +740,24 @@ jobs:
                   bad.append(f"{tool}: 분석 행에 실을 판을 못 읽었다")
               elif tool in pins and pins[tool] not in got[tool]:
                   bad.append(f"{tool}: 분석 행의 판에 핀 {pins[tool]} 이 없다")
+          from src.analyzer.io.static import analyze_file
+          solcs = re.search(r"solc-select\s+install((?:\s+[\d.]+)+)", steps).group(1).split()
+          listed = subprocess.run(["solc-select", "versions"], capture_output=True, text=True, timeout=60).stdout
+          for v in solcs:
+              if v not in listed:
+                  bad.append(f"solc {v}: 이미지에 깔리지 않았다")
+                  continue
+              got = analyze_file("C.sol", f"// SPDX-License-Identifier: MIT\npragma solidity {v};\ncontract C {{}}\n")
+              print(f"solc {v:8} slither={'slither' in got.invoked_tools} incomplete={got.incomplete}")
+              if "slither" not in got.invoked_tools or got.incomplete:
+                  bad.append(f"solc {v}: slither 가 그 판으로 돌지 못했다")
+          newest = max(solcs, key=lambda s: tuple(map(int, s.split("."))))
+          major, minor, patch = newest.split(".")
+          missing = f"{major}.{minor}.{int(patch) + 1}"
+          got = analyze_file("C.sol", f"// SPDX-License-Identifier: MIT\npragma solidity {missing};\ncontract C {{}}\n")
+          print(f"solc {missing:8} (설치본 밖) incomplete={got.incomplete}")
+          if not got.incomplete:
+              bad.append(f"설치본 밖 판({missing})을 고정한 계약이 «미완료» 가 아니다")
           if len(pins) < 7:
               bad.append(f"Dockerfile 핀을 {len(pins)}개만 읽었다 — 정규식이 깨졌다: {pins}")
           print("pins:", pins)
