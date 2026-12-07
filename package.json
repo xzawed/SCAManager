@@ -15,6 +15,6 @@
     "eslint-plugin-html": "^8.2.1",
     "@typescript-eslint/parser": "^8.74.0",
     "typescript": "^6.0.3",
-    "globals": "^17.14.0"
+    "globals": "^17.15.0"
   }
 }
