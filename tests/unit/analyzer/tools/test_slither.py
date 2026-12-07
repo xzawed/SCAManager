@@ -402,12 +402,12 @@ def test_disabled_when_neither_solc_select_nor_solc_is_present(monkeypatch):
     assert _SlitherAnalyzer().is_enabled(_ctx()) is False
 
 
-# ── pragma 사전 점검: 핀된 컴파일러가 못 맞추는 계약은 **벽이 아니라 skip** (#1568 B) ──
+# ── pragma 사전 점검: 설치된 컴파일러가 못 맞추는 계약은 **실행하지 않는다** (#1568 B) ──
 #
-# `Dockerfile` 은 solc **0.8.20 하나만** 핀한다. 그 컴파일러가 만족하지 못하는 pragma 를
-# 가진 `.sol` 은 slither 가 **빈 stdout** 을 내고, #1564 가 그것을 미분석으로 올리므로
-# 모든 Solidity PR 이 `incomplete` 로 막힌다 — 리뷰 대상 코드의 결함이 아니라 **환경 핀**이
-# 만든 벽이다.
+# 설치본은 `Dockerfile` 의 `solc-select install` 이 정한다. 어느 설치본도 만족하지 못하는 pragma 를
+# 가진 `.sol` 을 돌리면 slither 가 **빈 stdout** 을 내고, 그것은 크래시로 읽힌다.
+# 실행하지 않으면 그 파일은 분석기가 하나도 돌지 않아 `static.py::analyze_file` 이 «미완료» 로
+# 잡는다(`tests/unit/analyzer/test_static_incomplete.py`) — 같은 막힘이지만 원인이 «맞는 판 없음» 으로 남는다.
 #
 # 🔴 빈 stdout 은 구문 오류·크래시와 구별되지 않으므로 사후 판정이 불가능하다.
 #    실행 **전에** pragma 와 설치된 컴파일러를 대조해야 한다.
@@ -443,13 +443,13 @@ def _enabled_with_pragma(monkeypatch, content: str, installed=None):
     return _SlitherAnalyzer().is_enabled(ctx)
 
 
-# ── `semantic_version` 이 빠졌을 때 — 실물 pragma 가 있으면 벽이 아니라 skip (#1857 뒤 운영 경로) ──
+# ── `semantic_version` 이 빠졌을 때 — 실물 pragma 가 있으면 실행하지 않는다 (#1857 뒤 운영 경로) ──
 #
 # #1857 이 semgrep 을 다른 venv 로 옮기자, semgrep 전이로만 있던 `semantic_version` 이 앱 환경에서 빠졌다.
-# 폴백은 설치본으로 돌렸고 못 맞추는 pragma 가 빈 stdout(벽)이 됐다. 「pragma 가 있는데 평가를 못 한다」는
-# 읽을 수 없는 pragma 와 같은 상태다 — #1571 계약대로 skip 이고, 조달 축이 그 사실을 기록한다.
+# 폴백은 설치본으로 돌렸고 못 맞추는 pragma 가 빈 stdout(크래시)이 됐다. 「pragma 가 있는데 평가를 못 한다」는
+# 읽을 수 없는 pragma 와 같은 상태다 — 실행하지 않고, 그 파일은 `static.py::analyze_file` 이 «미완료» 로 잡는다.
 # 이 절은 그 갈래를 `sys.modules` 로 재므로 환경과 무관하게 돈다.
-# With semantic_version missing a real pragma cannot be evaluated: skip like an unreadable pragma (#1571).
+# With semantic_version missing a real pragma cannot be evaluated: do not run, like an unreadable pragma.
 
 
 def test_semantic_version_is_a_declared_runtime_dependency():
@@ -459,7 +459,7 @@ def test_semantic_version_is_a_declared_runtime_dependency():
 
 @pytest.mark.parametrize("pragma", ["^0.4.24", ">=0.5.0 <0.6.0", "^0.8.0", "0.8.20"])
 def test_a_real_pragma_skips_when_semantic_version_is_missing(monkeypatch, pragma):
-    """🔴 평가 수단이 없으면 맞출 수 있는 pragma 도 skip 이다 — 고르지 못한 채 돌리면 못 맞추는 쪽이 벽이 된다."""
+    """🔴 평가 수단이 없으면 맞출 수 있는 pragma 도 실행하지 않는다 — 고르지 못한 채 돌리면 못 맞추는 쪽이 크래시가 된다."""
     monkeypatch.setitem(sys.modules, "semantic_version", None)
     src = f"// SPDX-License-Identifier: MIT\npragma solidity {pragma};\ncontract V {{}}\n"
     assert _enabled_with_pragma(monkeypatch, src) is False
@@ -483,8 +483,8 @@ def test_an_unparseable_installed_version_still_runs_without_a_pragma(monkeypatc
 
 
 @pytest.mark.parametrize("pragma", ["^0.4.24", "^0.6.0", "0.8.19", ">=0.5.0 <0.6.0"])
-def test_unsatisfiable_pragma_skips_instead_of_walling(monkeypatch, pragma):
-    """🔴 핀된 컴파일러가 못 맞추면 실행하지 않는다 — 실행하면 빈 stdout 이 벽이 된다."""
+def test_unsatisfiable_pragma_skips_instead_of_running(monkeypatch, pragma):
+    """🔴 설치된 컴파일러가 못 맞추면 실행하지 않는다 — 실행하면 빈 stdout 이 크래시로 읽힌다."""
     src = f"// SPDX-License-Identifier: MIT\npragma solidity {pragma};\ncontract V {{}}\n"
     assert _enabled_with_pragma(monkeypatch, src) is False
 
@@ -501,15 +501,12 @@ def test_missing_pragma_still_runs(monkeypatch):
     assert _enabled_with_pragma(monkeypatch, "contract V {}\n") is True
 
 
-def test_unreadable_pragma_skips_instead_of_walling(monkeypatch):
+def test_unreadable_pragma_skips_instead_of_running(monkeypatch):
     """🔴 「pragma 가 없다」와 「pragma 가 있는데 못 읽었다」는 다르다.
 
     전자는 제약이 없으니 최신으로 도는 것이 맞다. 후자는 **제약이 있다는 것을 아는데
-    평가만 못 한** 상태다 — 그때 돌리면 못 맞추는 컴파일러가 빈 stdout 을 내 **벽**이 된다.
-    벽보다 skip 이 낫다는 것이 `#1571` 이 세운 계약이고, 조달 축이 그 사실을 기록한다.
-
-    옛 판(`test_unparsable_pragma_still_runs`)은 이 자리에서 `is True` 를 단언해
-    **벽을 계약으로 못박고 있었다** (#1568 잔여1).
+    평가만 못 한** 상태다 — 그때 돌리면 못 맞추는 컴파일러가 빈 stdout 을 내 크래시로 읽힌다.
+    실행하지 않으면 그 파일은 `static.py::analyze_file` 이 «미완료» 로 잡고, 원인이 «pragma 를 못 읽음» 으로 남는다.
     """
     src = "pragma solidity 이건범위가아니다;\ncontract V {}\n"
     assert _enabled_with_pragma(monkeypatch, src) is False

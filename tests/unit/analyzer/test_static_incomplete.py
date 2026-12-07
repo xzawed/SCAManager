@@ -372,3 +372,87 @@ def test_bandit_policy_exclusion_lives_in_supports_not_is_enabled():
     assert bandit.is_enabled(test_ctx) == bandit.is_enabled(prod_ctx), (
         "`is_enabled` 가 파일 종류에 따라 갈린다 — 바이너리 관측 축에 정책이 섞였다"
     )
+
+
+# ── 조달 분석기가 이 파일을 못 돈다 ────────────────────────────────────────────
+#
+# 🔴 바이너리는 있는데 그 파일을 돌 수 없는 조달 분석기(예: 맞는 solc 가 없는 Solidity 계약)는
+#    조달 회귀가 아니다. 그러나 그 파일에 다른 분석기가 하나도 돌지 않았으면 그 파일은 분석되지
+#    않은 것이고, «이슈 0건» 과 구별되지 않으므로 «미완료» 다. 운영자가 끈 도구 · 다른 분석기가
+#    돈 파일 · 조달 대상이 아닌 도구만 없는 파일은 이 규칙 밖이다(아래 대조군 · 위 R21 시험).
+# A provisioned analyzer that is present but cannot run on this file leaves the file unanalyzed
+# when nothing else ran on it: that is incomplete, not a deployment regression.
+
+
+def _solidity_env(monkeypatch, installed):
+    """slither 바이너리는 있고, 설치된 solc 판만 바꾼다 — 네트워크를 타지 않는다.
+    slither present; only the installed compiler set changes. No network."""
+    import sys
+    import types
+
+    monkeypatch.setattr("src.analyzer.io.static.shutil.which", lambda name: f"/usr/bin/{name}")
+    selector = types.ModuleType("solc_select.solc_select")
+    selector.installed_versions = lambda: list(installed)
+    monkeypatch.setitem(sys.modules, "solc_select", types.ModuleType("solc_select"))
+    monkeypatch.setitem(sys.modules, "solc_select.solc_select", selector)
+
+
+def _contract(pragma_line):
+    return f"// SPDX-License-Identifier: MIT\n{pragma_line}\ncontract V {{}}\n"
+
+
+@pytest.mark.parametrize("installed,pragma_line", [
+    (["0.8.20"], "pragma solidity 0.8.21;"),          # 맞는 판이 없다 / no installed version fits
+    ([], "pragma solidity ^0.8.0;"),                  # 컴파일러가 하나도 없다 / no compiler at all
+    (["0.8.20"], "pragma solidity 이건범위가아니다;"),  # pragma 를 못 읽는다 / unreadable pragma
+])
+def test_a_file_no_analyzer_could_run_on_is_incomplete(monkeypatch, installed, pragma_line):
+    """🔴 조달 대상 분석기가 있는데 이 파일에 아무 분석기도 못 돌았으면 «미완료» 다.
+    A file no analyzer ran on, while a provisioned one could not, is incomplete."""
+    _solidity_env(monkeypatch, installed)
+
+    result = analyze_file("contracts/V.sol", _contract(pragma_line))
+
+    assert "slither" in result.unavailable_tools, "전제 붕괴 — slither 가 이 파일을 못 돈다는 기록이 없다"
+    assert result.incomplete is True, "분석기가 하나도 돌지 않은 파일을 «미완료» 로 잡지 않았다"
+    assert result.uncovered_language is None, "조달된 언어를 «미커버» 로 표시했다 — 두 축이 섞였다"
+
+
+def test_a_contract_an_installed_compiler_builds_still_runs(monkeypatch):
+    """대조 — 맞는 판이 있으면 slither 가 돌고 «미완료» 가 아니다(과차단하면 Solidity 분석이 사라진다).
+    Control: a contract an installed compiler fits is analyzed and not incomplete."""
+    from src.analyzer.pure.registry import REGISTRY
+
+    _solidity_env(monkeypatch, ["0.8.20"])
+    slither = next(a for a in REGISTRY if a.name == "slither")
+    monkeypatch.setattr(type(slither), "run", lambda self, ctx: [])
+
+    result = analyze_file("contracts/V.sol", _contract("pragma solidity ^0.8.0;"))
+
+    assert "slither" in result.invoked_tools
+    assert result.incomplete is False
+
+
+def test_opting_out_of_a_tool_that_cannot_run_this_file_does_not_block(monkeypatch):
+    """대조 — 운영자가 그 도구를 끈 파일은 «미완료» 가 아니다.
+    Control: the operator's own opt-out is never reported back as a defect."""
+    _solidity_env(monkeypatch, ["0.8.20"])
+
+    result = analyze_file("contracts/V.sol", _contract("pragma solidity 0.8.21;"),
+                          repo_config=_OptOutConfig(["slither"]))
+
+    assert result.incomplete is False
+
+
+def test_kotlin_seen_by_the_generic_scanner_alone_is_unchanged(monkeypatch):
+    """대조 — ktlint 가 JVM 이 없어 못 돌아도 semgrep 이 돌면 표시만 하고 «미완료» 가 아니다.
+    Control: Kotlin seen only by semgrep is surfaced, not blocked."""
+    monkeypatch.setattr("src.analyzer.io.static.shutil.which",
+                        lambda name: None if name == "java" else f"/usr/bin/{name}")
+    _semgrep_returns_nothing(monkeypatch)
+
+    result = analyze_file("App.kt", "fun main() {}\n")
+
+    assert "ktlint" in result.unavailable_tools, "전제 붕괴 — ktlint 가 JVM 없이 못 돈다는 기록이 없다"
+    assert result.incomplete is False
+    assert result.no_dedicated_observer == "kotlin"

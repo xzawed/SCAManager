@@ -1,8 +1,9 @@
 """slither static analysis tool — Solidity 전용 정적분석 (Phase D.2).
 
 _SlitherAnalyzer 는 Analyzer Protocol 을 구현하며 registry.register() 로
-등록된다. slither 바이너리가 없으면 is_enabled() 가 False 를 반환해 조용히
-skip 된다. slither 는 `--json -` 옵션 시 stdout 에 JSON 을 출력한다.
+등록된다. slither 바이너리나 맞는 solc 가 없으면 is_enabled() 가 False 를 반환해
+실행하지 않는다 — 그 파일에 분석기가 하나도 없으면 static.py 가 «미완료» 로 잡는다.
+slither 는 `--json -` 옵션 시 stdout 에 JSON 을 출력한다.
 
 detector impact High/Medium → error, Low/Informational/Optimization → warning.
 detector name 이 _SECURITY_DETECTORS 화이트리스트에 포함되면 category=security,
@@ -144,13 +145,13 @@ def _matching_solc(content: str, installed) -> str | None:
     🔴 왜 **실행 전**에 고르는가 — slither 는 pragma 를 못 맞추면 **빈 stdout** 을 내는데,
     그것은 구문 오류·크래시와 구별되지 않는다(실측: 셋 다 exit 1 · stdout 0자).
     사후 판정이 원리적으로 불가능하므로 사전 점검만이 「환경 핀 때문에 못 돌렸다」와
-    「이 코드가 분석에 실패했다」를 가른다. `Dockerfile` 은 solc **0.8.20 하나만** 핀한다.
-    못 고르면 `is_enabled` 가 False → 조달 축으로 가고, 그 파일은 semgrep 만 보게 되므로
-    `static.py::no_dedicated_observer` 가 그 사실을 기록한다.
+    「이 코드가 분석에 실패했다」를 가른다. 설치본은 `Dockerfile` 의 `solc-select install` 이 정한다.
+    못 고르면 `is_enabled` 가 False 이고, semgrep 은 Solidity 를 보지 않으므로 그 파일에는 분석기가
+    하나도 돌지 않는다 — `static.py::analyze_file` 이 그 파일을 «미완료» 로 잡는다. 실행하지 않고
+    건너뛰는 값은 빈 stdout 을 크래시로 오독하지 않고 원인(«맞는 판 없음»)을 로그에 남기는 데 있다.
 
-    🔴 판단 근거가 없으면 **막지 않는다** — pragma 부재·파싱 실패는 최신 설치본을 돌려
-    기존 동작(실행 후 결과로 판정)을 유지한다. 여기서 None 을 내면 판정하지 못한 파일이
-    조용히 건너뛰어진다.
+    🔴 pragma 가 없으면 판단 근거가 없으니 **막지 않는다** — 최신 설치본으로 돌려 실행 결과로 판정한다.
+    None 은 «맞는 판이 없다» · «pragma 를 못 읽었다» 일 때뿐이다.
 
     🔴 `packaging` 은 쓸 수 없다 — `SpecifierSet("^0.8.0")` 이 `InvalidSpecifier` 다(실측).
     `semantic_version` 은 `requirements.txt` 의 직접 의존이다 — semgrep 전이로만 있던 것이 #1857 에서
@@ -188,10 +189,11 @@ def _matching_solc(content: str, installed) -> str | None:
         # 🔴 실물 pragma 가 있으면 「제약이 있다는 것을 아는데 평가만 못 한」 상태다 — 라이브러리가 없든
         #    설치본 판 문자열을 못 읽었든(Grok claim-review `d6001634` 반례) 같다. 아래 「pragma 를 못 읽었다」
         #    갈래와 같은 상태이고, 여기서 설치본으로 돌리면 못 맞추는 컴파일러가 빈 stdout 을
-        #    내 **벽**이 된다(#1857 뒤 운영 이미지가 이 갈래였다 — `requirements.txt` 만 까는 앱 venv 에 없었다).
-        #    #1571 계약대로 skip 하고,
-        #    `static.py::no_dedicated_observer` 가 그 사실을 기록한다.
-        # A real pragma we cannot evaluate is the unreadable-pragma state below: skip, never the wall.
+        #    내 크래시가 된다(#1857 뒤 운영 이미지가 이 갈래였다 — `requirements.txt` 만 까는 앱 venv 에 없었다).
+        #    실행하지 않고 None 을 낸다 — 그 파일은 분석기가 하나도 돌지 않아 `static.py::analyze_file` 이
+        #    «미완료» 로 잡는다.
+        # A real pragma we cannot evaluate is the unreadable-pragma state below: do not run; the file
+        # then has no analyzer and `analyze_file` marks it incomplete.
         if ranges:
             return None
         # pragma 가 없으면 판단 근거가 없다 — 막지 않고 설치본 하나로 돈다. 결과는 실행 후 판정한다.
@@ -200,7 +202,8 @@ def _matching_solc(content: str, installed) -> str | None:
         #    디렉터리명 **사전순**이라 설치본이 {0.4.24, 0.8.20} 이면 `installed[0]` 은
         #    **0.4.24**(가장 낮은 것)다. 여기서는 버전을 파싱할 수단(`semantic_version`)이
         #    없어서 이 갈래에 들어온 것이므로 정렬할 수 없다 — 손으로 파싱하면 그것이
-        #    두 번째 판정식이 된다.
+        #    두 번째 판정식이 된다. 이미지 설치본에서는 가장 낮은 0.4 판이 걸려 요즘 계약은 크래시 →
+        #    «미완료»(막힘) 쪽으로 간다 — `semantic_version` 은 직접 의존이라 이 갈래는 퇴행 경로다.
         # Not "the newest": solc-select sorts directory names lexically, and this branch exists
         # precisely because version parsing is unavailable — sorting here would be a second,
         # hand-rolled version predicate.
@@ -221,10 +224,10 @@ def _matching_solc(content: str, installed) -> str | None:
         # 🔴 「pragma 가 없다」와 「pragma 가 있는데 못 읽었다」는 다르다.
         #    전자는 제약이 없으니 최신으로 도는 것이 맞고(위 갈래), 후자는 **제약이 있다는
         #    것을 아는데 평가만 못 한** 상태다. 여기서 돌리면 못 맞추는 컴파일러가 빈 stdout 을
-        #    내 `incomplete` — 즉 **벽**이 된다. 벽보다 skip 이 낫다는 것이 #1571 의 계약이고,
-        #    skip 은 `static.py::no_dedicated_observer` 가 기록한다(차단하지 않는다).
-        # A pragma we cannot read is not "no constraint": running anyway rebuilds the wall
-        # that #1571 removed. Skip instead; the procurement axis records it.
+        #    내 크래시로 읽힌다. 실행하지 않고 None 을 내면 그 파일은 분석기가 하나도 돌지 않아
+        #    `static.py::analyze_file` 이 «미완료» 로 잡는다 — 같은 막힘이지만 원인이 로그에 남는다.
+        # A pragma we cannot read is not "no constraint": running anyway reads as a crash. Do not run;
+        # the file then has no analyzer and `analyze_file` marks it incomplete with the cause logged.
         return None
     return next((str(v) for v in parsed if all(v in s for s in specs)), None)
 

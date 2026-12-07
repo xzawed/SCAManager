@@ -93,8 +93,10 @@ def _binary_is_absent(tool: str) -> bool:
     - `slither.py::    def is_enabled(self, ctx: AnalyzeContext) -> bool:` = which 통과 뒤 **설치된 solc 아티팩트와 pragma** 까지 본다
       → 바이너리는 있고 **이 파일을 못 도는** 것이다. 조달은 멀쩡하다.
 
-    둘을 합치면 후자가 조달 회귀로 승격돼 auto-merge 가 막힌다 — 고칠 것이 없는데.
-    `PROVISIONED_ANALYZERS` 안 도구일수록 그 오판의 폭발 반경이 크다.
+    둘을 합치면 후자가 조달 회귀로 오판된다 — 조달은 멀쩡한데.
+    `PROVISIONED_ANALYZERS` 안 도구일수록 그 오판의 폭발 반경이 크다. 후자는 조달 회귀가 아니고,
+    그 파일에 다른 분석기가 하나도 돌지 않았을 때만 `analyze_file` 이 «이 파일 미분석» 으로 따로
+    `incomplete` 를 세운다.
 
     🔴 「이 파일엔 정책상 해당 없음」은 여기가 아니라 `supports` 다(실측: `is_enabled` 가
     정책 술어를 읽는 어댑터는 **0개**). `python.py::        return ctx.language == "python" and not ctx.is_test` 가 그 자리를 보여준다 —
@@ -365,13 +367,26 @@ def analyze_file(  # pylint: disable=too-many-locals
         #
         # 갈라치는 기준은 **의도**다:
         #   · 조달 대상인데 없다 → 실제 배포 회귀 → incomplete (**위 블록이 처리한다**)
+        #   · 조달 대상이고 바이너리도 있는데 이 파일을 못 돈다(예: 맞는 solc 가 없는 계약)
+        #     → 이 파일은 분석기 0개 = 미분석 → incomplete (**여기서 처리한다**)
         #   · 애초에 조달 대상이 아니다 → 제품 미제공 → `uncovered_language` 와 동급, 가시화만
         # 🔴 조달 회귀 판정을 여기서 **다시 하지 않는다** — 같은 로직을 두 곳에 두면 한쪽만
         #    고쳐지고 다른 쪽이 조용히 낡는다(정책 16). 위 블록이 `ran` 과 무관하게 판정하므로
-        #    여기 남는 것은 «조달 대상이 아닌 도구만 부재» 경우뿐이다.
-        # Split by procurement intent; the regression axis is decided above (independent of `ran`),
-        # so only the never-provisioned case remains here.
-        if not provisioned_missing:
+        #    여기서는 그 목록 밖의 조달 도구(«있는데 못 돎»)만 본다.
+        # Split by procurement intent; the regression axis is decided above (independent of `ran`).
+        # Here: a provisioned tool that is present but cannot run on this file leaves the file with
+        # zero analyzers — incomplete. Only never-provisioned absences are surfaced without blocking.
+        cannot_run = [
+            t for t in result.unavailable_tools
+            if t in PROVISIONED_ANALYZERS and t not in provisioned_missing
+        ]
+        if cannot_run:
+            result.incomplete = True
+            logger.warning(
+                "no analyzer ran for %s (language=%s) — provisioned but cannot run this file: %s",
+                filename, language, ", ".join(sorted(cannot_run)),
+            )
+        elif not provisioned_missing:
             # 조달 대상이 아닌 도구만 부재 — 차단하지 않고 미커버로 표면화한다.
             # Only never-provisioned tools are absent: surface as uncovered, do not block.
             result.uncovered_language = result.uncovered_language or language
