@@ -456,3 +456,18 @@ def test_kotlin_seen_by_the_generic_scanner_alone_is_unchanged(monkeypatch):
     assert "ktlint" in result.unavailable_tools, "전제 붕괴 — ktlint 가 JVM 없이 못 돈다는 기록이 없다"
     assert result.incomplete is False
     assert result.no_dedicated_observer == "kotlin"
+
+
+def test_opting_out_of_an_analyzer_this_file_relies_on_does_not_block(monkeypatch):
+    """🔴 운영자가 이 파일을 보는 분석기를 끈 파일은, 남은 조달 분석기가 못 돌아 분석기가 0개여도
+    «미완료» 가 아니다 — 운영자가 줄인 분석이고, Kotlin 에 새 벽을 세우지 않는다(설계 결정).
+    A file whose analyzer the operator disabled is not incomplete even when nothing else ran."""
+    monkeypatch.setattr("src.analyzer.io.static.shutil.which",
+                        lambda name: None if name == "java" else f"/usr/bin/{name}")
+    _semgrep_returns_nothing(monkeypatch)
+
+    result = analyze_file("App.kt", "fun main() {}\n", repo_config=_OptOutConfig(["semgrep"]))
+
+    assert "ktlint" in result.unavailable_tools, "전제 붕괴 — ktlint 가 JVM 없이 못 돈다는 기록이 없다"
+    assert result.invoked_tools == [], "전제 붕괴 — 이 파일에 분석기가 돌았다"
+    assert result.incomplete is False, "운영자가 이 파일의 분석기를 끈 파일을 «미완료» 로 올렸다"

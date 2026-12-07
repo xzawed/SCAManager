@@ -304,12 +304,13 @@ def analyze_file(  # pylint: disable=too-many-locals
     # 하나가 없다고 영구 차단하면 과차단이다(경계는 "부분 미실행" 이 아니라 "전무").
     # 🔴 Promote only when ZERO analyzers ran AND the reason was an absent binary. Zero executions is
     # indistinguishable from "no issues" (= full 45/45 static marks) and reached auto-merge.
-    # 🔴 `opted_out == 0` 조건 (Grok claim-review P1) — `is_enabled()` 는 "바이너리 부재" 와
-    # "이 파일엔 해당 없음"(예: bandit 은 테스트 파일에서 False)을 **구별하지 않는다**. 운영자가
-    # 나머지 도구를 disabled_tools 로 끈 상태면 `ran==0` 이 의도된 결과인데 이를 결함으로
-    # 되돌려주게 된다(Grok 재현). 명시적 opt-out 이 하나라도 있으면 승격하지 않는다.
-    # 🔴 is_enabled() conflates "binary absent" with "not applicable here"; skip promotion when the
-    # operator explicitly disabled tools, otherwise their own opt-out is reported back as a defect.
+    # 🔴 `ran == 0` 갈래의 `opted_out == 0` 조건 — 운영자가 이 파일을 보는 분석기를 하나라도 끄면
+    # `ran==0` 은 운영자가 줄인 분석이라 결함으로 되돌려주지 않는다. 남은 조달 분석기가 이 파일을
+    # 못 돌아도 그렇다(예: semgrep 을 끈 저장소의 Kotlin — 이미지에 JVM 이 없다). 새 벽을 세우지
+    # 않는다는 설계 결정이고 `test_opting_out_of_an_analyzer_this_file_relies_on_does_not_block` 이
+    # 지킨다. 조달 회귀(아래 `provisioned_missing`)는 이 조건과 무관하다.
+    # 🔴 When the operator disabled any analyzer for this file, zero analyzers is their reduced
+    # analysis, not a defect, even if a remaining provisioned tool cannot run this file.
     # 🔴 미커버 언어 기록 — **차단하지 않는다** (사용자 결정: 가시화만).
     # 인식 언어의 **절반 가까이**(lua·perl·haskell·r·julia·elm·erlang·zig·ocaml·graphql·toml·xml 등)는
     # 지원 분석기가 **애초에 등록돼 있지 않다**(수치는 적지 않는다 — 언어 맵과 REGISTRY 가

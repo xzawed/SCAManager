@@ -394,8 +394,8 @@ The static half works the same way. A fixed set of analyzers makes up a contract
 image installs all of them. If one of them is missing and it applies to a file in the current change, that
 analysis is marked **incomplete**, and the gate will not auto-approve or auto-merge it. The same
 holds when a required analyzer is installed but cannot run on a file and nothing else analyzed it —
-a Solidity contract none of the image's compilers fits. A run that could not analyze what it was
-given should not be able to score well.
+a Solidity contract none of the image's compilers fits — unless you turned off an analyzer that
+covers that file. A run that could not analyze what it was given should not be able to score well.
 
 <details>
 <summary><b>Language coverage</b></summary>
