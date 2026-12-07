@@ -442,6 +442,23 @@ def test_opting_out_of_a_tool_that_cannot_run_this_file_does_not_block(monkeypat
                           repo_config=_OptOutConfig(["slither"]))
 
     assert result.incomplete is False
+    assert result.uncovered_language is None, "운영자가 끈 도구를 «미커버 언어» 로 표시했다"
+
+
+def test_a_tool_the_operator_disabled_is_not_an_uncovered_language(monkeypatch):
+    """🔴 운영자가 끈 도구는 바이너리가 없어도 «미커버 언어» 표시의 근거가 아니다 — opt-out 은
+    바이너리 판정보다 먼저 세므로, 끈 도구가 있든 없든 같은 결과다(끈 도구가 있을 때와 같다).
+    A disabled tool is an opt-out, never an uncovered-language mark, whether or not its binary exists."""
+    from src.analyzer.io.static import PROVISIONED_ANALYZERS
+
+    assert "stylelint" not in PROVISIONED_ANALYZERS, "전제 붕괴 — stylelint 는 미조달이어야 한다"
+    _force_absent(monkeypatch, {"stylelint"})
+
+    result = analyze_file("theme.css", "a { color: red }\n", repo_config=_OptOutConfig(["stylelint"]))
+
+    assert "stylelint" not in result.unavailable_tools, "끈 도구가 «못 돎» 목록에 들어갔다"
+    assert result.incomplete is False
+    assert result.uncovered_language is None, "운영자가 끈 도구를 «미커버 언어» 로 표시했다"
 
 
 def test_kotlin_seen_by_the_generic_scanner_alone_is_unchanged(monkeypatch):

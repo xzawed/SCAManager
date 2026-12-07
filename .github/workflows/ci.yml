@@ -742,7 +742,10 @@ jobs:
                   bad.append(f"{tool}: 분석 행의 판에 핀 {pins[tool]} 이 없다")
           from src.analyzer.io.static import analyze_file
           solcs = re.search(r"solc-select\s+install((?:\s+[\d.]+)+)", steps).group(1).split()
-          listed = subprocess.run(["solc-select", "versions"], capture_output=True, text=True, timeout=60).stdout
+          # 줄마다 첫 낱말(판)을 집합으로 — 부분문자열로 대면 0.8.2 가 0.8.20 에 붙는다
+          # first token per line as a set: substring matching would let 0.8.2 match 0.8.20
+          listed = {line.split()[0] for line in subprocess.run(
+              ["solc-select", "versions"], capture_output=True, text=True, timeout=60).stdout.splitlines() if line.split()}
           for v in solcs:
               if v not in listed:
                   bad.append(f"solc {v}: 이미지에 깔리지 않았다")

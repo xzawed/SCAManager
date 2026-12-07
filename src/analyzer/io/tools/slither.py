@@ -148,7 +148,8 @@ def _matching_solc(content: str, installed) -> str | None:
     「이 코드가 분석에 실패했다」를 가른다. 설치본은 `Dockerfile` 의 `solc-select install` 이 정한다.
     못 고르면 `is_enabled` 가 False 이고, semgrep 은 Solidity 를 보지 않으므로 그 파일에는 분석기가
     하나도 돌지 않는다 — `static.py::analyze_file` 이 그 파일을 «미완료» 로 잡는다. 실행하지 않고
-    건너뛰는 값은 빈 stdout 을 크래시로 오독하지 않고 원인(«맞는 판 없음»)을 로그에 남기는 데 있다.
+    건너뛰는 값은 빈 stdout 을 크래시로 오독하지 않고 «조달 분석기가 이 파일을 못 돎» 으로 남기는 데 있다
+    (`static.py` 의 경고 한 줄 — 맞는 판 없음 · pragma 를 못 읽음 같은 원인은 가르지 않는다).
 
     🔴 pragma 가 없으면 판단 근거가 없으니 **막지 않는다** — 최신 설치본으로 돌려 실행 결과로 판정한다.
     None 은 «맞는 판이 없다» · «pragma 를 못 읽었다» 일 때뿐이다.
@@ -225,9 +226,9 @@ def _matching_solc(content: str, installed) -> str | None:
         #    전자는 제약이 없으니 최신으로 도는 것이 맞고(위 갈래), 후자는 **제약이 있다는
         #    것을 아는데 평가만 못 한** 상태다. 여기서 돌리면 못 맞추는 컴파일러가 빈 stdout 을
         #    내 크래시로 읽힌다. 실행하지 않고 None 을 내면 그 파일은 분석기가 하나도 돌지 않아
-        #    `static.py::analyze_file` 이 «미완료» 로 잡는다 — 같은 막힘이지만 원인이 로그에 남는다.
+        #    `static.py::analyze_file` 이 «미완료» 로 잡는다 — 같은 막힘이지만 크래시가 아니라 «이 파일을 못 돎» 으로 남는다.
         # A pragma we cannot read is not "no constraint": running anyway reads as a crash. Do not run;
-        # the file then has no analyzer and `analyze_file` marks it incomplete with the cause logged.
+        # the file then has no analyzer and `analyze_file` marks it incomplete as "cannot run this file", not a crash.
         return None
     return next((str(v) for v in parsed if all(v in s for s in specs)), None)
 

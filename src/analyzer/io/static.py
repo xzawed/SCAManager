@@ -95,8 +95,8 @@ def _binary_is_absent(tool: str) -> bool:
 
     둘을 합치면 후자가 조달 회귀로 오판된다 — 조달은 멀쩡한데.
     `PROVISIONED_ANALYZERS` 안 도구일수록 그 오판의 폭발 반경이 크다. 후자는 조달 회귀가 아니고,
-    그 파일에 다른 분석기가 하나도 돌지 않았을 때만 `analyze_file` 이 «이 파일 미분석» 으로 따로
-    `incomplete` 를 세운다.
+    그 파일에 다른 분석기가 하나도 돌지 않았고 운영자가 그 파일의 분석기를 끄지 않았을 때만
+    `analyze_file` 이 «이 파일 미분석» 으로 따로 `incomplete` 를 세운다.
 
     🔴 「이 파일엔 정책상 해당 없음」은 여기가 아니라 `supports` 다(실측: `is_enabled` 가
     정책 술어를 읽는 어댑터는 **0개**). `python.py::        return ctx.language == "python" and not ctx.is_test` 가 그 자리를 보여준다 —
@@ -181,11 +181,14 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             opted_out += 1
             continue
         if not analyzer.is_enabled(ctx):
-            # 바이너리 부재 = 배포 이미지에 조달되지 않음. 기록만 하고 계속 — 승격 판정은
-            # 호출부가 한다. 🔴 조달 계약(`PROVISIONED_ANALYZERS`) 안 도구면 `ran` 과 무관하게
-            # 승격하고, 계약 밖 도구는 «실행 0개» 일 때만 `uncovered_language` 로 가시화한다.
-            # Binary absent. Record only; the caller decides — provisioned tools promote
-            # regardless of `ran`, unprovisioned ones only surface when ZERO analyzers ran.
+            # 바이너리 부재이거나, 바이너리는 있는데 이 파일을 못 돎(slither 의 solc · ktlint 의 JVM).
+            # 기록만 하고 계속 — 승격 판정은 호출부가 한다. 🔴 조달 도구의 **바이너리 부재**는 `ran` 과
+            # 무관하게 승격하고, 조달 도구가 «있는데 못 돎» 이면 실행 0개 · opt-out 0개일 때만 승격하며,
+            # 계약 밖 도구는 그때 `uncovered_language` 로 가시화만 한다.
+            # Absent binary, or present but unable to run this file. Record only; the caller decides:
+            # a missing provisioned binary promotes regardless of `ran`; a provisioned tool that cannot run
+            # this file promotes only when zero analyzers ran and none was opted out; unprovisioned ones
+            # then only surface.
             result.unavailable_tools.append(analyzer.name)
             continue
         # 부르기 **전에** 남긴다 — 크래시한 도구의 판도 원인을 읽는 데 쓴다.

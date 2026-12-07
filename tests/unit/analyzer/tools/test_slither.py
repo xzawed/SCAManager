@@ -407,7 +407,7 @@ def test_disabled_when_neither_solc_select_nor_solc_is_present(monkeypatch):
 # 설치본은 `Dockerfile` 의 `solc-select install` 이 정한다. 어느 설치본도 만족하지 못하는 pragma 를
 # 가진 `.sol` 을 돌리면 slither 가 **빈 stdout** 을 내고, 그것은 크래시로 읽힌다.
 # 실행하지 않으면 그 파일은 분석기가 하나도 돌지 않아 `static.py::analyze_file` 이 «미완료» 로
-# 잡는다(`tests/unit/analyzer/test_static_incomplete.py`) — 같은 막힘이지만 원인이 «맞는 판 없음» 으로 남는다.
+# 잡는다(`tests/unit/analyzer/test_static_incomplete.py`) — 같은 막힘이지만 크래시가 아니라 «이 파일을 못 돎» 으로 남는다.
 #
 # 🔴 빈 stdout 은 구문 오류·크래시와 구별되지 않으므로 사후 판정이 불가능하다.
 #    실행 **전에** pragma 와 설치된 컴파일러를 대조해야 한다.
@@ -506,7 +506,7 @@ def test_unreadable_pragma_skips_instead_of_running(monkeypatch):
 
     전자는 제약이 없으니 최신으로 도는 것이 맞다. 후자는 **제약이 있다는 것을 아는데
     평가만 못 한** 상태다 — 그때 돌리면 못 맞추는 컴파일러가 빈 stdout 을 내 크래시로 읽힌다.
-    실행하지 않으면 그 파일은 `static.py::analyze_file` 이 «미완료» 로 잡고, 원인이 «pragma 를 못 읽음» 으로 남는다.
+    실행하지 않으면 그 파일은 `static.py::analyze_file` 이 «미완료» 로 잡는다 — 크래시가 아니라 «이 파일을 못 돎» 으로.
     """
     src = "pragma solidity 이건범위가아니다;\ncontract V {}\n"
     assert _enabled_with_pragma(monkeypatch, src) is False
