@@ -18,7 +18,7 @@ alembic==1.20.1
 # On-premises production: replace psycopg2-binary with psycopg2 + libpq-dev (Ubuntu) / postgresql-devel (RHEL).
 psycopg2-binary==2.9.13
 PyGithub==2.10.0
-httpx==0.28.1
+httpx==0.29.0
 defusedxml==0.7.1
 # authlib>=1.7.2 — GHSA-jj8c-mmj3-mmgv (OAuth cache CSRF) fix
 authlib==1.9.11
