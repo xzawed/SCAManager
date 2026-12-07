@@ -156,7 +156,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     커버리지 판정 3 축을 분리해 센다 — 셋이 섞이면 "안 돌았다" 의 사유를 구별할 수 없다:
       - `supported` : 이 언어를 지원한다고 선언한 분석기 수 (0 = 제품이 이 언어를 커버 안 함)
       - `ran`       : 실제로 실행된 수
-      - `opted_out` : 운영자가 `disabled_tools` 로 끈 수 (의도된 미분석)
+      - `opted_out` : 운영자가 `disabled_tools` 로 끈 수 (의도된 미분석 — 바이너리 판정보다 먼저 센다)
     """
     disabled = getattr(ctx.repo_config, 'disabled_tools', None) or []
     ran = opted_out = supported = 0
@@ -170,6 +170,14 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             continue
         supported += 1
         is_generic = getattr(analyzer, "is_generic", False)
+        if analyzer.name in disabled:
+            # 운영자가 명시적으로 끈 것 — 의도된 opt-out. "내가 껐다" 를 결함으로 되돌려주지 않는다.
+            # 🔴 바이너리 판정보다 **먼저** 센다 — 끈 도구는 바이너리가 없어도 «못 돎» 목록에 들어가지 않으므로,
+            #    호출부의 «미완료» 판정은 끈 도구를 따로 거르지 않는다.
+            # Counted before the binary check: a disabled tool never lands in `unavailable_tools`,
+            # so the caller's incomplete judgement need not filter opt-outs itself.
+            opted_out += 1
+            continue
         if not analyzer.is_enabled(ctx):
             # 바이너리 부재 = 배포 이미지에 조달되지 않음. 기록만 하고 계속 — 승격 판정은
             # 호출부가 한다. 🔴 조달 계약(`PROVISIONED_ANALYZERS`) 안 도구면 `ran` 과 무관하게
@@ -177,10 +185,6 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             # Binary absent. Record only; the caller decides — provisioned tools promote
             # regardless of `ran`, unprovisioned ones only surface when ZERO analyzers ran.
             result.unavailable_tools.append(analyzer.name)
-            continue
-        if analyzer.name in disabled:
-            # 운영자가 명시적으로 끈 것 — 의도된 opt-out. "내가 껐다" 를 결함으로 되돌려주지 않는다.
-            opted_out += 1
             continue
         # 부르기 **전에** 남긴다 — 크래시한 도구의 판도 원인을 읽는 데 쓴다.
         # Recorded before the call: a crashed tool's version still explains the failure.
@@ -333,14 +337,16 @@ def analyze_file(  # pylint: disable=too-many-locals
     # `score_is_unreliable()` False → `auto_merge.py` 의 incomplete 차단 미발동.
     # 결과: 그 세 언어 PR 이 **전용 분석기 0회 실행**으로 정적 만점을 받고 auto-merge 에 도달.
     #
-    # 🔴 `opted_out == 0` 은 유지한다 — 운영자가 명시적으로 끈 것을 결함으로 되돌려주면 안 된다.
+    # 🔴 운영자가 끈 도구는 `_run_analyzers` 가 먼저 opt-out 으로 세서 여기 오지 않는다 — 결함으로 되돌려주지 않는다.
+    #    다른 도구를 끈 것(`opted_out`)은 이 도구가 돌지 않았다는 사실을 덮지 않으므로 조건에 넣지 않는다.
     # A provisioned tool going missing is a deployment regression regardless of what else ran;
-    # the `ran == 0` gate only ever protected *optional* tools.
+    # the `ran == 0` gate only ever protected *optional* tools. Disabled tools never reach this list,
+    # and opting out of *another* tool does not excuse this one.
     provisioned_missing = [
         t for t in result.unavailable_tools
         if t in PROVISIONED_ANALYZERS and _binary_is_absent(t)
     ]
-    if provisioned_missing and opted_out == 0:
+    if provisioned_missing:
         result.incomplete = True
         logger.warning(
             "provisioned analyzer missing for %s (language=%s, ran=%d) — %s",

@@ -197,35 +197,58 @@ class _OptOutConfig:
         self.disabled_tools = list(disabled)
 
 
-def test_operator_opt_out_suppresses_the_provisioned_regression_promotion(monkeypatch):
-    """🔴 운영자가 명시적으로 끈 상태면 조달 회귀 승격도 하지 않는다.
+def _semgrep_returns_nothing(monkeypatch):
+    """semgrep 이 실제로 돌되(`ran` 에 셈) 서브프로세스는 부르지 않게 한다.
+    semgrep runs (and counts) without spawning a process."""
+    from src.analyzer.pure.registry import REGISTRY
 
-    `is_enabled()` 는 «바이너리 부재» 와 «이 파일엔 해당 없음» 을 구별하지 않는다.
-    운영자가 `disabled_tools` 로 도구를 껐는데 그것을 «배포 회귀» 로 되돌려주면
-    **자기 설정이 결함으로 보고**된다 — 원래 승격 분기가 `opted_out == 0` 을 요구한
-    이유(Grok claim-review P1)와 같은 축이고, `ran` 게이트를 푼 뒤에도 유지돼야 한다.
+    semgrep = next(a for a in REGISTRY if a.name == "semgrep")
+    monkeypatch.setattr(type(semgrep), "run", lambda self, ctx: [])
 
-    이 단언이 없으면 `opted_out` 조건을 지워도 초록이다(뮤테이션 H 생존 실측).
-    The operator's own opt-out must never be reported back as a deployment regression.
+
+def test_provisioned_tool_absence_blocks_regardless_of_other_opt_outs(monkeypatch):
+    """🔴 조달 대상 도구의 바이너리 부재는, 운영자가 **그 도구를** 끈 경우가 아니면 «미완료» 다.
+
+    운영자가 다른 도구를 끈 것은 이 도구가 돌지 않았다는 사실을 바꾸지 않는다.
+    A missing provisioned binary blocks unless the operator disabled that very tool.
     """
     from src.analyzer.io.static import PROVISIONED_ANALYZERS, analyze_file
 
-    # 🔴 semgrep 이 이 언어를 지원해야 «semgrep 을 끔» 이 opted_out 으로 셈된다. semgrep 은 고정한 룰이
-    #    있는 언어만 지원하므로(L03 P1-40 — shell 은 빠졌다) 둘 다 지원하는 go 로 잰다.
-    # semgrep must support the language for its opt-out to count; it no longer covers shell, so use go.
+    # 🔴 semgrep 이 이 언어를 지원해야 «semgrep 을 끔» 이 opted_out 으로 셈된다 — 둘 다 지원하는 go 로 잰다.
+    # semgrep must support the language for its opt-out to count, so use go.
     assert "golangci-lint" in PROVISIONED_ANALYZERS
     assert "semgrep" in PROVISIONED_ANALYZERS
     _force_absent(monkeypatch, {"golangci-lint"})
 
-    # semgrep 을 운영자가 끈다 → opted_out >= 1. golangci-lint 는 부재(조달 회귀 후보).
     result = analyze_file(
         "main.go", "package main\n\nfunc main() {}\n", repo_config=_OptOutConfig(["semgrep"])
     )
 
     assert "golangci-lint" in result.unavailable_tools, "전제 붕괴 — 부재 기록이 없다"
-    assert result.incomplete is False, (
-        "운영자가 도구를 끈 상태인데 조달 회귀로 승격했다 — 자기 설정이 결함으로 보고된다"
+    assert result.incomplete is True, (
+        "조달된 golangci-lint 가 없는데 «미완료» 가 아니다 — 다른 도구의 opt-out 이 판정을 덮었다"
     )
+
+
+def test_opting_out_of_the_absent_tool_itself_does_not_block(monkeypatch):
+    """🔴 운영자가 끈 도구는 바이너리가 없어도 결함이 아니다 — opt-out 으로 세고 «못 돎» 목록에 넣지 않는다.
+
+    «내가 껐다» 를 배포 회귀로 되돌려주면 자기 설정이 결함으로 보고된다.
+    A tool the operator disabled is an opt-out even when its binary is absent.
+    """
+    from src.analyzer.io.static import analyze_file
+
+    _force_absent(monkeypatch, {"golangci-lint"})
+    _semgrep_returns_nothing(monkeypatch)
+
+    result = analyze_file(
+        "main.go", "package main\n\nfunc main() {}\n", repo_config=_OptOutConfig(["golangci-lint"])
+    )
+
+    assert "golangci-lint" not in result.unavailable_tools, (
+        "운영자가 끈 도구가 «못 돎» 목록에 들어갔다 — opt-out 이 바이너리 판정 뒤에 셈된다"
+    )
+    assert result.incomplete is False, "운영자가 끈 도구의 부재를 «미완료» 로 올렸다"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
