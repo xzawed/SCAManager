@@ -12,6 +12,7 @@ os.environ.setdefault("TELEGRAM_CHAT_ID", "-100123")
 import subprocess  # noqa: E402
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 import pytest  # noqa: E402
 from unittest.mock import MagicMock, patch  # noqa: E402
 
@@ -19,6 +20,7 @@ from src.analyzer.pure.registry import AnalyzeContext  # noqa: E402
 from src.analyzer.io.tools.slither import (  # noqa: E402
     _SlitherAnalyzer,
     _parse_slither_json,
+    _pragma_ranges,
 )
 
 
@@ -547,7 +549,7 @@ def test_spellings_npmspec_rejects_that_the_pin_cannot_satisfy_skip(monkeypatch,
 def test_a_bare_version_number_in_a_comment_is_not_a_pragma(monkeypatch):
     """🔴 주석 안의 **맨 버전 숫자**가 판정을 바꾸면 안 된다.
 
-    🔴 이 시험은 이름이 주장하던 것보다 좁다 — `_PRAGMA_RE` 는 `pragma solidity` 라는
+    🔴 이 시험은 이름이 주장하던 것보다 좁다 — `_pragma_ranges` 는 `pragma solidity` 라는
     **선언문 형태**를 찾으므로 맨 숫자는 애초에 후보가 아니다. 어떤 구현으로도 통과한다.
     주석 인지 자체는 아래 `test_a_block_comment_pragma_does_not_mask_the_real_one` 이 잰다.
     A bare version number was never a candidate for this regex; this case is a weak control.
@@ -559,7 +561,7 @@ def test_a_bare_version_number_in_a_comment_is_not_a_pragma(monkeypatch):
 
 # ── 주석 안의 pragma 는 pragma 가 아니다 ─────────────────────────────────────
 #
-# 🔴 `_PRAGMA_RE` 는 주석 문법을 모른다. 주석을 안 지우면 그 안의 pragma 가 실물로 세어져
+# 🔴 `_pragma_ranges` 는 주석 문법을 모른다. 주석을 안 지우면 그 안의 pragma 가 실물로 세어져
 #    교집합에 들어간다(#1576 이후 `findall`). `*` 접두가 없는
 #    `/* … */` 블록이 실물 pragma 보다 앞에 있고 그 안의 한 줄이 `pragma solidity …;` 로
 #    시작하면 그 줄이 판정을 가로챈다. 정규식 위 주석은 정반대를 선언하고 있었다.
@@ -851,3 +853,39 @@ def test_a_commented_out_pragma_does_not_join_the_intersection(monkeypatch):
            + "/*" + chr(10) + _P_04 + chr(10) + "*/" + chr(10)
            + _P_08 + chr(10) + "contract V {}" + chr(10))
     assert _enabled_with_pragma(monkeypatch, src) is True
+
+
+# ── pragma 를 찾는 시간은 파일 길이에 비례한다 / pragma lookup time is linear in file length ──
+
+
+@pytest.mark.parametrize("src", [
+    "\n" * 60_000 + "contract V {}\n",
+    "pragma solidity\n" * 12_000,
+    "pragma solidity" + " " * 60_000,
+    "pragma" + "\n" * 60_000,
+    "\n;" * 60_000,
+], ids=["blank-lines", "unterminated-pragmas", "trailing-spaces", "split-keyword", "many-statements"])
+def test_pragma_lookup_time_is_linear_in_file_length(src):
+    """구간마다 한 번만 훑으므로 어느 꼴이든 수십 ms 안에 끝난다 / one pass per span, tens of ms for any shape."""
+    started = time.perf_counter()
+    assert _pragma_ranges(src) == []
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("src,expected", [
+    ("\r\npragma solidity ^0.8.0;\r\n", ["^0.8.0"]),
+    ("\fpragma solidity ^0.8.0;", ["^0.8.0"]),
+    ("\rpragma solidity ^0.8.0;\npragma solidity ^0.7.0;", ["^0.8.0", "^0.7.0"]),
+    ("pragma\nsolidity\n^0.8.0\n;", ["^0.8.0"]),
+    ("pragma abicoder v2;\n\tpragma solidity 0.8.20;", ["0.8.20"]),
+    # 문자열 안의 `;` 뒤는 줄 앞이 아니다 / what follows a `;` inside a string is not a line start
+    ('contract C{string a=";pragma solidity ^0.4.24;";}', []),
+    ('pragma solidity ^0.8.0;\ncontract C{string a=";pragma solidity ^0.4.24;";}', ["^0.8.0"]),
+    ("a pragma solidity ^0.8.0;", []),
+    ("uint pragmatic;\n", []),
+    ("pragma solidity ^0.8.0", []),
+    ("", []),
+])
+def test_pragma_ranges_reads_every_statement_shape(src, expected):
+    """줄 앞(공백은 건너뛴다)에 있고 `;` 로 닫힌 선언문만 센다 / only `;`-terminated statements at a line start."""
+    assert [" ".join(r.split()) for r in _pragma_ranges(src)] == expected
