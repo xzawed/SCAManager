@@ -15,10 +15,11 @@ __pycache__/
 venv/
 env/
 
-# Environment variables
-.env
-.env.local
-.env.*.local
+# Environment variables — 이름이 달라도 무시하고 값 없는 템플릿만 커밋한다 / any env-like name; only the template is committed
+.env*
+*.env
+*.env[!a-zA-Z0-9]*
+!*.env.example
 
 # 로컬 연결 진단용 시크릿/프로브 (절대 커밋 금지 — feedback-connectivity-probe-first)
 # Local connectivity-probe secrets / scratch scripts (NEVER commit — see retrospective 2026-06-15)
