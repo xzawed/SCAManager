@@ -12,6 +12,9 @@ from src.logging_config import _redact
 logger = logging.getLogger(__name__)
 
 _SESSION_SECRET_MIN_LEN = 32  # 보안 권고: 32자 이상
+# 예전 .env.example 이 싣던 공개 자리표시자 — 비밀값이 아니다
+# The public placeholder an earlier .env.example shipped; it is not a secret.
+_WEBHOOK_SECRET_PLACEHOLDER = "your_webhook_secret_here"  # nosec B105
 
 
 def _drop_blank_sslmode(url: str) -> str:
@@ -330,6 +333,21 @@ class Settings(BaseSettings):
                 f"SESSION_SECRET must be at least {_SESSION_SECRET_MIN_LEN} characters long "
                 f"(current: {len(v)} chars). "
                 f"Generate one with: openssl rand -hex 32"
+            )
+        return v
+
+    @field_validator("github_webhook_secret")
+    @classmethod
+    def _webhook_secret_is_not_the_placeholder(cls, v: str) -> str:
+        """공개된 자리표시자면 모든 환경에서 기동하지 않는다 — 빈 값은 허용한다(리포별 비밀이 없으면 웹훅이 401).
+
+        The published placeholder refuses to start everywhere; empty is allowed (webhooks without a
+        per-repo secret then get 401).
+        """
+        if v.strip().lower() == _WEBHOOK_SECRET_PLACEHOLDER:
+            raise ValueError(
+                "GITHUB_WEBHOOK_SECRET is still the example placeholder. "
+                "Leave it empty or generate one with: openssl rand -hex 32"
             )
         return v
 
