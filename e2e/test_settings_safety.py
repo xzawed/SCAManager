@@ -171,6 +171,42 @@ def test_a_tab_left_open_by_another_account_adds_nothing(seeded_page, base_url):
         assert _history_entries(seeded_page)
 
 
+def test_going_back_to_a_missing_page_leaves_no_copy(seeded_page, base_url):
+    """앞 계정의 탭에서 «뒤로» 간 주소가 새 계정에게 없는 화면이어도 사본이 남지 않는다 / Back onto a 404 leaves no copy."""
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    seeded_page.locator("nav a[href='/']").first.click()
+    seeded_page.wait_for_url(f"{base_url}/")
+    with acting_as(9002):
+        other_tab = seeded_page.context.new_page()
+        other_tab.goto(f"{base_url}/dashboard")
+        with seeded_page.expect_response(lambda r: "testrepo" in r.url) as restored:
+            seeded_page.go_back()
+        assert restored.value.status == 404, "새 계정이 그 화면을 볼 수 있다 — 재지 못했다"
+        seeded_page.wait_for_timeout(300)
+        other_tab.goto(f"{base_url}/dashboard")
+        assert _history_entries(other_tab) == []
+
+
+def test_a_tab_left_open_after_signing_out_adds_nothing(seeded_page, base_url, monkeypatch):
+    """로그아웃한 뒤 남아 있던 다른 탭에서 «뒤로» 가도 사본이 다시 생기지 않는다 / no copy after signing out elsewhere."""
+    from src.auth.session import get_current_user  # noqa: PLC0415
+    from src.main import app  # noqa: PLC0415
+
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    seeded_page.locator("nav a[href='/']").first.click()
+    seeded_page.wait_for_url(f"{base_url}/")
+    monkeypatch.delitem(app.dependency_overrides, get_current_user)
+    signed_out = seeded_page.context.new_page()
+    signed_out.goto(f"{base_url}/")
+    assert signed_out.locator("body[hx-boost]").count() == 0, "로그인 전 첫 화면이 아니다 — 재지 못했다"
+    seeded_page.route("**/repos/**", lambda route: route.fulfill(status=401))
+    with seeded_page.expect_response(lambda r: "testrepo" in r.url) as restored:
+        seeded_page.go_back()
+    assert restored.value.status == 401
+    seeded_page.wait_for_timeout(300)
+    assert _history_entries(signed_out) == []
+
+
 def test_a_page_without_an_account_clears_the_history(anonymous_page, base_url):
     """누가 보는지 모르는 앱 화면(로그인 전 오류 화면)도 이동 기록을 지운다 / so does a page with no account."""
     anonymous_page.goto(f"{base_url}/")
