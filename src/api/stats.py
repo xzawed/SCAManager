@@ -38,19 +38,19 @@ def get_repo_stats(
     repo_name: str,
     limit: Annotated[int, Query(ge=1, le=200)] = 30,
 ):  # pylint: disable=unused-argument
-    """리포지토리 점수 통계(평균·트렌드)를 반환한다."""
+    """리포지토리 점수 통계 — 최신 `limit` 건의 평균 · 추세(오래된 것부터)와 전체 분석 수.
+    Average and trend over the latest `limit` analyses (oldest first), plus the total count."""
     with SessionLocal() as db:
         repo = get_repo_or_404(repo_name, db)
-        analyses = (
-            db.query(Analysis).filter(Analysis.repo_id == repo.id)
-            .order_by(Analysis.created_at.asc()).limit(limit).all()
-        )
+        of_repo = db.query(Analysis).filter(Analysis.repo_id == repo.id)
+        # 최신부터 잘라 온 뒤 시간순으로 뒤집는다 / cut from the newest, then flip to time order
+        analyses = of_repo.order_by(Analysis.created_at.desc(), Analysis.id.desc()).limit(limit).all()[::-1]
         if not analyses:
             return {"total_analyses": 0, "average_score": 0, "trend": []}
         scores = [a.score for a in analyses if a.score is not None]
         average = sum(scores) / len(scores) if scores else 0
         return {
-            "total_analyses": len(analyses),
+            "total_analyses": of_repo.count(),
             "average_score": round(average, 1),
             "trend": [
                 {"date": a.created_at.isoformat() if a.created_at else None,
