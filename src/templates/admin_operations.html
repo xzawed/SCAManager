@@ -232,9 +232,9 @@
     <strong>{{ 'admin.operations.period_label' | i18n_args(locale | default('ko')) }}</strong>:
     {{ 'admin.operations.period_value' | i18n_args(locale | default('ko'), days=days) }}
     <span class="sep">·</span>
-    <a href="/admin/tenants" class="admin-ops-link">{{ 'admin.tenants.rls_link' | i18n_args(locale | default('ko')) }}</a>
+    <a href="/admin/tenants" class="admin-ops-link">{{ 'admin.rls_audit.tenants_link' | i18n_args(locale | default('ko')) }}</a>
     <span class="sep">·</span>
-    <a href="/admin/rls-audit" class="admin-ops-link">{{ 'admin.rls_audit.tenants_link' | i18n_args(locale | default('ko')) }}</a>
+    <a href="/admin/rls-audit" class="admin-ops-link">{{ 'admin.tenants.rls_link' | i18n_args(locale | default('ko')) }}</a>
   </div>
 
   <section class="admin-ops-grid" aria-label="{{ 'admin.operations.card_aria' | i18n_args(locale | default('ko')) }}">

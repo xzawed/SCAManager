@@ -600,8 +600,8 @@
       "delete_repo_title": "リポジトリ削除",
       "delete_repo_desc": "このリポを SCAManager から削除 — Webhook・分析履歴は永久に削除されます。",
       "delete_btn": "🗑️ 削除",
-      "delete_confirm": "本当に「{repo_name}」リポジトリを削除しますか?\\n\\n全ての分析履歴と GitHub Webhook が永久に削除されます。",
-      "webhook_reinstall_confirm": "GitHub Webhook を再登録します。\\n既存の Webhook が削除され、新規作成されます。"
+      "delete_confirm": "本当に「{repo_name}」リポジトリを削除しますか?\n\n全ての分析履歴と GitHub Webhook が永久に削除されます。",
+      "webhook_reinstall_confirm": "GitHub Webhook を再登録します。\n既存の Webhook が削除され、新規作成されます。"
     }
   },
   "admin": {

@@ -1,0 +1,153 @@
+"""E2E — 설정 화면의 되돌릴 수 없는 동작 확인과 브라우저에 남는 사본, 대시보드 막대 폭.
+
+Destructive-action confirmation, what the settings page leaves in the browser, and the frequent-issue bar width.
+"""
+import json
+import re
+
+import pytest
+
+SETTINGS_URL = "/repos/owner%2Ftestrepo/settings"
+_HISTORY_KEY = "htmx-history-cache"
+
+# (버튼, 보내는 주소의 끝, 확인 문구의 한 조각) / (button, action suffix, a piece of the message)
+_DESTRUCTIVE = [
+    pytest.param("form[action$='/delete'] button", "/delete", "permanently deleted", id="delete"),
+    pytest.param("[data-reinstall-webhook]", "/reinstall-webhook", "existing webhook will be deleted", id="webhook"),
+]
+
+
+def _open_settings(page, base_url):
+    page.goto(f"{base_url}{SETTINGS_URL}")
+    page.evaluate("""() => {
+        document.body.setAttribute('data-settings-mode', 'advanced');
+        document.querySelectorAll('details').forEach(d => { d.open = true; });
+    }""")
+
+
+def _press(page, selector, *, accept):
+    """버튼을 누르고 (확인 창 문구들, 나간 POST 주소들)을 돌려준다 — 요청은 서버에 닿기 전에 끊는다.
+    Press the button; return the dialog messages and the POST urls, which never reach the server."""
+    dialogs, posts = [], []
+
+    def answer(dialog):
+        dialogs.append(dialog.message)
+        if accept:
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def intercept(route):
+        if route.request.method == "POST":
+            posts.append(route.request.url)
+            route.fulfill(status=204)
+        else:
+            route.continue_()
+
+    page.on("dialog", answer)
+    page.route("**/repos/**", intercept)
+    page.locator(selector).click()
+    page.wait_for_timeout(600)
+    return dialogs, posts
+
+
+@pytest.mark.parametrize("htmx", [True, False], ids=["htmx", "htmx-not-loaded"])
+@pytest.mark.parametrize("selector,suffix,message", _DESTRUCTIVE)
+def test_dismissing_the_confirmation_sends_nothing(seeded_page, base_url, selector, suffix, message, htmx):
+    """확인 창에서 «취소» 하면 요청이 하나도 나가지 않는다 — htmx 를 못 받았을 때도 / with or without htmx."""
+    if not htmx:
+        seeded_page.route("**/htmx*.js*", lambda route: route.abort())
+    _open_settings(seeded_page, base_url)
+    assert seeded_page.evaluate("() => typeof window.htmx !== 'undefined'") is htmx
+    dialogs, posts = _press(seeded_page, selector, accept=False)
+    assert len(dialogs) == 1
+    assert message in dialogs[0]
+    assert posts == []
+
+
+@pytest.mark.parametrize("selector,suffix,message", _DESTRUCTIVE)
+def test_accepting_the_confirmation_sends_one_request(seeded_page, base_url, selector, suffix, message):
+    """부정 통제 — «확인» 하면 한 번 묻고 한 번 보낸다 / accepting asks once and sends once."""
+    _open_settings(seeded_page, base_url)
+    dialogs, posts = _press(seeded_page, selector, accept=True)
+    assert len(dialogs) == 1
+    assert [url.endswith(suffix) for url in posts] == [True]
+
+
+@pytest.mark.parametrize("selector,suffix,message", _DESTRUCTIVE)
+def test_the_confirmation_breaks_lines(seeded_page, base_url, selector, suffix, message):
+    """문구의 줄바꿈은 줄바꿈으로 보인다 — `\\n` 글자가 아니다 / line breaks, not a literal backslash-n."""
+    _open_settings(seeded_page, base_url)
+    dialogs, _posts = _press(seeded_page, selector, accept=False)
+    assert "\n" in dialogs[0]
+    assert "\\" not in dialogs[0]
+
+
+def _history_entries(page):
+    return json.loads(page.evaluate(f"() => localStorage.getItem('{_HISTORY_KEY}')") or "[]")
+
+
+def test_the_settings_page_is_not_kept_in_the_history_cache(seeded_page, base_url):
+    """설정 화면은 boost 이동 뒤에도 브라우저 저장소에 남지 않는다 — 다른 화면은 남는다(계기 확인)."""
+    page = seeded_page
+    page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    page.locator("a[href*='/settings']").first.click()
+    page.wait_for_selector(".settings-wrap")
+    page.locator("nav a[href='/']").first.click()
+    page.wait_for_selector(".settings-wrap", state="detached")
+    page.wait_for_timeout(300)
+    entries = _history_entries(page)
+    assert entries, "이동 기록이 비었다 — 재지 못했다"
+    assert [e["url"] for e in entries if "settings-wrap" in e["content"]] == []
+
+
+def test_the_settings_page_comes_back_from_the_server(seeded_page, base_url):
+    """뒤로 가기로 돌아오면 서버에서 다시 받아 그린다 / going back re-fetches the settings page."""
+    page = seeded_page
+    page.goto(f"{base_url}{SETTINGS_URL}")
+    page.locator("nav a[href='/']").first.click()
+    page.wait_for_selector(".settings-wrap", state="detached")
+    page.go_back()
+    page.wait_for_selector(".settings-wrap")
+    assert page.locator("form[action$='/delete']").count() == 1
+
+
+def test_the_landing_page_clears_the_history_cache(anonymous_page, base_url):
+    """로그아웃하면 도착하는 첫 화면이 이동 기록을 지운다 — 테마 선택은 남는다."""
+    page = anonymous_page
+    page.goto(f"{base_url}/")
+    page.evaluate(f"""() => {{
+        localStorage.setItem('{_HISTORY_KEY}', '[{{"url":"/x","content":"kept"}}]');
+        localStorage.setItem('sca-theme', 'pastel');
+    }}""")
+    page.goto(f"{base_url}/")
+    assert page.evaluate(f"() => localStorage.getItem('{_HISTORY_KEY}')") is None
+    assert page.evaluate("() => localStorage.getItem('sca-theme')") == "pastel"
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_frequent_issue_bars_show_their_share(browser_instance, live_server, seeded_analysis, motion):
+    """막대의 칠해진 폭 = 서버가 준 비율(`--bar-pct`) / the painted width equals the server's share."""
+    ctx = browser_instance.new_context(base_url=live_server, viewport={"width": 1440, "height": 900}, reduced_motion=motion)
+    replaced = []
+
+    def lower(route):
+        response = route.fetch()
+        body, n = re.subn(r"--bar-pct: [\d.]+%", "--bar-pct: 40.0%", response.text(), count=1)
+        replaced.append(n)
+        route.fulfill(response=response, body=body)
+
+    page = ctx.new_page()
+    page.route("**/dashboard", lower)
+    try:
+        page.goto("/dashboard", wait_until="load")
+        page.locator(".freq-row__bar-fill").first.scroll_into_view_if_needed()
+        page.wait_for_timeout(2500)
+        shares = page.evaluate("""() => [...document.querySelectorAll('.freq-row__bar-fill')].map(fill => [
+            parseFloat(fill.style.getPropertyValue('--bar-pct')),
+            100 * fill.getBoundingClientRect().width / fill.parentElement.getBoundingClientRect().width])""")
+    finally:
+        ctx.close()
+    assert replaced == [1], f"비율을 바꾸지 못했다({replaced}) — 재지 못했다"
+    assert shares[0][0] == 40.0
+    assert [round(painted) for _share, painted in shares] == [round(share) for share, _painted in shares]
