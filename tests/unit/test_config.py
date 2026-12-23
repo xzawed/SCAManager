@@ -817,6 +817,35 @@ def test_env_example_does_not_ship_a_bootable_session_secret(monkeypatch):
         cfg.build_settings(_env_file=str(_ENV_EXAMPLE))
 
 
+# ---------------------------------------------------------------------------
+# GITHUB_WEBHOOK_SECRET — 비면 웹훅이 401 로 닫히고, 템플릿이 공개한 자리표시자면 기동하지 않는다.
+# GITHUB_WEBHOOK_SECRET: empty closes the webhook with 401; the published placeholder refuses to start.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["your_webhook_secret_here", "  your_webhook_secret_here  ", "YOUR_WEBHOOK_SECRET_HERE"])
+def test_published_webhook_secret_placeholder_refuses_to_start(value):
+    """공개된 자리표시자 — 앞뒤 공백 · 대소문자가 달라도 기동 실패이고, 메시지가 고치는 법을 알린다."""
+    import src.config as cfg  # noqa: PLC0415  # 파일 관용구 — dual-import 가드 준수
+    with pytest.raises(cfg.SettingsValidationError, match="GITHUB_WEBHOOK_SECRET.*openssl rand -hex 32"):
+        cfg.build_settings(_env_file=None, github_webhook_secret=value)
+
+
+@pytest.mark.parametrize("value", ["", "test_secret", "my_your_webhook_secret_here_2"])
+def test_other_webhook_secrets_still_start(value):
+    """대조군 — 빈 값(리포별 비밀만 쓰는 설치) · 다른 값 · 자리표시자를 «품은» 값은 뜬다."""
+    import src.config as cfg  # noqa: PLC0415  # 파일 관용구 — dual-import 가드 준수
+    assert cfg.build_settings(_env_file=None, github_webhook_secret=value).github_webhook_secret == value
+
+
+def test_env_example_ships_no_github_credential_value():
+    """템플릿은 GitHub 자격 두 칸을 빈 값으로 싣는다 — 칸이 사라져도 red."""
+    values = _active_env_assignments(_ENV_EXAMPLE)
+    assert {name: values.get(name) for name in ("GITHUB_WEBHOOK_SECRET", "GITHUB_TOKEN")} == {
+        "GITHUB_WEBHOOK_SECRET": "", "GITHUB_TOKEN": "",
+    }
+
+
 @pytest.mark.parametrize(
     ("environment", "app_base_url", "expected"),
     [
