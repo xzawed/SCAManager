@@ -187,6 +187,32 @@ def test_going_back_to_a_missing_page_leaves_no_copy(seeded_page, base_url):
         assert _history_entries(other_tab) == []
 
 
+def test_a_late_response_does_not_take_the_history_back(seeded_page, base_url):
+    """새 계정의 화면이 뜬 뒤에 도착한 앞 계정의 응답은 이동 기록의 주인을 바꾸지 못한다 / a late response claims nothing."""
+    held = []
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    seeded_page.route("**/dashboard", lambda route: held.append((route, route.fetch())))
+    seeded_page.locator("nav a[href='/dashboard']").first.click(no_wait_after=True)
+    for _ in range(100):
+        if held:
+            break
+        seeded_page.wait_for_timeout(50)
+    assert held, "응답을 붙잡지 못했다 — 재지 못했다"
+    with acting_as(9002):
+        other_tab = seeded_page.context.new_page()
+        other_tab.goto(f"{base_url}/dashboard")
+        route, response = held[0]
+        route.fulfill(response=response)
+        seeded_page.wait_for_url(f"{base_url}/dashboard")
+        seeded_page.wait_for_timeout(300)
+        with seeded_page.expect_response(lambda r: "testrepo" in r.url) as restored:
+            seeded_page.go_back()
+        assert restored.value.status == 404, "새 계정이 그 화면을 볼 수 있다 — 재지 못했다"
+        seeded_page.wait_for_timeout(300)
+        assert _history_entries(other_tab) == []
+        assert other_tab.evaluate("() => localStorage.getItem('sca-history-owner')") == "9002"
+
+
 def test_a_tab_left_open_after_signing_out_adds_nothing(seeded_page, base_url, monkeypatch):
     """로그아웃한 뒤 남아 있던 다른 탭에서 «뒤로» 가도 사본이 다시 생기지 않는다 / no copy after signing out elsewhere."""
     from src.auth.session import get_current_user  # noqa: PLC0415
