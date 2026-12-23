@@ -7,6 +7,8 @@ import re
 
 import pytest
 
+from e2e.conftest import acting_as
+
 SETTINGS_URL = "/repos/owner%2Ftestrepo/settings"
 _HISTORY_KEY = "htmx-history-cache"
 
@@ -123,6 +125,40 @@ def test_the_landing_page_clears_the_history_cache(anonymous_page, base_url):
     page.goto(f"{base_url}/")
     assert page.evaluate(f"() => localStorage.getItem('{_HISTORY_KEY}')") is None
     assert page.evaluate("() => localStorage.getItem('sca-theme')") == "pastel"
+
+
+def _browse_and_leave_a_copy(page, base_url):
+    """화면을 옮겨 다녀 이동 기록에 사본을 하나 남긴다 / browse so that history keeps a copy."""
+    page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    page.locator("nav a[href='/']").first.click()
+    page.wait_for_url(f"{base_url}/")
+    page.wait_for_timeout(300)
+    assert _history_entries(page), "이동 기록이 비었다 — 재지 못했다"
+    page.evaluate("() => localStorage.setItem('sca-theme', 'pastel')")
+
+
+def test_another_account_does_not_get_the_history(seeded_page, base_url):
+    """로그인 전 화면을 거치지 않고 계정이 바뀌어도 앞 계정의 이동 기록은 지워진다 — 테마 선택은 남는다."""
+    _browse_and_leave_a_copy(seeded_page, base_url)
+    with acting_as(9002):
+        seeded_page.goto(f"{base_url}/dashboard")
+    assert _history_entries(seeded_page) == []
+    assert seeded_page.evaluate("() => localStorage.getItem('sca-theme')") == "pastel"
+
+
+def test_history_without_an_owner_is_cleared_once(seeded_page, base_url):
+    """누구 것인지 적히지 않은 이동 기록(전에 저장된 것)은 첫 화면에서 지워진다 / unowned history is cleared."""
+    _browse_and_leave_a_copy(seeded_page, base_url)
+    seeded_page.evaluate("() => localStorage.removeItem('sca-history-owner')")
+    seeded_page.goto(f"{base_url}/dashboard")
+    assert _history_entries(seeded_page) == []
+
+
+def test_the_same_account_keeps_its_history(seeded_page, base_url):
+    """부정 통제 — 같은 계정이면 새로 열어도 이동 기록이 남는다 / the same account keeps its history."""
+    _browse_and_leave_a_copy(seeded_page, base_url)
+    seeded_page.goto(f"{base_url}/dashboard")
+    assert _history_entries(seeded_page)
 
 
 @pytest.mark.parametrize("motion", ["no-preference", "reduce"])

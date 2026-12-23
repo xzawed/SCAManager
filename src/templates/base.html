@@ -711,6 +711,19 @@
      The server writes no theme on body: tokens inherit from html, so body has the stored theme from the
      first frame. The no-JS default lives on html; this line mirrors the value for body[data-theme] users. #}
   <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');</script>
+  {% if current_user %}
+  {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다 — 주인이 다르거나 적혀 있지 않으면 htmx 가
+     뜨기 전에 지운다. 로그인 전 화면(landing.html)을 거치지 않는 로그인도 여기서 걸린다.
+     htmx's stored page copies belong to the account that left them: drop them when the owner differs or is unknown. #}
+  <script>
+    try {
+      if (localStorage.getItem('sca-history-owner') !== '{{ current_user.id }}') {
+        localStorage.removeItem('htmx-history-cache');
+        localStorage.setItem('sca-history-owner', '{{ current_user.id }}');
+      }
+    } catch (_) { /* private mode */ }
+  </script>
+  {% endif %}
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
   <div class="atmosphere" aria-hidden="true">
     <span class="atmosphere__orb atmosphere__orb--1"></span>
