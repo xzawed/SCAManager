@@ -711,19 +711,24 @@
      The server writes no theme on body: tokens inherit from html, so body has the stored theme from the
      first frame. The no-JS default lives on html; this line mirrors the value for body[data-theme] users. #}
   <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');</script>
-  {% if current_user %}
-  {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다 — 주인이 다르거나 적혀 있지 않으면 htmx 가
-     뜨기 전에 지운다. 로그인 전 화면(landing.html)을 거치지 않는 로그인도 여기서 걸린다.
-     htmx's stored page copies belong to the account that left them: drop them when the owner differs or is unknown. #}
+  {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다 — 저장소에 적힌 주인이나 이 탭이 직전에 보이던
+     계정이 지금 계정과 다르면 지운다. 탭까지 보는 까닭: htmx 는 body 를 바꾸기 직전에 «지금 화면» 을 저장한다.
+     계정이 없는 화면(오류 화면)의 주인은 빈 값이다. 로그인 전 화면은 landing.html 이 지운다.
+     htmx's stored page copies belong to the account that left them: drop them when the recorded owner, or the
+     account this tab showed last, differs. htmx saves the outgoing page right before it swaps the body. #}
   <script>
-    try {
-      if (localStorage.getItem('sca-history-owner') !== '{{ current_user.id }}') {
-        localStorage.removeItem('htmx-history-cache');
-        localStorage.setItem('sca-history-owner', '{{ current_user.id }}');
-      }
-    } catch (_) { /* private mode */ }
+    (function () {
+      var owner = '{{ current_user.id if current_user else "" }}';
+      var shown = window._scaHistoryOwner;
+      window._scaHistoryOwner = owner;
+      try {
+        if (localStorage.getItem('sca-history-owner') !== owner || (shown !== undefined && shown !== owner)) {
+          localStorage.removeItem('htmx-history-cache');
+          localStorage.setItem('sca-history-owner', owner);
+        }
+      } catch (_) { /* private mode */ }
+    })();
   </script>
-  {% endif %}
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
   <div class="atmosphere" aria-hidden="true">
     <span class="atmosphere__orb atmosphere__orb--1"></span>

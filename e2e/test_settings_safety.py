@@ -154,6 +154,35 @@ def test_history_without_an_owner_is_cleared_once(seeded_page, base_url):
     assert _history_entries(seeded_page) == []
 
 
+def test_a_tab_left_open_by_another_account_adds_nothing(seeded_page, base_url):
+    """앞 계정의 화면이 남은 탭에서 이동해도 그 사본이 새 계정의 기록에 들어가지 않는다 / a stale tab adds no copy."""
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    with acting_as(9002):
+        other_tab = seeded_page.context.new_page()
+        other_tab.goto(f"{base_url}/dashboard")
+        seeded_page.locator("nav a[href='/']").first.click()
+        seeded_page.wait_for_url(f"{base_url}/")
+        seeded_page.wait_for_timeout(300)
+        assert _history_entries(seeded_page) == []
+        # 계기 확인 — 새 계정이 된 뒤의 이동은 다시 기록된다 / navigation as the new account is recorded again
+        seeded_page.locator("nav a[href='/dashboard']").first.click()
+        seeded_page.wait_for_url(f"{base_url}/dashboard")
+        seeded_page.wait_for_timeout(300)
+        assert _history_entries(seeded_page)
+
+
+def test_a_page_without_an_account_clears_the_history(anonymous_page, base_url):
+    """누가 보는지 모르는 앱 화면(로그인 전 오류 화면)도 이동 기록을 지운다 / so does a page with no account."""
+    anonymous_page.goto(f"{base_url}/")
+    anonymous_page.evaluate(f"""() => {{
+        localStorage.setItem('{_HISTORY_KEY}', '[{{"url":"/x","content":"kept"}}]');
+        localStorage.setItem('sca-history-owner', '1');
+    }}""")
+    anonymous_page.goto(f"{base_url}/no-such-page")
+    assert anonymous_page.locator("body[hx-boost='true']").count() == 1
+    assert _history_entries(anonymous_page) == []
+
+
 def test_the_same_account_keeps_its_history(seeded_page, base_url):
     """부정 통제 — 같은 계정이면 새로 열어도 이동 기록이 남는다 / the same account keeps its history."""
     _browse_and_leave_a_copy(seeded_page, base_url)
