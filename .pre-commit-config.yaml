@@ -46,12 +46,14 @@ repos:
           실제 값 대신 <REDACTED> 또는 *** 사용.
 
       - id: check-env-not-staged
-        name: "🔐 .env 파일 커밋 차단"
-        language: pygrep
-        entry: "."
-        files: "^\\.env$"
+        name: "🔐 .env 계열 파일 커밋 차단"
+        language: fail
+        entry: "env 계열 파일은 커밋하지 않는다 — `git rm --cached` 로 내린다. 값 없는 템플릿은 .env.example 로 끝나는 이름이다."
+        files: "(?i)(^|/)(?![^/]*\\.env\\.example$)(\\.env[^/]*|[^/]+\\.env([^a-z0-9/][^/]*)?)$"
         stages: [pre-commit]
-        description: .env 파일이 staged되면 커밋 차단.
+        description: |
+          .env 로 시작하거나 .env 로 끝나는 이름과 그 사본(prod.env~ · prod.env.bak)이 staged 되면 어느 폴더든 이름만 보고
+          커밋 차단 — 대소문자는 가리지 않는다. .env.example 로 끝나는 템플릿은 통과. 무시 규칙은 .gitignore.
 
       - id: check-secrets-in-diff
         name: "🔐 diff 내 주요 시크릿 패턴 차단"
