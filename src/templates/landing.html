@@ -595,6 +595,13 @@
 <!-- 테마 초기화 스크립트 / Theme init script -->
 <script>
   (function() {
+    /* 로그인하지 않은 화면이다 — 로그인 중에 본 화면의 사본(htmx 이동 기록)과 그 주인(base.html)을 지운다.
+       주인이 없으면 남아 있던 다른 탭도 사본을 더하지 못한다. 테마 선택은 남긴다.
+       Signed out: drop the copies kept by htmx history and their owner, so no open tab can add one; the theme stays. */
+    try {
+      localStorage.removeItem("htmx-history-cache");
+      localStorage.removeItem("sca-history-owner");
+    } catch (_) { /* private mode */ }
     /* 🔴 앱은 `sca-theme` 에 쓴다(`base.html`). 여기서 읽던 `scam-theme` 은
        리포 어디에서도 «쓰이지 않아» 항상 null 이었고, 랜딩은 늘 기본값으로
        떨어졌다 — 사용자가 고른 테마가 무시됐다.

@@ -330,9 +330,9 @@
     const fills = [];
     fresh.forEach((fill) => {
       if (fill.dataset.fbBound) return;
-      const target = fill.style.width;
+      // 템플릿은 폭을 `--bar-pct` 로 준다 / the template gives the share as `--bar-pct`
       fill.dataset.fbBound = "1";
-      fill.dataset.targetWidth = target || "100%";
+      fill.dataset.targetWidth = fill.style.getPropertyValue("--bar-pct").trim() || "0%";
       fill.style.width = "0%";
       fills.push(fill);
     });

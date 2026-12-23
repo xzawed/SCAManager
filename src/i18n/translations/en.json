@@ -600,8 +600,8 @@
       "delete_repo_title": "Delete repository",
       "delete_repo_desc": "Remove this repo from SCAManager — Webhook and analysis history are permanently deleted.",
       "delete_btn": "🗑️ Delete",
-      "delete_confirm": "Are you sure you want to delete \"{repo_name}\" repository?\\n\\nAll analysis history and the GitHub Webhook will be permanently deleted.",
-      "webhook_reinstall_confirm": "Reinstall GitHub Webhook.\\nThe existing webhook will be deleted and a new one created."
+      "delete_confirm": "Are you sure you want to delete \"{repo_name}\" repository?\n\nAll analysis history and the GitHub Webhook will be permanently deleted.",
+      "webhook_reinstall_confirm": "Reinstall GitHub Webhook.\nThe existing webhook will be deleted and a new one created."
     }
   },
   "admin": {

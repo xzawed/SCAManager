@@ -711,6 +711,33 @@
      The server writes no theme on body: tokens inherit from html, so body has the stored theme from the
      first frame. The no-JS default lives on html; this line mirrors the value for body[data-theme] users. #}
   <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');</script>
+  {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다. ① 화면이 뜰 때 저장소의 주인이 이 화면의 계정과
+     다르면 지운다. 주인은 새로 연 문서만 적는다 — 탭 안의 이동(hx-boost)은 늦게 도착한 응답일 수 있다.
+     ② htmx 가 «지금 화면» 을 저장하기 직전에도 견줘, 다르면 크기를 0 으로 둔다 — 그러면 htmx 는 저장하지 않고
+     기록을 비운다(10 = htmx 기본값). 계정이 없는 화면(오류 화면)의 주인은 빈 값이고, 로그인 전 첫 화면은
+     landing.html 이 사본과 주인을 함께 지운다.
+     htmx's stored page copies belong to the account that left them. Checked when a page appears (only a newly
+     opened document records the owner: a boosted response may arrive late) and again right before htmx saves the
+     outgoing page: on a mismatch size 0 makes htmx skip the save and empty the store. #}
+  <script>
+    (function () {
+      var owner = '{{ current_user.id if current_user else "" }}';
+      var newDocument = document._historyOwner === undefined;
+      document._historyOwner = owner;
+      try {
+        if (localStorage.getItem('sca-history-owner') !== owner) {
+          localStorage.removeItem('htmx-history-cache');
+          if (newDocument) localStorage.setItem('sca-history-owner', owner);
+        }
+      } catch (_) { /* private mode */ }
+      if (!newDocument) return;
+      document.addEventListener('htmx:beforeHistorySave', function () {
+        var same = false;
+        try { same = localStorage.getItem('sca-history-owner') === document._historyOwner; } catch (_) { /* private mode */ }
+        window.htmx.config.historyCacheSize = same ? 10 : 0;
+      });
+    })();
+  </script>
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
   <div class="atmosphere" aria-hidden="true">
     <span class="atmosphere__orb atmosphere__orb--1"></span>
