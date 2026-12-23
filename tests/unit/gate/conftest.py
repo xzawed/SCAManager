@@ -1,4 +1,4 @@
-"""gate 테스트 공통 시드 — 민감 경로 가드의 **네트워크 조회**만 무해화한다.
+"""gate 테스트 공통 시드 — 민감 경로 가드와 PR 출처 가드의 **네트워크 조회**만 무해화한다.
 
 ## 왜 필요한가 / Why this seed exists
 
@@ -16,7 +16,7 @@
 덮어써서(자체 `patch`) 차단·fail-closed·kill-switch·배선을 전부 검증한다.
 This seeds only the network lookup; the guard's logic, fail-closed branch, and wiring still run.
 """
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -29,4 +29,15 @@ def _seed_pr_filenames():
     테스트가 '조회는 됐고 민감 파일이 없었다' 는 정상 경로를 타야 하기 때문이다.
     """
     with patch("src.github_client.diff.get_pr_filenames", return_value=["README.md"]):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _seed_pr_origin():
+    """PR 출처 기본값 = 이 리포 안의 브랜치(head 리포 id = base 리포 id).
+
+    조회 한 곳만 바꾼다 — 판정과 배선은 그대로 돌고, 출처 가드 자체는 `test_pr_origin.py` 가 덮어써서 잰다.
+    Default origin: a branch of this repository. Only the lookup is replaced; test_pr_origin.py overrides it.
+    """
+    with patch("src.gate.pr_origin.get_pr_repo_ids", new=AsyncMock(return_value=(1, 1))):
         yield

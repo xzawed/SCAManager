@@ -13,6 +13,7 @@ from src.gate._common import ai_review_failed
 from src.gate._common import score_from_result as _score_from_result
 from src.gate.actions import GateAction, GateContext, register
 from src.gate.github_review import HeadMovedError, post_github_review
+from src.gate.pr_origin import head_is_in_this_repo
 from src.gate.telegram_gate import send_gate_request
 from src.i18n.loader import get_text
 from src.notifier._language import resolve_notification_language
@@ -85,6 +86,16 @@ class ApproveAction(GateAction):
         with SessionLocal() as db:
             language = resolve_notification_language(db, config=ctx.config)
         if ctx.score >= ctx.config.approve_threshold:
+            # 이 리포 안의 브랜치일 때만 스스로 승인한다 — 모르면(None) 승인하지 않는다(`src/gate/pr_origin.py`).
+            # Approve on our own only for a branch of this repository; undetermined means no.
+            if not await head_is_in_this_repo(
+                github_token=ctx.github_token, repo_name=ctx.repo_name, pr_number=ctx.pr_number,
+            ):
+                logger.warning(
+                    "PR branch is not known to live in this repository — auto-approve skipped (repo=%s, pr=%s)",
+                    sanitize_for_log(ctx.repo_name), ctx.pr_number,
+                )
+                return
             decision = "approve"
             body = get_text(
                 "notifier.gate.auto_approve", language,

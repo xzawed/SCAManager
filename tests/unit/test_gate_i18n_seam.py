@@ -19,6 +19,13 @@ from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
 import pytest  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _branch_of_this_repository():
+    """자동 승인이 묻는 PR 출처 조회만 채운다 — 이 파일은 언어 배선을 잰다 / seed the origin lookup only."""
+    with patch("src.gate.pr_origin.get_pr_repo_ids", new=AsyncMock(return_value=(1, 1))):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_approve_auto_threads_japanese_language_to_review():
     """approve.py _run_auto 가 resolve된 'ja' 언어로 일본어 post_github_review body 생성."""
