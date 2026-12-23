@@ -464,6 +464,7 @@ flowchart TD
 | 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다. Solidity 계약이 이미지에 없는 컴파일러를 요구했거나, 바뀐 파일의 글을 읽지 못했을 수도 있습니다(GitHub 이 돌려주지 않음 · 1 MB 초과 · UTF-8 이 아님 · 서브모듈) — 점수가 전부를 보지 못했습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
 | 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
+| PR 이 **fork** 에서 왔거나, 어디서 왔는지 GitHub 에서 알아내지 못함 (자동 승인 · 자동 머지) | 저장소 안에 브랜치를 만들 수 있는 것은 쓰기 권한이 있는 사람뿐이라, SCAManager 가 스스로 승인하고 머지하는 것은 그런 PR 뿐입니다. 변경 요청은 그대로 하고, `semi-auto` 요청도 그대로 사람에게 보냅니다 |
 | 변경이 **민감한 경로**에 닿음 (머지만) | SCAManager 자신만이 아니라 모든 저장소에서. 이름은 어느 깊이에 있어도 걸리고 맨 앞 슬래시는 저장소 루트만 뜻하며, 대소문자는 가리지 않습니다. *ext* 는 글자로만 된 확장자 하나, 별표는 영문자 · 숫자 · 점 · 하이픈 · 밑줄이 이어진 것(없어도 됨)입니다. 보류하는 것: `auth*.ext` · `oauth*.ext` · `oidc*.ext` · `saml*.ext` · `session*.ext` · `login*.ext` · `logout*.ext` · `token*.ext` · `jwt*.ext` · `secret*.ext` · `credential*.ext` · `password*.ext` · `passwd*.ext` · `permission*.ext` · `rbac*.ext` · `acl*.ext`, `crypto.ext`, `auth/` · `alembic/` · `migration/` · `migrations/` · `/.github/workflows/` 아래 전부, `main.py` · `logging_config.py` · `alembic.ini`, 뒤에 붙는 것 없는 `Dockerfile`, `.dockerignore` · `requirements*.txt` · `pyproject.toml` · `package.json` · `package-lock.json` · `railway.toml` · `nixpacks.toml`, 그리고 SCAManager 자체 보안 파일과 같은 모양의 경로 — `models/user.py` · `api/users.py` · `api/repos.py` · `api/hook.py` · `api/internal_cron.py` · `ui/routes/settings.py` · `ui/routes/add_repo.py` · `webhook/validator.py` · `webhook/providers/*.py` · `gate/telegram_gate.py` · `notifier/n8n.py` · `notifier/_http.py` · `shared/log_safety.py` · `shared/ssrf.py` · `shared/secure_compare.py`. 보류하지 않는 것: `crypto.service.ts` · `auth.py3` · 확장자 없는 `credentials` · `pkg/.github/workflows/ci.yml` · `go.mod` · `Cargo.toml` · `pom.xml` · `build.gradle` · `Gemfile` · `composer.json` · `yarn.lock` · `poetry.lock` · `Dockerfile.prod` · `my_secrets.py` |
 | 선택 기능인 **2차 검증기**가 반대 (머지만) | `OPENAI_API_KEY` 를 설정하면 머지 전에 다른 모델이 변경과 리뷰를 한 번 더 봅니다 — 그 검사가 실패하거나 diff 가 보내기에 너무 크면 그때도 머지를 멈춥니다 |
 
@@ -765,7 +766,7 @@ flowchart LR
 
 | 받는 곳 | 받는 것 |
 |---|---|
-| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 변경 요청 리뷰 · 머지. 게이트가 머지를 보류하면 그 이유(닿은 민감 경로 · 검증기 판정)를 담은 PR 코멘트. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 재시도(기본으로 켜짐)를 다 쓰고도 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
+| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 변경 요청 리뷰 · 머지. 게이트가 머지를 보류하면 그 이유(fork 에서 옴 · 닿은 민감 경로 · 검증기 판정)를 담은 PR 코멘트. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 재시도(기본으로 켜짐)를 다 쓰고도 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
 | **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
 | **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |
