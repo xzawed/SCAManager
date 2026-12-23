@@ -36,7 +36,7 @@ _SECURITY_DETECTORS: frozenset[str] = frozenset({
 
 
 
-# 🔴 주석을 먼저 지우고 찾는다 — `_PRAGMA_RE` 는 주석 문법을 모르기 때문이다.
+# 🔴 주석을 먼저 지우고 찾는다 — `_pragma_ranges` 는 주석 문법을 모르기 때문이다.
 #    `*` 접두가 없는 `/* … */` 안의 한 줄이 `pragma solidity …;` 로 시작하면 그것이
 #    **실물 pragma 로 세어져 교집합에 들어간다**(#1576 이후 `findall` 이라 더 그렇다 —
 #    하나만 새어 들어가도 교집합이 비어 과차단이 된다).
@@ -45,7 +45,7 @@ _SECURITY_DETECTORS: frozenset[str] = frozenset({
 #      반대 배치(주석이 맞춤·실물이 못 맞춤)      → 지우기 전 0.8.20 · 후 None
 #    한쪽은 Solidity 분석을 잃고 다른 쪽은 못 맞추는 컴파일러로 돌아 빈 stdout(벽)이 된다.
 #
-# 🔴 줄 주석도 **같은 교차에서** 지운다. `^\s*pragma` 는 `//` 뒤를 매치하지 않으므로 줄 주석
+# 🔴 줄 주석도 **같은 교차에서** 지운다. `_PRAGMA_HEAD_RE` 는 `//` 뒤를 매치하지 않으므로 줄 주석
 #    자체는 후보가 아니지만, 줄 주석 **안에 `/*` 가 있으면** 그것이 블록 시작으로 읽혀
 #    닫는 `*/` 나 파일 끝까지를 삼킨다 — 그 사이의 **실물 pragma 가 사라진다.**
 #    실측: `// 참고 /* 예전에는 0.4.x 였다\npragma solidity ^0.4.24;` 에서
@@ -54,7 +54,7 @@ _SECURITY_DETECTORS: frozenset[str] = frozenset({
 #    교차 하나로 왼쪽부터 훑으므로 `//` 가 먼저 오면 그 줄이, `/*` 가 먼저 오면 그 블록이 먹는다.
 #
 # 🔴 「첫 매치」·「마지막 매치」 **둘 다 오답이다** — 실물 pragma 가 여럿이면 solc 는 그
-#    전부를 만족해야 한다. `_matching_solc` 는 `findall` 로 전부 모아 교집합으로 판정한다(#1576).
+#    전부를 만족해야 한다. `_matching_solc` 는 전부 모아 교집합으로 판정한다(#1576).
 # 🔴 미종결 `/*` 는 파일 끝까지 지운다 — 컴파일러가 그렇게 읽는다. 그 결과 실물 pragma 가
 #    사라지면 판단 근거가 없어져 최신 설치본으로 돈다(막지 않는다). 안전한 방향이다.
 #    🔴 그 갈래를 `(?:\*/|\Z)` 로 합치지 않는다 — `.*?` 뒤에 폭 0인 `\Z` 가 오면 정적 분석이
@@ -74,12 +74,31 @@ _COMMENT_RE = re.compile(
 )
 
 
-# `pragma solidity <범위>;` 의 범위 부분만 뽑는다. 줄 앞에 오는 **선언문 형태**만 후보다 —
-# 부분문자열이 상태를 대신하지 않게 고정한다. 🔴 이 정규식만으로는 주석 안의 선언문을
-# 가려내지 못한다. 그것은 위 `_COMMENT_RE` 가 담당한다.
-# Only a statement-shaped `pragma solidity …;` at line start is a candidate; comments are removed
-# beforehand — this regex alone cannot tell one from a real statement.
-_PRAGMA_RE = re.compile(r"^\s*pragma\s+solidity\s+([^;]+);", re.MULTILINE)
+# `pragma solidity <범위>;` 의 머리 — 줄 앞에 오는 **선언문 형태**만 후보다(부분문자열이 상태를 대신하지
+# 않게). 앞 공백은 줄바꿈을 뺀 공백이다.
+# 🔴 이 정규식만으로는 주석 안의 선언문을 가려내지 못한다. 그것은 위 `_COMMENT_RE` 가 담당한다.
+# The head of a statement-shaped `pragma solidity …;` at a line start; the leading class is whitespace minus
+# the newline. Comments are removed beforehand; this regex cannot tell one from a real statement.
+_PRAGMA_HEAD_RE = re.compile(r"^[^\S\n]*pragma\s+solidity\s+", re.MULTILINE)
+
+
+def _pragma_ranges(source: str) -> list[str]:
+    """주석을 지운 소스에서 **모든** `pragma solidity` 의 범위 — `;` 까지의 구간마다 한 번만 찾는다.
+
+    걸리는 시간은 파일 길이에 비례한다 — 정규식 하나로 합치지 않는다(시험이 시간을 잰다). 잘라 낸 조각이
+    아니라 원문에서 구간으로 찾는다: 조각의 앞은 줄 앞이 아닌데도 `^` 가 맞는다.
+    Every range in comment-free source, one search per span up to the next `;`, so the time is linear in the
+    file length (a test measures it; do not fold this into one regex). Search the source by span, not a cut
+    piece: `^` would match at the start of a piece that is not a line start.
+    """
+    ranges, start = [], 0
+    while (end := source.find(";", start)) != -1:
+        head = _PRAGMA_HEAD_RE.search(source, start, end)
+        if head and head.end() < end:
+            ranges.append(source[head.end():end])
+        start = end + 1
+    return ranges
+
 
 # 🔴 `NpmSpec` 은 **npm 문법**이라 Solidity 가 적법하게 쓰는 철자 둘을 거부한다
 #    (실측, `semantic_version` 2.10.0 — 전부 `ValueError`):
@@ -162,12 +181,12 @@ def _matching_solc(content: str, installed) -> str | None:
     """
     if not installed:
         return None
-    # 🔴 `findall` 이다 — `search`(첫 매치)가 아니다. flatten 된 계약은 실물 pragma 를
+    # 🔴 전부 모은다 — 첫 매치가 아니다. flatten 된 계약은 실물 pragma 를
     #    여럿 갖고(각 원본 파일의 것을 이어붙인다), solc 는 그 **전부**를 만족해야 한다.
     #    첫 매치만 보면 판정이 소스가 아니라 **flatten 도구가 이어붙인 순서**에 달린다 —
     #    실측(#1576): 같은 계약 집합이 순서에 따라 벽이 되기도 하고 skip 이 되기도 했다.
     # All real pragmas, not the first: solc must satisfy every one of them.
-    ranges = _PRAGMA_RE.findall(_COMMENT_RE.sub("", content or ""))
+    ranges = _pragma_ranges(_COMMENT_RE.sub("", content or ""))
     try:
         from semantic_version import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
             NpmSpec, Version,
