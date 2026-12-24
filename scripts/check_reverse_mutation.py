@@ -235,15 +235,24 @@ def _failed_tests(cache: str, targets: list[str]) -> list[str]:
         recorded = json.loads((Path(cache) / "v" / "cache" / "lastfailed").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    modules = {target.split("::", 1)[0] for target in targets}
     found: list[str] = []
     for node in recorded:
-        path = node.split("::", 1)[0]
-        prefixes = [p for p in ("", "e2e/") if p + path in modules]
-        if len(prefixes) != 1:
+        matches = [hit for hit in (_within_targets(prefix + node, targets) for prefix in ("", "e2e/")) if hit]
+        if len(matches) != 1:
             return []
-        found.append(prefixes[0] + node)
+        found.extend(matches[0])
     return found
+
+
+def _within_targets(node: str, targets: list[str]) -> list[str]:
+    """실패한 이름을 이번 대상 안으로 좁힌다 — 시험이면 그대로, 모듈 · 클래스째면 그 안의 대상만(대상 밖이면 빈 목록).
+
+    🔴 모듈 이름을 그대로 돌리면 바뀌지 않은 옆 시험의 통과가 «초록» 으로 세어진다.
+    Narrow a failed id to this run's targets; a module id must not bring in untouched sibling tests.
+    """
+    inside = [target for target in targets if target.startswith((node + "::", node + "["))]
+    covered = any(node == target or node.startswith((target + "::", target + "[")) for target in targets)
+    return inside or ([node] if covered else [])
 
 
 # `git diff -U0` 의 hunk 머리 — 새 쪽 시작 줄 · 줄 수(생략 = 1, 0 = 그 자리에서 지움).

@@ -983,6 +983,12 @@ def test_an_e2e_test_that_is_skipped_after_restore_is_not_an_observation(repo: P
     ("e2e/test_a.py::test_x", ["e2e/e2e/test_a.py", "e2e/test_a.py"], []),
     ("test_a.py::test_x[a::b/c d]", ["e2e/test_a.py"], ["e2e/test_a.py::test_x[a::b/c d]"]),
     ("test_gone.py::test_x", ["e2e/test_a.py"], []),
+    ("test_a.py::test_y", ["e2e/test_a.py::test_x"], []),
+    ("test_a.py::test_x[1]", ["e2e/test_a.py::test_x"], ["e2e/test_a.py::test_x[1]"]),
+    # 모듈 · 클래스째 수집 실패 — 그 안의 «대상» 만 다시 돌린다 / a collector id re-runs only the targets inside it
+    ("test_a.py", ["e2e/test_a.py::test_x", "e2e/test_b.py::test_z"], ["e2e/test_a.py::test_x"]),
+    ("test_a.py::TestC", ["e2e/test_a.py::TestC::test_m"], ["e2e/test_a.py::TestC::test_m"]),
+    ("test_a.py", ["e2e/test_a.py"], ["e2e/test_a.py"]),
 ])
 def test_failed_tests_are_named_only_from_this_runs_targets(tmp_path: Path, recorded, targets, want):
     """실패 기록의 이름은 이번에 돌린 대상에서만 찾는다 — 둘에 맞거나 하나도 안 맞으면 모름이다(빈 목록)."""
@@ -990,6 +996,28 @@ def test_failed_tests_are_named_only_from_this_runs_targets(tmp_path: Path, reco
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({recorded: True}), encoding="utf-8")
     assert gate._failed_tests(str(tmp_path), targets) == want
+
+
+def test_a_sibling_test_does_not_stand_in_for_the_changed_one(repo: Path):
+    """🔴 되돌린 트리에서 모듈이 import 부터 실패해도, 복원 뒤에는 바뀐 시험만 다시 돌린다 — 같은 파일의 다른 시험이
+    통과했다고 관측으로 세지 않는다. A module-level failure must not let an untouched sibling count as the observation."""
+    _e2e_repo(repo)
+    flow = repo / "e2e" / "test_flow.py"
+    head_part = ("import sys, pathlib\nimport pytest\n"
+                 "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\n"
+                 "import src.thing\nNEW = getattr(src.thing, 'extra', None)\n"
+                 "if src.thing.value() == 1 and pathlib.Path(__file__).with_name('strict').exists():\n"
+                 "    raise ImportError('needs the new value')\n\n\n"
+                 "def test_sibling():\n    assert True\n\n\n")
+    flow.write_text(head_part + "def test_flow():\n    assert True\n", encoding="utf-8")
+    (repo / "e2e" / "strict").write_text("", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "module needs the value")
+    (repo / "src" / "thing.py").write_text("def value():\n    return 2\n", encoding="utf-8")
+    flow.write_text(head_part + "def test_flow():\n    pytest.skip('never asserts')\n", encoding="utf-8")
+    base, head = _commit(repo, "changed test only skips")
+    code, lines = gate.evaluate_with_e2e(base, head, repo=repo)
+    assert code == 1, "\n".join(lines)
 
 
 def test_an_e2e_red_without_a_recorded_test_cannot_be_judged(repo: Path, monkeypatch):
