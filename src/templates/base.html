@@ -736,6 +736,16 @@
         try { same = localStorage.getItem('sca-history-owner') === document._historyOwner; } catch (_) { /* private mode */ }
         window.htmx.config.historyCacheSize = same ? 10 : 0;
       });
+      // «뒤로» 간 화면의 사본이 없으면 htmx 가 서버에서 다시 받는다. 그 요청이 실패하면(오류 응답 · 네트워크 오류) htmx 는
+      // 주소만 바꾸고 앞 화면을 남긴다 — 그 주소를 새로 연다. 그사이 다른 화면으로 갔으면 두지 않는다.
+      // When Back has no stored copy and the re-fetch fails, htmx keeps the previous page under the new address; open it.
+      function openMissedPage(e) {
+        if (e.detail.path === location.pathname + location.search) location.reload();
+      }
+      document.addEventListener('htmx:historyCacheMissLoadError', openMissedPage);
+      document.addEventListener('htmx:historyCacheMiss', function (e) {
+        e.detail.xhr.addEventListener('error', function () { openMissedPage(e); });
+      });
     })();
   </script>
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
@@ -1254,6 +1264,7 @@
       // Keep the server's decimal places: String(50.0) is "50", so "50.0%" used to end as "50%".
       var dec = (String(raw).split('.')[1] || '').length;
       var grouped = /\d,\d{3}/.test(finalText);
+      el.dataset.countFinal = finalText;
       var start = performance.now();
       function tick(now) {
         // 하한 0 — rAF 시각(프레임 시작)이 start 보다 이를 수 있다. 음수면 음수가 한 프레임 그려진다.
@@ -1292,6 +1303,13 @@
     // 뒤로가기(historyRestore) 시에도 KPI count-up 재초기화 — 다른 핸들러(_initReveal 등 #766)와 대칭.
     // Re-init KPI count-up on back-nav (historyRestore) too — symmetry with other handlers (#766).
     document.addEventListener('htmx:historyRestore', document._kpiCountupHandler);
+    // 이동 기록에 저장되기 직전에 세던 숫자를 끝값으로 — effects.js `settleForHistory` 와 같은 이유.
+    // Settle a running count before htmx stores the page, for the same reason as effects.js settleForHistory.
+    if (document._kpiSettleHandler) document.removeEventListener('htmx:beforeHistorySave', document._kpiSettleHandler);
+    document._kpiSettleHandler = function() {
+      document.querySelectorAll('[data-count-final]').forEach(function(el) { el.textContent = el.dataset.countFinal; });
+    };
+    document.addEventListener('htmx:beforeHistorySave', document._kpiSettleHandler);
 
     // 네비게이션 로딩 피드백 / Navigation loading feedback
     // fake progress 0→70% → hx-boost afterSettle / beforeunload 100% → pageshow reset
