@@ -978,7 +978,7 @@ def test_an_e2e_test_that_is_skipped_after_restore_is_not_an_observation(repo: P
 @pytest.mark.parametrize("recorded,targets,want", [
     ("test_a.py::test_x", ["e2e/test_a.py::test_x", "e2e/test_b.py"], ["e2e/test_a.py::test_x"]),
     ("e2e/test_a.py::test_x", ["e2e/test_a.py::test_x"], ["e2e/test_a.py::test_x"]),
-    # 겹친 폴더 — 기록의 `e2e/test_a.py` 는 rootdir `e2e/` 아래의 `e2e/e2e/test_a.py` 다 / a nested folder
+    # 겹친 폴더 — rootdir 이 `e2e/` 라 기록의 앞머리만으로는 바깥 파일과 구별되지 않는다 / a nested folder
     ("e2e/test_a.py::test_x", ["e2e/e2e/test_a.py::test_x"], ["e2e/e2e/test_a.py::test_x"]),
     ("e2e/test_a.py::test_x", ["e2e/e2e/test_a.py", "e2e/test_a.py"], []),
     ("test_a.py::test_x[a::b/c d]", ["e2e/test_a.py"], ["e2e/test_a.py::test_x[a::b/c d]"]),
