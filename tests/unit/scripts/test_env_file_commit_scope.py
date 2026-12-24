@@ -11,16 +11,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.scripts._env_files import ENV_FILES, NOT_ENV_FILES
+
 _ROOT = Path(__file__).resolve().parents[3]
-_ENV_FILES = [
-    ".env", ".env.local", ".env.production", ".env.production.local", ".env.test-stash", ".env.bak",
-    ".env-old", ".env_backup", ".env~", ".envrc", "prod.env", "deploy/.env", "deploy/.env.staging", "deploy/prod.env",
-    "prod.env~", "#.env#", "prod.env.bak", "deploy/prod.env-old",
-]
-_NOT_ENV_FILES = [
-    ".env.example", "deploy/.env.example", "deploy/prod.env.example", "src/config.py", "docs/reference/env-vars.md",
-    "src/environment.py", "web/vite-env.d.ts", "src/app.environment.ts",
-]
 
 
 @lru_cache(maxsize=None)
@@ -45,17 +38,17 @@ def _git_ignores(paths: tuple[str, ...]) -> frozenset[str]:
 
 
 def _ignored(path: str) -> bool:
-    asked = tuple(dict.fromkeys([*_ENV_FILES, *_NOT_ENV_FILES, path]))
+    asked = tuple(dict.fromkeys([*ENV_FILES, *NOT_ENV_FILES, path]))
     return path in _git_ignores(asked)
 
 
-@pytest.mark.parametrize("path", _ENV_FILES)
+@pytest.mark.parametrize("path", ENV_FILES)
 def test_env_files_are_ignored_and_refused(path):
     assert _ignored(path)
     assert _hook_pattern().search(path)
 
 
-@pytest.mark.parametrize("path", _NOT_ENV_FILES)
+@pytest.mark.parametrize("path", NOT_ENV_FILES)
 def test_templates_and_source_files_are_committed(path):
     """부정 통제 — 템플릿과 소스까지 막으면 커밋할 수 없다."""
     assert not _ignored(path)
