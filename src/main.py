@@ -245,11 +245,11 @@ def _validate_startup_config() -> None:
                 ) from exc
             logger.warning("%s", invalid_msg)
     if is_prod_like and not (settings.telegram_webhook_secret or "").strip():
-        # 시크릿이 없으면 /webhooks/telegram 은 모든 요청을 401 로 거부한다 — 버튼 · 명령이 동작하지 않는다.
-        # Without the secret /webhooks/telegram rejects every request with 401; buttons and commands do not work.
+        # 시크릿이 없으면 /api/webhook/telegram 은 모든 요청을 401 로 거부한다 — 버튼 · 명령이 동작하지 않는다.
+        # Without the secret /api/webhook/telegram rejects every request with 401; buttons and commands do not work.
         logger.warning(
             "TELEGRAM_WEBHOOK_SECRET is not set in production "
-            "(APP_BASE_URL=%s). The /webhooks/telegram endpoint rejects every "
+            "(APP_BASE_URL=%s). The /api/webhook/telegram endpoint rejects every "
             "request with 401, so Telegram buttons and commands do not work. "
             "Set TELEGRAM_WEBHOOK_SECRET to "
             "the value configured in your Telegram bot's webhook settings.",
