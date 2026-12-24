@@ -757,9 +757,17 @@ _QUOTED_LITERAL_HEADS = frozenset({"grep", "egrep", "fgrep", "echo", "printf", "
 # 그 명령에서 무언가를 실행하거나 변수에 넣는 옵션(앞부분) — 있으면 그 단계는 글자 그대로 보지 않는다.
 # Option prefixes that run something or assign a variable; a stage with one is not read literally.
 _QUOTED_LITERAL_UNSAFE_OPTIONS = {"sort": ("--co",), "printf": ("-v",)}
-# 따옴표 판정을 믿지 않는 꼴 — 치환 · 매개변수 전개 · ANSI-C/로캘 따옴표 · 히어독(주석 · 묶음은 훑으며 본다).
-# Constructs that make the quote reading untrustworthy (comments and grouping are caught while scanning).
-_QUOTE_SCAN_UNTRUSTED = re.compile(r"\$[('{\"]|`|[<>]\(|<<")
+# 따옴표 밖에서 만나면 따옴표 판정을 믿지 않는 꼴 — 매개변수 전개 · 산술 · ANSI-C/로캘 따옴표 · 백틱 · 쓰기 치환 · `<<<`(주석 ·
+# 묶음은 훑으며 본다). 큰따옴표 안에서는 앞의 셋과 백틱만 구조를 바꾼다. 홑따옴표 안은 모두 글자다.
+# Constructs that make the quote reading untrustworthy outside quotes, and the subset that matters in double quotes.
+_QUOTE_SCAN_UNTRUSTED = re.compile(r"\$['{\"]|\$\(\(|`|>\(|<<<")
+_QUOTE_SCAN_UNTRUSTED_DOUBLE = re.compile(r"\$\{|\$\(\(|`")
+_OPAQUE = "\0"  # 치환 하나가 선 자리 — 이 글자가 든 단계는 글자 그대로 보지 않는다 / stands for a whole substitution
+# 뒤에 명령이 오는 셸 키워드와, 묶음을 닫는 키워드 / keywords followed by a command, and those closing a compound
+_SCAN_LEADING_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until"})
+_SCAN_CLOSING_KEYWORDS = frozenset({"done", "fi", "esac"})
+_SCAN_OUTPUT_MOVERS = re.compile(r"exec|function|coproc")
+_SCAN_TEXT_RUNNERS = frozenset({"eval", "source", ".", "trap"})  # 글자를 지금 셸이 돌린다 / run text in this shell
 _SCAN_OPERATORS = ("&>>", "&>", "&&", "||", "|&", ">>", ">|", ">&", "<&", "<>", ";", "&", "|", "<", ">", "\n")
 _SCAN_SEPARATORS = frozenset({";", "&", "&&", "||", "\n"})
 _SCAN_PIPES = frozenset({"|", "|&"})
@@ -768,17 +776,62 @@ _GLOB_SENTINELS = {"*": "", "?": "", "[": ""}
 _SENTINEL_LITERALS = str.maketrans({"": "[*]", "": "[?]", "": "[[]"})
 
 
+def _substitution_end(command, i, depth=0):
+    """`$(` · `<(` 의 몸이 `i` 에서 시작할 때 닫는 괄호 다음 자리 — 몸의 따옴표 · 겹친 치환을 Bash 규칙으로 건너뛴다. 못 믿는
+    꼴(주석 · 묶음 · 히어독 · 줄바꿈 · `case` · 너무 깊음)이면 None.
+    Index just past the closing paren of a substitution whose body starts at `i`; None when it cannot be trusted."""
+    start, quote = i, None
+    while i < len(command) and depth <= _SUBSTITUTION_MAX_DEPTH:
+        ch = command[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+            i += 1
+        elif ch == "\\":
+            i += 2
+        elif (_QUOTE_SCAN_UNTRUSTED_DOUBLE if quote else _QUOTE_SCAN_UNTRUSTED).match(command, i):
+            return None
+        elif command.startswith("$(", i) or (not quote and command.startswith("<(", i)):
+            i = _substitution_end(command, i + 2, depth + 1)
+            if i is None:
+                return None
+        elif quote:
+            quote = None if ch == '"' else quote
+            i += 1
+        elif ch == ")":
+            # `case` 갈래의 `)` 는 닫는 괄호가 아니다 / a case branch's paren does not close the body
+            return None if re.search(r"\bcase\b", command[start:i]) else i + 1
+        elif ch in "#({}\n" or command.startswith("<<", i):
+            return None
+        else:
+            quote = ch if ch in "'\"" else None
+            i += 1
+    return None
+
+
 def _scan_bash(command):
-    """Bash 따옴표 규칙으로 낱말 · 연산자를 나눈다 — 낱말은 [(자리, 글자, 따옴표 안?)], 연산자는 문자열.
-    믿을 수 없는 꼴(치환 · 히어독 · 주석 · 괄호 · 중괄호 · 닫히지 않은 따옴표)이면 None. 따옴표 밖 백슬래시가
-    이스케이프한 글자는 따옴표 안으로 치지 않는다(예전 판정 그대로 — 막는 쪽).
-    Words as [(index, char, quoted)] and operator strings; None when the quoting cannot be trusted.
+    """Bash 따옴표 규칙으로 낱말 · 연산자를 나눈다 — (낱말 · 연산자 목록, 히어독에서 멈췄는가). 낱말은 [(자리, 글자, 따옴표
+    안?)], 연산자는 문자열이다. 믿을 수 없는 꼴(주석 · 괄호 · 중괄호 · 닫히지 않은 따옴표 …)이면 None. 치환 `$(…)` · `<(…)` 은 몸을
+    건너뛰고 `_OPAQUE` 한 글자로 남긴다. 히어독을 만나면 그 파이프라인 앞까지만 낸다 — 앞 글자의 따옴표는 뒤 글자가 바꾸지
+    못한다. 따옴표 밖 백슬래시가 이스케이프한 글자는 따옴표 안으로 치지 않는다(예전 판정 그대로 — 막는 쪽).
+    (words and operators, stopped at a heredoc?), or None when the quoting cannot be trusted. A substitution body is
+    skipped and left as one `_OPAQUE` character; at a heredoc only the pipelines before it are returned.
     A backslash-escaped character outside quotes is not counted as quoted (unchanged, fail closed)."""
-    if _QUOTE_SCAN_UNTRUSTED.search(command):
-        return None
     items, word, started, quote, i = [], [], False, None, 0
     while i < len(command):
         ch = command[i]
+        if quote != "'":
+            if (_QUOTE_SCAN_UNTRUSTED_DOUBLE if quote else _QUOTE_SCAN_UNTRUSTED).match(command, i):
+                return None
+            if command.startswith("$(", i) or (not quote and command.startswith("<(", i)):
+                word.append((i, _OPAQUE, False))
+                started, i = True, _substitution_end(command, i + 2)
+                if i is None:
+                    return None
+                continue
+            if not quote and command.startswith("<<", i):
+                last = max((k for k, item in enumerate(items) if isinstance(item, str) and item in _SCAN_SEPARATORS),
+                           default=-1)
+                return items[:last + 1], True
         if quote == "'" or (quote == '"' and ch == '"'):
             if ch == quote:
                 quote = None
@@ -822,7 +875,7 @@ def _scan_bash(command):
         return None
     if started:
         items.append(word)
-    return items
+    return items, False
 
 
 def _scan_pipelines(items):
@@ -858,13 +911,54 @@ def _word_text(word):
     return "".join(ch for _, ch, _ in word)
 
 
-def _literal_stage(stage):
+def _compound_output_unseen(pipelines, stopped):
+    """묶음(`for … done`)의 출력이 어디로 가는지 다 보지 못하거나 다른 단계 · 파일로 가는가 — 그러면 고리 안 단계를 글자 그대로
+    보지 않는다. `exec`(셸 자체의 출력을 돌린다) · `function` · `coproc`(묶음에 이름을 붙여 나중에 잇는다)가 어느 낱말에든 있으면
+    못 본 것으로 친다. Does a compound's output go to another stage or a file, or can this line not tell?"""
+    if stopped or any(_SCAN_OUTPUT_MOVERS.search(_word_text(word))
+                      for stages in pipelines for stage in stages for word in stage["words"]):
+        return True
+    return any(
+        stages[0]["words"] and _word_text(stages[0]["words"][0]) in _SCAN_CLOSING_KEYWORDS
+        and (len(stages) > 1 or stages[0]["outputs"]) for stages in pipelines)
+
+
+def _null_or_fd(op, target):
+    """`/dev/null` 이나 파일 기술자 복제로만 내보내는가 / is the output only /dev/null or an fd duplication?"""
+    text = _word_text(target)
+    return text == "/dev/null" or (op == ">&" and bool(re.fullmatch(r"\d+|-", text)))
+
+
+def _substitution_may_move_output(pipelines):
+    """치환이 만든 글자가 지금 셸의 출력을 돌릴 수 있는가 — 치환이 있는 줄에 글자를 돌리는 명령(`eval` · `source` · `.` ·
+    `trap`)이 있거나, 치환이 든 단계가 출력을 파일로 돌린다(`$(echo exec) >out`). 그러면 줄 전체를 글자 그대로 보지 않는다.
+    Could text made by a substitution redirect this shell's own output? Then nothing on the line is read literally."""
+    stages = [stage for pipeline in pipelines for stage in pipeline]
+    opaque = [stage for stage in stages if _holds_substitution(stage)]
+    return bool(opaque) and (
+        any(_word_text(word) in _SCAN_TEXT_RUNNERS for stage in stages for word in stage["words"])
+        or any(not _null_or_fd(op, target) for stage in opaque for op, target in stage["outputs"]))
+
+
+def _holds_substitution(stage):
+    """단계의 낱말이나 출력 대상에 치환이 있는가 / does the stage hold a substitution?"""
+    return any(ch == _OPAQUE for word in [*stage["words"], *(target for _, target in stage["outputs"])]
+               for _, ch, _ in word)
+
+
+def _literal_stage(stage, skip_keywords=False):
     """이 단계의 따옴표 안 글자를 글자 그대로 볼 수 있는가 — 앞쪽 대입 뒤 명령이 글자 처리 명령이고, 무언가를
-    실행하는 옵션이 없고, 파일로 내보내지 않는다(`/dev/null` · 파일 기술자 복제는 된다).
+    실행하는 옵션이 없고, 파일로 내보내지 않는다(`/dev/null` · 파일 기술자 복제는 된다). 치환이 든 단계는 아니다.
+    `skip_keywords` 면 앞의 셸 키워드(`do` · `then` …)를 건너뛰고 명령을 본다.
     Can this stage's quoted characters be read literally? A text tool after any leading assignments, no
-    option that runs something, and no output to a file (/dev/null and fd duplication are fine)."""
+    option that runs something, no substitution, and no output to a file (/dev/null and fd duplication are fine)."""
     words = stage["words"]
+    if _holds_substitution(stage):
+        return False
     k = 0
+    while skip_keywords and k < len(words) and _word_text(words[k]) in _SCAN_LEADING_KEYWORDS \
+            and not any(q for _, _, q in words[k]):
+        k += 1
     while k < len(words) and _ASSIGNMENT.fullmatch(_word_text(words[k])) \
             and not any(q for _, _, q in words[k][:_word_text(words[k]).index("=") + 1]):
         k += 1
@@ -876,11 +970,7 @@ def _literal_stage(stage):
     unsafe = _QUOTED_LITERAL_UNSAFE_OPTIONS.get(head)
     if unsafe and any(_word_text(w).startswith(unsafe) for w in words[k + 1:]):
         return False
-    for op, target in stage["outputs"]:
-        text = _word_text(target)
-        if not (text == "/dev/null" or (op == ">&" and re.fullmatch(r"\d+|-", text))):
-            return False
-    return True
+    return all(_null_or_fd(op, target) for op, target in stage["outputs"])
 
 
 def _mark_quoted_literals(command):
@@ -888,13 +978,16 @@ def _mark_quoted_literals(command):
     The command with quoted glob characters of literal-safe Bash stages replaced by sentinels; else unchanged."""
     if _CONTEXT["shell"] != "bash":
         return command
-    items = _scan_bash(command)
-    pipelines = _scan_pipelines(items) if items is not None else None
-    if not pipelines:
+    scanned = _scan_bash(command)
+    pipelines = _scan_pipelines(scanned[0]) if scanned else None
+    if not pipelines or _substitution_may_move_output(pipelines):
         return command
+    inside = not _compound_output_unseen(pipelines, scanned[1])
     chars = list(command)
     for stages in pipelines:
-        literal = [_literal_stage(stage) for stage in stages]
+        # 키워드는 파이프라인 첫 단계에서만 건너뛴다 — `… | while echo x; do sh` 의 고리는 앞 단계의 출력을 받는다
+        # keywords are skipped in the first stage only: a later compound receives the earlier stages' output
+        literal = [_literal_stage(stage, inside and k == 0) for k, stage in enumerate(stages)]
         for k, stage in enumerate(stages):
             if all(literal[k:]):  # 이 단계부터 파이프라인 끝까지 / this stage through the end of the pipeline
                 for word in stage["words"]:
@@ -1382,6 +1475,14 @@ _VALUE_PREFIXES_EXACT = ("AKIA", "ASIA", "AIza")
 _LONG_REPEAT = re.compile(r"\\?\{\s*(\d+)\s*(?:,\s*\d*\s*)?\\?\}")
 _REGEX_ESCAPE_BOUNDARY = re.compile(r"\\[bB<>AzZ]|\(\?(?:[:=!]|<[=!])")
 _VALUE_MIN_REPEAT = 16
+# 문맥 창 — `.{N}낱말.{N}`: 아는 낱말의 앞뒤를 자르는 꼴이고 값의 꼴을 고르지 않는다. 글자만 6자 이상인 낱말 하나 · 양쪽 창이
+# 다 있을 때만(`{0}` 은 창이 아니다)이고, 자격 · 접속 문자열 이름이나 토큰 머리가 들면 비밀값 꼴 그대로다.
+# A context window around one known word (letters only, both sides non-empty); credential and connection-string names
+# and token heads never qualify.
+_CONTEXT_WINDOW = re.compile(r"\.\\?\{[1-9]\d*\\?\}([A-Za-z]{6,})\.\\?\{\d+\\?\}")
+_CREDENTIAL_WORD = re.compile(
+    r"secret|token|key|pass|pwd|cred|auth|bearer|cookie|session|private|signature|eyj|connection|endpoint|database"
+    r"|redis|url|uri|dsn|jaas|seed|mnemonic|sntry|glagent|glffct|github", re.IGNORECASE)
 _GIT_LOG_FAMILY = frozenset({"log", "show", "whatchanged", "reflog"})
 _GIT_DIFF_FAMILY = frozenset({"diff", "diff-tree", "diff-index", "diff-files"})
 _GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"})
@@ -1405,7 +1506,9 @@ _GIT_SAFE_PIECE = re.compile(r"[HhTtPpnmdD%]|[ac][nNeElLdDrtiIsh]|x[0-9a-fA-F]{2
 def _value_shaped(pattern):
     """패턴이 비밀값 꼴인가 — 16자 이상 반복 또는 낱말 경계의 알려진 토큰 머리.
     Is the pattern shaped like a secret value: a repeat of 16+ or a known token head at a word boundary?"""
-    if any(int(m.group(1)) >= _VALUE_MIN_REPEAT for m in _LONG_REPEAT.finditer(pattern)):
+    window = _CONTEXT_WINDOW.fullmatch(pattern)
+    if not (window and not _CREDENTIAL_WORD.search(window.group(1))) \
+            and any(int(m.group(1)) >= _VALUE_MIN_REPEAT for m in _LONG_REPEAT.finditer(pattern)):
         return True
     text = _REGEX_ESCAPE_BOUNDARY.sub(" ", pattern)
     lower = text.lower()
@@ -2437,7 +2540,8 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     """(사유, 안내) 또는 None / (reason, hint) or None.
     cwd · shell 은 훅 입력의 작업 폴더와 셸 — 경로 · 와일드카드 · 재귀 검색 대상을 실제 폴더에 대 볼 때 쓴다.
     원래 판정이 막은 Bash 명령은 정직한 평평한 꼴 허락 목록(`credential_honest_shapes.py::def rewrite`)이 Bash 가 실제로
-    돌릴 꼴로 바꾼 뒤 같은 판정을 다시 받는다 — 다시 받은 판정이 통과일 때만 열고, 아니면 원래 사유를 낸다.
+    돌릴 꼴로 바꾼 뒤 같은 판정을 다시 받는다 — 다시 받은 판정이 통과일 때만 열고, 아니면 원래 사유를 낸다. 그보다 먼저
+    큰따옴표 안의 `\\"` 를 같은 뜻의 홑따옴표 꼴로 바꿔(`def requote`) 본다 — 그 판정은 따옴표 신뢰를 넓히지 않는다.
     cwd and shell come from the hook input. A denied Bash command in the allowlist's grammar is rewritten as Bash
     would run it and judged again by the same rules; it passes only if that verdict passes."""
     found = _decide_as_written(command, cwd, shell)
@@ -2447,7 +2551,11 @@ def decide_with_hint(command, cwd=None, shell="bash"):
     # 어디서 실패하든 원래 판정을 낸다. / The allowlist only loosens: any failure in it keeps the original verdict,
     # since an escaping exception would reach main()'s unjudged path, which lets unmarked commands through.
     try:
-        flat = honest_shapes.rewrite(command, os.path.normpath(cwd or os.getcwd()), _bash_native, _entry_is_safe)
+        plain = honest_shapes.requote(command)
+        if plain is not None and not _decide_as_written(plain, cwd, shell):
+            return None
+        flat = honest_shapes.rewrite(plain or command, os.path.normpath(cwd or os.getcwd()), _bash_native,
+                                     _entry_is_safe)
         again = found if flat is None else _decide_as_written(flat, cwd, shell, certified=True)
     except Exception:  # pylint: disable=broad-exception-caught
         return found
@@ -3440,7 +3548,7 @@ _PROD_KNOWN_WORDS = _PROD_READ_SUBCOMMANDS | frozenset(_PROD_READ_PAIRS) | froze
 _PROD_CHANNEL_SCRIPTS = {"observe_db.py": "observe_db", "railway_redeploy.py": "railway_redeploy",
                          "railway_config.py": "railway_config", "observer_setup.py": "observer_setup",
                          "backfill_repository_user_id.py": "backfill_repository_user_id",
-                         "perf_measure.py": "perf_measure"}
+                         "perf_measure.py": "perf_measure", "verify_deploy.py": "verify_deploy"}
 _PROD_SCRIPT_FLAGS = ("--check", "--restart", "--log-errors", "--apply", "--audit", "--prod-only")
 # 값을 받는 python 인터프리터 옵션 — 그 값(`-X utf8` 의 utf8)은 스크립트 이름이 아니다 / interpreter options taking a value
 _PYTHON_VALUE_OPTIONS = ("-X", "-W")
@@ -3610,6 +3718,7 @@ _PROD_SCRIPT_OPTIONS = {
     "observe_db": ("--audit", "--max-rows"), "railway_redeploy": ("--restart", "--check", "--log-errors"),
     "railway_config": ("--environment",), "observer_setup": ("--host", "--ref"),
     "backfill_repository_user_id": ("--apply",), "perf_measure": ("--local-only", "--prod-only"),
+    "verify_deploy": ("--wait-minutes", "--watch"),
 }
 
 
