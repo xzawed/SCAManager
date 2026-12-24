@@ -900,12 +900,14 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
     recorded = _mark_merged(run, out, url, final)
     pull = f"`{_pull_command(run)}`"
     out(f"주 체크아웃을 당긴다: {pull} — 리포 훅은 주 체크아웃의 파일로 돈다")
+    for note in _direct_merge_notes(run, state, evidence):
+        out(note)
     if merged != expected:
         out(f"🔴 머지됐지만 머지 커밋 트리 {merged[:8]} ≠ 시험한 트리 {expected[:8]} — main 을 다시 시험한다")
         return 3
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인: "
         f"`py -3 scripts/verify_deploy.py {merge_commit}`(주 체크아웃에서 · 0 이 나와야 «배포 확인»)")
-    for note in after_merge_notes(state["files"], pull) + _direct_merge_notes(run, state, evidence):
+    for note in after_merge_notes(state["files"], pull):
         out(note)
     if not recorded:
         # 끝난 것처럼 보이지 않게 마지막 줄은 남은 일이다(Cursor #1981) / end on the unfinished step, not the banner
