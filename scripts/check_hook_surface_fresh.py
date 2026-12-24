@@ -45,14 +45,16 @@ _SESSION_NOTES = {
 }
 
 
-def after_merge_notes(files: list[str]) -> list[str]:
+def after_merge_notes(files: list[str], pull: str = _PULL) -> list[str]:
     """당길 때 할 일 — 머지 관문(`merge_approved.py`)과 세션 시작 점검이 같이 쓰는 한 판정.
 
     훅 표면을 바꾼 변경은 주 체크아웃을 당겨야 적용된다. 세션에 먹히는 파일은 파일마다 잰 것만 말한다.
     11-15 ~ 11-21 주 체크아웃이 기능 브랜치에 있어 머지된 훅 · 설정 10 PR 이 4~6일 꺼져 있었다(원장 #1917 P1-2 · P1-3).
     What to do on pull, shared by the merge gate and the session-start check; per session file, only what was measured.
+
+    `pull` 은 당기는 명령 — 주 체크아웃 경로를 아는 쪽이 넣는다 / the pull command, from a caller that knows the path.
     """
-    notes = [_SESSION_NOTES[f] for f in _SESSION_LOADED if f in files]
+    notes = [_SESSION_NOTES[f].replace(_PULL, pull) for f in _SESSION_LOADED if f in files]
     if notes:
         return notes
     if any(f.startswith(_HOOK_SURFACE) for f in files):
@@ -60,7 +62,7 @@ def after_merge_notes(files: list[str]) -> list[str]:
         # 그때 주 체크아웃은 기능 브랜치에 있었다 — pull 만으로는 main 이 안 온다, switch 부터(3차).
         # Observed: the old version runs until the pull. The checkout sat on a feature branch then, so switch first.
         return [f"훅 · 스크립트(.claude · scripts)가 바뀌었다 — 리포 훅은 주 체크아웃의 파일로 돈다. 주 체크아웃을 "
-                f"{_PULL} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
+                f"{pull} 로 당긴다(당기기 전엔 옛 판이 돈다)"]
     return []
 
 

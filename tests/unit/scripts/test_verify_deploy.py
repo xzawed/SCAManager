@@ -5,6 +5,7 @@ Verify a merge commit's production deploy by status and logs (ledger #1963 N05 P
 줄은 문제로 센다(fail-closed). 줄 본문은 출력하지 않는다.
 A fake runner stands in for railway and gh. Every log row is classified; an unclassified row counts as a problem.
 """
+import contextlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -140,6 +141,76 @@ def test_a_clean_deploy_with_its_startup_line_is_confirmed():
     code, out = _main(_Fake())
     assert code == 0, out
     assert "기동 완료" in out and "WARNING 1" in out, out
+
+
+def _stage_lines(stage, *, fails=False):
+    """앱의 진짜 단계 기록기와 포매터가 낸 줄 / rows from the app's real stage timer and formatter."""
+    from src import logging_config  # pylint: disable=import-outside-toplevel
+    from src.shared import stage_metrics  # pylint: disable=import-outside-toplevel
+    lines = []
+    handler = logging.Handler()
+    formatter = logging.Formatter(logging_config._FORMAT, datefmt=logging_config._DATEFMT)  # pylint: disable=protected-access
+    handler.emit = lambda record: lines.append(formatter.format(record))
+    level = stage_metrics.logger.level
+    stage_metrics.logger.addHandler(handler)
+    stage_metrics.logger.setLevel(logging.INFO)
+    try:
+        with contextlib.suppress(ValueError), stage_metrics.stage_timer(stage):
+            if fails:
+                raise ValueError("x")
+    finally:
+        stage_metrics.logger.removeHandler(handler)
+        stage_metrics.logger.setLevel(level)
+    assert len(lines) == 1
+    return lines
+
+
+def test_a_deploy_without_an_analysis_only_confirms_the_startup():
+    """🔴 기동 직후에 재면 분석은 아직 돈 적이 없다 — «확인» 이 아니라 «기동만 확인» 이다."""
+    code, out = _main(_Fake())
+    last = out.splitlines()[-1]
+    assert code == 0 and "기동만 확인" in last and "분석 0건" in out, out
+
+
+def test_a_finished_analysis_is_counted():
+    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + (_stage_lines("score_and_save") + _stage_lines("notify")) * 2)))
+    last = out.splitlines()[-1]
+    assert code == 0 and "기동만 확인" not in last and "분석 2건" in out, out
+
+
+@pytest.mark.parametrize("lines", [_stage_lines("score_and_save", fails=True), _stage_lines("score_and_save"),
+                                   ["2026-12-03 12:00:01 INFO    [src.other] pipeline_stage stage=notify status=success"],
+                                   ["2026-12-03 12:00:01 INFO    [src.worker.pipeline] Skipping "
+                                    "[src.shared.stage_metrics] pipeline_stage stage=notify x"],
+                                   ["2026-12-03 12:00:01 INFO    [src.shared.stage_metrics] pipeline_stage stage=notify_x a=1"]],
+                         ids=["not-saved", "nothing-to-save", "another-logger", "quoted", "longer-name"])
+def test_only_a_saved_analysis_counts(lines):
+    """저장 단계는 저장할 것이 없어도(동시 저장 · 저장소 없음) 성공으로 끝난다 — 저장된 뒤에만 도는 단계를 센다."""
+    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + lines)))
+    assert code == 0 and "분석 0건" in out and "기동만 확인" in out.splitlines()[-1], out
+
+
+def test_the_pipeline_still_has_the_stage_that_is_counted():
+    """세는 단계 이름이 바뀌거나 «저장 안 됨» 반환보다 앞으로 가면 수가 틀린다 / renamed or moved, the count is wrong."""
+    import inspect  # pylint: disable=import-outside-toplevel
+    from src.worker import pipeline  # pylint: disable=import-outside-toplevel
+    source = inspect.getsource(pipeline)
+    stage = f'stage_timer("{vd.ANALYSIS_STAGE}"'
+    assert source.count(stage) == 1 and source.count("if result_dict is None:") == 1
+    assert source.index("if result_dict is None:") < source.index(stage)
+
+
+def test_the_measured_span_and_request_count_are_printed():
+    rows = [dict(_row(m), timestamp=f"2026-12-03T14:{45 + i}:00.000Z") for i, m in enumerate(_HEALTHY[:12])]
+    code, out = _main(_Fake(logs="".join(json.dumps(r) + "\n" for r in reversed(rows))))
+    assert code == 0 and "14:45Z ~ 12-03 14:56Z" in out and "요청 2건" in out, out
+
+
+@pytest.mark.parametrize("stamp", [None, "", "어제", 5])
+def test_an_unreadable_timestamp_is_said_not_guessed(stamp):
+    rows = [dict(_row(m), timestamp=stamp) for m in _HEALTHY]
+    code, out = _main(_Fake(logs="".join(json.dumps(r) + "\n" for r in rows)))
+    assert code == 0 and "구간 모름" in out, out
 
 
 def test_no_message_body_is_printed():

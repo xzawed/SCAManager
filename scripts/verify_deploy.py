@@ -12,6 +12,7 @@ Verify a merge commit's production deploy by its status and its logs; read-only 
      냈다. 분류 못 한 줄 · 앱 ERROR · CRITICAL · 5xx 접근 줄은 문제(1)다 — 처음 보는 꼴은 문제 쪽으로 센다(fail-closed).
   3. 기동 완료 줄(`Application startup complete`)을 봐야만 0 이다. 받은 줄이 요청한 수를 다 채웠는데 없으면 기동 구간이
      밀려난 것이라 판정 불가(2), 덜 채웠는데 없으면 문제(1).
+  4. 무엇을 잰 값인지 함께 찍는다 — 잰 구간 · 요청 수 · 새로 저장한 분석 수. 분석이 0건이면 0 이어도 «기동만 확인» 이다.
 줄 본문은 출력하지 않는다 — 개수 · 로거 이름 · 상태 코드만. 비밀값 · 개인정보 꼴은 게시 전 검사와 같은 꼴로 개수만 센다.
 종료: 0 확인됨 · 1 문제 · 2 판정 불가(못 읽음 · 밀려남) · 5 아직(몇 분 뒤 다시).
 """
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from railway_redeploy import CommandFailed, _railway_exe, _run  # noqa: E402  # pylint: disable=wrong-import-position
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
 
-__all__ = ["CommandFailed", "LIST_LIMIT", "LOG_LINES", "classify", "main"]
+__all__ = ["ANALYSIS_STAGE", "CommandFailed", "LIST_LIMIT", "LOG_LINES", "classify", "main"]
 
 # 목록 · 로그를 읽는 폭 — 로그 4000 줄은 하루 넘게 돈 배포의 2175 줄 전부를 받았다(12-03). 10000 은 오류 없이 0 줄이다
 # How wide to read: 4000 log lines returned every row of a day-old deploy; 10000 silently returns none.
@@ -49,6 +50,11 @@ _HTTP_STATUS = re.compile(r'"[A-Z]+ \S+ HTTP/[\d.]+" (\d{3})\b')
 _STARLETTE = re.compile(r"\S*starlette/config\.py:\d+: UserWarning: Config file '' not found\.")
 _STARLETTE_SOURCE = "warnings.warn(f\"Config file '{env_file}' not found.\")"
 _PLATFORM = frozenset({"Starting Container", "Stopping Container", "sending signal SIGTERM to container"})
+# 새로 저장한 분석 한 건이 남기는 줄 — 알림 단계는 저장된 뒤에만 돈다. 저장 단계는 저장할 것이 없어도 성공으로 끝난다
+# The row one newly saved analysis leaves: notify runs only after a save, while the save stage succeeds without one.
+ANALYSIS_STAGE = "notify"
+# 줄 첫머리(시각 · 수준 · 로거)부터 맞춘다 — 다른 줄이 옮겨 적은 같은 글자는 세지 않는다 / anchored to the row's own head
+_ANALYSIS_DONE = re.compile(_APP.pattern + rf"(?<=\[src\.shared\.stage_metrics\] )pipeline_stage stage={ANALYSIS_STAGE} ")
 
 
 def classify(message: str) -> tuple[str, object]:
@@ -89,10 +95,21 @@ def _parse_rows(text: str) -> list[dict] | None:
     return rows
 
 
+def _span(rows: list[dict]) -> str:
+    """받은 줄의 첫 시각 ~ 끝 시각(UTC) — 못 읽는 시각이 하나라도 있으면 «구간 모름».
+    First and last timestamp of the rows (UTC); unknown when any timestamp is unreadable."""
+    try:
+        stamps = [datetime.fromisoformat(row["timestamp"]).astimezone(timezone.utc) for row in rows]
+    except (KeyError, TypeError, ValueError):
+        return "구간 모름"
+    return f"{min(stamps):%m-%d %H:%MZ} ~ {max(stamps):%m-%d %H:%MZ}"
+
+
 def judge_logs(rows: list[dict]) -> dict:
     """줄마다 꼴을 나눠 센다 / count every row by its shape."""
     result = {"started": False, "errors": collections.Counter(), "warnings": collections.Counter(),
-              "server_errors": 0, "unclassified": 0, "shapes": collections.Counter()}
+              "server_errors": 0, "unclassified": 0, "shapes": collections.Counter(),
+              "requests": 0, "analyses": 0, "span": _span(rows)}
     for row in rows:
         message = row["message"]
         if _STARTUP in message:
@@ -102,6 +119,8 @@ def judge_logs(rows: list[dict]) -> dict:
         if any(int(code) >= 500 for code in _HTTP_STATUS.findall(message)):
             result["server_errors"] += 1
         kind, detail = classify(message)
+        result["requests"] += kind == "access"
+        result["analyses"] += bool(_ANALYSIS_DONE.match(message))
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
             result["errors"][detail] += 1
         elif kind == "app" and detail[0] == "WARNING":
@@ -145,6 +164,7 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     warnings = " · ".join(f"{logger} {n}" for logger, n in sorted(result["warnings"].items()))
     total_warnings = sum(result["warnings"].values())
     out(f"로그 {rows}줄(배포 {dep_id[:8]}) · WARNING {total_warnings}" + (f"({warnings})" if warnings else ""))
+    out(f"잰 것: {result['span']} · 요청 {result['requests']}건 · 새로 저장한 분석 {result['analyses']}건")
     if result["shapes"]:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(result["shapes"].items()))
         out(f"⚠️ 비밀값 · 개인정보 꼴 {shapes}(줄은 열지 않는다)")
@@ -164,7 +184,11 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     if problems:
         out("🔴 배포 로그에 문제: " + " / ".join(problems))
         return 1
-    out(f"✅ 기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]} 확인")
+    clean = f"기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]}"
+    if result["analyses"]:
+        out(f"✅ {clean} 확인({result['span']} · 분석 {result['analyses']}건)")
+    else:
+        out(f"✅ {clean} 기동만 확인({result['span']}) — 새로 저장한 분석이 없다. 분석이 돈 뒤 다시 잰다")
     return 0
 
 

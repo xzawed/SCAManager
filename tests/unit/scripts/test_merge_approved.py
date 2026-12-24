@@ -235,6 +235,7 @@ class _Fake:
         # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
         self.raise_on = raise_on
         self.posted_url = posted_url
+        self.worktrees = ""
         self.calls = []
 
     def _comment_json(self):
@@ -283,6 +284,8 @@ class _Fake:
             return self.merge_commit_tree + "\n"
         if head == ["git", "merge-tree", "--write-tree"]:
             return self.merged_tree + "\n"
+        if args == ["git", "worktree", "list", "--porcelain"]:
+            return self.worktrees
         return ""
 
     def sent(self, verb):
@@ -294,6 +297,37 @@ def _main(fake, *extra, approval=_APPROVAL, now=_NOW):
     code = ma.main(["1836", "--head", _HEAD[:8], "--approval", approval, *extra], run=fake, out=lines.append,
                    now=now)
     return code, "\n".join(lines)
+
+
+def test_a_merge_with_an_unexpected_tree_still_gives_the_pull_command():
+    code, out = _main(_Fake(merge_commit_tree="d" * 40))
+    assert code == 3 and "git pull --ff-only" in out, out
+
+
+@pytest.mark.parametrize(("worktrees", "command"), [
+    ("worktree F:/repo main\nHEAD 1\nbranch refs/heads/main\n\nworktree F:/wt/a\nHEAD 2\n",
+     '`git -C "F:/repo main" switch main && git -C "F:/repo main" pull --ff-only`'),
+    ("", "`git switch main && git pull --ff-only`"),
+], ids=["known", "unreadable"])
+def test_every_merge_ends_with_the_command_that_updates_the_main_checkout(worktrees, command):
+    """🔴 어느 파일을 바꿨든 당기는 명령을 준다 — 리포 훅은 주 체크아웃의 파일로 돈다. 기능 브랜치에 있으면 pull 만으로는 main 이 안 온다."""
+    fake = _Fake()
+    fake.worktrees = worktrees
+    code, out = _main(fake)
+    assert code == 0 and command in out, out
+
+
+@pytest.mark.parametrize("path", [".claude/settings.json", "CLAUDE.md", "scripts/check_main_red.py"])
+@pytest.mark.parametrize("tree", [_TREE, "d" * 40], ids=["same-tree", "other-tree"])
+def test_every_pull_the_gate_prints_names_the_main_checkout(path, tree):
+    """🔴 훅 표면 안내도 같은 경로를 쓴다 — 워크트리에서 그대로 치면 경로 없는 명령은 그 워크트리를 옮긴다."""
+    fake = _Fake(view={"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+                       "changedFiles": 1, "files": [{"path": path}]}, merge_commit_tree=tree)
+    fake.worktrees = "worktree F:/repo main\nHEAD 1\nbranch refs/heads/feat/x\n"
+    code, out = _main(fake)
+    assert code == (0 if tree == _TREE else 3), out
+    assert out.count("pull --ff-only") == out.count('git -C "F:/repo main" pull --ff-only') >= 1, out
+    assert out.count("switch main") == out.count('git -C "F:/repo main" switch main'), out
 
 
 @pytest.mark.parametrize(("files", "needle"), [
