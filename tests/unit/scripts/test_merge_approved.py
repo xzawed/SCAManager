@@ -235,6 +235,7 @@ class _Fake:
         # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
         self.raise_on = raise_on
         self.posted_url = posted_url
+        self.worktrees = ""
         self.calls = []
 
     def _comment_json(self):
@@ -283,6 +284,8 @@ class _Fake:
             return self.merge_commit_tree + "\n"
         if head == ["git", "merge-tree", "--write-tree"]:
             return self.merged_tree + "\n"
+        if args == ["git", "worktree", "list", "--porcelain"]:
+            return self.worktrees
         return ""
 
     def sent(self, verb):
@@ -294,6 +297,19 @@ def _main(fake, *extra, approval=_APPROVAL, now=_NOW):
     code = ma.main(["1836", "--head", _HEAD[:8], "--approval", approval, *extra], run=fake, out=lines.append,
                    now=now)
     return code, "\n".join(lines)
+
+
+@pytest.mark.parametrize(("worktrees", "command"), [
+    ("worktree F:/repo main\nHEAD 1\nbranch refs/heads/main\n\nworktree F:/wt/a\nHEAD 2\n",
+     'git -C "F:/repo main" pull --ff-only'),
+    ("", "git pull --ff-only"),
+], ids=["known", "unreadable"])
+def test_every_merge_ends_with_the_command_that_updates_the_main_checkout(worktrees, command):
+    """🔴 어느 파일을 바꿨든 당기는 명령을 준다 — 리포 훅은 주 체크아웃의 파일로 돈다."""
+    fake = _Fake()
+    fake.worktrees = worktrees
+    code, out = _main(fake)
+    assert code == 0 and command in out, out
 
 
 @pytest.mark.parametrize(("files", "needle"), [

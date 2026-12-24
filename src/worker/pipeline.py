@@ -1216,6 +1216,8 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
     Phase E.2c — 주요 단계에 `stage_timer` 추가. 구조화된 duration_ms/status 로그로
     실측 지연 추적.
     """
+    # 메타 추출이 실패해도 아래 실패 로그가 쓸 값 / values for the failure log when extraction itself fails
+    repo_log, commit_sha, pr_number = "?", "?", None
     try:
         with stage_timer("pipeline_total", event=event):
             repo_name, commit_sha, commit_message, pr_number = _extract_event_metadata(event, data)
@@ -1437,4 +1439,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
         # 증거다. 로그는 아무도 안 읽지만 orphan 행은 조회된다.
         # 🔴 Deliberately no _finish_attempt here — the surviving row IS the evidence that the
         # analysis failed. Nobody reads logs; orphan rows get queried.
-        logger.exception("Analysis pipeline failed for event=%s", event)
+        logger.exception(
+            "Analysis pipeline failed for event=%s repo=%s pr=%s sha=%s",
+            event, repo_log, pr_number, sanitize_for_log(commit_sha),
+        )

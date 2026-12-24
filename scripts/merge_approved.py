@@ -753,6 +753,17 @@ def review_summary(state: dict, now: datetime) -> list[str]:
     return lines
 
 
+def _pull_command(run) -> str:
+    """주 체크아웃을 당기는 명령 — `git worktree list` 의 첫 줄이 주 체크아웃이다. 못 읽으면 경로 없이 적는다.
+    The command that updates the main checkout (first entry of `git worktree list`); no path when unreadable."""
+    try:
+        first = run(["git", "worktree", "list", "--porcelain"]).partition("\n")[0].strip()
+    except _SEND_ERRORS:
+        first = ""
+    path = first.removeprefix("worktree ") if first.startswith("worktree ") else ""
+    return f'git -C "{path}" pull --ff-only' if path else "git pull --ff-only"
+
+
 def _mark_merged(run, out, url: str, final_body: str) -> bool:
     """기록 댓글의 상태 줄을 «머지됨» 으로 고친다 — 못 고치면 어디를 고칠지 알리고 False.
     Mark the record merged; on any failure say where it is and return False.
@@ -854,6 +865,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         return 3
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인: "
         f"`py -3 scripts/verify_deploy.py {merge_commit}`(주 체크아웃에서 · 0 이 나와야 «배포 확인»)")
+    out(f"주 체크아웃을 당긴다: `{_pull_command(run)}` — 리포 훅은 주 체크아웃의 파일로 돈다")
     for note in after_merge_notes(state["files"]):
         out(note)
     if not recorded:

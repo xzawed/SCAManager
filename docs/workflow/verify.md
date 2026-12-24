@@ -10,6 +10,11 @@
 화면 폭 · 줄바꿈 e2e 는 Windows 초록이 CI 초록이 아니다(웹 글꼴이 없어 CI 는 Linux 글꼴로 그린다). 재현 =
 `mcr.microsoft.com/playwright/python:v<playwright 핀>-noble` 에 `fonts-dejavu-core` 를 더한 컨테이너 — 빼면 `system-ui` 가 WenQuanYi 라 CI(DejaVu Sans)와 다르다.
 
+### 운영 결함 · 감사를 시작할 때
+
+코드보다 지금 배포의 로그를 먼저 센다 — [deploy.md](deploy.md) «머지 뒤 배포 확인» 1 을 운영 커밋으로 돌려 앱 ERROR · WARNING 을 로거별로 본다.
+보고에는 로그에서 실제로 난 건수와 구간을 적고, 로그로 못 본 것은 «가정» 이라고 적는다.
+
 ### push 전 절차
 
 1. `py -3 -m pytest tests/unit -q` **전체**. 파이프(`| tail`) 금지 — 종료코드 소실.
