@@ -193,6 +193,15 @@ def test_state_analyzer_count_is_derived():
     )
 
 
+def test_state_language_counts_are_derived():
+    """STATE.md 의 지원 언어 수가 README 와 같은 파생값이다 / same derived language counts as the READMEs."""
+    facts = _readme_facts()
+    state = (_ROOT / "docs" / "STATE.md").read_text(encoding="utf-8")
+    m = re.search(r"\| 지원 언어 \| AI (\d+) / 전담 정적 (\d+) \|", state)
+    assert m, "STATE.md 에서 지원 언어 수를 못 찾았다 — 표기가 바뀌었으면 이 시험도 고쳐라"
+    assert (int(m.group(1)), int(m.group(2))) == (facts["ai_languages"], facts["static_languages"])
+
+
 def test_both_readmes_carry_the_derived_analyzer_count():
     """🔴 같은 값이 **두 README** 에 있다 — 한쪽만 고치면 다른 쪽이 늙는다.
 

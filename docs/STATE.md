@@ -12,4 +12,4 @@
 | pylint | **9.99/10** | `py -3 -m pylint src/`. CI `--fail-under` 는 README 배지에서 파생 |
 | 커버리지 | Python 97% | `py -3 -m pytest tests/unit --cov=src` |
 | bandit HIGH | 0 | `py -3 -m bandit -r src/` |
-| 지원 언어 | AI 49 / 정적 25 | `src/analyzer/pure/language.py` · 등록 분석기 24종 |
+| 지원 언어 | AI 49 / 전담 정적 22 | `src/analyzer/pure/language.py` · 등록 분석기 24종 |

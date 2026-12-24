@@ -516,7 +516,7 @@
       "ai_review_title": "AIコードレビュー (Claude)",
       "ai_review_desc": "AIコードレビュー(Claude・有料)を実行。オフなら静的解析のみ — Anthropicコスト0。",
       "auto_merge_title": "自動マージ",
-      "auto_merge_desc": "しきい値以上で squash merge。 <code style=\"font-size:10px;\">pull_requests: write</code> 権限が必要",
+      "auto_merge_desc": "しきい値以上で squash merge。fork からの PR は人の判断を待ちます。 <code style=\"font-size:10px;\">pull_requests: write</code> 権限が必要",
       "merge_threshold_label": "Merge しきい値",
       "merge_threshold_hint": "≥ → Merge",
       "approve_section": "Approve 自動化 (詳細)",
@@ -527,7 +527,7 @@
       "approve_threshold_hint": "≥ → 承認",
       "reject_threshold_label": "却下基準点",
       "reject_threshold_hint": "< → 却下",
-      "range_summary": "💡 <strong>{approve}点以上</strong> 自動承認 · <strong>{reject}点未満</strong> 自動却下 · 中間はスキップ",
+      "range_summary": "💡 <strong>{approve}点以上</strong> 自動承認 · <strong>{reject}点未満</strong> 自動却下 · 中間はスキップ<br>fork からの PR は自動承認されません",
       "semi_auto_hint": "💡 半自動 Approve は <a href=\"#notifyCard\" style=\"color:var(--accent-text);font-weight:600;\">通知チャンネルカードの Telegram Chat ID</a> に送信されます。",
       "merge_issue_title": "Auto-merge 失敗時に Issue を自動作成",
       "merge_issue_desc": "失敗理由・推奨アクションを含む GitHub Issue を自動作成"
