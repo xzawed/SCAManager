@@ -225,6 +225,15 @@ _BLOCKED = [
     pytest.param("declare -px SECRET", id="declare-px-named"),
     pytest.param("declare -p PATH SECRET", id="declare-p-mixed-harmless-and-secret"),
     pytest.param("builtin declare -p DATABASE_URL", id="declare-p-builtin-prefix"),
+    # 함수만 보이는 것은 이름보다 앞에 온 `-f` · `-F` 뿐이다 — `+f` 나 이름 · `--` 뒤의 `-f` 는 값을 찍는다(Bash 5.3 실측 · Cursor #2035)
+    # only a minus-form -f/-F before the first name selects functions; +f, or -f after a name or --, still prints the value
+    pytest.param("declare +f -p DATABASE_URL", id="declare-plus-f-is-not-a-function-listing"),
+    pytest.param("declare -p +f DATABASE_URL", id="declare-p-then-plus-f"),
+    pytest.param("typeset +F -p DATABASE_URL", id="typeset-plus-capital-f"),
+    pytest.param("declare -p DATABASE_URL -f", id="declare-f-after-the-name"),
+    pytest.param("declare -p -- -f DATABASE_URL", id="declare-f-after-the-end-of-options"),
+    pytest.param("declare -p X=1 -f DATABASE_URL", id="declare-f-after-an-assignment"),
+    pytest.param("railway run -- declare +f -p DATABASE_URL", id="run-inner-declare-plus-f"),
     pytest.param("railway run -- declare -p DATABASE_URL", id="run-inner-declare-p-named"),
     pytest.param("cmd /c set", id="cmd-set"),
     # cmd 의 `set NAME` 은 접두어로 나열한다(`set A` → A 로 시작하는 변수 전부) — 보안 리뷰 지적.
@@ -452,6 +461,8 @@ _ALLOWED = [
     pytest.param("typeset -p PYTHONUTF8", id="typeset-p-harmless-prefix"),
     pytest.param("declare -x SECRET=value", id="declare-x-assignment"),
     pytest.param("declare -pf myfunc", id="declare-pf-one-function"),
+    pytest.param("declare -f +f -p myfunc", id="declare-minus-f-wins-over-plus-f"),
+    pytest.param("typeset -F -p -- myfunc", id="typeset-capital-f-before-the-end-of-options"),
 ]
 
 

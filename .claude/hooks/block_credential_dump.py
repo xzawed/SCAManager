@@ -342,18 +342,22 @@ def _declare_named_dump(rest):
 
     이름이 하나도 없으면 None(플래그만인 나열은 호출자가 본다). bash 5.2 에서 `declare -p SECRET` ·
     `declare +p SECRET` · `typeset -p SECRET` 은 `declare -- SECRET="값"` 을 낸다. `-f` · `-F` 는 함수
-    본문이라 환경 값 덤프가 아니다(`declare -pf func`). 대입(`SECRET=value`)은 값을 찍지 않는다.
-    True when a named declare/typeset prints variable values. None when there is no name (flags only)."""
-    flags, names = [], []
+    본문이라 환경 값 덤프가 아니다(`declare -pf func`) — 단 첫 이름 · 대입 · `--` 보다 앞에 빼기로 왔을 때만이다.
+    `+f` 나 그 뒤의 `-f` 는 값을 찍는다(Bash 5.3 실측). 대입(`SECRET=value`)은 값을 찍지 않는다.
+    True when a named declare/typeset prints variable values; only a minus-form -f/-F given before the first
+    operand selects functions instead. None when there is no name (flags only)."""
+    flags, names, functions, options = [], [], False, True
     for word in rest:
-        if word[:1] in "-+":
+        if word[:1] in "-+" and word != "--":
             flags.append(word)
-        elif "=" not in word:
+            functions = functions or (options and word[0] == "-" and bool(set(word) & {"f", "F"}))
+            continue
+        options = False
+        if word != "--" and "=" not in word:
             names.append(word)
     if not names:
         return None
-    letters = {ch for word in flags for ch in word.lstrip("-+")}
-    if "f" in letters or "F" in letters or "p" not in letters:
+    if functions or not any("p" in word for word in flags):
         return False
     return not all(_ENV_NAME.fullmatch(name) and _harmless_env_name(name, exact=True) for name in names)
 
