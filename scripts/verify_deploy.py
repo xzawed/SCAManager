@@ -39,10 +39,6 @@ _JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
 _FAILED = frozenset({"FAILED", "CRASHED"})
 _SHA = re.compile(r"[0-9a-f]{40}")
 _STARTUP = "Application startup complete"
-# 새로 저장한 분석 한 건이 남기는 줄 — 알림 단계는 저장된 뒤에만 돈다. 저장 단계는 저장할 것이 없어도 성공으로 끝난다
-# The row one newly saved analysis leaves: notify runs only after a save, while the save stage succeeds without one.
-ANALYSIS_STAGE = "notify"
-_ANALYSIS_DONE = re.compile(rf"\[src\.shared\.stage_metrics\] pipeline_stage stage={ANALYSIS_STAGE} ")
 
 # 앱 줄 — src/logging_config.py 의 `%(asctime)s %(levelname)-7s [%(name)s]`(수준 뒤 공백 채움). 소수 초(. · ,)와 T 구분도 받는다
 # The app line; padding after the level, optional fractional seconds and a T separator are accepted.
@@ -54,6 +50,11 @@ _HTTP_STATUS = re.compile(r'"[A-Z]+ \S+ HTTP/[\d.]+" (\d{3})\b')
 _STARLETTE = re.compile(r"\S*starlette/config\.py:\d+: UserWarning: Config file '' not found\.")
 _STARLETTE_SOURCE = "warnings.warn(f\"Config file '{env_file}' not found.\")"
 _PLATFORM = frozenset({"Starting Container", "Stopping Container", "sending signal SIGTERM to container"})
+# 새로 저장한 분석 한 건이 남기는 줄 — 알림 단계는 저장된 뒤에만 돈다. 저장 단계는 저장할 것이 없어도 성공으로 끝난다
+# The row one newly saved analysis leaves: notify runs only after a save, while the save stage succeeds without one.
+ANALYSIS_STAGE = "notify"
+# 줄 첫머리(시각 · 수준 · 로거)부터 맞춘다 — 다른 줄이 옮겨 적은 같은 글자는 세지 않는다 / anchored to the row's own head
+_ANALYSIS_DONE = re.compile(_APP.pattern + rf"(?<=\[src\.shared\.stage_metrics\] )pipeline_stage stage={ANALYSIS_STAGE} ")
 
 
 def classify(message: str) -> tuple[str, object]:
@@ -119,7 +120,7 @@ def judge_logs(rows: list[dict]) -> dict:
             result["server_errors"] += 1
         kind, detail = classify(message)
         result["requests"] += kind == "access"
-        result["analyses"] += kind == "app" and bool(_ANALYSIS_DONE.search(message))
+        result["analyses"] += bool(_ANALYSIS_DONE.match(message))
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
             result["errors"][detail] += 1
         elif kind == "app" and detail[0] == "WARNING":

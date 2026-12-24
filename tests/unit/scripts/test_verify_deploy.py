@@ -180,8 +180,11 @@ def test_a_finished_analysis_is_counted():
 
 
 @pytest.mark.parametrize("lines", [_stage_lines("score_and_save", fails=True), _stage_lines("score_and_save"),
-                                   ["2026-12-03 12:00:01 INFO    [src.other] pipeline_stage stage=notify status=success"]],
-                         ids=["not-saved", "nothing-to-save", "another-logger"])
+                                   ["2026-12-03 12:00:01 INFO    [src.other] pipeline_stage stage=notify status=success"],
+                                   ["2026-12-03 12:00:01 INFO    [src.worker.pipeline] Skipping "
+                                    "[src.shared.stage_metrics] pipeline_stage stage=notify x"],
+                                   ["2026-12-03 12:00:01 INFO    [src.shared.stage_metrics] pipeline_stage stage=notify_x a=1"]],
+                         ids=["not-saved", "nothing-to-save", "another-logger", "quoted", "longer-name"])
 def test_only_a_saved_analysis_counts(lines):
     """저장 단계는 저장할 것이 없어도(동시 저장 · 저장소 없음) 성공으로 끝난다 — 저장된 뒤에만 도는 단계를 센다."""
     code, out = _main(_Fake(logs=_jsonl(_HEALTHY + lines)))
