@@ -38,6 +38,47 @@ _FIND_TESTS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-i
                          "-type", "-maxdepth", "-mindepth"})
 
 
+# 이 글자가 따옴표 밖 · 큰따옴표 안에서 나오면 따옴표 구조를 이 훑기로 못 믿는다 / constructs requote does not read
+_REQUOTE_OUTSIDE = re.compile(r"\\|`|\$[({'\"]|<<|[<>]\(|(?:(?<=[\s;&|()])|^)#")
+_REQUOTE_INSIDE = re.compile(r"`|\$[({]")
+
+
+def requote(command):
+    """큰따옴표 안에서 `\\"` 를 쓴 낱말을 같은 뜻의 홑따옴표 꼴로 바꾼 명령 — 바꿀 것이 없거나 뜻이 같다고 못 믿으면 None.
+    큰따옴표 안의 백슬래시는 `$` · 백틱 · `"` · 백슬래시 · 줄바꿈 앞에서만 풀린다. 그래서 바꾸는 글자에 `$` · 백틱 · 홑따옴표 ·
+    `\\\\` 가 없으면 `\\"` 만 `"` 로 풀고 나머지를 그대로 홑따옴표에 넣은 것이 셸이 넘기는 값과 같다. 한 줄 명령만 본다.
+    The same command with double-quoted text that escapes a quote rewritten in single quotes; None when nothing
+    changes or the meaning cannot be guaranteed."""
+    if "\n" in command or "\r" in command:
+        return None
+    out, i, changed = [], 0, False
+    while i < len(command):
+        ch = command[i]
+        if ch not in "'\"":
+            if _REQUOTE_OUTSIDE.match(command, i):
+                return None
+            out.append(ch)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(command) and command[j] != ch:
+            if ch == '"' and _REQUOTE_INSIDE.match(command, j):
+                return None
+            j += 2 if ch == '"' and command[j] == "\\" else 1
+        if j >= len(command):
+            return None
+        body = command[i + 1:j]
+        if ch == '"' and '\\"' in body:
+            if any(ch in body for ch in "'$`") or "\\\\" in body:
+                return None
+            out.append("'" + body.replace('\\"', '"') + "'")
+            changed = True
+        else:
+            out.append(command[i:j + 1])
+        i = j + 1
+    return "".join(out) if changed else None
+
+
 class _Word:
     """낱말 — 원문 자리 [start, end) · 글자마다 따옴표 안인지 / a word: its span and per-character quoted flags."""
 
@@ -391,7 +432,8 @@ def main(argv: list[str]) -> int:
     spec.loader.exec_module(hook)
     command, cwd = argv[0], os.path.abspath(argv[1] if len(argv) > 1 else os.getcwd())
     before = hook._decide_as_written(command, cwd, "bash")  # pylint: disable=protected-access
-    flat = rewrite(command, cwd, hook._bash_native, hook._entry_is_safe)  # pylint: disable=protected-access
+    plain = requote(command)
+    flat = rewrite(plain or command, cwd, hook._bash_native, hook._entry_is_safe) or plain  # pylint: disable=protected-access
     print(f"원래 판정: {before[0] if before else '통과'}")
     print(f"바꾼 꼴: {flat if flat is not None else '없음(문법 밖이거나 펼치기를 못 믿음)'}")
     final = hook.decide_with_hint(command, cwd, "bash")
