@@ -334,7 +334,58 @@ def _lists_environment(stage):
             return False
         letters = {ch for w in rest for ch in w.lstrip("-")}
         return not rest or not letters <= {"f", "F"}
+    if head == "local":
+        # local 은 declare 와 다르다. bash 5.2 에서 플래그만인 `local -f` · `-a` · `-p` · `-r` 는
+        # 지역 변수 값을 찍고, `-F` · `+F` 만 값 없이 이름을 낸다. 이름과 함께면 `-p` · `+p` 가 그 값을 찍는다.
+        # local is not declare: flags-only local -f/-a/-p/-r prints values; only -F/+F prints names.
+        # With a name, -p/+p prints that value.
+        return _local_lists_values(rest)
+    if head == "readonly":
+        # `readonly -p` 는 읽기 전용 변수의 값을 찍는다. 이름 있는 `readonly -p NAME` 은 이 bash 에서
+        # 값을 안 냈지만, 찍는 판이 있어도 막히게 -p 가 있으면 나열로 본다. 플래그만이면 -f 빼고 값을 낸다.
+        # readonly -p prints readonly values. Flags-only readonly lists values except -f.
+        return _readonly_lists_values(rest)
     return False
+
+
+def _option_names(rest):
+    """플래그 글자와, 대입이 아닌 이름. `--` 뒤는 이름이다.
+    Flag letters and non-assignment names; words after `--` are names."""
+    letters, names, options = set(), [], True
+    for word in rest:
+        if options and word[:1] in "-+" and word != "--":
+            letters.update(word[1:])
+            continue
+        options = False
+        if word != "--" and "=" not in word:
+            names.append(word)
+    return letters, names
+
+
+def _names_are_harmless(names):
+    return all(_ENV_NAME.fullmatch(name) and _harmless_env_name(name, exact=True) for name in names)
+
+
+def _local_lists_values(rest):
+    """local 이 변수 값을 찍는가 / does this local invocation print variable values?"""
+    letters, names = _option_names(rest)
+    if names:
+        return "p" in letters and not _names_are_harmless(names)
+    # 대입만 있으면 값을 찍지 않는다 / assignments alone print nothing
+    if not letters:
+        return False
+    return letters != {"F"}
+
+
+def _readonly_lists_values(rest):
+    """readonly 가 변수 값을 찍는가 / does this readonly invocation print variable values?"""
+    letters, names = _option_names(rest)
+    if names:
+        return "p" in letters and not _names_are_harmless(names)
+    # 대입만 있으면 값을 찍지 않는다 / assignments alone print nothing
+    if not letters:
+        return False
+    return letters != {"f"}
 
 
 def _declare_named_dump(rest):
