@@ -75,7 +75,7 @@ def _leave_settings(page, base_url):
     page.wait_for_selector(".settings-wrap", state="detached")
 
 
-@pytest.mark.parametrize("failure", ["server-error", "network-error"])
+@pytest.mark.parametrize("failure", ["bad-gateway", "offline"])
 def test_going_back_opens_the_page_when_the_refetch_fails(seeded_page, base_url, failure):
     """🔴 뒤에서 다시 받는 요청이 실패하면 그 주소를 새로 연다 — 앞 화면이 말없이 남지 않는다 / opens the address."""
     page = seeded_page
@@ -87,7 +87,7 @@ def test_going_back_opens_the_page_when_the_refetch_fails(seeded_page, base_url,
             route.continue_()
             return
         failed.append(route.request.url)
-        if failure == "server-error":
+        if failure == "bad-gateway":
             route.fulfill(status=502, body="bad gateway")
         else:
             route.abort()
