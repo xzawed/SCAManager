@@ -130,3 +130,15 @@ def test_changed_key_exists_and_non_empty(key: str, locale: str):
     # The changed key exists and is non-empty in all 3 locales (no raw-key leak = render-parity).
     value = get_text(key, locale)
     assert value and value != key, f"[{locale}] {key} 미존재 또는 raw 키 노출: {value!r}"
+
+
+# ── 자동 승인 · 머지를 켜는 자리의 fork 예외 (원장 #2027 O07 P2-27) ─────────────────
+
+
+@pytest.mark.parametrize("key", ["settings_page.pr_rules.auto_merge_desc", "settings_page.pr_rules.range_summary"])
+@pytest.mark.parametrize("locale", _LOCALES)
+def test_the_switches_that_act_alone_name_the_fork_exception(key: str, locale: str):
+    """점수만 말하면 fork PR 이 왜 승인 · 머지되지 않는지 앱 안에서 알 수 없다 — 게이트는 fork 를 뺀다(`src/gate/pr_origin.py`).
+
+    The gate never approves or merges fork PRs on its own; the screen that turns it on must say so."""
+    assert "fork" in get_text(key, locale).lower()

@@ -236,6 +236,7 @@ class _Fake:
         self.raise_on = raise_on
         self.posted_url = posted_url
         self.worktrees = ""
+        self.ledger = None
         self.calls = []
 
     def _comment_json(self):
@@ -262,7 +263,7 @@ class _Fake:
             assert 8 in ok_codes, "진행 중(8)일 때도 JSON 을 읽어야 한다"
             return json.dumps(self.checks)
         if head == ["gh", "issue", "view"]:
-            return json.dumps({"body": _LEDGER})  # 원장 본문 — 4f 절의 표본 / the ledger sample of section 4f
+            return json.dumps({"body": self.ledger or _LEDGER})  # 원장 본문 — 4f 절의 표본 / the ledger sample of section 4f
         if head == ["gh", "pr", "comment"]:
             return self.posted_url + "\n"
         if args[:4] == ["gh", "api", "-X", "PATCH"]:
@@ -1405,12 +1406,12 @@ def test_an_item_matching_only_part_of_a_longer_piece_is_not_carried():
     assert any("사용자 몫" in p for p in problems), problems
 
 
-def test_main_reads_the_ledger_only_for_a_delegated_merge():
+def test_main_reads_the_ledger_a_delegation_names_and_none_without_checks():
     delegated = _Fake(comments=[_raw_comment(_delegated())], view=_view_with(body=_pr_body()))
     code, _out = _main(delegated, "--check")
     assert code == 0, _out
     assert ["gh", "issue", "view", "1963", "--json", "body"] in [c[:6] for c in delegated.calls]
-    direct = _Fake(view=_view_with(body=_pr_body()))
+    direct = _Fake(view=_view_with(body=_pr_body(checks=())))
     _main(direct, "--check")
     assert not [c for c in direct.calls if c[:3] == ["gh", "issue", "view"]]
 
@@ -1455,3 +1456,79 @@ def test_run_accepts_listed_exit_codes_and_rejects_others():
     assert ma._run(probe, frozenset({0, 1, 8})).strip() == "[]"  # noqa: SLF001
     with pytest.raises(ma.CommandFailed):
         ma._run(probe)  # noqa: SLF001
+
+
+# --- 4g. 직접 승인한 머지의 사용자 확인 항목 (원장 #2027 O05 P2-14) — 알릴 뿐 막지 않는다 ---------------------------
+
+def _direct(*, checks=("1. 첫째 확인 항목", "2. 옮기지 않은 항목"), title="fix(x): 고침 ([WBS] #1963 N04)", **kwargs):
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD, "changedFiles": 1,
+            "files": [{"path": "src/services/x.py"}], "title": title, "body": _pr_body(checks=checks)}
+    return _Fake(view=view, **kwargs)
+
+
+@pytest.mark.parametrize("extra", [(), ("--check",)], ids=["merge", "check"])
+def test_a_direct_merge_says_which_human_checks_are_not_in_the_ledger(extra):
+    code, out = _main(_direct(), *extra)
+    assert code == 0, out
+    assert "- (#1836) 옮기지 않은 항목" in out and "#1963" in out, out
+    assert "첫째 확인 항목" not in out, out
+
+
+def test_a_direct_merge_with_nothing_left_to_carry_is_silent():
+    code, out = _main(_direct(checks=("1. 첫째 확인 항목", "2. (판단) 둘째 확인 항목")))
+    assert code == 0 and "직접 승인" not in out, out
+
+
+def test_a_direct_merge_without_a_readable_checks_section_says_so():
+    """🔴 절 이름이 달라 못 찾은 것과 항목이 없는 것을 가르지 못한다 — 조용히 지나가지 않는다."""
+    code, out = _main(_direct(checks=()))
+    assert code == 0 and "사용자 확인 항목을 못 찾았다" in out, out
+
+
+def test_a_merge_with_an_unexpected_tree_still_names_uncarried_checks():
+    """머지는 이미 됐다 — 트리가 어긋나 3 으로 끝나도 옮길 항목은 남는다."""
+    code, out = _main(_direct(merge_commit_tree="d" * 40))
+    assert code == 3 and "- (#1836) 옮기지 않은 항목" in out, out
+
+
+def test_a_merge_whose_confirmation_fails_still_names_uncarried_checks():
+    """머지 명령 뒤의 확인이 끊겨 2 로 끝나도 옮길 항목은 남는다(Cursor #2036)."""
+    code, out = _main(_direct(fail=["git", "rev-parse", f"{_MERGE}^{{tree}}"]))
+    assert code == 2 and "- (#1836) 옮기지 않은 항목" in out, out
+
+
+def test_a_ledger_without_a_share_section_is_not_read_as_all_carried():
+    """🔴 «사용자 몫» 절이 없으면 옮긴 것이 아니라 못 잰 것이다 — 직접 승인은 알리고 위임은 막는다."""
+    items = ["첫째 확인 항목"]
+    assert ma._uncarried(1836, items, "## 결정 기록\n\n- (#1836) 첫째 확인 항목") is None
+    fake = _direct()
+    fake.ledger = "## 결정 기록\n\n- (#1836) 첫째 확인 항목"
+    code, out = _main(fake)
+    assert code == 0 and "대조하지 못했다" in out, out
+    ledger = _LEDGER.replace("## 사용자 몫", "## 다른 절")
+    assert any("«## 사용자 몫» 절이 없다" in p for p in _decide(_ledger_state(ledger=ledger)))
+
+
+def test_check_mode_names_uncarried_checks_before_any_approval():
+    """승인을 묻기 전에 보는 화면이다 — 승인 기록이 없어 막힌 때에도 알린다."""
+    code, out = _main(_direct(comments=[]), "--check")
+    assert code == 1 and "- (#1836) 옮기지 않은 항목" in out, out
+    # 아직 직접 승인인지 위임인지 모른다 — 위임이면 확인받은 것도 모두 옮긴다(Cursor #2036)
+    # the approval kind is still unknown; a delegated one must carry every item
+    assert "승인 전" in out and "위임이면 모두" in out and "직접 승인 —" not in out, out
+
+
+@pytest.mark.parametrize("kwargs", [{"fail": ["gh", "issue", "view"]}, {"title": "fix(x): 원장 없는 고침"}],
+                         ids=["unreadable-ledger", "no-ledger-named"])
+def test_a_direct_merge_that_cannot_compare_says_so_and_lists_every_check(kwargs):
+    """🔴 못 재면 조용하지 않다 — 비교하지 못했다고 말하고 항목을 모두 보인다."""
+    code, out = _main(_direct(**kwargs))
+    assert code == 0 and "대조하지 못했다" in out, out
+    assert "첫째 확인 항목" in out and "옮기지 않은 항목" in out, out
+
+
+def test_a_delegated_merge_gets_no_direct_merge_note():
+    fake = _direct(checks=("1. 첫째 확인 항목", "2. (판단) 둘째 확인 항목"), title="fix(x): 고침 (원장 #1963 N04 P1-12)",
+                   comments=[_raw_comment(_delegated())])
+    code, out = _main(fake)
+    assert code == 0 and "직접 승인" not in out, out

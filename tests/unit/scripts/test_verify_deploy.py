@@ -345,6 +345,52 @@ def test_a_deploy_pushed_out_of_a_full_list_cannot_be_judged():
     assert code == 2 and "밀려" in out, out
 
 
+class _Turns(_Fake):
+    """목록을 읽을 때마다 다음 상태로 넘어가는 실행기 / moves to the next status on each listing."""
+
+    def __init__(self, *statuses, late_after=None):
+        super().__init__()
+        self.statuses, self.late_after, self.listed = list(statuses), late_after, 0
+
+    def __call__(self, args):
+        if args[1:3] == ["deployment", "list"]:
+            self.deployments = [_deployment(self.statuses[min(self.listed, len(self.statuses) - 1)])]
+            self.listed += 1
+            if self.late_after is not None and self.listed > self.late_after:
+                self.merged_at = _LONG_AGO
+        return super().__call__(args)
+
+
+def _watch(fake, *extra):
+    lines, naps = [], []
+    code = vd.main([_SHA, *extra], run=fake, out=lines.append, now=_NOW, railway_exe="railway", sleep=naps.append)
+    return code, "\n".join(lines), naps
+
+
+def test_watch_waits_until_the_deploy_can_be_judged():
+    """`--watch` 는 «아직» 인 동안만 기다리고, 판정이 나오면 그 코드로 끝난다."""
+    code, out, naps = _watch(_Turns("WAITING", "BUILDING", "SUCCESS"), "--watch")
+    assert code == 0 and "기동" in out, out
+    assert naps == [vd.WATCH_SECONDS] * 2
+
+
+def test_without_watch_the_answer_is_given_once():
+    code, _, naps = _watch(_Turns("WAITING", "SUCCESS"))
+    assert code == 5 and not naps
+
+
+@pytest.mark.parametrize("fake,code", [
+    (_Turns("WAITING", "CRASHED"), 1),
+    (_Turns("WAITING", "SLEEPING"), 2),
+    (_Turns("WAITING", late_after=3), 1),   # 계속 대기면 --wait-minutes 가 끝낸다 / the wait limit ends it
+])
+def test_watch_stops_at_the_first_other_verdict(fake, code):
+    """🔴 기다림은 끝난다 — 문제 · 판정 불가 · 시간 초과면 바로 그 코드로 나온다."""
+    got, out, naps = _watch(fake, "--watch")
+    assert got == code, out
+    assert 1 <= len(naps) <= 3
+
+
 def test_an_unreadable_merge_time_cannot_be_judged_when_it_is_needed():
     code, out = _main(_Fake(deployments=[_deployment("WAITING")], merged_at=""))
     assert code == 2, out
