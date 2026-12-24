@@ -396,6 +396,7 @@ def _approval_refusal(state: dict, approval: str, responded_at: str | None = Non
 # Delegated merges name existing ledger item ids and carry the PR's human checks into the ledger share first.
 _DELEGATION_PREFIX = "- 위임:"
 _LEDGER_REF = re.compile(r"원장 #(\d+)")
+_TITLE_LEDGER = re.compile(r"(?:\[WBS\]|원장) #(\d+)")
 _ITEMS_PREFIX = "- 원장 항목:"
 _FINDING_ID = re.compile(r"P\d-\d+")
 _QUESTION_ID = re.compile(r"«정할 것» (\d+)")
@@ -525,22 +526,52 @@ def _share_problems(number, body: str, ledger: str) -> list[str]:
     items = _check_items(body)
     if not items:
         return ["위임 머지 PR 본문에 «사람이 눈으로 확인할 것» 항목 1~3개가 없다(CLAUDE.md 협업 규칙) — 넣은 뒤 원장에 옮긴다"]
+    missing = _uncarried(number, items, ledger)
+    if missing is None:
+        return ["원장에 «## 사용자 몫» 절이 없다 — 못 찾으면 머지하지 않는다"]
+    if not missing:
+        return []
+    line = f"- (#{number} · 위임 머지) " + " · ".join(items)
+    return [f"원장 «사용자 몫» 에 이 PR 의 사용자 확인 항목 {len(missing)}개가 없다 — 머지 전에 이 줄을 원장에 올린다"
+            f"(우회 꼴 · 비밀은 «상세는 작성자 메모» 로 바꿔 적는다):\n{line}"]
+
+
+def _uncarried(number, items: list[str], ledger: str) -> list[str] | None:
+    """원장 «사용자 몫» 의 `#PR` 줄에 없는 항목 — 절이 없으면 None / items missing from the share, None without one."""
     share = _section_lines(ledger, _SHARE_HEADER)
     if share is None:
-        return ["원장에 «## 사용자 몫» 절이 없다 — 못 찾으면 머지하지 않는다"]
+        return None
     token = re.compile(rf"#{number}(?!\d)")
     carried = [_squash(line) for line in share if token.search(line)]
     # 항목은 ` · ` 로 나뉜 한 조각이어야 한다 — 더 긴 글의 일부로 맞는 것은 옮긴 것이 아니다. 앞 경계는 줄 머리 · ` · ` ·
     # `(#PR …)` 표지의 닫는 괄호뿐이다(글 속 `) ` 뒤는 조각이 아니다 · Grok c0a9bef4)
     # each item must be a whole ` · `-separated piece; a piece starts only at the line head, ` · ` or the `(#PR …) ` label
     start = rf"(?:^|\(#{number}(?!\d)[^)]*\) | · )"
-    missing = [item for item in items
-               if not any(re.search(start + re.escape(item) + r"(?: · |$)", line) for line in carried)]
-    if not missing:
+    return [item for item in items
+            if not any(re.search(start + re.escape(item) + r"(?: · |$)", line) for line in carried)]
+
+
+def _direct_merge_notes(run, state: dict, record: dict | None) -> list[str]:
+    """직접 승인한 머지 — 원장에 옮기지 않은 사용자 확인 항목을 알린다(막지 않는다 · 원장 #2027 O05 P2-14).
+    For a directly approved merge, name the human checks the ledger does not carry; never refuses."""
+    if _delegation(record)[0]:
         return []
-    line = f"- (#{number} · 위임 머지) " + " · ".join(items)
-    return [f"원장 «사용자 몫» 에 이 PR 의 사용자 확인 항목 {len(missing)}개가 없다 — 머지 전에 이 줄을 원장에 올린다"
-            f"(우회 꼴 · 비밀은 «상세는 작성자 메모» 로 바꿔 적는다):\n{line}"]
+    items = _check_items(state.get("body") or "")
+    if not items:
+        return ["⚠️ 직접 승인 — PR 본문에서 사용자 확인 항목을 못 찾았다(«사람이 눈으로 확인할 것» 절) — 원장에 옮길 것이 있는지 직접 본다"]
+    number = state.get("number")
+    named = _TITLE_LEDGER.search(state.get("title") or "")
+    ledger = _ledger_body(run, int(named.group(1))) if named else None
+    missing = None if ledger is None else _uncarried(number, items, ledger)
+    if missing is None:
+        reason = f"원장 #{named.group(1)} 의 «사용자 몫» 을 못 읽어" if named else "PR 제목에 원장 번호가 없어"
+        head = f"⚠️ 직접 승인 — {reason} 사용자 확인 항목을 대조하지 못했다. 아직 확인받지 않은 것은 원장에 옮긴다"
+    elif missing:
+        head = (f"⚠️ 직접 승인 — 원장 #{named.group(1)} «사용자 몫» 에 없는 사용자 확인 항목 {len(missing)}개. "
+                "승인하며 확인받은 것을 빼고 옮긴다(우회 꼴 · 비밀은 «상세는 작성자 메모»)")
+    else:
+        return []
+    return [f"{head}:\n- (#{number}) " + " · ".join(items if missing is None else missing)]
 
 
 def _last_external_verdict(body: str) -> str | None:
@@ -601,6 +632,11 @@ def _read_ledger(run, record: dict | None) -> str | None:
     delegated, ledger_no, _items = _delegation(record)
     if not delegated or ledger_no is None:
         return None
+    return _ledger_body(run, ledger_no)
+
+
+def _ledger_body(run, ledger_no: int) -> str | None:
+    """원장 본문 — 못 읽으면 None / the ledger body, None when unreadable."""
     try:
         body = _json(run, ["gh", "issue", "view", str(ledger_no), "--json", "body"]).get("body")
     except _UNREADABLE:
@@ -815,7 +851,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         problems.append(f"머지 기록 댓글에 비밀값 · 개인정보 꼴 {shapes}(값은 열지 않는다) — 발화 · 화면 확인 글에서 "
                         "그 부분을 뺀 발화를 다시 받는다")
     if args.check:
-        for line in review_summary(state, now or datetime.now(timezone.utc)):
+        for line in review_summary(state, now or datetime.now(timezone.utc)) + _direct_merge_notes(run, state, evidence):
             out(line)
     if problems:
         out(f"⛔ PR #{args.pr} 머지하지 않는다:")
@@ -869,7 +905,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         return 3
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인: "
         f"`py -3 scripts/verify_deploy.py {merge_commit}`(주 체크아웃에서 · 0 이 나와야 «배포 확인»)")
-    for note in after_merge_notes(state["files"], pull):
+    for note in after_merge_notes(state["files"], pull) + _direct_merge_notes(run, state, evidence):
         out(note)
     if not recorded:
         # 끝난 것처럼 보이지 않게 마지막 줄은 남은 일이다(Cursor #1981) / end on the unfinished step, not the banner
