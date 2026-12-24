@@ -496,7 +496,6 @@ def test_lifespan_warns_telegram_webhook_secret_missing_in_prod(caplog):
     Warns when TELEGRAM_WEBHOOK_SECRET is unset in production, naming an endpoint that exists.
     """
     import logging as _logging
-    import re
     with patch("src.main._run_migrations"), \
          patch("src.main.settings") as mock_settings:
         mock_settings.session_secret = "test-session-secret-32-chars-long!"
