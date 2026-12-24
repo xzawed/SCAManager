@@ -493,9 +493,10 @@ def test_lifespan_warmup_ping_handles_failure_silently(caplog):
 
 def test_lifespan_warns_telegram_webhook_secret_missing_in_prod(caplog):
     """prod 환경(https URL)에서 TELEGRAM_WEBHOOK_SECRET 미설정 시 SECURITY 경고 출력.
-    Warns when TELEGRAM_WEBHOOK_SECRET is unset in production — /webhooks/telegram auth bypassed.
+    Warns when TELEGRAM_WEBHOOK_SECRET is unset in production, naming an endpoint that exists.
     """
     import logging as _logging
+    import re
     with patch("src.main._run_migrations"), \
          patch("src.main.settings") as mock_settings:
         mock_settings.session_secret = "test-session-secret-32-chars-long!"
@@ -508,8 +509,13 @@ def test_lifespan_warns_telegram_webhook_secret_missing_in_prod(caplog):
         with caplog.at_level(_logging.WARNING, logger="src.main"):
             with TestClient(app):
                 pass
-    assert any("TELEGRAM_WEBHOOK_SECRET" in rec.message for rec in caplog.records), \
-        "prod 환경에서 TELEGRAM_WEBHOOK_SECRET 부재 경고가 로그에 남지 않았습니다"
+    warnings = [rec.getMessage() for rec in caplog.records if "TELEGRAM_WEBHOOK_SECRET is not set" in rec.getMessage()]
+    assert warnings, "prod 환경에서 TELEGRAM_WEBHOOK_SECRET 부재 경고가 로그에 남지 않았습니다"
+    # 경고가 말하는 주소는 앱에 있는 주소다 — 운영자가 setWebhook 에 그대로 옮긴다
+    # the address in the warning must be a real route: operators copy it into setWebhook
+    named = re.search(r"The (/\S+) endpoint", warnings[0])
+    assert named, warnings[0]
+    assert TestClient(app).post(named.group(1), json={}).status_code == 401
 
 
 def test_lifespan_no_warning_telegram_webhook_secret_set_in_prod(caplog):

@@ -66,10 +66,10 @@
 |`SUPPORTED_LOCALES`|en,ko,ja|
 |`LOCALE_FALLBACK`|en|
 |`I18N_TRANSLATIONS_DIR`|src/i18n/translations|
-|`I18N_DISABLED`|false|영문 고정|
+|`I18N_DISABLED`|false|영문 고정 — 프로세스 환경변수로 준다(env 파일만이면 언어 설정 API 만 막힌다)|
 |`SCHEDULER_DISABLED`|false|
 |`SCAMANAGER_SELF_ANALYSIS_DISABLED`|false|분석 skip(202)|
-|**kill-switch**||이 아래는 프로세스 환경변수만 읽는다 — env 파일 값은 안 먹고, 바꾸면 재기동(Railway=재배포) · `1`/`true`/`yes` → `is_disabled` 참(`src/shared/feature_kill_switch.py`)|
+|**kill-switch**||이 아래는 프로세스 환경변수만 읽는다 — 서버를 직접 띄우면 env 파일 값은 안 먹고(`docker run --env-file` 은 먹는다), 바꾸면 재기동(Railway=재배포) · `1`/`true`/`yes` → `is_disabled` 참(`src/shared/feature_kill_switch.py`)|
 |`AI_REVIEW_DISABLED`|0|정적·게이트 유지|
 |`INSIGHT_DISABLED`|0|
 |`MERGE_VERIFIER_DISABLED`|0|
