@@ -516,7 +516,7 @@
       "ai_review_title": "AI 코드리뷰 (Claude)",
       "ai_review_desc": "AI 코드리뷰(Claude·유료) 실행. 끄면 정적 분석만 — Anthropic 비용 0.",
       "auto_merge_title": "자동 Merge",
-      "auto_merge_desc": "점수 이상 시 squash merge. fork 에서 온 PR 은 제외. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
+      "auto_merge_desc": "점수 이상 시 squash merge. fork 에서 온 PR 은 사람을 기다립니다. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
       "merge_threshold_label": "Merge 임계값",
       "merge_threshold_hint": "이상 → Merge",
       "approve_section": "Approve 자동화 (고급)",

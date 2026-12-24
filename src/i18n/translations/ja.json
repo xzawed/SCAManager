@@ -516,7 +516,7 @@
       "ai_review_title": "AIコードレビュー (Claude)",
       "ai_review_desc": "AIコードレビュー(Claude・有料)を実行。オフなら静的解析のみ — Anthropicコスト0。",
       "auto_merge_title": "自動マージ",
-      "auto_merge_desc": "しきい値以上で squash merge。fork からの PR は対象外。 <code style=\"font-size:10px;\">pull_requests: write</code> 権限が必要",
+      "auto_merge_desc": "しきい値以上で squash merge。fork からの PR は人の判断を待ちます。 <code style=\"font-size:10px;\">pull_requests: write</code> 権限が必要",
       "merge_threshold_label": "Merge しきい値",
       "merge_threshold_hint": "≥ → Merge",
       "approve_section": "Approve 自動化 (詳細)",

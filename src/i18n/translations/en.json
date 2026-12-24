@@ -516,7 +516,7 @@
       "ai_review_title": "AI code review (Claude)",
       "ai_review_desc": "Run AI code review (Claude, paid). Off = static analysis only — $0 Anthropic cost.",
       "auto_merge_title": "Auto-merge",
-      "auto_merge_desc": "Squash merge above threshold, except pull requests from forks. <code style=\"font-size:10px;\">pull_requests: write</code> permission required",
+      "auto_merge_desc": "Squash merge above threshold. Pull requests from forks wait for a person. <code style=\"font-size:10px;\">pull_requests: write</code> permission required",
       "merge_threshold_label": "Merge threshold",
       "merge_threshold_hint": "≥ → Merge",
       "approve_section": "Approve automation (advanced)",
