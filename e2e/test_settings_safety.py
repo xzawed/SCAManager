@@ -369,9 +369,11 @@ def test_going_back_opens_the_page_when_the_refetch_fails(seeded_page, base_url,
     assert len(failed) == 1, f"다시 받는 요청이 {len(failed)}번 실패했다 — 재지 못했다"
 
 
-def test_a_failed_refetch_does_not_cancel_a_newer_navigation(seeded_page, base_url):
+@pytest.mark.parametrize("another_click_fails", [False, True], ids=["one-click", "another-click-drops"])
+def test_a_failed_refetch_does_not_cancel_a_newer_navigation(seeded_page, base_url, another_click_fails):
     """🔴 다시 받기가 실패로 끝나기 전에 다른 링크를 눌렀으면 그 이동이 이긴다 / the newer click wins.
 
+    그 뒤에 누른 다른 링크가 네트워크에서 끊겨도 앞선 이동은 아직 가는 중이다.
     누른 링크의 주소는 응답이 와야 바뀌므로, 주소만 보면 아직 «뒤로» 온 화면이다.
     """
     page = seeded_page
@@ -398,6 +400,11 @@ def test_a_failed_refetch_does_not_cancel_a_newer_navigation(seeded_page, base_u
     late = wait_for(refetch, "다시 받는")
     page.locator("nav a[href='/dashboard']").first.click()
     click = wait_for(newer, "새 이동")
+    if another_click_fails:
+        page.route(f"{base_url}/", lambda route: route.abort())
+        with page.expect_event("requestfailed", lambda r: r.url == f"{base_url}/"):
+            page.locator("nav a.nav-link[href='/']").first.click()
+        page.wait_for_timeout(200)
     late.fulfill(status=502, body="bad gateway")
     page.wait_for_timeout(500)
     click.continue_()

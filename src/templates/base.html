@@ -740,16 +740,19 @@
       // 주소만 바꾸고 앞 화면을 남긴다 — 그 주소를 새로 연다. 그사이 다른 화면으로 갔거나 가는 중이면(누른 링크의 주소는
       // 응답이 와야 바뀐다) 열지 않는다. «뒤로» 가기 전에 시작한 이동은 세지 않는다.
       // When Back has no stored copy and the re-fetch fails, htmx keeps the previous page under the new address; open it,
-      // unless the user has left or is leaving (a clicked link's address changes only once its response arrives); moves begun before Back do not count.
-      var lastMove = null;
-      document.addEventListener('htmx:beforeSend', function (e) { if (e.detail.boosted) lastMove = e.detail.xhr; });
+      // unless the user has left or is leaving (a clicked link's address changes only once its response arrives); moves
+      // begun before Back do not count.
+      var moves = [];
+      function inFlight(xhr) { return xhr.readyState > 0 && xhr.readyState < 4; }
+      document.addEventListener('htmx:beforeSend', function (e) {
+        if (e.detail.boosted) moves = moves.filter(inFlight).concat(e.detail.xhr);
+      });
       function openMissedPage(e) {
-        var moving = lastMove && lastMove.readyState > 0 && lastMove.readyState < 4;
-        if (!moving && e.detail.path === location.pathname + location.search) location.reload();
+        if (!moves.some(inFlight) && e.detail.path === location.pathname + location.search) location.reload();
       }
       document.addEventListener('htmx:historyCacheMissLoadError', openMissedPage);
       document.addEventListener('htmx:historyCacheMiss', function (e) {
-        lastMove = null;
+        moves = [];
         e.detail.xhr.addEventListener('error', function () { openMissedPage(e); });
       });
     })();
