@@ -110,6 +110,7 @@ _STILL_DENIED = [
     pytest.param("grep -oE '.{5}Authorization.{40}' docs/a.md", id="authorization-window"),
     pytest.param("grep -oE '.{5}eyJhbGciOi.{99}' docs/a.md", id="jwt-window"),
     pytest.param("grep -oE '.{0}defaultPrevented.{60}' docs/a.md", id="empty-side-is-a-one-sided-window"),
+    pytest.param("grep -oE '.{40}defaultPrevented.{0}' docs/a.md", id="empty-right-side-is-one-sided-too"),
     pytest.param("grep -oE '.{5}ConnectionString.{120}' docs/a.md", id="connection-string-window"),
     pytest.param("grep -oE '.{5}databaseUrl.{100}' docs/a.md", id="database-url-window"),
     pytest.param("grep -oE '.{5}mnemonic.{160}' docs/a.md", id="seed-phrase-window"),
@@ -158,6 +159,21 @@ def test_a_read_or_a_secret_shaped_search_stays_denied(hook, tree, command):
     ("$(echo exec) >out; echo 'a*'; sh out", False),
     ("command \"$(echo exec)\" >out; echo 'a*'; sh out", False),
     ("X=$(cat g) 2>/dev/null; echo 'a*'", True),
+    # 치환 · 히어독이 있어 새로 읽는 줄 — 명령 이름을 못 읽거나 지금 셸을 바꾸는 단계가 하나라도 있으면 예전 판정(Cursor #2035)
+    # lines read only since substitutions and heredocs are skipped: every stage must be a readable, harmless command
+    ("exec >out; echo 'a*'; echo \"$(cat g)\"; sh out", False),
+    ("exec >out; echo 'a*'; sh <<'E'\nx\nE", False),
+    ("$(echo eval) 'exec >out'; echo 'a*'; sh out", False),
+    ("command \"$(echo eval)\" 'exec >out'; echo 'a*'; sh out", False),
+    ("builtin \"$(echo eval)\" 'exec >out'; echo 'a*'; sh out", False),
+    ("X=$(echo eval); $X 'exec >out'; echo 'a*'; sh out", False),
+    ("X=$(echo eval); if $X 'exec >out'; then echo 'a*'; fi; sh out", False),
+    ("time $(echo eval) 'exec >out'; echo 'a*'", False),
+    ("mapfile -C \"$(echo eval)\" -c 1 a <g; echo 'a*'", False),
+    (". ./x; echo 'a*'; sh <<'E'\nx\nE", False),
+    ("f() { exec >out; }; f; echo 'a*'; echo \"$(cat g)\"", False),
+    ("for f in $(ls); do grep 'a*' $f; done", True),
+    ("if [ -f \"$(cat g)\" ]; then grep 'a*' f; fi", True),
     ("grep 'a*' f; echo $(cat g", False),
 ])
 def test_quoted_globs_are_marked_only_where_the_quoting_is_read(hook, monkeypatch, command, marked):

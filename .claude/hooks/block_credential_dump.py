@@ -767,7 +767,11 @@ _OPAQUE = "\0"  # 치환 하나가 선 자리 — 이 글자가 든 단계는 �
 _SCAN_LEADING_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until"})
 _SCAN_CLOSING_KEYWORDS = frozenset({"done", "fi", "esac"})
 _SCAN_OUTPUT_MOVERS = re.compile(r"exec|function|coproc")
-_SCAN_TEXT_RUNNERS = frozenset({"eval", "source", ".", "trap"})  # 글자를 지금 셸이 돌린다 / run text in this shell
+# 글자를 지금 셸이 돌린다 / run text in this shell
+_SCAN_TEXT_RUNNERS = frozenset({"eval", "source", ".", "trap", "mapfile", "readarray"})
+# 이름이 그대로 읽히는 명령 — 뒤 낱말을 명령으로 돌리는 셸 안 머리(`command` · `builtin` · `time`)는 뺀다
+# a command whose name reads literally; shell heads that run their next word are not
+_SCAN_PLAIN_HEAD = re.compile(r"(?!(?:command|builtin|time)$)(?:[A-Za-z0-9_./+-]+|\[\[?|[{}])")
 _SCAN_OPERATORS = ("&>>", "&>", "&&", "||", "|&", ">>", ">|", ">&", "<&", "<>", ";", "&", "|", "<", ">", "\n")
 _SCAN_SEPARATORS = frozenset({";", "&", "&&", "||", "\n"})
 _SCAN_PIPES = frozenset({"|", "|&"})
@@ -929,15 +933,28 @@ def _null_or_fd(op, target):
     return text == "/dev/null" or (op == ">&" and bool(re.fullmatch(r"\d+|-", text)))
 
 
-def _substitution_may_move_output(pipelines):
-    """치환이 만든 글자가 지금 셸의 출력을 돌릴 수 있는가 — 치환이 있는 줄에 글자를 돌리는 명령(`eval` · `source` · `.` ·
-    `trap`)이 있거나, 치환이 든 단계가 출력을 파일로 돌린다(`$(echo exec) >out`). 그러면 줄 전체를 글자 그대로 보지 않는다.
-    Could text made by a substitution redirect this shell's own output? Then nothing on the line is read literally."""
+def _substitution_may_move_output(pipelines, stopped):
+    """치환 · 히어독이 있는 줄에서 지금 셸의 출력이 옮겨 갈 수 있는가 — 글자를 돌리는 명령(`eval` · `source` · `.` · `trap` …)이나
+    `exec` · `function` · `coproc` 가 있거나, 명령 이름을 못 읽는 단계가 있다(`$(echo exec) >out`). 그러면 줄 전체를
+    글자 그대로 보지 않는다. 치환도 히어독도 없는 줄은 재지 않는다(판정이 예전과 같다).
+    On a line with a substitution or a heredoc, could this shell's own output move? Then nothing is read literally."""
     stages = [stage for pipeline in pipelines for stage in pipeline]
-    opaque = [stage for stage in stages if _holds_substitution(stage)]
-    return bool(opaque) and (
-        any(_word_text(word) in _SCAN_TEXT_RUNNERS for stage in stages for word in stage["words"])
-        or any(not _null_or_fd(op, target) for stage in opaque for op, target in stage["outputs"]))
+    if not stopped and not any(_holds_substitution(stage) for stage in stages):
+        return False
+    texts = [_word_text(word) for stage in stages for word in stage["words"]]
+    return (any(text in _SCAN_TEXT_RUNNERS or _SCAN_OUTPUT_MOVERS.fullmatch(text) for text in texts)
+            or any(not _plain_head(stage) for stage in stages))
+
+
+def _plain_head(stage):
+    """단계의 명령 이름이 그대로 읽히는가 — 앞의 셸 키워드 · 대입은 건너뛴다. 대입뿐이면 명령이 없으니 참이다.
+    Does the stage's command name read literally, after keywords and assignments? True when it has none."""
+    for word in stage["words"]:
+        text = _word_text(word)
+        if text in _SCAN_LEADING_KEYWORDS or _ASSIGNMENT.fullmatch(text):
+            continue
+        return bool(_SCAN_PLAIN_HEAD.fullmatch(text))
+    return True
 
 
 def _holds_substitution(stage):
@@ -980,7 +997,7 @@ def _mark_quoted_literals(command):
         return command
     scanned = _scan_bash(command)
     pipelines = _scan_pipelines(scanned[0]) if scanned else None
-    if not pipelines or _substitution_may_move_output(pipelines):
+    if not pipelines or _substitution_may_move_output(pipelines, scanned[1]):
         return command
     inside = not _compound_output_unseen(pipelines, scanned[1])
     chars = list(command)
@@ -1479,7 +1496,7 @@ _VALUE_MIN_REPEAT = 16
 # 다 있을 때만(`{0}` 은 창이 아니다)이고, 자격 · 접속 문자열 이름이나 토큰 머리가 들면 비밀값 꼴 그대로다.
 # A context window around one known word (letters only, both sides non-empty); credential and connection-string names
 # and token heads never qualify.
-_CONTEXT_WINDOW = re.compile(r"\.\\?\{[1-9]\d*\\?\}([A-Za-z]{6,})\.\\?\{\d+\\?\}")
+_CONTEXT_WINDOW = re.compile(r"\.\\?\{[1-9]\d*\\?\}([A-Za-z]{6,})\.\\?\{[1-9]\d*\\?\}")
 _CREDENTIAL_WORD = re.compile(
     r"secret|token|key|pass|pwd|cred|auth|bearer|cookie|session|private|signature|eyj|connection|endpoint|database"
     r"|redis|url|uri|dsn|jaas|seed|mnemonic|sntry|glagent|glffct|github", re.IGNORECASE)
