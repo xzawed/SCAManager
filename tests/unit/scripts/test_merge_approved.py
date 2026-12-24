@@ -299,6 +299,11 @@ def _main(fake, *extra, approval=_APPROVAL, now=_NOW):
     return code, "\n".join(lines)
 
 
+def test_a_merge_with_an_unexpected_tree_still_gives_the_pull_command():
+    code, out = _main(_Fake(merge_commit_tree="d" * 40))
+    assert code == 3 and "git pull --ff-only" in out, out
+
+
 @pytest.mark.parametrize(("worktrees", "command"), [
     ("worktree F:/repo main\nHEAD 1\nbranch refs/heads/main\n\nworktree F:/wt/a\nHEAD 2\n",
      'git -C "F:/repo main" pull --ff-only'),

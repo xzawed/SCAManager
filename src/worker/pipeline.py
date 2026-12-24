@@ -1441,5 +1441,5 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
         # analysis failed. Nobody reads logs; orphan rows get queried.
         logger.exception(
             "Analysis pipeline failed for event=%s repo=%s pr=%s sha=%s",
-            event, repo_log, pr_number, sanitize_for_log(commit_sha),
+            event, repo_log, sanitize_for_log(str(pr_number)), sanitize_for_log(commit_sha),
         )

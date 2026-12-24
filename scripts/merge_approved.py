@@ -860,12 +860,12 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
     final = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence,
                          status=merged_status(merge_commit, merged, expected))
     recorded = _mark_merged(run, out, url, final)
+    out(f"주 체크아웃을 당긴다: `{_pull_command(run)}` — 리포 훅은 주 체크아웃의 파일로 돈다")
     if merged != expected:
         out(f"🔴 머지됐지만 머지 커밋 트리 {merged[:8]} ≠ 시험한 트리 {expected[:8]} — main 을 다시 시험한다")
         return 3
     out(f"✅ PR #{args.pr} 머지 {merge_commit[:8]} · 트리 {merged[:8]} = 시험한 트리 — 다음은 배포 확인: "
         f"`py -3 scripts/verify_deploy.py {merge_commit}`(주 체크아웃에서 · 0 이 나와야 «배포 확인»)")
-    out(f"주 체크아웃을 당긴다: `{_pull_command(run)}` — 리포 훅은 주 체크아웃의 파일로 돈다")
     for note in after_merge_notes(state["files"]):
         out(note)
     if not recorded:

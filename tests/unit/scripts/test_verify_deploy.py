@@ -174,24 +174,28 @@ def test_a_deploy_without_an_analysis_only_confirms_the_startup():
 
 
 def test_a_finished_analysis_is_counted():
-    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + _stage_lines("score_and_save") * 2)))
+    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + (_stage_lines("score_and_save") + _stage_lines("notify")) * 2)))
     last = out.splitlines()[-1]
     assert code == 0 and "기동만 확인" not in last and "분석 2건" in out, out
 
 
-@pytest.mark.parametrize("lines", [_stage_lines("score_and_save", fails=True), _stage_lines("collect_files"),
-                                   ["2026-12-03 12:00:01 INFO    [src.other] stage=score_and_save status=success"]],
-                         ids=["not-saved", "another-stage", "another-logger"])
+@pytest.mark.parametrize("lines", [_stage_lines("score_and_save", fails=True), _stage_lines("score_and_save"),
+                                   ["2026-12-03 12:00:01 INFO    [src.other] pipeline_stage stage=notify status=success"]],
+                         ids=["not-saved", "nothing-to-save", "another-logger"])
 def test_only_a_saved_analysis_counts(lines):
+    """저장 단계는 저장할 것이 없어도(동시 저장 · 저장소 없음) 성공으로 끝난다 — 저장된 뒤에만 도는 단계를 센다."""
     code, out = _main(_Fake(logs=_jsonl(_HEALTHY + lines)))
     assert code == 0 and "분석 0건" in out and "기동만 확인" in out.splitlines()[-1], out
 
 
 def test_the_pipeline_still_has_the_stage_that_is_counted():
-    """세는 단계 이름이 파이프라인에서 바뀌면 늘 0건이 된다 / a renamed stage would read as zero forever."""
+    """세는 단계 이름이 바뀌거나 «저장 안 됨» 반환보다 앞으로 가면 수가 틀린다 / renamed or moved, the count is wrong."""
     import inspect  # pylint: disable=import-outside-toplevel
     from src.worker import pipeline  # pylint: disable=import-outside-toplevel
-    assert f'stage_timer("{vd.ANALYSIS_STAGE}"' in inspect.getsource(pipeline)
+    source = inspect.getsource(pipeline)
+    stage = f'stage_timer("{vd.ANALYSIS_STAGE}"'
+    assert source.count(stage) == 1 and source.count("if result_dict is None:") == 1
+    assert source.index("if result_dict is None:") < source.index(stage)
 
 
 def test_the_measured_span_and_request_count_are_printed():
