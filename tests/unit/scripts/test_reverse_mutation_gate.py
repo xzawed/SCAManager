@@ -23,6 +23,7 @@ pytest 재실행 → 판정)를 돌린다. 스파이로 대체하고 kwargs 만 
 """
 from __future__ import annotations
 
+import json
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
@@ -957,13 +958,47 @@ def test_e2e_mode_rechecks_only_the_red_test_when_two_modules_changed(repo: Path
     assert any("복원 뒤 그 시험 초록" in line for line in lines), lines
 
 
+@pytest.mark.parametrize("modules", [1, 2])
+def test_an_e2e_test_that_is_skipped_after_restore_is_not_an_observation(repo: Path, modules: int):
+    """🔴 복원한 트리에서 그 시험이 건너뛰면 초록을 본 것이 아니다 — pytest 는 건너뜀만 있어도 0 으로 끝난다.
+    A test that only skips on the restored tree was never seen green, though pytest exits 0."""
+    _e2e_repo(repo)
+    (repo / "src" / "thing.py").write_text("def value():\n    return 2\n", encoding="utf-8")
+    (repo / "e2e" / "test_flow.py").write_text(
+        "import pytest\n" + _e2e_observing(2).replace(
+            "    assert value() == 2\n", "    if value() == 2:\n        pytest.skip('head')\n    assert False\n"),
+        encoding="utf-8")
+    if modules == 2:
+        (repo / "e2e" / "test_other.py").write_text("def test_other():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    base, head = _commit(repo, "skips on head")
+    code, lines = gate.evaluate_with_e2e(base, head, repo=repo)
+    assert code == 1, "\n".join(lines)
+
+
+@pytest.mark.parametrize("recorded,targets,want", [
+    ("test_a.py::test_x", ["e2e/test_a.py::test_x", "e2e/test_b.py"], ["e2e/test_a.py::test_x"]),
+    ("e2e/test_a.py::test_x", ["e2e/test_a.py::test_x"], ["e2e/test_a.py::test_x"]),
+    # 겹친 폴더 — 기록의 `e2e/test_a.py` 는 rootdir `e2e/` 아래의 `e2e/e2e/test_a.py` 다 / a nested folder
+    ("e2e/test_a.py::test_x", ["e2e/e2e/test_a.py::test_x"], ["e2e/e2e/test_a.py::test_x"]),
+    ("e2e/test_a.py::test_x", ["e2e/e2e/test_a.py", "e2e/test_a.py"], []),
+    ("test_a.py::test_x[a::b/c d]", ["e2e/test_a.py"], ["e2e/test_a.py::test_x[a::b/c d]"]),
+    ("test_gone.py::test_x", ["e2e/test_a.py"], []),
+])
+def test_failed_tests_are_named_only_from_this_runs_targets(tmp_path: Path, recorded, targets, want):
+    """실패 기록의 이름은 이번에 돌린 대상에서만 찾는다 — 둘에 맞거나 하나도 안 맞으면 모름이다(빈 목록)."""
+    record = tmp_path / "v" / "cache" / "lastfailed"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({recorded: True}), encoding="utf-8")
+    assert gate._failed_tests(str(tmp_path), targets) == want
+
+
 def test_an_e2e_red_without_a_recorded_test_cannot_be_judged(repo: Path, monkeypatch):
     """🔴 빨간데 어느 시험인지 기록이 없으면 판정 불가(red) — 빈 목록으로 pytest 를 부르면 엉뚱한 전체가 돈다."""
     _e2e_repo(repo)
     (repo / "src" / "thing.py").write_text("def value():\n    return 2\n", encoding="utf-8")
     (repo / "e2e" / "test_flow.py").write_text(_e2e_observing(2), encoding="utf-8")
     base, head = _commit(repo, "e2e observes")
-    monkeypatch.setattr(gate, "_failed_tests", lambda cache, cwd: [])
+    monkeypatch.setattr(gate, "_failed_tests", lambda cache, targets: [])
     code, lines = gate.evaluate_with_e2e(base, head, repo=repo)
     assert code == 1, "\n".join(lines)
     assert any("판정 불가" in line for line in lines), lines

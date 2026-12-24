@@ -223,25 +223,26 @@ def _pytest_e2e(targets: list[str], cwd: Path, cache: str, *extra: str) -> subpr
     return _pytest(targets, cwd, ["-p", "no:asyncio", "--timeout=120", *extra], cache_dir=cache)
 
 
-def _failed_tests(cache: str, cwd: Path) -> list[str]:
-    """방금 실패한 e2e 시험 이름 — `cwd` 에서 부를 수 있는 꼴. 기록이 없거나 파일을 못 찾으면 빈 목록(호출부가 막는다).
+def _failed_tests(cache: str, targets: list[str]) -> list[str]:
+    """방금 실패한 e2e 시험 이름 — 루트에서 부를 수 있는 꼴. 기록이 없거나 대상 하나로 정해지지 않으면 빈 목록(호출부가 막는다).
 
     🔴 `--lf` 를 쓰지 않는다 — 시험 이름을 여럿 주면 실패가 없는 모듈을 통째로 걸러 그 이름을 «not found» 로 끝낸다.
-    기록의 이름은 pytest 의 rootdir 기준이라, `e2e/pytest.ini` 가 있으면 `e2e/` 를 앞에 붙여야 한다.
-    The e2e tests that just failed, as ids callable from `cwd`; `--lf` with several ids drops modules without
-    failures and then reports their ids as not found.
+    기록의 이름은 pytest 의 rootdir 기준이라 `e2e/pytest.ini` 가 있으면 `e2e/` 가 빠져 있다 — 이번에 돌린 대상과 맞춰 되찾는다.
+    The e2e tests that just failed, matched against this run's targets; `--lf` with several ids drops modules
+    without failures and then reports their ids as not found.
     """
     try:
         recorded = json.loads((Path(cache) / "v" / "cache" / "lastfailed").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    modules = {target.split("::", 1)[0] for target in targets}
     found: list[str] = []
     for node in recorded:
         path = node.split("::", 1)[0]
-        prefix = next((p for p in ("", "e2e/") if (p + path).startswith("e2e/") and (cwd / (p + path)).is_file()), None)
-        if prefix is None:
+        prefixes = [p for p in ("", "e2e/") if p + path in modules]
+        if len(prefixes) != 1:
             return []
-        found.append(prefix + node)
+        found.append(prefixes[0] + node)
     return found
 
 
@@ -314,6 +315,7 @@ def e2e_targets(base_sha: str, head_sha: str, modules: list[str], cwd: Path) -> 
 # code under test print the verdict.
 _SUMMARY_LINE = re.compile(r"\bin \d+(?:\.\d+)?s\b")
 _FAILED_COUNT = re.compile(r"(?<![\w.-])(\d[\d,_]*)\s+failed\b", re.IGNORECASE)
+_PASSED_COUNT = re.compile(r"(?<![\w.-])(\d[\d,_]*)\s+passed\b", re.IGNORECASE)
 _ERROR_COUNT = re.compile(r"(?<![\w.-])(\d[\d,_]*)\s+errors?\b", re.IGNORECASE)
 
 # 등급마다 **자기 단서**를 갖는다. 단서를 공유하면 라벨이 과·소주장한다 —
@@ -599,12 +601,13 @@ def _revert_and_run(root: Path, base_sha: str, prod: list[str], unit: list[str],
     if e2e_after is not None and e2e_after.returncode != 0:
         # 🔴 되돌려서 빨간 그 시험이 **되돌리지 않은 트리**에서 초록이어야 관측이다 — 아니면 순서 의존 · 불안정 · 환경이다.
         # The test that went red after the revert must pass on the restored tree; otherwise the red proves nothing.
-        red = _failed_tests(cache, root)
+        red = _failed_tests(cache, targets)
         if not red:
             return 1, ["🔴 되돌려서 e2e 가 빨간데 어느 시험인지 기록이 없다 — 복원한 뒤 다시 잴 수 없다(판정 불가).", *report]
         confirm = _pytest_e2e(red, root, cache)
         report.append(_report_run("e2e 복원 뒤 그 시험", confirm))
-        if confirm.returncode == 0:
+        # 건너뜀만 있어도 pytest 는 0 이다 — 통과한 시험이 있어야 초록을 본 것이다 / skips alone also exit 0
+        if confirm.returncode == 0 and _summary_count(_PASSED_COUNT, _summary_line(confirm) or ""):
             return 0, ["✅ 역-뮤테이션(e2e 잡) red — 이 PR 의 e2e 시험이 변경을 관측한다(복원 뒤 그 시험 초록)", *report]
         return 1, ["🔴 되돌려서 빨간 e2e 시험이 **복원한 트리에서도** 초록이 아니다 — 되돌림이 낸 red 가 아니다(판정 불가).",
                    *report]
