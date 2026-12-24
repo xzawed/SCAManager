@@ -882,6 +882,7 @@
     "gate": {
       "auto_approve": "✅ 自動承認: スコア {score}点 (基準: {threshold}点以上)",
       "auto_reject": "❌ 自動却下: スコア {score}点 (基準: {threshold}点未満)",
+      "fork_needs_person": "🔒 スコア {score}点で承認基準({threshold}点以上)を満たしましたが、fork からの PR は自動承認されません。リポジトリの管理者が確認して承認してください。",
       "manual_approve_body": "✅ 承認 by @{decided_by}",
       "manual_reject_body": "❌ 却下 by @{decided_by}",
       "callback_head_moved": "⚠️ 分析後に head が移動したため、承認レビューは<b>投稿されませんでした</b>。",
