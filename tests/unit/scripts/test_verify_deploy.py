@@ -5,6 +5,7 @@ Verify a merge commit's production deploy by status and logs (ledger #1963 N05 P
 줄은 문제로 센다(fail-closed). 줄 본문은 출력하지 않는다.
 A fake runner stands in for railway and gh. Every log row is classified; an unclassified row counts as a problem.
 """
+import contextlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -154,11 +155,9 @@ def _stage_lines(stage, *, fails=False):
     stage_metrics.logger.addHandler(handler)
     stage_metrics.logger.setLevel(logging.INFO)
     try:
-        with stage_metrics.stage_timer(stage):
+        with contextlib.suppress(ValueError), stage_metrics.stage_timer(stage):
             if fails:
                 raise ValueError("x")
-    except ValueError:
-        pass
     finally:
         stage_metrics.logger.removeHandler(handler)
         stage_metrics.logger.setLevel(level)

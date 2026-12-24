@@ -306,11 +306,11 @@ def test_a_merge_with_an_unexpected_tree_still_gives_the_pull_command():
 
 @pytest.mark.parametrize(("worktrees", "command"), [
     ("worktree F:/repo main\nHEAD 1\nbranch refs/heads/main\n\nworktree F:/wt/a\nHEAD 2\n",
-     'git -C "F:/repo main" pull --ff-only'),
-    ("", "git pull --ff-only"),
+     '`git -C "F:/repo main" switch main && git -C "F:/repo main" pull --ff-only`'),
+    ("", "`git switch main && git pull --ff-only`"),
 ], ids=["known", "unreadable"])
 def test_every_merge_ends_with_the_command_that_updates_the_main_checkout(worktrees, command):
-    """🔴 어느 파일을 바꿨든 당기는 명령을 준다 — 리포 훅은 주 체크아웃의 파일로 돈다."""
+    """🔴 어느 파일을 바꿨든 당기는 명령을 준다 — 리포 훅은 주 체크아웃의 파일로 돈다. 기능 브랜치에 있으면 pull 만으로는 main 이 안 온다."""
     fake = _Fake()
     fake.worktrees = worktrees
     code, out = _main(fake)

@@ -761,7 +761,9 @@ def _pull_command(run) -> str:
     except _SEND_ERRORS:
         first = ""
     path = first.removeprefix("worktree ") if first.startswith("worktree ") else ""
-    return f'git -C "{path}" pull --ff-only' if path else "git pull --ff-only"
+    git = f'git -C "{path}"' if path else "git"
+    # 기능 브랜치에 있으면 pull 만으로는 main 이 안 온다 / a pull alone does not bring main to a feature branch
+    return f"{git} switch {_BASE} && {git} pull --ff-only"
 
 
 def _mark_merged(run, out, url: str, final_body: str) -> bool:
