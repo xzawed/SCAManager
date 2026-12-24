@@ -87,9 +87,9 @@ _REPORT_TAIL = 15000
 #    우리 패턴 × 최악 경로의 한 번 대조가 최대 21 µs — 같은 계기에서 `**` 셋인 권고 꼴은 120단 경로에 50 ms.
 #    재검토 조건 — 충족되면 즉시 지운다:
 #      (1) semgrep 이 wcmatch >=13.0.0 을 허용하면(그 판으로 semgrep 을 올리고 예외 삭제)
-#      (2) 룰 `paths:` 에 `**` 가 둘 이상인 패턴이 들어오거나, 위 CVE-2026-132276 의 (2) 가 일어나면
+#      (2) 룰 `paths:` 에 맨 앞 `**/` 말고 `**` 가 더 있는 패턴이 들어오거나, 위 CVE-2026-132276 의 (2) 가 일어나면
 # «도달 불가» 전제(앱은 `semgrep scan` 만 · `--trace` · `mcp` · 경로 필터 인자 없음 · 대상 = 임시 파일 · 앱에 `mcp` 없음 ·
-# 룰 `paths:` 패턴은 별 하나 · `**` 하나까지)는 tests/unit/scripts/test_semgrep_own_venv.py 가 잰다.
+# 룰 `paths:` 패턴은 별 하나 · 맨 앞 `**/` 까지)는 tests/unit/scripts/test_semgrep_own_venv.py 가 잰다.
 # Exceptions: each needs a reason and a removal condition above; try bumping semgrep first. The reachability
 # premises are measured by test_semgrep_own_venv.py.
 IGNORED_VULNS: tuple[str, ...] = (

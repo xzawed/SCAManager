@@ -221,15 +221,26 @@ def test_the_rule_path_globs_carry_one_star_at_most():
     assert many == [], f"별이 둘 이상인 룰 경로 패턴 — scripts/semgrep_audit.py 의 CVE-2026-132276 예외를 다시 본다: {many}"
 
 
-def test_the_rule_path_globs_carry_one_globstar_at_most():
-    """🔴 wcmatch 예외(CVE-2026-141598) 전제 — `**` 가 셋 이상인 패턴이어야 느려진다. semgrep 은 룰 패턴에 `**` 를 하나까지
-    더 붙이므로(`target_manager.py::preprocess_path_patterns`), 룰에는 하나까지만 있어야 둘에 머문다.
-    The advisory needs three or more `**`; semgrep adds at most one to a pattern that already has one.
-    """
+def _globstar_beyond_the_prefix(glob: str) -> bool:
+    """맨 앞 `**/` 말고 또 `**` 가 있는가. semgrep 은 룰 패턴 앞에 `**/`(이미 있거나 경로가 있으면 안 붙인다) · 뒤에 `/**` 를
+    붙인다(`target_manager.py::preprocess_path_patterns`) — 맨 앞 `**/` 뿐이면 변환 뒤에도 둘이고, 맨몸 `**` 는 셋이 된다.
+    Any `**` besides a leading `**/`; semgrep may add one before and one after, so only that shape stays at two."""
+    return "**" in glob.removeprefix("**/")
+
+
+def test_the_globstar_check_sees_both_shapes():
+    """두 심음 — 룰의 지금 꼴과 이름만 있는 꼴은 지나가고, 변환하면 셋이 될 수 있는 꼴은 걸린다."""
+    assert not any(_globstar_beyond_the_prefix(g) for g in ("**/*.m", "*.m", "src/*.py"))
+    assert all(_globstar_beyond_the_prefix(g) for g in ("**", "foo**", "**foo", "***", "**/src/**", "src/**/*.py"))
+
+
+def test_the_rule_path_globs_carry_only_a_leading_globstar():
+    """🔴 wcmatch 예외(CVE-2026-141598) 전제 — `**` 가 셋 이상인 패턴이어야 느려진다.
+    The advisory needs three or more `**` after semgrep's own conversion."""
     count, globs = _rule_path_globs()
     assert count > 0, f"{_RULES_DIR} 에서 룰을 하나도 못 읽었다 — 판정이 공허하다"
-    many = [g for g in globs if g.count("**") > 1]
-    assert many == [], f"`**` 가 둘 이상인 룰 경로 패턴 — scripts/semgrep_audit.py 의 CVE-2026-141598 예외를 다시 본다: {many}"
+    many = [g for g in globs if _globstar_beyond_the_prefix(g)]
+    assert many == [], f"맨 앞 `**/` 말고 `**` 가 더 있는 룰 경로 패턴 — scripts/semgrep_audit.py 의 CVE-2026-141598 예외를 다시 본다: {many}"
 
 
 def test_the_app_audit_has_no_exceptions_and_semgrep_is_audited_separately():
