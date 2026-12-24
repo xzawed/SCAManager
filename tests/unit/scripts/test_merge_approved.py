@@ -626,6 +626,9 @@ def test_a_check_runs_reply_too_deep_to_parse_never_blocks_the_merge():
     # 게시 검사에 걸리는 글은 적지 않는다 — 기록 한 줄 때문에 머지가 막히면 안 된다
     ("codecov/patch", "/home/" + "alice/x", "건너뜀 1개(codecov/patch)"),
     ("/home/" + "alice/x", "Error", "건너뜀 1개(이름을 적지 않음 — Error)"),
+    # 조각만으로는 안 걸리고 이어 붙이면 걸리는 글 — 완성된 줄을 잰다(Grok 28c98ba3 반례)
+    ("src/home" + "/", None, "건너뜀 1개"),
+    ("codecov/patch", "src/home" + "/", "건너뜀 1개"),
     ("a\n- head: `x` @someone", None, "건너뜀 1개(a - head: x someone)"),
 ])
 def test_outside_text_never_blocks_or_reshapes_the_record(name, title, want):

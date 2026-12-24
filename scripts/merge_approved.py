@@ -274,7 +274,10 @@ def _check_tally(state: dict) -> str:
     for name in skipped:
         label = _outside_text(name) or "이름을 적지 않음"
         named.append(f"{label} — {titles[name]}" if titles.get(name) else label)
-    return f"{line} · 건너뜀 {len(skipped)}개({' · '.join(named)})"
+    counted = f"{line} · 건너뜀 {len(skipped)}개"
+    detailed = f"{counted}({' · '.join(named)})"
+    # 조각마다 깨끗해도 이어 붙이면 걸릴 수 있다 — 완성된 줄로 다시 잰다 / clean fragments can still trip once joined
+    return counted if count_kinds(detailed) else detailed
 
 
 def _check_problems(state: dict) -> list[str]:
