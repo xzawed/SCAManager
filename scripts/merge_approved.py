@@ -222,10 +222,47 @@ def gather(pr: int, run=_run) -> dict:
         "state": view.get("state"), "draft": view.get("isDraft"), "base": view.get("baseRefName"),
         "head": head, "files": [f.get("path", "") for f in view.get("files") or []],
         "changed_files": view.get("changedFiles"), "checks": checks, "required": required,
+        "skipped_titles": _skipped_titles(run, head, checks),
         "head_tree": head_tree, "merged_tree": merged_tree,
         "comments": comments, "reviews": reviews, "threads": threads,
         "created_at": view.get("createdAt"), "number": pr, "title": view.get("title"), "body": view.get("body"),
     }
+
+
+def _skipped_titles(run, head: str, checks) -> dict[str, str]:
+    """건너뛴 검사의 제목 — 돌지 못한 외부 리뷰가 까닭을 거기에 적는다. 못 읽으면 빈 사전이고 막지 않는다(판정이 아니라 기록).
+
+    제목은 바깥 글이라 글자 · 숫자와 몇 기호만 남기고 자른다 — 기록의 줄을 관문이 다시 읽는다.
+    Titles of skipped checks (an external review says there why it did not run). Best effort, never blocks.
+    """
+    if not isinstance(checks, list) or not any(isinstance(c, dict) and c.get("bucket") == "skipping" for c in checks):
+        return {}
+    try:
+        payload = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"])
+        rows = [row for row in payload["check_runs"] if isinstance(row, dict)]
+    except _SEND_ERRORS:
+        return {}
+    titles = {}
+    for row in rows:
+        output = row.get("output")
+        title = output.get("title") if isinstance(output, dict) else None
+        if isinstance(title, str):
+            titles[row.get("name")] = re.sub(r"[^\w .,:/()-]+", " ", title.replace("\n", " "))[:60].strip()
+    return titles
+
+
+def _check_tally(state: dict) -> str:
+    """검사 수 — 통과와 건너뜀을 나누고, 건너뛴 것은 이름(과 제목)을 적는다. 건너뜀은 «검토해서 문제없음» 이 아니다.
+    Passed and skipped counted apart; skipped ones are named, since a skip is not a clean review."""
+    checks = state["checks"] if isinstance(state.get("checks"), list) else []
+    checks = [c for c in checks if isinstance(c, dict)]
+    skipped = [str(c.get("name")) for c in checks if c.get("bucket") == "skipping"]
+    line = f"통과 {sum(1 for c in checks if c.get('bucket') == 'pass')}개"
+    if not skipped:
+        return line
+    titles = state.get("skipped_titles") or {}
+    named = [f"{name} — {titles[name]}" if titles.get(name) else name for name in skipped]
+    return f"{line} · 건너뜀 {len(skipped)}개({' · '.join(named)})"
 
 
 def _check_problems(state: dict) -> list[str]:
@@ -738,7 +775,6 @@ def merged_status(merge_commit: str, merged_tree: str, expected_tree: str) -> st
 
 def comment_body(state: dict, *, approval: str, visual: str | None, evidence=None, status: str = _PENDING) -> str:
     """승인 기록 댓글 — GitHub 에서 승인 주체 · 범위를 되짚을 수 있게 / an approval record on the PR."""
-    checks = state["checks"]
     lines = [
         f"{_MARKER} (`scripts/merge_approved.py`)",
         "",
@@ -753,7 +789,7 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
     lines += [
         f"- head: `{state['head']}` — 승인한 head 로만 머지한다(`--match-head-commit`)",
         f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else _SCREEN_FILES_UNCHANGED,
-        f"- 검사: {len(checks)}개 통과(required {len(state['required'])}개 포함)",
+        f"- 검사: {_check_tally(state)} · required {len(state['required'])}개 포함",
         (f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved(기록 직전에 다시 읽음)" if state["threads"]
          else "- 리뷰 스레드: 없음 — 외부 리뷰가 스레드를 달지 않았거나 돌지 않았다"),
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
@@ -767,7 +803,7 @@ def review_summary(state: dict, now: datetime) -> list[str]:
     #1941 은 이미 달린 외부 리뷰 지적을 빼고 물었고, #1944 는 PR 을 연 지 16초 만에 물었다.
     The external review state to carry into the approval question: facts for the asker, not a verdict.
     """
-    lines = ["승인 질문에 싣는 리뷰 상태:"]
+    lines = ["승인 질문에 싣는 리뷰 상태:", f"  - 검사: {_check_tally(state)}"]
     threads = state.get("threads")
     if isinstance(threads, list) and all(isinstance(t, dict) for t in threads):
         still_open = sum(1 for t in threads if t.get("resolved") is not True)

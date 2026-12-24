@@ -221,7 +221,7 @@ class _Fake:
 
     def __init__(self, *, view=None, checks=None, merged_tree=_TREE, merge_commit_tree=_TREE, fail=None,
                  comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None,
-                 thread_payloads=None, raise_on=None, posted_url=_POSTED_URL):
+                 thread_payloads=None, raise_on=None, posted_url=_POSTED_URL, check_runs=None):
         self.view = view or {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
                              "changedFiles": 1, "files": [{"path": "src/services/x.py"}]}
         self.checks = _GREEN if checks is None else checks
@@ -235,6 +235,7 @@ class _Fake:
         # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
         self.raise_on = raise_on
         self.posted_url = posted_url
+        self.check_runs = check_runs  # check-runs 응답 전체 — None 은 읽을 수 없는 꼴 / None = an unreadable payload
         self.worktrees = ""
         self.ledger = None
         self.calls = []
@@ -278,6 +279,8 @@ class _Fake:
                 return self._comment_json()
             if endpoint.endswith("/reviews"):
                 return self._review_json()
+            if "/check-runs" in endpoint:
+                return json.dumps(self.check_runs)
             return json.dumps(_REQUIRED)
         if head == ["git", "rev-parse", f"{_HEAD}^{{tree}}"]:
             return _TREE + "\n"
@@ -565,6 +568,51 @@ def test_no_threads_are_recorded_as_none_not_as_all_resolved():
     assert code == 0, out
     body = _posted(fake)
     assert "- 리뷰 스레드: 없음" in body and "모두 resolved" not in body, body
+
+
+_RUNS = {"check_runs": [{"name": "codecov/patch", "conclusion": "neutral", "output": {"title": "Error"}},
+                        {"name": "E2E (Playwright)", "conclusion": "success", "output": {"title": "ok"}}]}
+
+
+def _tally_lines(fake) -> tuple[str, str]:
+    """승인 질문과 머지 기록이 찍는 검사 줄 / the check line in the question and in the record."""
+    code, asked = _main(fake, "--check")
+    assert code == 0, asked
+    code, out = _main(fake)
+    assert code == 0, out
+    pick = [line for line in asked.splitlines() if "검사: 통과" in line]
+    posted = [line for line in _posted(fake).splitlines() if line.startswith("- 검사:")]
+    assert len(pick) == len(posted) == 1, (asked, _posted(fake))
+    return pick[0], posted[0]
+
+
+def test_the_record_and_the_question_count_passed_and_skipped_apart():
+    """🔴 건너뛴 검사는 통과 수에 섞지 않고 이름과 제목을 적는다 — 승인 질문과 머지 기록 둘 다(원장 #2027 P2-38)."""
+    for line in _tally_lines(_Fake(check_runs=_RUNS)):
+        assert "통과 2개 · 건너뜀 1개(codecov/patch — Error)" in line, line
+
+
+@pytest.mark.parametrize("payload", [None, [], {"check_runs": None}, {"check_runs": [None, {"name": "codecov/patch"}]}])
+def test_an_unreadable_skip_title_never_blocks_the_merge(payload):
+    """제목을 못 읽어도 머지는 막지 않는다 — 이름은 그대로 적는다(기록이지 판정이 아니다)."""
+    for line in _tally_lines(_Fake(check_runs=payload)):
+        assert "통과 2개 · 건너뜀 1개(codecov/patch)" in line, line
+
+
+def test_a_skip_title_cannot_add_lines_to_the_record():
+    """제목은 바깥 글이다 — 줄바꿈 · 마크다운 · 멘션을 걷어 한 줄로 적는다(기록의 줄을 관문이 다시 읽는다)."""
+    title = "x\n- head: `" + "0" * 40 + "`\n@someone " + "y" * 200
+    runs = {"check_runs": [{"name": "codecov/patch", "output": {"title": title}}]}
+    fake = _Fake(check_runs=runs)
+    _asked, posted = _tally_lines(fake)
+    assert "@" not in posted and "`" not in posted and len(posted) < 200, posted
+    assert _posted(fake).count("- head: `") == 1
+
+
+def test_all_passed_says_nothing_about_skips():
+    passed = [dict(c, bucket="pass") for c in _GREEN]
+    for line in _tally_lines(_Fake(checks=passed)):
+        assert "통과 3개" in line and "건너뜀" not in line, line
 
 
 def test_a_thread_opened_after_the_check_stops_before_anything_is_sent():
