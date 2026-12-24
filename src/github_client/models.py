@@ -9,10 +9,14 @@ class ChangedFile:
     filename: str
     content: str
     patch: str
-    # 내용을 얻지 못해 분석하지 못한 파일인가 — API 오류(403 rate-limit/5xx) · 서브모듈이거나, 소스인데 글을 얻지 못했다.
+    # 내용을 얻지 못해 분석하지 못한 파일인가 — 분석기가 읽었을 파일의 글을 못 얻었거나, 서브모듈이거나,
+    # 언어도 모른 채 API 오류가 났다.
     # True 면 content='' 가 '미분석'을 의미하므로 파이프라인이 incomplete 로 fail-closed 처리한다
     # (404 삭제 파일 · 글을 못 얻은 소스 아닌 파일은 정상 — False).
-    # Whether the file went unanalyzed for lack of content: an API error (403 rate-limit/5xx), a submodule, or
-    # a source file without readable text. When True the pipeline marks the analysis incomplete (fail-closed).
-    # Deleted files (404) and non-source files without text are legitimate — False.
+    # Whether the file went unanalyzed for lack of content: no text for a file some analyzer would have read, a
+    # submodule, or an API error on a file of unknown language. When True the pipeline marks the analysis
+    # incomplete (fail-closed). Deleted files (404) and non-source files without text are legitimate — False.
     fetch_failed: bool = False
+    # 글을 얻지 못했고 등록된 분석기도 없는 언어의 이름 — 막지 않고 `static_uncovered_languages` 로 드러낸다.
+    # Language of a file without text that no registered analyzer covers; surfaced, never blocking.
+    uncovered_language: str | None = None

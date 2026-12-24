@@ -385,6 +385,10 @@ async def _run_static_with_timeout(
             "%d/%d files had no readable content — marking incomplete (auto-merge blocked)",
             fetch_failed_count, len(files),
         )
+    # 글을 못 얻었고 분석기도 없는 언어 — 막지 않고, 읽은 파일과 같이 «미커버» 로 드러낸다.
+    # No text and no analyzer for the language: surface as uncovered like a readable file, never block.
+    for f, r in zip(files, results):
+        r.uncovered_language = r.uncovered_language or f.uncovered_language
     return results, incomplete
 
 
