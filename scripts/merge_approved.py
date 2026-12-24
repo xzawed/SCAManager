@@ -204,7 +204,7 @@ def gather(pr: int, run=_run) -> dict:
     view = _json(run, ["gh", "pr", "view", str(pr), "--json",
                        "state,isDraft,baseRefName,headRefOid,changedFiles,files,createdAt,title,body"])
     head = view.get("headRefOid") or ""
-    checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket"], _CHECKS_EXIT_OK)
+    checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket,startedAt"], _CHECKS_EXIT_OK)
     required = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/branches/{_BASE}/protection/required_status_checks",
                            "--jq", ".contexts"])
     notes = f"repos/{{owner}}/{{repo}}"
@@ -239,7 +239,7 @@ def _outside_text(text) -> str:
     return "" if count_kinds(cleaned) else cleaned
 
 
-def _skipped_titles(run, head: str, checks) -> dict[str, str]:
+def _skipped_titles(run, head: str, checks) -> dict[tuple[str, str], str]:
     """건너뛴 검사의 제목 — 돌지 못한 외부 리뷰가 까닭을 거기에 적는다. 못 읽으면 빈 사전이고 막지 않는다(판정이 아니라 기록).
 
     Titles of skipped checks (an external review says there why it did not run). Best effort, never blocks.
@@ -251,15 +251,15 @@ def _skipped_titles(run, head: str, checks) -> dict[str, str]:
         rows = [row for row in payload["check_runs"] if isinstance(row, dict)]
     except (*_SEND_ERRORS, RecursionError):
         return {}
-    # 이름이 같은 검사가 둘일 수 있다 — 건너뛴 쪽의 제목만 보고, 그것끼리 다르면 적지 않는다.
-    # Two checks may share a name: read only the skipped ones, and write nothing when their titles differ.
-    titles: dict[str, set[str]] = {}
+    # 이름이 같은 검사나 앞서 돈 실행이 함께 온다 — 이름과 시작 시각이 맞는 건너뛴 실행만 보고, 그래도 다르면 적지 않는다.
+    # Same-named checks and earlier runs come along: match name and start time, and write nothing if still ambiguous.
+    titles: dict[tuple[str, str], set[str]] = {}
     for row in rows:
         output = row.get("output")
         title = output.get("title") if isinstance(output, dict) else None
         if row.get("conclusion") in ("neutral", "skipped") and isinstance(title, str):
-            titles.setdefault(str(row.get("name")), set()).add(_outside_text(title))
-    return {name: found.pop() for name, found in titles.items() if len(found) == 1}
+            titles.setdefault((str(row.get("name")), str(row.get("started_at"))), set()).add(_outside_text(title))
+    return {key: found.pop() for key, found in titles.items() if len(found) == 1}
 
 
 def _check_tally(state: dict) -> str:
@@ -267,15 +267,15 @@ def _check_tally(state: dict) -> str:
     Passed and skipped counted apart; skipped ones are named, since a skip is not a clean review."""
     checks = state["checks"] if isinstance(state.get("checks"), list) else []
     checks = [c for c in checks if isinstance(c, dict)]
-    skipped = [str(c.get("name")) for c in checks if c.get("bucket") == "skipping"]
+    skipped = [(str(c.get("name")), str(c.get("startedAt"))) for c in checks if c.get("bucket") == "skipping"]
     line = f"통과 {sum(1 for c in checks if c.get('bucket') == 'pass')}개"
     if not skipped:
         return line
     titles = state.get("skipped_titles") or {}
     named = []
-    for name in skipped:
-        label = _outside_text(name) or "이름을 적지 않음"
-        named.append(f"{label} — {titles[name]}" if titles.get(name) else label)
+    for key in skipped:
+        label = _outside_text(key[0]) or "이름을 적지 않음"
+        named.append(f"{label} — {titles[key]}" if titles.get(key) else label)
     counted = f"{line} · 건너뜀 {len(skipped)}개"
     detailed = f"{counted}({' · '.join(named)})"
     # 조각마다 깨끗해도 이어 붙이면 걸릴 수 있다 — 완성된 줄로 다시 잰다 / clean fragments can still trip once joined
