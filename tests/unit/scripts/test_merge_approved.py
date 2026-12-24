@@ -317,6 +317,19 @@ def test_every_merge_ends_with_the_command_that_updates_the_main_checkout(worktr
     assert code == 0 and command in out, out
 
 
+@pytest.mark.parametrize("path", [".claude/settings.json", "CLAUDE.md", "scripts/check_main_red.py"])
+@pytest.mark.parametrize("tree", [_TREE, "d" * 40], ids=["same-tree", "other-tree"])
+def test_every_pull_the_gate_prints_names_the_main_checkout(path, tree):
+    """🔴 훅 표면 안내도 같은 경로를 쓴다 — 워크트리에서 그대로 치면 경로 없는 명령은 그 워크트리를 옮긴다."""
+    fake = _Fake(view={"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
+                       "changedFiles": 1, "files": [{"path": path}]}, merge_commit_tree=tree)
+    fake.worktrees = "worktree F:/repo main\nHEAD 1\nbranch refs/heads/feat/x\n"
+    code, out = _main(fake)
+    assert code == (0 if tree == _TREE else 3), out
+    assert out.count("pull --ff-only") == out.count('git -C "F:/repo main" pull --ff-only') >= 1, out
+    assert out.count("switch main") == out.count('git -C "F:/repo main" switch main'), out
+
+
 @pytest.mark.parametrize(("files", "needle"), [
     ([".claude/settings.json", "src/x.py"], "다음 호출부터"),
     ([".claude/hooks/block_credential_dump.py"], "git pull --ff-only"),
