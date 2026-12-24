@@ -26,8 +26,9 @@ def _review(number, body=_AUTO, state="CHANGES_REQUESTED"):
 class _GitHub:
     """PR 하나를 가진 GitHub — 쓰기 요청을 적는다 / one pull request; writes are recorded."""
 
-    def __init__(self, reviews=(), head_repo=2, head_sha="abc", dismissal_status=200):
+    def __init__(self, reviews=(), head_repo=2, head_sha="abc", dismissal_status=200, base_repo=1):
         self.reviews, self.writes = list(reviews), []
+        self.base_repo = base_repo
         self.head_repo, self.head_sha, self.dismissal_status = head_repo, head_sha, dismissal_status
 
     def __call__(self, request):
@@ -37,7 +38,7 @@ class _GitHub:
             return httpx.Response(self.dismissal_status if path.endswith("/dismissals") else 200, json={})
         if path == "/pulls/7":
             return httpx.Response(200, json={"head": {"sha": self.head_sha, "repo": {"id": self.head_repo}},
-                                             "base": {"repo": {"id": 1}}, "mergeable_state": "clean"})
+                                             "base": {"repo": {"id": self.base_repo}}, "mergeable_state": "clean"})
         assert path == "/pulls/7/reviews", path
         page, size = int(request.url.params.get("page", 1)), int(request.url.params.get("per_page", 30))
         return httpx.Response(200, json=self.reviews[(page - 1) * size:page * size])
@@ -124,6 +125,13 @@ async def test_auto_merge_below_its_threshold_does_not_explain_it():
     github = _GitHub([_review(11)])
     await _run(github, score=75, auto_merge=True)
     assert len(github.comments()) == 1
+
+
+async def test_an_undetermined_origin_changes_nothing():
+    """base 리포를 알 수 없으면 fork 라고 단정하지 않는다 — 승인도, 걷기도, 알림도 하지 않는다."""
+    github = _GitHub([_review(11)], base_repo=None)
+    assert await _run(github) == []
+    assert github.writes == []
 
 
 @pytest.mark.parametrize("score", [30, 60], ids=["below-reject", "between"])
