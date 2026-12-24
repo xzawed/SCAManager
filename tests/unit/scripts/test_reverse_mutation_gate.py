@@ -935,6 +935,40 @@ def test_an_e2e_red_that_stays_red_after_restore_is_not_an_observation(repo: Pat
     assert any("복원한 트리에서도" in line for line in lines), lines
 
 
+@pytest.mark.parametrize("own_ini", [False, True])
+def test_e2e_mode_rechecks_only_the_red_test_when_two_modules_changed(repo: Path, own_ini: bool):
+    """🔴 e2e 모듈 둘을 바꾸고 한쪽만 관측해도 판정한다 — 빨간 시험의 이름만 다시 돌린다(원장 #2027 A-1).
+
+    `--lf` 에 두 모듈의 시험 이름을 함께 주면 실패가 없는 모듈이 통째로 빠져 «not found» 로 끝났다.
+    `e2e/pytest.ini` 가 있으면 실패 기록의 이름이 `e2e/` 기준이다 — 실제 리포가 그 꼴이다.
+    Two changed e2e modules, one observing: re-run just the red test, whichever folder its recorded id is relative to.
+    """
+    _e2e_repo(repo)
+    if own_ini:
+        (repo / "e2e" / "pytest.ini").write_text("[pytest]\npythonpath = ..\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "e2e ini")
+    (repo / "src" / "thing.py").write_text("def value():\n    return 2\n", encoding="utf-8")
+    (repo / "e2e" / "test_flow.py").write_text(_e2e_observing(2), encoding="utf-8")
+    (repo / "e2e" / "test_other.py").write_text("def test_other():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    base, head = _commit(repo, "two e2e modules")
+    code, lines = gate.evaluate_with_e2e(base, head, repo=repo)
+    assert code == 0, "\n".join(lines)
+    assert any("복원 뒤 그 시험 초록" in line for line in lines), lines
+
+
+def test_an_e2e_red_without_a_recorded_test_cannot_be_judged(repo: Path, monkeypatch):
+    """🔴 빨간데 어느 시험인지 기록이 없으면 판정 불가(red) — 빈 목록으로 pytest 를 부르면 엉뚱한 전체가 돈다."""
+    _e2e_repo(repo)
+    (repo / "src" / "thing.py").write_text("def value():\n    return 2\n", encoding="utf-8")
+    (repo / "e2e" / "test_flow.py").write_text(_e2e_observing(2), encoding="utf-8")
+    base, head = _commit(repo, "e2e observes")
+    monkeypatch.setattr(gate, "_failed_tests", lambda cache, cwd: [])
+    code, lines = gate.evaluate_with_e2e(base, head, repo=repo)
+    assert code == 1, "\n".join(lines)
+    assert any("판정 불가" in line for line in lines), lines
+
+
 def test_a_failed_restore_build_is_red_before_any_verdict(repo: Path):
     """🔴 복원 뒤 빌드가 실패하면 «복원 뒤 그 시험» 실행이 HEAD 를 재지 못한다 — 관측이어도 판정 불가(red)로 알린다.
 

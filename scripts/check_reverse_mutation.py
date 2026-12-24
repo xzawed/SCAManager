@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 import subprocess  # nosec B404
 import sys
@@ -198,9 +199,9 @@ def _pytest(paths: list[str], cwd: Path, extra: list[str] | None = None,
     Disable bytecode caching so the revert is actually observed; otherwise a same-size revert
     within the same second reuses the stale .pyc and the gate reports a false "vacuous".
 
-    `cache_dir` 를 주면 pytest 의 실패 기록만 그 임시 폴더에 남긴다(리포 밖) — `--lf` 로 «되돌려서 빨간 그 시험» 을
-    되돌리지 않고 다시 돌리려고. 바이트코드 캐시는 그때도 끈다.
-    With `cache_dir`, pytest's last-failed record goes to that temp folder so `--lf` can re-run the same test.
+    `cache_dir` 를 주면 pytest 의 실패 기록만 그 임시 폴더에 남긴다(리포 밖) — «되돌려서 빨간 그 시험» 을
+    되돌리지 않고 다시 돌리려고(`_failed_tests`). 바이트코드 캐시는 그때도 끈다.
+    With `cache_dir`, pytest's last-failed record goes to that temp folder so the same test can be re-run.
     """
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     cache = ["-o", f"cache_dir={cache_dir}"] if cache_dir else ["-p", "no:cacheprovider"]
@@ -216,10 +217,32 @@ def _pytest(paths: list[str], cwd: Path, extra: list[str] | None = None,
 def _pytest_e2e(targets: list[str], cwd: Path, cache: str, *extra: str) -> subprocess.CompletedProcess:
     """e2e 실행 — 루트와 다른 프로세스 설정(`e2e/pytest.ini` · asyncio 끔 · 시험마다 벽)으로, CI 스위트 스텝과 같은 꼴.
 
-    실패 기록은 `cache` 에 남겨 다음 실행의 `--lf` 가 같은 시험을 고른다.
+    실패 기록은 `cache` 에 남는다 — `_failed_tests` 가 읽어 같은 시험만 다시 돌린다.
     e2e runs with its own settings, like the CI suite step; the last-failed record goes to `cache`.
     """
     return _pytest(targets, cwd, ["-p", "no:asyncio", "--timeout=120", *extra], cache_dir=cache)
+
+
+def _failed_tests(cache: str, cwd: Path) -> list[str]:
+    """방금 실패한 e2e 시험 이름 — `cwd` 에서 부를 수 있는 꼴. 기록이 없거나 파일을 못 찾으면 빈 목록(호출부가 막는다).
+
+    🔴 `--lf` 를 쓰지 않는다 — 시험 이름을 여럿 주면 실패가 없는 모듈을 통째로 걸러 그 이름을 «not found» 로 끝낸다.
+    기록의 이름은 pytest 의 rootdir 기준이라, `e2e/pytest.ini` 가 있으면 `e2e/` 를 앞에 붙여야 한다.
+    The e2e tests that just failed, as ids callable from `cwd`; `--lf` with several ids drops modules without
+    failures and then reports their ids as not found.
+    """
+    try:
+        recorded = json.loads((Path(cache) / "v" / "cache" / "lastfailed").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found: list[str] = []
+    for node in recorded:
+        path = node.split("::", 1)[0]
+        prefix = next((p for p in ("", "e2e/") if (p + path).startswith("e2e/") and (cwd / (p + path)).is_file()), None)
+        if prefix is None:
+            return []
+        found.append(prefix + node)
+    return found
 
 
 # `git diff -U0` 의 hunk 머리 — 새 쪽 시작 줄 · 줄 수(생략 = 1, 0 = 그 자리에서 지움).
@@ -576,7 +599,10 @@ def _revert_and_run(root: Path, base_sha: str, prod: list[str], unit: list[str],
     if e2e_after is not None and e2e_after.returncode != 0:
         # 🔴 되돌려서 빨간 그 시험이 **되돌리지 않은 트리**에서 초록이어야 관측이다 — 아니면 순서 의존 · 불안정 · 환경이다.
         # The test that went red after the revert must pass on the restored tree; otherwise the red proves nothing.
-        confirm = _pytest_e2e(targets, root, cache, "--lf", "--last-failed-no-failures", "none")
+        red = _failed_tests(cache, root)
+        if not red:
+            return 1, ["🔴 되돌려서 e2e 가 빨간데 어느 시험인지 기록이 없다 — 복원한 뒤 다시 잴 수 없다(판정 불가).", *report]
+        confirm = _pytest_e2e(red, root, cache)
         report.append(_report_run("e2e 복원 뒤 그 시험", confirm))
         if confirm.returncode == 0:
             return 0, ["✅ 역-뮤테이션(e2e 잡) red — 이 PR 의 e2e 시험이 변경을 관측한다(복원 뒤 그 시험 초록)", *report]
