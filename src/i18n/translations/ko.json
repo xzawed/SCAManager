@@ -516,7 +516,7 @@
       "ai_review_title": "AI 코드리뷰 (Claude)",
       "ai_review_desc": "AI 코드리뷰(Claude·유료) 실행. 끄면 정적 분석만 — Anthropic 비용 0.",
       "auto_merge_title": "자동 Merge",
-      "auto_merge_desc": "점수 이상 시 squash merge. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
+      "auto_merge_desc": "점수 이상 시 squash merge. fork 에서 온 PR 은 제외. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
       "merge_threshold_label": "Merge 임계값",
       "merge_threshold_hint": "이상 → Merge",
       "approve_section": "Approve 자동화 (고급)",
@@ -527,7 +527,7 @@
       "approve_threshold_hint": "이상 → 승인",
       "reject_threshold_label": "반려 기준점",
       "reject_threshold_hint": "미만 → 반려",
-      "range_summary": "💡 <strong>{approve}점 이상</strong> 자동 승인 · <strong>{reject}점 미만</strong> 자동 반려 · 그 사이 스킵",
+      "range_summary": "💡 <strong>{approve}점 이상</strong> 자동 승인 · <strong>{reject}점 미만</strong> 자동 반려 · 그 사이 스킵<br>fork 에서 온 PR 은 자동 승인하지 않습니다",
       "semi_auto_hint": "💡 반자동 Approve는 <a href=\"#notifyCard\" style=\"color:var(--accent-text);font-weight:600;\">알림 채널 카드의 Telegram Chat ID</a>로 전송됩니다.",
       "merge_issue_title": "Auto-merge 실패 시 Issue 자동 생성",
       "merge_issue_desc": "실패 사유·권장 조치를 담은 GitHub Issue 자동 생성"
