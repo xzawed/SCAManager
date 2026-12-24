@@ -9,7 +9,7 @@ Sharing a Session across asyncio.gather coroutines corrupts the SQLAlchemy ident
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -40,6 +40,9 @@ class GateContext:  # pylint: disable=too-many-instance-attributes
     # The commit SHA that was actually analyzed — threaded through so auto-merge binds only to it.
     # None (omitted) disables the binding guard for backward compatibility; callers should always pass it.
     commit_sha: str | None = None
+    # 나란히 도는 액션이 함께 쓰는 조회 결과(`src/gate/pr_origin.py::async def shared_origin`) — 실행마다 새로 비어 있다.
+    # Lookups shared by the actions of this run; empty at the start of every run.
+    shared: dict = field(default_factory=dict, compare=False, repr=False)
 
 
 class GateAction(ABC):

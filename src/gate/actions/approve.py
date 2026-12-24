@@ -12,8 +12,10 @@ from src.database import WorkerSessionLocal as SessionLocal
 from src.gate._common import ai_review_failed
 from src.gate._common import score_from_result as _score_from_result
 from src.gate.actions import GateAction, GateContext, register
-from src.gate.github_review import HeadMovedError, post_github_review
-from src.gate.pr_origin import head_is_in_this_repo
+from src.gate.github_review import (
+    AUTO_REJECT_MARKER, HeadMovedError, dismiss_reviews, find_auto_rejections, post_github_review, require_head,
+)
+from src.gate.pr_origin import shared_origin
 from src.gate.telegram_gate import send_gate_request
 from src.i18n.loader import get_text
 from src.notifier._language import resolve_notification_language
@@ -88,13 +90,14 @@ class ApproveAction(GateAction):
         if ctx.score >= ctx.config.approve_threshold:
             # 이 리포 안의 브랜치일 때만 스스로 승인한다 — 모르면(None) 승인하지 않는다(`src/gate/pr_origin.py`).
             # Approve on our own only for a branch of this repository; undetermined means no.
-            if not await head_is_in_this_repo(
-                github_token=ctx.github_token, repo_name=ctx.repo_name, pr_number=ctx.pr_number,
-            ):
+            in_this_repo = await shared_origin(ctx)
+            if not in_this_repo:
                 logger.warning(
                     "PR branch is not known to live in this repository — auto-approve skipped (repo=%s, pr=%s)",
                     sanitize_for_log(ctx.repo_name), ctx.pr_number,
                 )
+                if in_this_repo is False:
+                    await self._leave_fork_to_a_person(ctx, language)
                 return
             decision = "approve"
             body = get_text(
@@ -103,7 +106,7 @@ class ApproveAction(GateAction):
             )
         elif ctx.score < ctx.config.reject_threshold:
             decision = "reject"
-            body = get_text(
+            body = f"{AUTO_REJECT_MARKER}\n" + get_text(
                 "notifier.gate.auto_reject", language,
                 score=ctx.score, threshold=ctx.config.reject_threshold,
             )
@@ -145,6 +148,47 @@ class ApproveAction(GateAction):
                 )
             else:
                 logger.error("GitHub Review 실패: %s", type(exc).__name__)
+
+    async def _leave_fork_to_a_person(self, ctx: GateContext, language: str) -> None:
+        """점수가 기준에 닿은 fork PR — 봇이 낸 «변경 요청» 을 걷고, 승인은 사람 몫이라고 남긴다.
+
+        분석한 커밋이 아직 head 인지 확인되지 않으면 아무것도 하지 않는다. 걷는 데 실패해도 알림과 판정 기록은 남긴다.
+        자동 머지도 이 PR 에 보류 댓글을 다는 설정이면(`pr_origin.origin_blocks_merge`) 여기서는 달지 않는다.
+        A fork that reached the threshold: lift the bot's own change request and say a person approves. Nothing
+        happens unless the analyzed commit is confirmed to still be the head; a failed dismissal still leaves the
+        notice and the record. No comment here when auto-merge already posts its own hold comment on this pull request.
+        """
+        # 지연 임포트 — github_comment ↔ gate 순환 회피 / lazy import avoids the github_comment ↔ gate cycle
+        from src.notifier.github_comment import post_plain_pr_comment  # pylint: disable=import-outside-toplevel
+        pr = (ctx.github_token, ctx.repo_name, ctx.pr_number)
+        numbers = {"score": ctx.score, "threshold": ctx.config.approve_threshold}
+        # 목록을 head 확인보다 먼저 읽는다 — 새 커밋의 분석이 단 «변경 요청» 이 목록에 들었으면 head 확인에서 걸린다.
+        # List before checking the head: a change request from a newer commit's analysis then fails that check.
+        auto_rejections: list[int] = []
+        try:
+            auto_rejections = await find_auto_rejections(*pr)
+        except (*HTTPX_SEND_ERRORS, KeyError, ValueError) as exc:
+            logger.warning("change requests not listed (repo=%s, pr=%s): %s",
+                           sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
+        try:
+            await require_head(*pr, ctx.commit_sha)
+        except HeadMovedError as exc:
+            logger.info("fork hold skipped — head moved since analysis: %s (%s)", sanitize_for_log(ctx.repo_name), exc)
+            return
+        except (*HTTPX_SEND_ERRORS, ValueError) as exc:
+            logger.warning("fork hold skipped — head lookup failed (repo=%s, pr=%s): %s",
+                           sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
+            return
+        lifted = get_text("notifier.gate.auto_reject_lifted", language, **numbers)
+        await dismiss_reviews(*pr, auto_rejections, lifted)
+        if not (ctx.config.auto_merge and ctx.score >= ctx.config.merge_threshold):
+            try:
+                await post_plain_pr_comment(*pr, get_text("notifier.gate.fork_needs_person", language, **numbers))
+            except HTTPX_SEND_ERRORS as exc:
+                logger.warning("fork hold comment failed (repo=%s, pr=%s): %s",
+                               sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
+        with SessionLocal() as db:
+            gate_decision_repo.upsert(db, ctx.analysis_id, "skip", "auto")
 
     async def _run_semi_auto(self, ctx: GateContext) -> None:
         """Semi-auto Approve — Telegram 인라인 키보드 발송.

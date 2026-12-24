@@ -38,6 +38,10 @@ def _origin(ids=None, error=None):
 def _approve_seams():
     with patch("src.gate.actions.approve.post_github_review", new=AsyncMock()) as review, \
          patch("src.gate.actions.approve.send_gate_request", new=AsyncMock()) as request, \
+         patch("src.gate.actions.approve.require_head", new=AsyncMock()), \
+         patch("src.gate.actions.approve.find_auto_rejections", new=AsyncMock(return_value=[])), \
+         patch("src.gate.actions.approve.dismiss_reviews", new=AsyncMock()), \
+         patch("src.notifier.github_comment.post_plain_pr_comment", new=AsyncMock()), \
          patch("src.gate.actions.approve.gate_decision_repo"), \
          patch("src.gate.actions.approve.resolve_notification_language", return_value="en"), \
          patch("src.gate.actions.approve.SessionLocal", return_value=MagicMock()):
