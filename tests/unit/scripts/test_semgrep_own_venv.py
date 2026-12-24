@@ -162,8 +162,7 @@ _SEMGREP_CALL_SHAPE = [
 def test_the_semgrep_exception_premises_still_hold():
     """🔴 semgrep 감사 예외의 «도달 불가» 전제 — 앱은 `semgrep scan` 만 부르고 `--trace` 도 `mcp` 도 주지 않는다.
 
-    mcp 서버 · 클라이언트 권고는 `semgrep mcp` 에서만, OpenTelemetry 전파 권고는 `--trace` 에서만 닿는다
-    (`scripts/semgrep_audit.py` 의 예외 목록). 이 전제가 깨지면 그 예외를 지워야 하는데, 지금까지 그것을 재는 곳이 0이었다(P2-86).
+    mcp 서버 · 클라이언트 권고는 `semgrep mcp` 에서만 닿는다(`scripts/semgrep_audit.py` 의 예외 목록). 이 전제가 깨지면 그 예외를 지워야 하는데, 지금까지 그것을 재는 곳이 0이었다(P2-86).
     wcmatch 권고(CVE-2026-132276)는 우리가 주지 않는 경로 필터 인자와 임시 파일이 아닌 대상에 기대므로, 호출 꼴을 통째로
     고정한다 — 새 인자는 어떤 것이든 전제를 다시 보게 한다(빠진 인자 목록으로 막으면 목록 밖 인자가 조용히 지나간다).
     """
@@ -172,7 +171,7 @@ def test_the_semgrep_exception_premises_still_hold():
     for where, node in calls:
         argv = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
         assert argv[1:2] == ["scan"], f"{where}: semgrep 을 `scan` 이 아닌 꼴로 부른다 — {argv[:3]}"
-        assert "--trace" not in argv, f"{where}: `--trace` — OpenTelemetry 예외 전제가 깨진다"
+        assert "--trace" not in argv, f"{where}: `--trace` — 바깥 값을 추적 문맥으로 읽는다. 예외 전제를 다시 본다"
         assert "mcp" not in argv, f"{where}: `semgrep mcp` — mcp 예외 전제가 깨진다"
         shape = [e.value if isinstance(e, ast.Constant) else ast.unparse(e) for e in node.elts]
         assert shape == _SEMGREP_CALL_SHAPE, (
@@ -188,7 +187,7 @@ _RULES_DIR = _ROOT / "src" / "analyzer" / "configs" / "semgrep" / "rules"
 
 def _rule_path_globs() -> tuple[int, list[str]]:
     """(읽은 룰 수, 룰 `paths:` 의 include · exclude 패턴) — semgrep 이 wcmatch 로 대조하는 패턴은 이것뿐이다
-    (semgrep 1.185.0 · 1.186.0 `target_manager.py` 의 `filter_includes` · `filter_excludes`)."""
+    (semgrep 1.188.0 · 1.190.0 `target_manager.py` 의 `filter_includes` · `filter_excludes`)."""
     count, globs = 0, []
     for path in sorted([*_RULES_DIR.rglob("*.yml"), *_RULES_DIR.rglob("*.yaml")]):
         for rule in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("rules") or []:
@@ -220,6 +219,17 @@ def test_the_rule_path_globs_carry_one_star_at_most():
     assert count > 0, f"{_RULES_DIR} 에서 룰을 하나도 못 읽었다 — 판정이 공허하다"
     many = [g for g in globs if _stars_outside_globstar(g) > 1]
     assert many == [], f"별이 둘 이상인 룰 경로 패턴 — scripts/semgrep_audit.py 의 CVE-2026-132276 예외를 다시 본다: {many}"
+
+
+def test_the_rule_path_globs_carry_one_globstar_at_most():
+    """🔴 wcmatch 예외(CVE-2026-141598) 전제 — `**` 가 셋 이상인 패턴이어야 느려진다. semgrep 은 룰 패턴에 `**` 를 하나까지
+    더 붙이므로(`target_manager.py::preprocess_path_patterns`), 룰에는 하나까지만 있어야 둘에 머문다.
+    The advisory needs three or more `**`; semgrep adds at most one to a pattern that already has one.
+    """
+    count, globs = _rule_path_globs()
+    assert count > 0, f"{_RULES_DIR} 에서 룰을 하나도 못 읽었다 — 판정이 공허하다"
+    many = [g for g in globs if g.count("**") > 1]
+    assert many == [], f"`**` 가 둘 이상인 룰 경로 패턴 — scripts/semgrep_audit.py 의 CVE-2026-141598 예외를 다시 본다: {many}"
 
 
 def test_the_app_audit_has_no_exceptions_and_semgrep_is_audited_separately():
