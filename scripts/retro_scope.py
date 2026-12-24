@@ -73,6 +73,9 @@ _MAIN_REF = "origin/main"
 # GitHub 대조가 한 번에 받는 머지 PR 상한 — 여기에 닿으면 목록이 잘렸다고 본다.
 # Cap on merged PRs fetched for the cross-check; reaching it means the list may be truncated.
 _GH_LIMIT = 500
+# 원격 브랜치 조회 상한(API 한 쪽의 최대) — 닿으면 잘렸을 수 있어 «안 쟀다» 로 본다.
+# Cap on the remote-branch lookup (one API page); reaching it reads as unmeasured.
+_BRANCH_LIMIT = 100
 # 열린 원장 조회 상한 — 닿으면 잘렸을 수 있어 «안 쟀다» 로 본다.
 # Cap on the open-ledger lookup; reaching it reads as unmeasured.
 _LEDGER_LIMIT = 100
@@ -194,6 +197,31 @@ def open_ledgers() -> set[int] | None:
         return None
     numbers = {row.get("number") for row in rows if isinstance(row, dict)}
     return {n for n in numbers if isinstance(n, int)}
+
+
+def unowned_branches() -> list[str] | None:
+    """열린 PR 이 없는 원격 브랜치 이름(main 제외) — 한쪽이라도 못 읽으면 None(«안 쟀다»).
+
+    봇이나 세션이 PR 없이 남긴 일은 PR 목록에도 원장에도 없다. fork PR 의 브랜치 이름은 이 저장소의 것이 아니라 뺀다.
+    Remote branches without an open PR; None when either side is unreadable. Fork PR heads are not our branches.
+    """
+    heads = _gh_json(["api", f"repos/{{owner}}/{{repo}}/branches?per_page={_BRANCH_LIMIT}"])
+    rows = _gh_json(["pr", "list", "--state", "open", "--limit", str(_GH_LIMIT),
+                     "--json", "headRefName,isCrossRepository"])
+    if not isinstance(heads, list) or len(heads) >= _BRANCH_LIMIT:
+        return None
+    if not isinstance(rows, list) or len(rows) >= _GH_LIMIT:
+        return None
+    # 🔴 꼴이 깨진 행이 하나라도 있으면 그 행만 버리지 않는다 / one malformed row voids the whole reading
+    if not all(isinstance(head, dict) and isinstance(head.get("name"), str) for head in heads):
+        return None
+    if not all(isinstance(row, dict) and isinstance(row.get("headRefName"), str)
+               and isinstance(row.get("isCrossRepository"), bool) for row in rows):
+        return None
+    names = {head["name"] for head in heads}
+    owned = {row["headRefName"] for row in rows if not row["isCrossRepository"]}
+    # 원격에는 늘 main 이 있다 — 없으면 목록을 못 읽은 것이다 / the remote always has main; without it the list is unreadable
+    return sorted(names - owned - {"main"}) if "main" in names else None
 
 
 def _gh_json(args: list[str]) -> object | None:
@@ -607,6 +635,9 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         # 창의 claim-review 반증률 — 리포트 ROI 표가 옮긴다. None = 안 쟀다(범위 축 아님).
         # The window's claim-review refutation share for the report's ROI table; None = not measured.
         "claim_review": claim_review_tally(since_iso, prs) if since_iso and not offline else None,
+        # 열린 PR 이 없는 원격 브랜치 — 회고가 원장과 대조한다. None = 안 쟀다(범위 축 아님).
+        # Remote branches no open PR owns, to be checked against the ledgers; None = not measured.
+        "unowned_branches": None if offline else unowned_branches(),
     }
 
 
@@ -703,6 +734,9 @@ def main() -> int:
         share = "판정 줄 없음" if tally["refuted_share"] is None else f"반증률 {tally['refuted_share']:.0%}"
         print(f"  claim-review   : {share} — {tally['verdicts']} (판정이 있는 PR {tally['prs_with_verdict']}"
               f" / {tally['prs']})")
+    unowned = r["unowned_branches"]
+    print("  PR 없는 브랜치 : " + ("안 쟀다 — 원격이나 `gh` 를 읽지 못했다" if unowned is None else
+                              f"{len(unowned)}개 {', '.join(unowned)} — 원장에 있는지 대조한다" if unowned else "0개"))
     print()
     print("🔴 회고 착수 **직전에** 다시 실행할 것 — 그 사이 머지분이 빠지는 것이 P0 의 기전이었다.")
     if r["anchor"] == "explicit":
