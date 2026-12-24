@@ -599,10 +599,26 @@ def test_an_unreadable_skip_title_never_blocks_the_merge(payload):
         assert "통과 2개 · 건너뜀 1개(codecov/patch)" in line, line
 
 
+@pytest.mark.parametrize("others,want", [
+    ([("success", "ok")], "codecov/patch — Error"),
+    ([(None, "running")], "codecov/patch — Error"),
+    ([("skipped", "Error")], "codecov/patch — Error"),
+    # 건너뛴 것끼리 제목이 다르면 어느 쪽인지 모른다 — 이름만 적는다
+    ([("skipped", "Paths did not match")], "codecov/patch"),
+])
+def test_a_title_comes_only_from_the_skipped_run_of_that_name(others, want):
+    """🔴 이름이 같은 검사가 둘이면 통과한 쪽의 제목을 건너뛴 쪽에 붙이지 않는다(순서와 무관)."""
+    skipped = {"name": "codecov/patch", "conclusion": "neutral", "output": {"title": "Error"}}
+    rest = [{"name": "codecov/patch", "conclusion": c, "output": {"title": t}} for c, t in others]
+    for rows in ([skipped, *rest], [*rest, skipped]):
+        for line in _tally_lines(_Fake(check_runs={"check_runs": rows})):
+            assert f"건너뜀 1개({want})" in line, line
+
+
 def test_a_skip_title_cannot_add_lines_to_the_record():
     """제목은 바깥 글이다 — 줄바꿈 · 마크다운 · 멘션을 걷어 한 줄로 적는다(기록의 줄을 관문이 다시 읽는다)."""
     title = "x\n- head: `" + "0" * 40 + "`\n@someone " + "y" * 200
-    runs = {"check_runs": [{"name": "codecov/patch", "output": {"title": title}}]}
+    runs = {"check_runs": [{"name": "codecov/patch", "conclusion": "neutral", "output": {"title": title}}]}
     fake = _Fake(check_runs=runs)
     _asked, posted = _tally_lines(fake)
     assert "@" not in posted and "`" not in posted and len(posted) < 200, posted
@@ -634,7 +650,7 @@ def test_a_check_runs_reply_too_deep_to_parse_never_blocks_the_merge():
 def test_outside_text_never_blocks_or_reshapes_the_record(name, title, want):
     """🔴 검사 이름과 제목은 바깥 글이다 — 게시 검사 · 줄 · 멘션을 건드리지 못한다(Grok c49ea14a 반례)."""
     checks = [*(dict(c) for c in _GREEN[:2]), {"name": name, "bucket": "skipping"}]
-    runs = {"check_runs": [{"name": name, "output": {"title": title}}]}
+    runs = {"check_runs": [{"name": name, "conclusion": "neutral", "output": {"title": title}}]}
     for line in _tally_lines(_Fake(checks=checks, check_runs=runs)):
         assert want in line, line
 

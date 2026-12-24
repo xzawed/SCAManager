@@ -251,13 +251,15 @@ def _skipped_titles(run, head: str, checks) -> dict[str, str]:
         rows = [row for row in payload["check_runs"] if isinstance(row, dict)]
     except (*_SEND_ERRORS, RecursionError):
         return {}
-    titles = {}
+    # 이름이 같은 검사가 둘일 수 있다 — 건너뛴 쪽의 제목만 보고, 그것끼리 다르면 적지 않는다.
+    # Two checks may share a name: read only the skipped ones, and write nothing when their titles differ.
+    titles: dict[str, set[str]] = {}
     for row in rows:
         output = row.get("output")
         title = output.get("title") if isinstance(output, dict) else None
-        if isinstance(title, str):
-            titles[str(row.get("name"))] = _outside_text(title)
-    return titles
+        if row.get("conclusion") in ("neutral", "skipped") and isinstance(title, str):
+            titles.setdefault(str(row.get("name")), set()).add(_outside_text(title))
+    return {name: found.pop() for name, found in titles.items() if len(found) == 1}
 
 
 def _check_tally(state: dict) -> str:
