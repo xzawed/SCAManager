@@ -10,7 +10,7 @@ In-app periodic job scheduler — replaces the Railway cron config that never ra
 
 🔴 왜 인앱인가 / Why in-app: 대시보드·외부 cron 은 **저장소 밖 설정**이라 이번처럼 어긋나도
 테스트가 못 잡는다. 인앱 스케줄러는 배선을 `tests/unit/test_scheduler.py` 가 단언한다
-(job 5종 등록·주기 값·호출 가능성). 의존성 추가 없이 stdlib 만 사용(정책 16).
+(job 등록·주기 값·호출 가능성). 의존성 추가 없이 stdlib 만 사용(정책 16).
 
 🔴 한계 (의도적 수용) / Known limits:
 - **재시작 시 daily/weekly 는 다음 주기로 밀린다.** 03:00 직후 재배포되면 그날 trend 는 건너뛴다
@@ -217,7 +217,7 @@ CRON_PATH_TO_JOB = {
 # 🔴 이 목록이 존재하는 진짜 이유: `scan-security` 는 엔드포인트가 있는데 스케줄러 job 이 없어
 # **출시 이래 주기 실행 0회**였고, 문서는 실행된다고 단언했다 — 2026-07-19 P0(Railway cron 5종
 # 전면 미실행)과 **정확히 같은 실패 모드**다. 파리티 가드가 이 갭을 구조로 고정한다.
-# 🔴 현재 비어 있다 — cron 경로 7종 전부 스케줄된다(`scan-security` 는 2026-07-19 사용자 결정으로 편입).
+# 🔴 현재 비어 있다 — cron 경로가 전부 스케줄된다(`scan-security` 는 2026-07-19 사용자 결정으로 편입).
 # 빈 dict 를 남겨두는 이유: 향후 미스케줄 엔드포인트가 생기면 **여기 등재가 강제**되고
 # (파리티 가드가 CI FAIL), 사유를 값으로 남기게 된다.
 # Intentionally empty — every cron path is scheduled as of 2026-07-19. Kept so any future

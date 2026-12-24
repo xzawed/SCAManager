@@ -13,12 +13,12 @@ src/
 ├── crypto.py
 ├── database.py  # engine·Base·FailoverSessionFactory·RLS 리스너
 ├── logging_config.py  # 멱등 설정·시크릿 리댁션
-├── scheduler.py  # 인앱 JOBS 7 — `/api/internal/cron/*` 와 1:1
+├── scheduler.py  # 인앱 JOBS 8 — `/api/internal/cron/*` 와 1:1
 ├── webhook/  # HMAC 검증·loop_guard · providers/{github,telegram,railway}
 ├── worker/
 ├── analyzer/  # pure/ · io/(static·static_provenance·ai_review·tools/) · configs/(eslint=`.mjs` · semgrep 고정 룰=`semgrep/`)
 ├── scorer/
-├── gate/  # engine·actions/·native_automerge·merge_verifier
+├── gate/  # engine·actions/·native_automerge·merge_verifier·pr_origin
 ├── notifier/  # REGISTRY 8 — telegram·discord·slack·webhook·email·n8n·github_{commit_comment,issue}
 ├── verifier/  # 2nd-LLM(OpenAI)
 ├── github_client/  # PyGithub 래퍼
@@ -55,6 +55,7 @@ run_analysis_pipeline() (worker/pipeline.py)
   알림 = REGISTRY send() gather
 run_gate_check() PR 만 (gate/engine.py)
   GATE_ACTIONS(ReviewComment·Approve·AutoMerge) 중 is_applicable(config) 만 gather — 3옵션 독립
+  auto 승인 · 자동 머지는 이 리포 안의 브랜치만(pr_origin) — fork · 조회 실패 → hold
   Approve ≥approve_threshold APPROVE / <reject_threshold REQUEST_CHANGES(auto) ·
    semi = telegram_gate.send_gate_request() 인라인 키보드
   AutoMerge ≥merge_threshold · sensitive_paths(auth·마이그레이션·CI) → hold ·

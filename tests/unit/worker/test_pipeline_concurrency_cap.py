@@ -493,3 +493,16 @@ async def test_malformed_payload_still_ends_in_the_terminal_except(probe, caplog
         )
     assert [r for r in caplog.records if r.getMessage().startswith("Analysis pipeline failed")]
     assert probe.started == []
+
+
+@pytest.mark.parametrize("number", [7, "7\nforged"])
+async def test_a_failed_analysis_names_its_repository_and_pull_request(probe, caplog, number):
+    """🔴 실패 줄만 보고 어느 저장소의 어느 PR 인지 안다 — 주소에 든 줄바꿈은 로그 줄을 나누지 못한다."""
+    caplog.set_level(logging.INFO, logger="src.worker.pipeline")
+    payload = {"repository": {"full_name": "owner/repo\nforged"}, "number": number, "action": "opened",
+               "pull_request": {"head": {"sha": _sha(3), "ref": "x"}, "title": "t", "body": ""}}
+    with patch.object(pipeline, "SessionLocal", side_effect=RuntimeError("db down")):
+        await asyncio.wait_for(pipeline.run_analysis_pipeline("pull_request", payload), timeout=3)
+    failed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Analysis pipeline failed")]
+    assert len(failed) == 1 and "\n" not in failed[0], failed
+    assert "owner/repo" in failed[0] and "pr=7" in failed[0] and _sha(3) in failed[0], failed

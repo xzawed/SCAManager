@@ -1,7 +1,9 @@
 """머지 커밋의 운영 배포를 상태와 로그까지 확인한다 — 읽기만 한다(원장 #1963 N05 P1-17 · P2-48).
 Verify a merge commit's production deploy by its status and its logs; read-only (ledger #1963 N05 P1-17 · P2-48).
 
-    py -3 scripts/verify_deploy.py <머지 커밋 40자리>     # railway 가 링크된 폴더(주 체크아웃)에서
+    py -3 scripts/verify_deploy.py <머지 커밋 40자리> [--watch]     # railway 가 링크된 폴더(주 체크아웃)에서
+
+`--watch` 는 «아직»(5)인 동안 1분마다 다시 잰다 — 기다리는 고리를 따로 만들지 않는다.
 
 위임 머지 뒤 상태(SUCCESS)만 보고 «배포까지 확인» 이라 보고한 일이 되풀이됐다 — 그래서 로그 읽기를 한 명령으로 묶는다.
   1. `railway deployment list` 에서 그 커밋(`meta.commitHash`)의 가장 새 배포를 찾는다. 진행 중이거나 아직 없으면 «아직»(5)
@@ -12,6 +14,7 @@ Verify a merge commit's production deploy by its status and its logs; read-only 
      냈다. 분류 못 한 줄 · 앱 ERROR · CRITICAL · 5xx 접근 줄은 문제(1)다 — 처음 보는 꼴은 문제 쪽으로 센다(fail-closed).
   3. 기동 완료 줄(`Application startup complete`)을 봐야만 0 이다. 받은 줄이 요청한 수를 다 채웠는데 없으면 기동 구간이
      밀려난 것이라 판정 불가(2), 덜 채웠는데 없으면 문제(1).
+  4. 무엇을 잰 값인지 함께 찍는다 — 잰 구간 · 요청 수 · 새로 저장한 분석 수. 분석이 0건이면 0 이어도 «기동만 확인» 이다.
 줄 본문은 출력하지 않는다 — 개수 · 로거 이름 · 상태 코드만. 비밀값 · 개인정보 꼴은 게시 전 검사와 같은 꼴로 개수만 센다.
 종료: 0 확인됨 · 1 문제 · 2 판정 불가(못 읽음 · 밀려남) · 5 아직(몇 분 뒤 다시).
 """
@@ -20,6 +23,7 @@ import collections
 import json
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,12 +31,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from railway_redeploy import CommandFailed, _railway_exe, _run  # noqa: E402  # pylint: disable=wrong-import-position
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
 
-__all__ = ["CommandFailed", "LIST_LIMIT", "LOG_LINES", "classify", "main"]
+__all__ = ["ANALYSIS_STAGE", "CommandFailed", "LIST_LIMIT", "LOG_LINES", "WATCH_SECONDS", "classify", "main"]
 
 # 목록 · 로그를 읽는 폭 — 로그 4000 줄은 하루 넘게 돈 배포의 2175 줄 전부를 받았다(12-03). 10000 은 오류 없이 0 줄이다
 # How wide to read: 4000 log lines returned every row of a day-old deploy; 10000 silently returns none.
 LIST_LIMIT = 100
 LOG_LINES = 4000
+WATCH_SECONDS = 60
 _UNFINISHED = frozenset({"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"})
 _JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
 _FAILED = frozenset({"FAILED", "CRASHED"})
@@ -49,6 +54,11 @@ _HTTP_STATUS = re.compile(r'"[A-Z]+ \S+ HTTP/[\d.]+" (\d{3})\b')
 _STARLETTE = re.compile(r"\S*starlette/config\.py:\d+: UserWarning: Config file '' not found\.")
 _STARLETTE_SOURCE = "warnings.warn(f\"Config file '{env_file}' not found.\")"
 _PLATFORM = frozenset({"Starting Container", "Stopping Container", "sending signal SIGTERM to container"})
+# 새로 저장한 분석 한 건이 남기는 줄 — 알림 단계는 저장된 뒤에만 돈다. 저장 단계는 저장할 것이 없어도 성공으로 끝난다
+# The row one newly saved analysis leaves: notify runs only after a save, while the save stage succeeds without one.
+ANALYSIS_STAGE = "notify"
+# 줄 첫머리(시각 · 수준 · 로거)부터 맞춘다 — 다른 줄이 옮겨 적은 같은 글자는 세지 않는다 / anchored to the row's own head
+_ANALYSIS_DONE = re.compile(_APP.pattern + rf"(?<=\[src\.shared\.stage_metrics\] )pipeline_stage stage={ANALYSIS_STAGE} ")
 
 
 def classify(message: str) -> tuple[str, object]:
@@ -89,10 +99,21 @@ def _parse_rows(text: str) -> list[dict] | None:
     return rows
 
 
+def _span(rows: list[dict]) -> str:
+    """받은 줄의 첫 시각 ~ 끝 시각(UTC) — 못 읽는 시각이 하나라도 있으면 «구간 모름».
+    First and last timestamp of the rows (UTC); unknown when any timestamp is unreadable."""
+    try:
+        stamps = [datetime.fromisoformat(row["timestamp"]).astimezone(timezone.utc) for row in rows]
+    except (KeyError, TypeError, ValueError):
+        return "구간 모름"
+    return f"{min(stamps):%m-%d %H:%MZ} ~ {max(stamps):%m-%d %H:%MZ}"
+
+
 def judge_logs(rows: list[dict]) -> dict:
     """줄마다 꼴을 나눠 센다 / count every row by its shape."""
     result = {"started": False, "errors": collections.Counter(), "warnings": collections.Counter(),
-              "server_errors": 0, "unclassified": 0, "shapes": collections.Counter()}
+              "server_errors": 0, "unclassified": 0, "shapes": collections.Counter(),
+              "requests": 0, "analyses": 0, "span": _span(rows)}
     for row in rows:
         message = row["message"]
         if _STARTUP in message:
@@ -102,6 +123,8 @@ def judge_logs(rows: list[dict]) -> dict:
         if any(int(code) >= 500 for code in _HTTP_STATUS.findall(message)):
             result["server_errors"] += 1
         kind, detail = classify(message)
+        result["requests"] += kind == "access"
+        result["analyses"] += bool(_ANALYSIS_DONE.match(message))
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
             result["errors"][detail] += 1
         elif kind == "app" and detail[0] == "WARNING":
@@ -145,6 +168,7 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     warnings = " · ".join(f"{logger} {n}" for logger, n in sorted(result["warnings"].items()))
     total_warnings = sum(result["warnings"].values())
     out(f"로그 {rows}줄(배포 {dep_id[:8]}) · WARNING {total_warnings}" + (f"({warnings})" if warnings else ""))
+    out(f"잰 것: {result['span']} · 요청 {result['requests']}건 · 새로 저장한 분석 {result['analyses']}건")
     if result["shapes"]:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(result["shapes"].items()))
         out(f"⚠️ 비밀값 · 개인정보 꼴 {shapes}(줄은 열지 않는다)")
@@ -164,20 +188,33 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     if problems:
         out("🔴 배포 로그에 문제: " + " / ".join(problems))
         return 1
-    out(f"✅ 기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]} 확인")
+    clean = f"기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]}"
+    if result["analyses"]:
+        out(f"✅ {clean} 확인({result['span']} · 분석 {result['analyses']}건)")
+    else:
+        out(f"✅ {clean} 기동만 확인({result['span']}) — 새로 저장한 분석이 없다. 분석이 돈 뒤 다시 잰다")
     return 0
 
 
-def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway_exe=None) -> int:
+def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway_exe=None, sleep=time.sleep) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("sha", help="머지 커밋 40자리")
     parser.add_argument("--wait-minutes", type=int, default=60, help="머지 뒤 이만큼 지나도 배포가 안 끝나면 문제다")
+    parser.add_argument("--watch", action="store_true", help="«아직» 인 동안 1분마다 다시 잰다(--wait-minutes 가 끝낸다)")
     args = parser.parse_args(argv)
     sha = args.sha.strip().lower()
-    now = now or datetime.now(timezone.utc)
     if not _SHA.fullmatch(sha):
         out("⛔ 머지 커밋은 40자리 16진수다(짧은 SHA 는 다른 배포와 헷갈린다)")
         return 2
+    while True:
+        code = _check(sha, args.wait_minutes, run, out, now or datetime.now(timezone.utc), railway_exe)
+        if code != 5 or not args.watch:
+            return code
+        sleep(WATCH_SECONDS)
+
+
+def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
+    """한 번 잰 판정 — 종료 코드를 돌려준다 / one measurement, returned as the exit code."""
     try:
         railway = railway_exe or _railway_exe()
         items = json.loads(run([railway, "deployment", "list", "--limit", str(LIST_LIMIT), "--json"]))
@@ -194,10 +231,10 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
         if len(items) >= LIST_LIMIT:
             out(f"⛔ 최근 배포 {LIST_LIMIT}개에 이 커밋이 없다 — 목록 밖으로 밀려났다(판정 불가)")
             return 2
-        return _not_yet_or_late(run, sha, now, args.wait_minutes, out, "이 커밋의 배포가 아직 없다")
+        return _not_yet_or_late(run, sha, now, wait, out, "이 커밋의 배포가 아직 없다")
     dep_id, status = str(found.get("id") or ""), found.get("status")
     if status in _UNFINISHED:
-        return _not_yet_or_late(run, sha, now, args.wait_minutes, out, f"배포 {dep_id[:8]} 가 {status}")
+        return _not_yet_or_late(run, sha, now, wait, out, f"배포 {dep_id[:8]} 가 {status}")
     if status == "SKIPPED":
         reason = (found.get("meta") or {}).get("skippedReason") or "사유 없음"
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")

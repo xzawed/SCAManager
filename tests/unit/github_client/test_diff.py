@@ -1,4 +1,8 @@
+import base64
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from src.github_client.diff import get_pr_files, get_push_files
 from src.constants import HTTP_CLIENT_TIMEOUT
 
@@ -149,3 +153,89 @@ def test_collect_changed_files_log_sanitizes_filename_and_ref(caplog):
     # Raw newlines would allow fake log-line injection — sanitize_for_log must strip them.
     for m in msgs:
         assert "\n" not in m, f"로그 라인에 개행 주입됨 (sanitize 누락): {m!r}"
+
+
+# ── 내용을 글로 얻지 못한 파일 — 소스면 «미분석», 아니면 정상 / files whose text could not be obtained ──
+
+
+def _content_file(**attributes):
+    """설치된 PyGithub 의 진짜 `ContentFile` — 라이브러리가 내는 예외를 더블로 흉내 내지 않는다."""
+    from github.ContentFile import ContentFile
+    return ContentFile(MagicMock(), {}, attributes, completed=True)
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
+def _collect_one(filename, entry):
+    from src.github_client.diff import _collect_changed_files
+    repo = MagicMock()
+    repo.get_contents.return_value = entry
+    f = MagicMock(); f.filename = filename; f.patch = "@@"
+    return _collect_changed_files(repo, [f], "abc123")[0]
+
+
+_NOT_INLINED = {"type": "file", "encoding": "none", "content": "", "size": 1_500_000}
+_SUBMODULE = {"type": "submodule", "submodule_git_url": "https://example.com/lib.git", "size": 0}
+
+
+@pytest.mark.parametrize("filename,attributes", [
+    ("src/app.py", _NOT_INLINED),
+    ("src/Main.java", {"type": "file", "encoding": "base64", "content": _b64("// 주석\nclass A {}".encode("euc-kr"))}),
+    ("bin/deploy", {"type": "file", "encoding": "base64", "content": _b64(b"#!/bin/bash\necho \xff\n")}),
+    ("src/app.py", {"type": "file", "encoding": "base64", "content": None}),
+    ("src/app.py", {"type": "file", "encoding": "base64", "content": "abc"}),
+    ("src/app.py", {"type": "file", "encoding": "base64", "content": 3}),
+    ("vendor/lib", _SUBMODULE),
+], ids=["not-inlined", "other-encoding", "shebang-only", "no-content", "broken-base64", "wrong-type", "submodule"])
+def test_source_we_could_not_read_is_unanalyzed(filename, attributes):
+    """소스의 글을 얻지 못했거나 코드가 리포 밖(서브모듈)이면 `fetch_failed=True` — 파이프라인이 «미완료» 로 잡는다."""
+    result = _collect_one(filename, _content_file(**attributes))
+    assert (result.content, result.fetch_failed) == ("", True)
+
+
+@pytest.mark.parametrize("filename,attributes", [
+    ("package-lock.json", _NOT_INLINED),
+    ("docs/diagram.png", _NOT_INLINED),
+    ("logo.png", {"type": "file", "encoding": "base64", "content": _b64(b"\x89PNG\r\n\xff")}),
+], ids=["large-data", "large-binary", "binary"])
+def test_a_non_source_file_without_text_is_not_unanalyzed(filename, attributes):
+    """부정 통제 — 분석할 소스가 아니면 막지 않는다(자료 파일 · 바이너리)."""
+    result = _collect_one(filename, _content_file(**attributes))
+    assert (result.content, result.fetch_failed) == ("", False)
+
+
+def test_unreadable_text_without_an_analyzer_is_surfaced_not_blocked():
+    """등록된 분석기가 없는 언어의 글을 못 얻으면 막지 않고 «미커버» 로 남긴다(사용자 결정 — 미커버 언어는 막지 않는다)."""
+    result = _collect_one("conf/big.lua", _content_file(**_NOT_INLINED))
+    assert (result.fetch_failed, result.uncovered_language) == (False, "lua")
+    assert _collect_one("src/app.py", _content_file(**_NOT_INLINED)).uncovered_language is None
+
+
+def test_an_empty_source_file_is_analyzed():
+    """부정 통제 — 빈 파일(`__init__.py`)은 읽은 것이다."""
+    result = _collect_one("src/__init__.py", _content_file(type="file", encoding="base64", content="", size=0))
+    assert (result.content, result.fetch_failed) == ("", False)
+
+
+def test_a_directory_listing_is_not_text():
+    """경로가 디렉터리를 가리키면 목록이 온다 — 소스 이름이면 «미분석»."""
+    assert _collect_one("src/app.py", [_content_file(type="file")]).fetch_failed is True
+
+
+def test_one_unreadable_file_does_not_drop_the_others():
+    """한 파일을 못 읽어도 나머지는 그대로 모은다 / the other files are still collected."""
+    from src.github_client.diff import _collect_changed_files
+    repo = MagicMock()
+    repo.get_contents.side_effect = [
+        _content_file(**_NOT_INLINED),
+        _content_file(type="file", encoding="base64", content=_b64(b"import os\n")),
+    ]
+    files = []
+    for name in ("src/big.py", "src/app.py"):
+        f = MagicMock(); f.filename = name; f.patch = "@@"
+        files.append(f)
+    result = _collect_changed_files(repo, files, "abc123")
+    assert [(r.filename, r.content, r.fetch_failed) for r in result] == [
+        ("src/big.py", "", True), ("src/app.py", "import os\n", False)]

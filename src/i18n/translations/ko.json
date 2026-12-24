@@ -516,7 +516,7 @@
       "ai_review_title": "AI 코드리뷰 (Claude)",
       "ai_review_desc": "AI 코드리뷰(Claude·유료) 실행. 끄면 정적 분석만 — Anthropic 비용 0.",
       "auto_merge_title": "자동 Merge",
-      "auto_merge_desc": "점수 이상 시 squash merge. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
+      "auto_merge_desc": "점수 이상 시 squash merge. fork 에서 온 PR 은 사람을 기다립니다. <code style=\"font-size:10px;\">pull_requests: write</code> 권한 필요",
       "merge_threshold_label": "Merge 임계값",
       "merge_threshold_hint": "이상 → Merge",
       "approve_section": "Approve 자동화 (고급)",
@@ -527,7 +527,7 @@
       "approve_threshold_hint": "이상 → 승인",
       "reject_threshold_label": "반려 기준점",
       "reject_threshold_hint": "미만 → 반려",
-      "range_summary": "💡 <strong>{approve}점 이상</strong> 자동 승인 · <strong>{reject}점 미만</strong> 자동 반려 · 그 사이 스킵",
+      "range_summary": "💡 <strong>{approve}점 이상</strong> 자동 승인 · <strong>{reject}점 미만</strong> 자동 반려 · 그 사이 스킵<br>fork 에서 온 PR 은 자동 승인하지 않습니다",
       "semi_auto_hint": "💡 반자동 Approve는 <a href=\"#notifyCard\" style=\"color:var(--accent-text);font-weight:600;\">알림 채널 카드의 Telegram Chat ID</a>로 전송됩니다.",
       "merge_issue_title": "Auto-merge 실패 시 Issue 자동 생성",
       "merge_issue_desc": "실패 사유·권장 조치를 담은 GitHub Issue 자동 생성"
@@ -600,8 +600,8 @@
       "delete_repo_title": "리포지토리 삭제",
       "delete_repo_desc": "이 리포를 SCAManager에서 제거 — Webhook·분석 이력 영구 삭제.",
       "delete_btn": "🗑️ 삭제",
-      "delete_confirm": "정말 「{repo_name}」 리포지토리를 삭제하시겠습니까?\\n\\n모든 분석 이력과 GitHub Webhook이 영구 삭제됩니다.",
-      "webhook_reinstall_confirm": "GitHub Webhook을 재등록합니다.\\n기존 Webhook이 삭제되고 새로 생성됩니다."
+      "delete_confirm": "정말 「{repo_name}」 리포지토리를 삭제하시겠습니까?\n\n모든 분석 이력과 GitHub Webhook이 영구 삭제됩니다.",
+      "webhook_reinstall_confirm": "GitHub Webhook을 재등록합니다.\n기존 Webhook이 삭제되고 새로 생성됩니다."
     }
   },
   "admin": {
@@ -882,6 +882,8 @@
     "gate": {
       "auto_approve": "✅ 자동 승인: 점수 {score}점 (기준: {threshold}점 이상)",
       "auto_reject": "❌ 자동 반려: 점수 {score}점 (기준: {threshold}점 미만)",
+      "auto_reject_lifted": "점수 {score}점으로 기준({threshold}점 이상)에 닿아 자동 «변경 요청» 을 걷습니다.",
+      "fork_needs_person": "🔒 점수 {score}점으로 승인 기준({threshold}점 이상)을 넘었지만, fork 에서 온 PR 은 자동으로 승인하지 않습니다. 저장소 관리자가 살펴보고 승인해 주세요.",
       "manual_approve_body": "✅ 승인 by @{decided_by}",
       "manual_reject_body": "❌ 반려 by @{decided_by}",
       "callback_head_moved": "⚠️ 분석 이후 head 가 이동해 승인 리뷰가 <b>게시되지 않았습니다</b> (미게시).",

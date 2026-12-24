@@ -1796,3 +1796,15 @@ async def test_repo_config_fetch_failure_records_why(mock_deps, caplog):
     hits = [r for r in caplog.records if "repo_config" in r.message]
     assert hits, "조회 실패 경고가 없다"
     assert hits[0].exc_info is not None, "예외 정보가 없다 — 왜 실패했는지 알 수 없다"
+
+
+@pytest.mark.asyncio
+async def test_run_static_with_timeout_surfaces_an_unread_file_without_an_analyzer():
+    """글을 못 얻은 파일의 언어에 분석기가 없으면 막지 않고 «미커버» 로 남긴다 / surfaced, not blocking."""
+    from src.worker.pipeline import _run_static_with_timeout
+    from src.github_client.diff import ChangedFile
+
+    files = [ChangedFile("notes.txt", "", "@@"), ChangedFile("init.lua", "", "@@", uncovered_language="lua")]
+    results, incomplete = await _run_static_with_timeout(files)
+    assert incomplete is False
+    assert [r.uncovered_language for r in results] == [None, "lua"]

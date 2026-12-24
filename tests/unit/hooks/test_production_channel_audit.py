@@ -67,6 +67,7 @@ _ALLOWED = {
     f'py -3 scripts/observe_db.py "SELECT {_MARKER} FROM t"': ["observe_db"],
     "py -3 scripts/railway_redeploy.py --check": ["railway_redeploy --check"],
     "python scripts/railway_config.py": ["railway_config"],
+    "py -3 scripts/verify_deploy.py " + "a" * 40: ["verify_deploy"],
     # backfill 의 건식 실행(기본 — SQL 만 출력)은 막지 않고 기록한다. `--apply` 와 observer_setup 은 아래 거부 목록
     # the backfill dry run (its default) is allowed and audited; --apply and observer_setup are denied below
     "python -m scripts.backfill_repository_user_id": ["backfill_repository_user_id"],
@@ -985,6 +986,38 @@ def test_script_option_table_matches_each_scripts_argparse():
                  and getattr(node.func, "attr", "") == "add_argument"
                  for arg in node.args if isinstance(arg, ast.Constant) and str(arg.value).startswith("--")}
         assert set(hook._PROD_SCRIPT_OPTIONS[channel]) == longs, (script, longs)
+
+
+def _calls_railway(sources):
+    """railway CLI 를 부르는 스크립트 이름 — 실행 파일을 찾거나(`which("railway")`), 그렇게 찾는 함수를 다른 스크립트에서 가져온다.
+    Scripts that reach the railway CLI: they look the binary up, or import a function that does from a sibling script."""
+    import ast
+    trees = {name: ast.parse(text) for name, text in sources.items()}
+
+    def looks_up(node):
+        return any(isinstance(c, ast.Call) and getattr(c.func, "attr", getattr(c.func, "id", "")) == "which"
+                   and any(isinstance(a, ast.Constant) and a.value == "railway" for a in c.args) for c in ast.walk(node))
+
+    finders = {(name.removesuffix(".py"), f.name) for name, tree in trees.items() for f in ast.walk(tree)
+               if isinstance(f, ast.FunctionDef) and looks_up(f)}
+
+    def borrows(tree):
+        return any((node.module.rsplit(".", 1)[-1], alias.name) in finders for node in ast.walk(tree)
+                   if isinstance(node, ast.ImportFrom) and node.module for alias in node.names)
+
+    return {name for name, tree in trees.items() if looks_up(tree) or borrows(tree)}
+
+
+def test_every_script_that_calls_railway_is_recorded():
+    """🔴 railway CLI 를 부르는 리포 스크립트는 모두 감사 목록에 있다 — 빠지면 그 스크립트로 한 읽기가 기록에 없고, 회고가
+    «기록 없음» 을 «접근 없음» 으로 읽는다. A script missing from the list leaves no audit record."""
+    planted = _calls_railway({"finds.py": "import shutil\ndef exe():\n    return shutil.which('railway')\n",
+                              "borrows.py": "from finds import exe\nexe()\n",
+                              "talks.py": "print('railway logs')\nimport shutil\nshutil.which('gh')\n",
+                              "same_name.py": "def exe():\n    return 'gh'\nexe()\n"})
+    assert planted == {"finds.py", "borrows.py"}, planted
+    scripts = {path.name: path.read_text(encoding="utf-8") for path in (_ROOT / "scripts").glob("*.py")}
+    assert _calls_railway(scripts) - set(hook._PROD_CHANNEL_SCRIPTS) == set()
 
 
 def test_a_command_walk_failure_is_unjudged(logs, monkeypatch, capsys):

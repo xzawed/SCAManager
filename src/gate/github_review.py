@@ -14,9 +14,18 @@ from src.shared.http_client import HTTPX_SEND_ERRORS
 
 logger = logging.getLogger(__name__)
 
+# 리뷰 목록 한 쪽의 크기(GitHub 상한) / review page size, GitHub's maximum
+_REVIEWS_PER_PAGE = 100
+
 # Phase F QW1: "unstable" 추가 — BPR "Require status checks" 설정된 repo 에서
 # CI 일부 실패 시 mergeable_state=unstable. 이 상태에서 merge 시도하면 405 실패.
 _MERGEABLE_BLOCK = frozenset({"dirty", "blocked", "behind", "draft", "unstable"})
+
+
+# 점수로 자동으로 낸 «변경 요청» 의 표식 — 봇은 저장소 주인의 토큰으로 글을 올리므로 작성자로는 사람이 낸 것과 가르지 못한다.
+# Marks a change request posted automatically from a score; the bot posts with the owner's token, so the author
+# cannot tell it apart from one a person wrote.
+AUTO_REJECT_MARKER = "<!-- scamanager:auto-reject -->"
 
 
 class HeadMovedError(Exception):
@@ -63,15 +72,7 @@ async def post_github_review(
     if commit_id:
         # 🔴 클라이언트 측 결속 — GitHub 이 막아주지 않으므로 POST 전에 우리가 확인한다.
         # Client-side binding — GitHub does not enforce it, so verify before POSTing.
-        _, head_sha = await get_pr_mergeable_state(github_token, repo_full_name, pr_number)
-        if head_sha != commit_id:
-            # 메시지는 영문 고정 — 운영자용 내부 진단이고, 발신 모듈 한국어 가드의 대상 표면이다.
-            # English-only message: internal diagnostic, and this module is scanned by the
-            # hardcoded-Korean send-path guard (logger args are exempt, raise arguments are not).
-            head_repr = sanitize_for_log(head_sha)[:12] if head_sha else "<undeterminable>"
-            raise HeadMovedError(
-                f"analyzed={sanitize_for_log(commit_id)[:12]} head={head_repr}"
-            )
+        await require_head(github_token, repo_full_name, pr_number, commit_id)
         payload["commit_id"] = commit_id
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client = get_http_client()  # 싱글톤
@@ -81,6 +82,54 @@ async def post_github_review(
         headers=github_api_headers(github_token),
     )
     r.raise_for_status()
+
+
+async def require_head(github_token: str, repo_full_name: str, pr_number: int, commit_id: str) -> None:
+    """현재 PR head 가 분석한 커밋이 아니면 `HeadMovedError` / raise unless the PR head is the analyzed commit."""
+    _, head_sha = await get_pr_mergeable_state(github_token, repo_full_name, pr_number)
+    if head_sha != commit_id:
+        # 메시지는 영문 고정 — 운영자용 내부 진단이고, 발신 모듈 한국어 가드의 대상 표면이다.
+        # English-only message: internal diagnostic, and this module is scanned by the
+        # hardcoded-Korean send-path guard (logger args are exempt, raise arguments are not).
+        head_repr = sanitize_for_log(head_sha)[:12] if head_sha else "<undeterminable>"
+        raise HeadMovedError(f"analyzed={sanitize_for_log(commit_id)[:12]} head={head_repr}")
+
+
+async def find_auto_rejections(github_token: str, repo_full_name: str, pr_number: int) -> list[int]:
+    """점수로 자동으로 낸 «변경 요청»(`AUTO_REJECT_MARKER`)의 id — 사람이 낸 것은 넣지 않는다.
+    Ids of change requests posted automatically from a score; never one a person wrote."""
+    url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
+    client, headers, page = get_http_client(), github_api_headers(github_token), 1
+    found: list[int] = []
+    while True:
+        response = await client.get(url, params={"per_page": _REVIEWS_PER_PAGE, "page": page}, headers=headers)
+        response.raise_for_status()
+        reviews = response.json()
+        found += [
+            r["id"] for r in reviews
+            if r.get("state") == "CHANGES_REQUESTED" and (r.get("body") or "").startswith(AUTO_REJECT_MARKER)
+        ]
+        if len(reviews) < _REVIEWS_PER_PAGE:
+            break
+        page += 1
+    return found
+
+
+async def dismiss_reviews(
+    github_token: str, repo_full_name: str, pr_number: int, review_ids: list[int], message: str,
+) -> None:
+    """리뷰를 걷는다 — 하나를 걷지 못해도(권한 · 그사이 걷힘) 나머지는 걷는다 / one refusal does not stop the rest."""
+    url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
+    client, headers = get_http_client(), github_api_headers(github_token)
+    for review_id in review_ids:
+        try:
+            response = await client.put(
+                f"{url}/{review_id}/dismissals", json={"message": message, "event": "DISMISS"}, headers=headers,
+            )
+            response.raise_for_status()
+        except HTTPX_SEND_ERRORS as exc:
+            logger.warning("change request not dismissed (repo=%s, pr=%s, review=%s): %s",
+                           sanitize_for_log(repo_full_name), pr_number, review_id, type(exc).__name__)
 
 
 async def get_pr_mergeable_state(

@@ -4,6 +4,8 @@ require_admin Depends 위임 — 3-layer 검증 (kill-switch / login / allow-lis
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -312,6 +314,16 @@ def test_admin_operations_html_renders(client):
     response = client.get("/admin/operations")
     assert response.status_code == 200
     assert "Operations" in response.text or "운영 모니터링" in response.text
+
+
+@pytest.mark.parametrize("path", ["/admin/tenants", "/admin/rls-audit", "/admin/operations"])
+def test_admin_screens_label_each_link_with_its_target(client, path):
+    """관리 화면 사이의 링크는 가리키는 화면의 이름을 단다 / each admin link names the screen it opens."""
+    names = {"/admin/tenants": "Tenant", "/admin/rls-audit": "RLS audit"}
+    links = dict(re.findall(r'<a href="(/admin/[\w-]+)" class="admin(?:-ops)?-link">([^<]+)</a>', client.get(path).text))
+    checked = {target: label for target, label in links.items() if target in names}
+    assert checked, path
+    assert {target: names[target] in label for target, label in checked.items()} == dict.fromkeys(checked, True)
 
 
 def test_admin_operations_blocked_when_kill_switch(monkeypatch):

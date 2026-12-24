@@ -516,7 +516,7 @@
       "ai_review_title": "AI code review (Claude)",
       "ai_review_desc": "Run AI code review (Claude, paid). Off = static analysis only — $0 Anthropic cost.",
       "auto_merge_title": "Auto-merge",
-      "auto_merge_desc": "Squash merge above threshold. <code style=\"font-size:10px;\">pull_requests: write</code> permission required",
+      "auto_merge_desc": "Squash merge above threshold. Pull requests from forks wait for a person. <code style=\"font-size:10px;\">pull_requests: write</code> permission required",
       "merge_threshold_label": "Merge threshold",
       "merge_threshold_hint": "≥ → Merge",
       "approve_section": "Approve automation (advanced)",
@@ -527,7 +527,7 @@
       "approve_threshold_hint": "≥ → Approve",
       "reject_threshold_label": "Reject threshold",
       "reject_threshold_hint": "< → Reject",
-      "range_summary": "💡 <strong>≥ {approve}</strong> auto-approve · <strong>< {reject}</strong> auto-reject · in-between skip",
+      "range_summary": "💡 <strong>≥ {approve}</strong> auto-approve · <strong>< {reject}</strong> auto-reject · in-between skip<br>Pull requests from forks are never auto-approved",
       "semi_auto_hint": "💡 Semi-auto Approve is sent to the <a href=\"#notifyCard\" style=\"color:var(--accent-text);font-weight:600;\">Telegram Chat ID in the notification channel card</a>.",
       "merge_issue_title": "Auto-create Issue on auto-merge failure",
       "merge_issue_desc": "Auto-create a GitHub Issue with the failure reason and recommended action"
@@ -600,8 +600,8 @@
       "delete_repo_title": "Delete repository",
       "delete_repo_desc": "Remove this repo from SCAManager — Webhook and analysis history are permanently deleted.",
       "delete_btn": "🗑️ Delete",
-      "delete_confirm": "Are you sure you want to delete \"{repo_name}\" repository?\\n\\nAll analysis history and the GitHub Webhook will be permanently deleted.",
-      "webhook_reinstall_confirm": "Reinstall GitHub Webhook.\\nThe existing webhook will be deleted and a new one created."
+      "delete_confirm": "Are you sure you want to delete \"{repo_name}\" repository?\n\nAll analysis history and the GitHub Webhook will be permanently deleted.",
+      "webhook_reinstall_confirm": "Reinstall GitHub Webhook.\nThe existing webhook will be deleted and a new one created."
     }
   },
   "admin": {
@@ -882,6 +882,8 @@
     "gate": {
       "auto_approve": "✅ Auto-approved: score {score} (threshold: {threshold}+)",
       "auto_reject": "❌ Auto-rejected: score {score} (threshold: below {threshold})",
+      "auto_reject_lifted": "Score {score} now meets the threshold ({threshold}+); lifting the automatic change request.",
+      "fork_needs_person": "🔒 Score {score} meets the approval threshold ({threshold}+), but pull requests from a fork are not approved automatically. A maintainer should review and approve this one.",
       "manual_approve_body": "✅ Approved by @{decided_by}",
       "manual_reject_body": "❌ Rejected by @{decided_by}",
       "callback_head_moved": "⚠️ Head moved after analysis — the approval review was <b>not posted</b>.",

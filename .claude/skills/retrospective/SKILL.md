@@ -11,6 +11,7 @@ description: 5+1 다중 에이전트 회고 실행 (정책 8) — loop-until-dry
    ```
    출력을 `context` 로 넘긴다. `unmeasured` 가 남으면 그 축은 안 쟀다(`head-not-main` → `main` 에서).
    `records_expired_prs` = 세션 기록이 없을 수 있는 PR — 본문 · 커밋으로만 대조.
+   `unowned_branches` = 열린 PR 이 없는 원격 브랜치 — 원장에 없으면 처분(채택 · 삭제)을 사용자에게 묻는다(`null` = 안 쟀다).
    `ok:false` 면 직전 회고 경계 SHA 를 주고 다시:
    `py -3 scripts/retro_scope.py --json --since <sha>`
    회고는 전용 워크트리(`git worktree add <경로> origin/main`)에서 돌린다 — 다른 세션 · 에이전트와 작업 트리를
