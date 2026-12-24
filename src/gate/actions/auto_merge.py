@@ -63,9 +63,7 @@ class AutoMergeAction(GateAction):
         # 누른 Telegram 승인도 지난다. 기준 아래 점수는 engine 이 어차피 머지하지 않으므로 조회하지 않는다.
         # Merge on our own only for a branch of this repository. Not in the engine: `_run_auto_merge` also
         # serves the Telegram button a person pressed. Below the threshold nothing merges, so skip the lookup.
-        if ctx.score >= ctx.config.merge_threshold and await origin_blocks_merge(
-            github_token=ctx.github_token, repo_name=ctx.repo_name, pr_number=ctx.pr_number,
-        ):
+        if ctx.score >= ctx.config.merge_threshold and await origin_blocks_merge(ctx):
             return
         # 2nd-LLM 검증 가드는 engine._run_auto_merge 진입부로 단일출처화됨(#859 P1-1 parity) —
         # 자동/반자동 양 경로가 공유한다. result 를 전달해 가드가 diff/리뷰 요약을 검증할 수 있게 한다.

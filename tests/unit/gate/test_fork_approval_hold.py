@@ -4,6 +4,7 @@ GitHub 응답만 지어내고(httpx MockTransport) 판정 · 조회 · 게시는
 When a fork's score reaches the approval threshold: lift only the change request this bot posted and say that a
 person approves. Only GitHub's responses are made up.
 """
+import asyncio
 import json
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ import pytest
 from src.config_manager.manager import RepoConfigData
 from src.gate.actions import GateContext
 from src.gate.actions.approve import ApproveAction
+from src.gate.actions.auto_merge import AutoMergeAction
 from src.gate.github_review import AUTO_REJECT_MARKER
 from src.gate.pr_origin import get_pr_repo_ids  # conftest 가 바꾸기 전의 진짜 조회 / the real lookup, before the seed
 
@@ -26,7 +28,9 @@ def _review(number, body=_AUTO, state="CHANGES_REQUESTED"):
 class _GitHub:
     """PR 하나를 가진 GitHub — 쓰기 요청을 적는다 / one pull request; writes are recorded."""
 
-    def __init__(self, reviews=(), head_repo=2, head_sha="abc", base_repo=1, refused=(), failing_lookups=()):
+    def __init__(self, reviews=(), head_repo=2, head_sha="abc", base_repo=1, refused=(), failing_lookups=(),
+                 pushed_while_listing=False):
+        self.pushed_while_listing = pushed_while_listing
         self.reviews, self.writes, self.lookups = list(reviews), [], 0
         self.refused, self.failing_lookups = refused, failing_lookups
         self.base_repo = base_repo
@@ -45,6 +49,10 @@ class _GitHub:
             return httpx.Response(200, json={"head": {"sha": self.head_sha, "repo": {"id": self.head_repo}},
                                              "base": {"repo": {"id": self.base_repo}}, "mergeable_state": "clean"})
         assert path == "/pulls/7/reviews", path
+        if self.pushed_while_listing:
+            self.head_sha = "newer"
+            self.reviews.append(_review(99))
+            self.pushed_while_listing = False
         page, size = int(request.url.params.get("page", 1)), int(request.url.params.get("per_page", 30))
         return httpx.Response(200, json=self.reviews[(page - 1) * size:page * size])
 
@@ -58,8 +66,8 @@ class _GitHub:
         return [b for m, p, b in self.writes if m == "POST" and p == "/pulls/7/reviews"]
 
 
-async def _run(github, score=90, **config):
-    """승인 액션을 돌리고 판정 기록을 돌려준다 / run the approve action, return the recorded decisions."""
+async def _run(github, score=90, actions=(ApproveAction(),), **config):
+    """액션을 엔진처럼 나란히 돌리고 판정 기록을 돌려준다 / run the actions side by side like the engine, return the recorded decisions."""
     settings = {"approve_mode": "auto", "auto_merge": False, "approve_threshold": 70,
                 "reject_threshold": 50, "merge_threshold": 80, **config}
     ctx = GateContext(repo_name="o/r", pr_number=7, analysis_id=1, result={"score": score}, github_token="t",
@@ -72,7 +80,7 @@ async def _run(github, score=90, **config):
              patch("src.gate.actions.approve.gate_decision_repo") as repo, \
              patch("src.gate.actions.approve.resolve_notification_language", return_value="en"), \
              patch("src.gate.actions.approve.SessionLocal", return_value=MagicMock()):
-            await ApproveAction().execute(ctx)
+            await asyncio.gather(*(action.execute(ctx) for action in actions))
     return [call.args[2:4] for call in repo.upsert.call_args_list]
 
 
@@ -113,6 +121,13 @@ async def test_a_moved_head_leaves_everything_as_it_is():
     assert github.writes == []
 
 
+async def test_a_push_while_listing_keeps_the_newer_change_request():
+    """🔴 목록을 읽는 사이 새 커밋이 분석돼 «변경 요청» 이 달렸으면, 늦은 분석이 그것을 걷지 않는다."""
+    github = _GitHub([_review(11)], pushed_while_listing=True)
+    assert await _run(github) == []
+    assert github.writes == []
+
+
 async def test_an_unknown_head_leaves_everything_as_it_is():
     """head 를 물어보지 못했으면 움직였는지 모른다 — 걷기 · 알림 · 기록 모두 하지 않는다."""
     github = _GitHub([_review(11)], failing_lookups=(2,))
@@ -133,6 +148,21 @@ async def test_the_merge_action_already_explains_the_hold():
     github = _GitHub([_review(11)])
     assert await _run(github, auto_merge=True) == [("skip", "auto")]
     assert (github.dismissed(), github.comments()) == ([11], [])
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3])
+async def test_a_failed_lookup_never_lifts_without_an_explanation(failing):
+    """🔴 승인과 자동 머지가 나란히 돌 때 조회 하나가 실패해도, 걷기만 하고 말이 없는 PR 은 생기지 않는다."""
+    github = _GitHub([_review(11)], failing_lookups=(failing,))
+    await _run(github, actions=(ApproveAction(), AutoMergeAction()), auto_merge=True)
+    assert bool(github.dismissed()) <= bool(github.comments()), github.writes
+    assert github.posted_reviews() == []
+
+
+async def test_both_actions_together_explain_once():
+    github = _GitHub([_review(11)])
+    assert await _run(github, actions=(ApproveAction(), AutoMergeAction()), auto_merge=True) == [("skip", "auto")]
+    assert (github.dismissed(), len(github.comments())) == ([11], 1)
 
 
 async def test_auto_merge_below_its_threshold_does_not_explain_it():

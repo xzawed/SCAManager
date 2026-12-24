@@ -5,12 +5,17 @@
 Being able to create a branch here is write access. Pull requests from forks are decided by a person whatever
 the score; change requests, review comments and semi-auto requests do not depend on the origin.
 """
+import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 from src.constants import GITHUB_API
 from src.github_client.helpers import github_api_headers
 from src.shared.http_client import HTTPX_SEND_ERRORS, get_http_client
 from src.shared.log_safety import sanitize_for_log
+
+if TYPE_CHECKING:
+    from src.gate.actions import GateContext
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +54,25 @@ async def head_is_in_this_repo(*, github_token: str, repo_name: str, pr_number: 
     return head_id == base_id
 
 
-async def origin_blocks_merge(*, github_token: str, repo_name: str, pr_number: int) -> bool:
+async def shared_origin(ctx: "GateContext") -> bool | None:
+    """이 게이트 실행의 출처 — 승인과 자동 머지가 나란히 돌아도 한 번만 묻고 같은 답을 쓴다.
+
+    따로 물으면 한쪽만 실패할 수 있고, 그러면 승인 쪽이 머지 쪽에 맡긴 보류 댓글이 빠진다.
+    The origin for this gate run: asked once and shared, so approve and auto-merge never disagree. Separate
+    lookups could fail on one side only, dropping the hold comment that approve leaves to auto-merge.
+    """
+    if "origin" not in ctx.shared:
+        ctx.shared["origin"] = asyncio.ensure_future(head_is_in_this_repo(
+            github_token=ctx.github_token, repo_name=ctx.repo_name, pr_number=ctx.pr_number,
+        ))
+    return await ctx.shared["origin"]
+
+
+async def origin_blocks_merge(ctx: "GateContext") -> bool:
     """자동 머지를 보류해야 하면 True — fork 면 PR 에 이유를 남긴다. 댓글이 실패해도 보류는 그대로다.
     True to withhold auto-merge; a fork gets a comment, and a failed comment does not lift the hold."""
-    in_this_repo = await head_is_in_this_repo(github_token=github_token, repo_name=repo_name, pr_number=pr_number)
+    github_token, repo_name, pr_number = ctx.github_token, ctx.repo_name, ctx.pr_number
+    in_this_repo = await shared_origin(ctx)
     if in_this_repo:
         return False
     logger.warning("auto-merge skipped — PR branch is not known to live in this repository (repo=%s, pr=%s)",

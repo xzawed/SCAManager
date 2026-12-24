@@ -13,9 +13,9 @@ from src.gate._common import ai_review_failed
 from src.gate._common import score_from_result as _score_from_result
 from src.gate.actions import GateAction, GateContext, register
 from src.gate.github_review import (
-    AUTO_REJECT_MARKER, HeadMovedError, dismiss_auto_rejections, post_github_review, require_head,
+    AUTO_REJECT_MARKER, HeadMovedError, dismiss_reviews, find_auto_rejections, post_github_review, require_head,
 )
-from src.gate.pr_origin import head_is_in_this_repo
+from src.gate.pr_origin import shared_origin
 from src.gate.telegram_gate import send_gate_request
 from src.i18n.loader import get_text
 from src.notifier._language import resolve_notification_language
@@ -90,9 +90,7 @@ class ApproveAction(GateAction):
         if ctx.score >= ctx.config.approve_threshold:
             # 이 리포 안의 브랜치일 때만 스스로 승인한다 — 모르면(None) 승인하지 않는다(`src/gate/pr_origin.py`).
             # Approve on our own only for a branch of this repository; undetermined means no.
-            in_this_repo = await head_is_in_this_repo(
-                github_token=ctx.github_token, repo_name=ctx.repo_name, pr_number=ctx.pr_number,
-            )
+            in_this_repo = await shared_origin(ctx)
             if not in_this_repo:
                 logger.warning(
                     "PR branch is not known to live in this repository — auto-approve skipped (repo=%s, pr=%s)",
@@ -164,6 +162,14 @@ class ApproveAction(GateAction):
         from src.notifier.github_comment import post_plain_pr_comment  # pylint: disable=import-outside-toplevel
         pr = (ctx.github_token, ctx.repo_name, ctx.pr_number)
         numbers = {"score": ctx.score, "threshold": ctx.config.approve_threshold}
+        # 목록을 head 확인보다 먼저 읽는다 — 새 커밋의 분석이 단 «변경 요청» 이 목록에 들었으면 head 확인에서 걸린다.
+        # List before checking the head: a change request from a newer commit's analysis then fails that check.
+        auto_rejections: list[int] = []
+        try:
+            auto_rejections = await find_auto_rejections(*pr)
+        except (*HTTPX_SEND_ERRORS, KeyError, ValueError) as exc:
+            logger.warning("change requests not listed (repo=%s, pr=%s): %s",
+                           sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
         try:
             await require_head(*pr, ctx.commit_sha)
         except HeadMovedError as exc:
@@ -173,11 +179,8 @@ class ApproveAction(GateAction):
             logger.warning("fork hold skipped — head lookup failed (repo=%s, pr=%s): %s",
                            sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
             return
-        try:
-            await dismiss_auto_rejections(*pr, get_text("notifier.gate.auto_reject_lifted", language, **numbers))
-        except (*HTTPX_SEND_ERRORS, KeyError, ValueError) as exc:
-            logger.warning("change request not lifted (repo=%s, pr=%s): %s",
-                           sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
+        lifted = get_text("notifier.gate.auto_reject_lifted", language, **numbers)
+        await dismiss_reviews(*pr, auto_rejections, lifted)
         if not (ctx.config.auto_merge and ctx.score >= ctx.config.merge_threshold):
             try:
                 await post_plain_pr_comment(*pr, get_text("notifier.gate.fork_needs_person", language, **numbers))

@@ -95,14 +95,9 @@ async def require_head(github_token: str, repo_full_name: str, pr_number: int, c
         raise HeadMovedError(f"analyzed={sanitize_for_log(commit_id)[:12]} head={head_repr}")
 
 
-async def dismiss_auto_rejections(github_token: str, repo_full_name: str, pr_number: int, message: str) -> None:
-    """점수로 자동으로 낸 «변경 요청»(`AUTO_REJECT_MARKER`)만 걷는다. 사람이 낸 것은 건드리지 않는다.
-
-    하나를 걷지 못해도(권한 · 그사이 걷힘) 나머지는 걷는다. 목록을 못 읽으면 예외를 올린다. 분석한 커밋이 아직
-    head 인지는 호출부가 먼저 `require_head` 로 본다.
-    Dismiss only change requests posted automatically from a score. One refusal does not stop the rest; a failed
-    listing raises. Callers check `require_head` first.
-    """
+async def find_auto_rejections(github_token: str, repo_full_name: str, pr_number: int) -> list[int]:
+    """점수로 자동으로 낸 «변경 요청»(`AUTO_REJECT_MARKER`)의 id — 사람이 낸 것은 넣지 않는다.
+    Ids of change requests posted automatically from a score; never one a person wrote."""
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client, headers, page = get_http_client(), github_api_headers(github_token), 1
     found: list[int] = []
@@ -117,7 +112,16 @@ async def dismiss_auto_rejections(github_token: str, repo_full_name: str, pr_num
         if len(reviews) < _REVIEWS_PER_PAGE:
             break
         page += 1
-    for review_id in found:
+    return found
+
+
+async def dismiss_reviews(
+    github_token: str, repo_full_name: str, pr_number: int, review_ids: list[int], message: str,
+) -> None:
+    """리뷰를 걷는다 — 하나를 걷지 못해도(권한 · 그사이 걷힘) 나머지는 걷는다 / one refusal does not stop the rest."""
+    url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
+    client, headers = get_http_client(), github_api_headers(github_token)
+    for review_id in review_ids:
         try:
             response = await client.put(
                 f"{url}/{review_id}/dismissals", json={"message": message, "event": "DISMISS"}, headers=headers,

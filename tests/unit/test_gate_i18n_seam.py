@@ -41,6 +41,7 @@ async def test_approve_auto_threads_japanese_language_to_review():
     ctx.pr_number = 7
     ctx.analysis_id = 1
     ctx.github_token = "ghp_x"
+    ctx.shared = {}
 
     # resolve_notification_language → "ja" patch → body 가 일본어여야 함
     with patch(
@@ -75,6 +76,7 @@ async def test_approve_auto_threads_english_language_to_review():
     ctx.pr_number = 7
     ctx.analysis_id = 1
     ctx.github_token = "ghp_x"
+    ctx.shared = {}
 
     with patch(
         "src.gate.actions.approve.resolve_notification_language", return_value="en"
@@ -109,6 +111,7 @@ async def test_approve_auto_reject_threads_language_to_review():
     ctx.pr_number = 7
     ctx.analysis_id = 1
     ctx.github_token = "ghp_x"
+    ctx.shared = {}
 
     with patch(
         "src.gate.actions.approve.resolve_notification_language", return_value="ja"
