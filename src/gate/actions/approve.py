@@ -13,7 +13,7 @@ from src.gate._common import ai_review_failed
 from src.gate._common import score_from_result as _score_from_result
 from src.gate.actions import GateAction, GateContext, register
 from src.gate.github_review import (
-    AUTO_REJECT_MARKER, HeadMovedError, dismiss_auto_rejections, post_github_review,
+    AUTO_REJECT_MARKER, HeadMovedError, dismiss_auto_rejections, post_github_review, require_head,
 )
 from src.gate.pr_origin import head_is_in_this_repo
 from src.gate.telegram_gate import send_gate_request
@@ -154,30 +154,33 @@ class ApproveAction(GateAction):
     async def _leave_fork_to_a_person(self, ctx: GateContext, language: str) -> None:
         """점수가 기준에 닿은 fork PR — 봇이 낸 «변경 요청» 을 걷고, 승인은 사람 몫이라고 남긴다.
 
-        head 가 그사이 움직였으면 아무것도 하지 않는다. 걷는 데 실패해도 알림과 판정 기록은 남긴다.
+        분석한 커밋이 아직 head 인지 확인되지 않으면 아무것도 하지 않는다. 걷는 데 실패해도 알림과 판정 기록은 남긴다.
         자동 머지도 이 PR 에 보류 댓글을 다는 설정이면(`pr_origin.origin_blocks_merge`) 여기서는 달지 않는다.
         A fork that reached the threshold: lift the bot's own change request and say a person approves. Nothing
-        happens once the head moved; a failed dismissal still leaves the notice and the record. No comment here
-        when auto-merge already posts its own hold comment on this pull request.
+        happens unless the analyzed commit is confirmed to still be the head; a failed dismissal still leaves the
+        notice and the record. No comment here when auto-merge already posts its own hold comment on this pull request.
         """
         # 지연 임포트 — github_comment ↔ gate 순환 회피 / lazy import avoids the github_comment ↔ gate cycle
         from src.notifier.github_comment import post_plain_pr_comment  # pylint: disable=import-outside-toplevel
-        notice = get_text(
-            "notifier.gate.fork_needs_person", language, score=ctx.score, threshold=ctx.config.approve_threshold,
-        )
+        pr = (ctx.github_token, ctx.repo_name, ctx.pr_number)
+        numbers = {"score": ctx.score, "threshold": ctx.config.approve_threshold}
         try:
-            await dismiss_auto_rejections(
-                ctx.github_token, ctx.repo_name, ctx.pr_number, notice, commit_id=ctx.commit_sha,
-            )
+            await require_head(*pr, ctx.commit_sha)
         except HeadMovedError as exc:
             logger.info("fork hold skipped — head moved since analysis: %s (%s)", sanitize_for_log(ctx.repo_name), exc)
             return
+        except (*HTTPX_SEND_ERRORS, ValueError) as exc:
+            logger.warning("fork hold skipped — head lookup failed (repo=%s, pr=%s): %s",
+                           sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
+            return
+        try:
+            await dismiss_auto_rejections(*pr, get_text("notifier.gate.auto_reject_lifted", language, **numbers))
         except (*HTTPX_SEND_ERRORS, KeyError, ValueError) as exc:
             logger.warning("change request not lifted (repo=%s, pr=%s): %s",
                            sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)
         if not (ctx.config.auto_merge and ctx.score >= ctx.config.merge_threshold):
             try:
-                await post_plain_pr_comment(ctx.github_token, ctx.repo_name, ctx.pr_number, notice)
+                await post_plain_pr_comment(*pr, get_text("notifier.gate.fork_needs_person", language, **numbers))
             except HTTPX_SEND_ERRORS as exc:
                 logger.warning("fork hold comment failed (repo=%s, pr=%s): %s",
                                sanitize_for_log(ctx.repo_name), ctx.pr_number, type(exc).__name__)

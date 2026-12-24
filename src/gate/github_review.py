@@ -72,7 +72,7 @@ async def post_github_review(
     if commit_id:
         # 🔴 클라이언트 측 결속 — GitHub 이 막아주지 않으므로 POST 전에 우리가 확인한다.
         # Client-side binding — GitHub does not enforce it, so verify before POSTing.
-        await _require_head(github_token, repo_full_name, pr_number, commit_id)
+        await require_head(github_token, repo_full_name, pr_number, commit_id)
         payload["commit_id"] = commit_id
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client = get_http_client()  # 싱글톤
@@ -84,7 +84,7 @@ async def post_github_review(
     r.raise_for_status()
 
 
-async def _require_head(github_token: str, repo_full_name: str, pr_number: int, commit_id: str) -> None:
+async def require_head(github_token: str, repo_full_name: str, pr_number: int, commit_id: str) -> None:
     """현재 PR head 가 분석한 커밋이 아니면 `HeadMovedError` / raise unless the PR head is the analyzed commit."""
     _, head_sha = await get_pr_mergeable_state(github_token, repo_full_name, pr_number)
     if head_sha != commit_id:
@@ -95,16 +95,14 @@ async def _require_head(github_token: str, repo_full_name: str, pr_number: int, 
         raise HeadMovedError(f"analyzed={sanitize_for_log(commit_id)[:12]} head={head_repr}")
 
 
-async def dismiss_auto_rejections(
-    github_token: str, repo_full_name: str, pr_number: int, message: str, *, commit_id: str,
-) -> None:
+async def dismiss_auto_rejections(github_token: str, repo_full_name: str, pr_number: int, message: str) -> None:
     """점수로 자동으로 낸 «변경 요청»(`AUTO_REJECT_MARKER`)만 걷는다. 사람이 낸 것은 건드리지 않는다.
 
-    head 가 분석한 커밋이 아니면 `HeadMovedError` — 새 커밋은 아직 아무도 보지 않았다.
-    Dismiss only change requests posted automatically from a score; raises `HeadMovedError` when the head has
-    moved past the analyzed commit.
+    하나를 걷지 못해도(권한 · 그사이 걷힘) 나머지는 걷는다. 목록을 못 읽으면 예외를 올린다. 분석한 커밋이 아직
+    head 인지는 호출부가 먼저 `require_head` 로 본다.
+    Dismiss only change requests posted automatically from a score. One refusal does not stop the rest; a failed
+    listing raises. Callers check `require_head` first.
     """
-    await _require_head(github_token, repo_full_name, pr_number, commit_id)
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client, headers, page = get_http_client(), github_api_headers(github_token), 1
     found: list[int] = []
@@ -120,10 +118,14 @@ async def dismiss_auto_rejections(
             break
         page += 1
     for review_id in found:
-        response = await client.put(
-            f"{url}/{review_id}/dismissals", json={"message": message, "event": "DISMISS"}, headers=headers,
-        )
-        response.raise_for_status()
+        try:
+            response = await client.put(
+                f"{url}/{review_id}/dismissals", json={"message": message, "event": "DISMISS"}, headers=headers,
+            )
+            response.raise_for_status()
+        except HTTPX_SEND_ERRORS as exc:
+            logger.warning("change request not dismissed (repo=%s, pr=%s, review=%s): %s",
+                           sanitize_for_log(repo_full_name), pr_number, review_id, type(exc).__name__)
 
 
 async def get_pr_mergeable_state(

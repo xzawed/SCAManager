@@ -26,17 +26,22 @@ def _review(number, body=_AUTO, state="CHANGES_REQUESTED"):
 class _GitHub:
     """PR 하나를 가진 GitHub — 쓰기 요청을 적는다 / one pull request; writes are recorded."""
 
-    def __init__(self, reviews=(), head_repo=2, head_sha="abc", dismissal_status=200, base_repo=1):
-        self.reviews, self.writes = list(reviews), []
+    def __init__(self, reviews=(), head_repo=2, head_sha="abc", base_repo=1, refused=(), failing_lookups=()):
+        self.reviews, self.writes, self.lookups = list(reviews), [], 0
+        self.refused, self.failing_lookups = refused, failing_lookups
         self.base_repo = base_repo
-        self.head_repo, self.head_sha, self.dismissal_status = head_repo, head_sha, dismissal_status
+        self.head_repo, self.head_sha = head_repo, head_sha
 
     def __call__(self, request):
         path = request.url.path.removeprefix("/repos/o/r")
         if request.method != "GET":
             self.writes.append((request.method, path, json.loads(request.content)))
-            return httpx.Response(self.dismissal_status if path.endswith("/dismissals") else 200, json={})
+            refused = path.endswith("/dismissals") and int(path.split("/")[4]) in self.refused
+            return httpx.Response(403 if refused else 200, json={})
         if path == "/pulls/7":
+            self.lookups += 1
+            if self.lookups in self.failing_lookups:
+                return httpx.Response(503, json={})
             return httpx.Response(200, json={"head": {"sha": self.head_sha, "repo": {"id": self.head_repo}},
                                              "base": {"repo": {"id": self.base_repo}}, "mergeable_state": "clean"})
         assert path == "/pulls/7/reviews", path
@@ -78,6 +83,8 @@ async def test_a_passing_fork_lifts_the_bot_change_request_and_says_a_person_app
     assert github.posted_reviews() == [], "fork 는 승인하지 않는다"
     [comment] = github.comments()
     assert "90" in comment and "fork" in comment
+    [message] = [b["message"] for m, _, b in github.writes if m == "PUT"]
+    assert message != comment, "걷을 때의 말도 PR 에 보인다 — 같은 글이 두 번 남는다"
 
 
 async def test_only_the_change_requests_this_bot_posted_are_lifted():
@@ -106,10 +113,18 @@ async def test_a_moved_head_leaves_everything_as_it_is():
     assert github.writes == []
 
 
-async def test_a_refused_dismissal_still_leaves_the_notice_and_the_record():
-    """걷는 데 권한이 모자라도(보호 브랜치) 알림과 판정 기록은 남는다."""
-    github = _GitHub([_review(11)], dismissal_status=403)
+async def test_an_unknown_head_leaves_everything_as_it_is():
+    """head 를 물어보지 못했으면 움직였는지 모른다 — 걷기 · 알림 · 기록 모두 하지 않는다."""
+    github = _GitHub([_review(11)], failing_lookups=(2,))
+    assert await _run(github) == []
+    assert (github.lookups, github.writes) == (2, [])
+
+
+async def test_a_refused_dismissal_does_not_stop_the_rest():
+    """하나를 걷지 못해도(권한 · 그사이 걷힘) 나머지를 걷고, 알림과 판정 기록을 남긴다."""
+    github = _GitHub([_review(11), _review(22)], refused=(11,))
     assert await _run(github) == [("skip", "auto")]
+    assert github.dismissed() == [11, 22]
     assert len(github.comments()) == 1
 
 

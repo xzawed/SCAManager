@@ -882,6 +882,7 @@
     "gate": {
       "auto_approve": "✅ 자동 승인: 점수 {score}점 (기준: {threshold}점 이상)",
       "auto_reject": "❌ 자동 반려: 점수 {score}점 (기준: {threshold}점 미만)",
+      "auto_reject_lifted": "점수 {score}점으로 기준({threshold}점 이상)에 닿아 자동 «변경 요청» 을 걷습니다.",
       "fork_needs_person": "🔒 점수 {score}점으로 승인 기준({threshold}점 이상)을 넘었지만, fork 에서 온 PR 은 자동으로 승인하지 않습니다. 저장소 관리자가 살펴보고 승인해 주세요.",
       "manual_approve_body": "✅ 승인 by @{decided_by}",
       "manual_reject_body": "❌ 반려 by @{decided_by}",

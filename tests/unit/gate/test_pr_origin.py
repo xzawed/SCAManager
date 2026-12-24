@@ -38,6 +38,7 @@ def _origin(ids=None, error=None):
 def _approve_seams():
     with patch("src.gate.actions.approve.post_github_review", new=AsyncMock()) as review, \
          patch("src.gate.actions.approve.send_gate_request", new=AsyncMock()) as request, \
+         patch("src.gate.actions.approve.require_head", new=AsyncMock()), \
          patch("src.gate.actions.approve.dismiss_auto_rejections", new=AsyncMock()), \
          patch("src.notifier.github_comment.post_plain_pr_comment", new=AsyncMock()), \
          patch("src.gate.actions.approve.gate_decision_repo"), \
