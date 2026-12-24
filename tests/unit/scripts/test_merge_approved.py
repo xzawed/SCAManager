@@ -609,6 +609,38 @@ def test_a_skip_title_cannot_add_lines_to_the_record():
     assert _posted(fake).count("- head: `") == 1
 
 
+def test_a_check_runs_reply_too_deep_to_parse_never_blocks_the_merge():
+    """너무 깊은 JSON 은 RecursionError 다 — 제목 없이 그대로 간다(Grok c49ea14a 반례)."""
+    fake = _Fake()
+    real = fake.__call__
+
+    def run(args, ok_codes=frozenset({0})):
+        if any("/check-runs" in part for part in args):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(args, ok_codes)
+
+    assert ma._skipped_titles(run, _HEAD, _GREEN) == {}  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("name,title,want", [
+    # 게시 검사에 걸리는 글은 적지 않는다 — 기록 한 줄 때문에 머지가 막히면 안 된다
+    ("codecov/patch", "/home/" + "alice/x", "건너뜀 1개(codecov/patch)"),
+    ("/home/" + "alice/x", "Error", "건너뜀 1개(이름을 적지 않음 — Error)"),
+    ("a\n- head: `x` @someone", None, "건너뜀 1개(a - head: x someone)"),
+])
+def test_outside_text_never_blocks_or_reshapes_the_record(name, title, want):
+    """🔴 검사 이름과 제목은 바깥 글이다 — 게시 검사 · 줄 · 멘션을 건드리지 못한다(Grok c49ea14a 반례)."""
+    checks = [*(dict(c) for c in _GREEN[:2]), {"name": name, "bucket": "skipping"}]
+    runs = {"check_runs": [{"name": name, "output": {"title": title}}]}
+    for line in _tally_lines(_Fake(checks=checks, check_runs=runs)):
+        assert want in line, line
+
+
+def test_a_very_long_check_name_is_cut():
+    checks = [*(dict(c) for c in _GREEN[:2]), {"name": "A" * 70000, "bucket": "skipping"}]
+    assert len(_tally_lines(_Fake(checks=checks))[1]) < 200
+
+
 def test_all_passed_says_nothing_about_skips():
     passed = [dict(c, bucket="pass") for c in _GREEN]
     for line in _tally_lines(_Fake(checks=passed)):

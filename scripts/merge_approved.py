@@ -229,10 +229,19 @@ def gather(pr: int, run=_run) -> dict:
     }
 
 
+def _outside_text(text) -> str:
+    """바깥에서 온 이름 · 제목을 기록에 적을 한 토막으로 — 글자 · 숫자와 몇 기호만 남기고 자른다.
+
+    게시 검사에 걸리는 글이면 빈 글자다 — 기록 한 줄 때문에 머지가 막히지 않는다.
+    One safe fragment of outside text; empty when the publish scan would refuse it.
+    """
+    cleaned = " ".join(re.sub(r"[^\w .,:/()-]+", " ", str(text)).split())[:60].strip()
+    return "" if count_kinds(cleaned) else cleaned
+
+
 def _skipped_titles(run, head: str, checks) -> dict[str, str]:
     """건너뛴 검사의 제목 — 돌지 못한 외부 리뷰가 까닭을 거기에 적는다. 못 읽으면 빈 사전이고 막지 않는다(판정이 아니라 기록).
 
-    제목은 바깥 글이라 글자 · 숫자와 몇 기호만 남기고 자른다 — 기록의 줄을 관문이 다시 읽는다.
     Titles of skipped checks (an external review says there why it did not run). Best effort, never blocks.
     """
     if not isinstance(checks, list) or not any(isinstance(c, dict) and c.get("bucket") == "skipping" for c in checks):
@@ -240,14 +249,14 @@ def _skipped_titles(run, head: str, checks) -> dict[str, str]:
     try:
         payload = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"])
         rows = [row for row in payload["check_runs"] if isinstance(row, dict)]
-    except _SEND_ERRORS:
+    except (*_SEND_ERRORS, RecursionError):
         return {}
     titles = {}
     for row in rows:
         output = row.get("output")
         title = output.get("title") if isinstance(output, dict) else None
         if isinstance(title, str):
-            titles[row.get("name")] = re.sub(r"[^\w .,:/()-]+", " ", title.replace("\n", " "))[:60].strip()
+            titles[str(row.get("name"))] = _outside_text(title)
     return titles
 
 
@@ -261,7 +270,10 @@ def _check_tally(state: dict) -> str:
     if not skipped:
         return line
     titles = state.get("skipped_titles") or {}
-    named = [f"{name} — {titles[name]}" if titles.get(name) else name for name in skipped]
+    named = []
+    for name in skipped:
+        label = _outside_text(name) or "이름을 적지 않음"
+        named.append(f"{label} — {titles[name]}" if titles.get(name) else label)
     return f"{line} · 건너뜀 {len(skipped)}개({' · '.join(named)})"
 
 
