@@ -369,6 +369,42 @@ def test_going_back_opens_the_page_when_the_refetch_fails(seeded_page, base_url,
     assert len(failed) == 1, f"다시 받는 요청이 {len(failed)}번 실패했다 — 재지 못했다"
 
 
+def test_a_failed_refetch_does_not_cancel_a_newer_navigation(seeded_page, base_url):
+    """🔴 다시 받기가 실패로 끝나기 전에 다른 링크를 눌렀으면 그 이동이 이긴다 / the newer click wins.
+
+    누른 링크의 주소는 응답이 와야 바뀌므로, 주소만 보면 아직 «뒤로» 온 화면이다.
+    """
+    page = seeded_page
+    _leave_settings(page, base_url)
+    refetch, opened, newer = [], [], []
+
+    def hold_the_refetch(route):
+        if "hx-history-restore-request" in route.request.headers:
+            refetch.append(route)
+        else:
+            opened.append(route.request.url)
+            route.continue_()
+
+    def wait_for(held, what):
+        for _ in range(50):
+            if held:
+                return held[0]
+            page.wait_for_timeout(100)
+        raise AssertionError(f"{what} 요청이 없다 — 재지 못했다")
+
+    page.route(f"**{SETTINGS_URL}", hold_the_refetch)
+    page.route("**/dashboard", lambda route: newer.append(route))
+    page.go_back()
+    late = wait_for(refetch, "다시 받는")
+    page.locator("nav a[href='/dashboard']").first.click()
+    click = wait_for(newer, "새 이동")
+    late.fulfill(status=502, body="bad gateway")
+    page.wait_for_timeout(500)
+    click.continue_()
+    page.wait_for_url(f"{base_url}/dashboard", timeout=10_000)
+    assert opened == [], "새 이동을 두고 «뒤로» 온 주소를 열었다"
+
+
 def test_going_back_shows_the_error_once_when_the_server_stays_down(seeded_page, base_url):
     """서버가 계속 실패하면 그 오류 화면에서 멈춘다 — 끝없이 다시 열지 않는다 / no reload loop."""
     page = seeded_page
