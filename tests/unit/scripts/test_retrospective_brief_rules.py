@@ -316,6 +316,18 @@ def test_the_verifier_can_split_a_report_that_is_a_different_defect():
     assert _FINDINGS[4]["title"] in _titles(out["result"]["confirmed"])
 
 
+@pytest.mark.parametrize("extra", [{"also_reported": []}, {"title": "문서 하나", "not_same": [1]}, {"severity": "P2", "claim": "x"}])
+def test_a_verdict_cannot_rewrite_the_finding_it_judges(extra):
+    """🔴 검증 답에 섞인 다른 칸은 버린다 — 보고의 제목 · 묶음을 덮으면 묶인 보고가 결과에서 사라진다."""
+    out = _run_workflow(groups={"group:r1": [[1, 4]]}, round2=[], gaps=[],
+                        verdicts=[{"title": _FINDINGS[0]["title"], "verdict": {"verdict": "CONFIRMED", **extra}}])
+    confirmed = out["result"]["confirmed"]
+    seen = _titles(confirmed) + [f["title"] for c in confirmed for f in c["also_reported"]]
+    assert sorted(seen) == _titles(_FINDINGS)
+    first = next(f for f in confirmed if f["title"] == _FINDINGS[0]["title"])
+    assert (first["severity"], first["claim"]) == ("P1", "c1")
+
+
 @pytest.mark.parametrize("scenario", [
     {"groupFails": True},
     {"groups": {"group:r1": [[1], [], [0, 2], [2, 99], [3, 3], ["1", 2], "12", None]}},   # 하나뿐 · 범위 밖 · 되풀이 · 글자

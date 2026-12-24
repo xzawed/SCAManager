@@ -349,7 +349,12 @@ async function crossVerify(f, context) {
         label: `${label}${attempt ? `:retry${attempt}` : ''}`,
         phase: 'Verify', schema: VERDICT_SCHEMA,
       })
-      if (v && v.verdict) return { ...f, ...v }
+      // 판정의 칸만 받는다 — 답에 섞인 다른 칸이 보고의 제목 · 묶음을 덮으면 그 보고가 결과에서 사라진다
+      // Take only the verdict's own fields, so a stray field cannot overwrite the finding and lose it.
+      if (v && v.verdict) {
+        const { verdict, reason, adjusted_severity, citation_verified, not_same } = v
+        return { ...f, verdict, reason, adjusted_severity, citation_verified, not_same }
+      }
     } catch {
       // StructuredOutput 누락/오류 — 재시도로 넘어감 / missed StructuredOutput — fall through to retry
     }
