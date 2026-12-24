@@ -643,7 +643,10 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
 # 점수가 아닌 것이 분명한 수 — 시간 · 용량의 단위가 붙었거나 제품의 판 번호다. 닫기에서 뺀다. 모르는 꼴은 빼지 않는다(red).
 # Numbers that are plainly not scores: a time or size unit, or a product version. Anything unknown stays closed.
 _UNRELATED_NUMBER = re.compile(r"(?:Node\.js|PostgreSQL|Python) \d+|\d+[ -](?:seconds?|minutes?|hours?|days?|[KMG]B)\b"
-                               r"|\d+(?:초|분|시간|일)(?:간|동안|마다|쯤|에|을)?(?=[\s.,)·]|$)(?! 때)|\d+ ?[KMG]B")
+                               r"|\d+(?:초|분|시간)(?:간|동안|마다|쯤|에|을)?(?=[\s.,)·]|$)|\d+ ?[KMG]B"
+                               # «85일 경우» 의 «일» 은 날이 아니다 — 날짜로만 쓰는 말이 붙은 것만 뺀다
+                               # a bare "일" is also the copula; only day-specific endings are exempt
+                               r"|\d+일(?:간|마다|쯤|에|을| (?:동안|이내|뒤|안에))(?=[\s.,)·]|$)")
 # 이보다 작은 수(감점 3 · 1 · 7 · 2)는 «2단계» 같은 글에도 흔해 닫기에서 뺀다 — 그 수는 등록 문장으로만 잰다.
 # Smaller numbers are common in unrelated prose; they are measured only through the registered sentences.
 _CLOSURE_FLOOR = 10
@@ -681,7 +684,8 @@ def test_every_derived_number_in_a_readme_sits_in_a_registered_sentence(readme):
 _UNKNOWN_UNITS = ("Up to 20 requests run at once.", "Port 90 must be open.", "Redis 15 also works.", "동시에 20개까지 돕니다.")
 # 점수 낱말 없이 상한을 말하는 문장 / sentences that state the cap without any scoring word
 _WORDLESS_SCORES = ("The best you can get is {cap}.", "Nothing goes past {cap}!", "아무리 잘해도 {cap}까지입니다.",
-                    "최고 {cap} 분석 결과", "상한은 {cap}초과가 안 됩니다.", "점수가 {cap}일 때 멈춥니다.")
+                    "최고 {cap} 분석 결과", "상한은 {cap}초과가 안 됩니다.", "점수가 {cap}일 때 멈춥니다.",
+                    "점수가 {cap}일 경우 멈춥니다.", "{cap}일 수 있습니다.", "가장 높은 값은 {cap}일 것입니다.")
 
 
 @pytest.mark.parametrize("sentence", _UNKNOWN_UNITS + _WORDLESS_SCORES)
