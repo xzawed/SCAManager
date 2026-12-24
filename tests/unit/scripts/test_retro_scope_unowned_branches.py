@@ -59,12 +59,14 @@ def test_every_branch_owned_is_an_empty_list(monkeypatch):
     (None, []),
     ([], []),
     ([{"ref": "x"}], []),
+    ([{"name": "main"}, {"name": None}], []),
     ([{"name": f"b{i}"} for i in range(99)] + [{"name": "main"}], []),
     (_HEADS, None),
     (_HEADS, [{"number": 1}]),
+    (_HEADS, [_pr("fix/left-behind", fork=None)]),
     (_HEADS, [_pr("x")] * 500),
-], ids=["branches-unreadable", "no-main", "malformed-branch", "branches-at-limit", "prs-unreadable", "malformed-pr",
-        "prs-at-limit"])
+], ids=["branches-unreadable", "no-main", "malformed-branch", "branch-without-a-name", "branches-at-limit",
+        "prs-unreadable", "malformed-pr", "pr-of-unknown-origin", "prs-at-limit"])
 def test_an_unreadable_side_is_unmeasured(monkeypatch, heads, prs):
     """🔴 한쪽이라도 못 읽거나 잘렸으면 None — 원격에는 늘 main 이 있어, 없으면 «못 읽었다» 다."""
     _patch(monkeypatch, heads=heads, prs=prs)

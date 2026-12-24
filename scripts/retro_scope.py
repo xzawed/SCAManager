@@ -212,11 +212,14 @@ def unowned_branches() -> list[str] | None:
         return None
     if not isinstance(rows, list) or len(rows) >= _GH_LIMIT:
         return None
-    try:
-        names = {head["name"] for head in heads}
-        owned = {row["headRefName"] for row in rows if not row["isCrossRepository"]}
-    except (KeyError, TypeError):
+    # 🔴 꼴이 깨진 행이 하나라도 있으면 그 행만 버리지 않는다 / one malformed row voids the whole reading
+    if not all(isinstance(head, dict) and isinstance(head.get("name"), str) for head in heads):
         return None
+    if not all(isinstance(row, dict) and isinstance(row.get("headRefName"), str)
+               and isinstance(row.get("isCrossRepository"), bool) for row in rows):
+        return None
+    names = {head["name"] for head in heads}
+    owned = {row["headRefName"] for row in rows if not row["isCrossRepository"]}
     # 원격에는 늘 main 이 있다 — 없으면 목록을 못 읽은 것이다 / the remote always has main; without it the list is unreadable
     return sorted(names - owned - {"main"}) if "main" in names else None
 
