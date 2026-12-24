@@ -405,6 +405,32 @@ def test_a_failed_refetch_does_not_cancel_a_newer_navigation(seeded_page, base_u
     assert opened == [], "새 이동을 두고 «뒤로» 온 주소를 열었다"
 
 
+def test_a_navigation_begun_before_going_back_does_not_keep_the_old_page(seeded_page, base_url):
+    """🔴 «뒤로» 가기 전에 누른 이동은 새 이동이 아니다 — 아직 끝나지 않았어도 «뒤로» 온 주소를 연다."""
+    page = seeded_page
+    _leave_settings(page, base_url)
+    earlier, failed = [], []
+
+    def refuse_the_refetch(route):
+        if "hx-history-restore-request" in route.request.headers:
+            failed.append(route.request.url)
+            route.fulfill(status=502, body="bad gateway")
+        else:
+            route.continue_()
+
+    page.route(f"**{SETTINGS_URL}", refuse_the_refetch)
+    page.route("**/dashboard", lambda route: earlier.append(route))
+    page.locator("nav a[href='/dashboard']").first.click()
+    for _ in range(50):
+        if earlier:
+            break
+        page.wait_for_timeout(100)
+    assert earlier, "앞선 이동 요청이 없다 — 재지 못했다"
+    page.go_back()
+    page.wait_for_selector(".settings-wrap", timeout=10_000)
+    assert len(failed) == 1, f"다시 받는 요청이 {len(failed)}번 실패했다 — 재지 못했다"
+
+
 def test_going_back_shows_the_error_once_when_the_server_stays_down(seeded_page, base_url):
     """서버가 계속 실패하면 그 오류 화면에서 멈춘다 — 끝없이 다시 열지 않는다 / no reload loop."""
     page = seeded_page

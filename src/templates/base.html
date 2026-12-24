@@ -738,9 +738,9 @@
       });
       // «뒤로» 간 화면의 사본이 없으면 htmx 가 서버에서 다시 받는다. 그 요청이 실패하면(오류 응답 · 네트워크 오류) htmx 는
       // 주소만 바꾸고 앞 화면을 남긴다 — 그 주소를 새로 연다. 그사이 다른 화면으로 갔거나 가는 중이면(누른 링크의 주소는
-      // 응답이 와야 바뀐다) 열지 않는다.
+      // 응답이 와야 바뀐다) 열지 않는다. «뒤로» 가기 전에 시작한 이동은 세지 않는다.
       // When Back has no stored copy and the re-fetch fails, htmx keeps the previous page under the new address; open it,
-      // unless the user has left or is leaving (a clicked link's address changes only once its response arrives).
+      // unless the user has left or is leaving (a clicked link's address changes only once its response arrives); moves begun before Back do not count.
       var lastMove = null;
       document.addEventListener('htmx:beforeSend', function (e) { if (e.detail.boosted) lastMove = e.detail.xhr; });
       function openMissedPage(e) {
@@ -749,6 +749,7 @@
       }
       document.addEventListener('htmx:historyCacheMissLoadError', openMissedPage);
       document.addEventListener('htmx:historyCacheMiss', function (e) {
+        lastMove = null;
         e.detail.xhr.addEventListener('error', function () { openMissedPage(e); });
       });
     })();
