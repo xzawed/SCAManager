@@ -441,7 +441,7 @@ off until you decide otherwise on the settings page. It only acts on pull reques
 | Approve mode | What happens |
 |---|---|
 | `disabled` (default) | Nothing — the score is only reported |
-| `auto` | Approves at 75 or above, requests changes below 50, leaves the rest alone |
+| `auto` | Approves at 75 or above, requests changes below 50, leaves the rest alone. Pull requests from forks are never approved automatically |
 | `semi-auto` | Sends a Telegram message with **Approve** / **Reject** buttons and waits for you |
 
 Squash-merge is a separate switch (merge at 75 or above when enabled). All three thresholds are
@@ -455,7 +455,7 @@ flowchart TD
     hold -- "no" --> mode{"Approve mode"}
     mode -- "disabled" --> report(["Report only"])
     mode -- "auto" --> th{"Score vs thresholds"}
-    th -- "at or above approve" --> approve["Approve"]
+    th -- "at or above approve" --> approve["Approve<br/>(not from a fork)"]
     th -- "below reject" --> changes["Request changes"]
     th -- "in between" --> leave["Leave it"]
     mode -- "semi-auto" --> tg["Telegram buttons —<br/>you decide"]
@@ -468,9 +468,10 @@ Some results never act on GitHub, whatever the score:
 
 | The gate holds back when… | Why |
 |---|---|
-| static analysis is **incomplete** | A required analyzer was missing, timed out or failed, a Solidity contract asked for a compiler the image does not carry, or GitHub could not return a changed file — the score did not see everything |
+| static analysis is **incomplete** | A required analyzer was missing, timed out or failed, a Solidity contract asked for a compiler the image does not carry, GitHub did not return a changed file, a source file SCAManager analyzes is over 1 MB or not UTF-8, or a submodule changed — the score did not see everything. Images and data files do not count for their size |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** after the analysis | The score belongs to an older head |
+| the pull request comes from a **fork**, or GitHub could not say where it comes from (automatic approval and automatic merge) | Only someone with write access can put a branch in the repository itself, so SCAManager approves and merges on its own only those. It can still request changes, and a `semi-auto` request still goes to a person |
 | the change touches **sensitive paths** (merge only) | In any repository, not only SCAManager's own. A name matches at any depth unless it starts with a slash, which means the repository root; letter case does not matter; *ext* stands for one extension made of letters only, and a star for any run of letters, digits, dots, dashes or underscores, possibly none. Held: `auth*.ext`, `oauth*.ext`, `oidc*.ext`, `saml*.ext`, `session*.ext`, `login*.ext`, `logout*.ext`, `token*.ext`, `jwt*.ext`, `secret*.ext`, `credential*.ext`, `password*.ext`, `passwd*.ext`, `permission*.ext`, `rbac*.ext`, `acl*.ext`; `crypto.ext`; anything under `auth/`, `alembic/`, `migration/`, `migrations/` or `/.github/workflows/`; `main.py`, `logging_config.py`, `alembic.ini`, `Dockerfile` with no suffix, `.dockerignore`, `requirements*.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, `railway.toml`, `nixpacks.toml`; and paths shaped like SCAManager's own security files — `models/user.py`, `api/users.py`, `api/repos.py`, `api/hook.py`, `api/internal_cron.py`, `ui/routes/settings.py`, `ui/routes/add_repo.py`, `webhook/validator.py`, `webhook/providers/*.py`, `gate/telegram_gate.py`, `notifier/n8n.py`, `notifier/_http.py`, `shared/log_safety.py`, `shared/ssrf.py`, `shared/secure_compare.py`. Not held: `crypto.service.ts`, `auth.py3`, `credentials` with no extension, `pkg/.github/workflows/ci.yml`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `yarn.lock`, `poetry.lock`, `Dockerfile.prod`, `my_secrets.py` |
 | the optional **second-opinion verifier** objects (merge only) | When `OPENAI_API_KEY` is set, a second model checks the change and the review before a merge — and the merge also stops when that check fails or the diff is too large to send |
 
@@ -723,10 +724,11 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 |---|---|---|
 | Startup fails with `SESSION_SECRET must be at least 32 characters long` | `SESSION_SECRET` is empty or short | Generate one with `openssl rand -hex 32` |
 | Startup fails listing `database_url` or `telegram_bot_token` as `Field required` | A required variable is missing | Set `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` |
+| Startup fails with `GITHUB_WEBHOOK_SECRET is still the example placeholder` | `.env` still carries the example value an older template shipped | Leave it empty, or generate one with `openssl rand -hex 32` |
 | A push produces no analysis | GitHub cannot reach the server, or the webhook secret does not match | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL` |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
-| An analysis is marked incomplete and the gate does nothing | A required analyzer is not installed, timed out or failed — a Solidity contract asks for a compiler the image does not carry — or GitHub could not return a changed file (rate limit, server error) | Run the Docker image, which installs the whole contract; for a contract, pin a pragma one of the image's compilers satisfies. The server log says which happened — it names an analyzer that failed or could not run on a file, or counts the files GitHub did not return; for the latter, push again once GitHub recovers |
+| An analysis is marked incomplete and the pull request is neither approved nor merged | A required analyzer is not installed, timed out or failed — a Solidity contract asks for a compiler the image does not carry — or a file could not be read: GitHub did not return it (rate limit, server error), or it is a source file over 1 MB or not in UTF-8 — or a submodule changed | Run the Docker image, which installs the whole contract; for a contract, pin a pragma one of the image's compilers satisfies. The server log says which happened — it names an analyzer that failed or could not run on a file, or counts the files it could not read. If GitHub failed, push again once it recovers; split a file over 1 MB or save it as UTF-8; merge a submodule change yourself |
 | No weekly report, no merge retries | Not production mode, or `SCHEDULER_DISABLED` | Set `ENVIRONMENT=production` or an `https://` `APP_BASE_URL` |
 | The log says `DB migration timed out` or `DB migration failed` | The database is unreachable or slow at boot | Check `DATABASE_URL` and the database; use `STRICT_MIGRATION=true` to stop instead of serving |
 
@@ -735,7 +737,8 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 ## Updating
 
 There are no tagged releases: `main` is the release line, and every update is "move to the latest
-`main`". Migrations run at boot, so the steps are the same as a fresh start.
+`main`". Migrations run at boot, so the steps are the same as a fresh start. If the server refuses to start
+after an update, the message names the setting to fix — see [Troubleshooting](#troubleshooting).
 
 ```mermaid
 flowchart LR
@@ -777,7 +780,7 @@ flowchart LR
 
 | Destination | What it receives |
 |---|---|
-| **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approval, request-changes review or merge you enable — plus a pull-request comment when the gate holds a merge back (the sensitive paths it touched, or the verifier's verdict). With Railway deploy alerts on, an issue for each failed build — carrying the end of its build log when a Railway API token is saved. With «Auto-create Issue on auto-merge failure» on, an issue when an auto-merge fails after its retries (on by default) — score, threshold, reason and recommended action |
+| **GitHub** | The review comment, the `.scamanager/` commit on private repositories, and any approval, request-changes review or merge you enable — plus a pull-request comment when the gate holds a merge back (the fork it came from, the sensitive paths it touched, or the verifier's verdict). With Railway deploy alerts on, an issue for each failed build — carrying the end of its build log when a Railway API token is saved. With «Auto-create Issue on auto-merge failure» on, an issue when an auto-merge fails after its retries (on by default) — score, threshold, reason and recommended action |
 | **Your own database** | Scores, findings derived from the diff, and the AI review text |
 | **Anthropic** | The diff and commit message, for the review; summaries of recent analyses, for the dashboard and repository insights; when the model list is refreshed, a short fixed test call to each newly listed Claude model |
 | **Any notification channel you turn on** | What that channel's row in [Where results arrive](#where-results-arrive) lists |

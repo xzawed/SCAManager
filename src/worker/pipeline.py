@@ -373,18 +373,22 @@ async def _run_static_with_timeout(
             "analyzer missing or unable to run it) — marking incomplete (auto-merge blocked)",
             incomplete_files, len(files),
         )
-    # 콘텐츠 fetch 가 transient(403 rate-limit/5xx)로 실패한 파일이 있으면 미분석 코드다 —
+    # 내용을 얻지 못한 파일(`ChangedFile.fetch_failed`)이 있으면 미분석 코드다 —
     # 빈 content 는 이슈0=만점 인플레로 이어지므로 incomplete 로 fail-closed 처리(#6).
     # AutoMergeAction/ApproveAction(#779/#783)이 이 마커로 자동 머지/승인을 차단한다.
-    # Files whose content fetch failed transiently are unanalyzed — empty content inflates the
+    # Files whose content could not be obtained are unanalyzed — empty content inflates the
     # score, so mark incomplete (fail-closed, #6) to block auto-merge/approve.
     fetch_failed_count = sum(1 for f in files if getattr(f, "fetch_failed", False))
     if fetch_failed_count:
         incomplete = True
         logger.warning(
-            "%d/%d files had transient content-fetch failures — marking incomplete (auto-merge blocked)",
+            "%d/%d files had no readable content — marking incomplete (auto-merge blocked)",
             fetch_failed_count, len(files),
         )
+    # 글을 못 얻었고 분석기도 없는 언어 — 막지 않고, 읽은 파일과 같이 «미커버» 로 드러낸다.
+    # No text and no analyzer for the language: surface as uncovered like a readable file, never block.
+    for f, r in zip(files, results):
+        r.uncovered_language = r.uncovered_language or f.uncovered_language
     return results, incomplete
 
 
@@ -1212,6 +1216,8 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
     Phase E.2c — 주요 단계에 `stage_timer` 추가. 구조화된 duration_ms/status 로그로
     실측 지연 추적.
     """
+    # 메타 추출이 실패해도 아래 실패 로그가 쓸 값 / values for the failure log when extraction itself fails
+    repo_log, commit_sha, pr_number = "?", "?", None
     try:
         with stage_timer("pipeline_total", event=event):
             repo_name, commit_sha, commit_message, pr_number = _extract_event_metadata(event, data)
@@ -1433,4 +1439,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
         # 증거다. 로그는 아무도 안 읽지만 orphan 행은 조회된다.
         # 🔴 Deliberately no _finish_attempt here — the surviving row IS the evidence that the
         # analysis failed. Nobody reads logs; orphan rows get queried.
-        logger.exception("Analysis pipeline failed for event=%s", event)
+        logger.exception(
+            "Analysis pipeline failed for event=%s repo=%s pr=%s sha=%s",
+            event, repo_log, sanitize_for_log(str(pr_number)), sanitize_for_log(commit_sha),
+        )

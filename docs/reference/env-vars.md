@@ -25,10 +25,10 @@
 |`APP_BASE_URL`||OAuth redirect_uri + CORS origin|
 |`GITHUB_CLIENT_ID`|
 |`GITHUB_CLIENT_SECRET`|
-|`GITHUB_WEBHOOK_SECRET`||리포별 없으면 HMAC fallback · 불일치 401|
+|`GITHUB_WEBHOOK_SECRET`||리포별 없으면 HMAC fallback · 불일치·빈 값 401 · 예시 문자열=기동 차단|
 |`GITHUB_TOKEN`||OAuth 없을 때 fallback|
-|`TOKEN_ENCRYPTION_KEY`||미설정=평문 저장|
-|`STRICT_TOKEN_ENCRYPTION`|false|true=키 없으면 기동 차단|
+|`TOKEN_ENCRYPTION_KEY`||Fernet 키 · 미설정·무효=평문 저장|
+|`STRICT_TOKEN_ENCRYPTION`|false|true=운영에서 키 없음·무효면 기동 차단|
 |`STRICT_MIGRATION`|false|true=마이그레이션 실패 차단|
 |`API_KEY`||X-Api-Key · 503/401|
 |`API_AUTH_DISABLED`|false|1=키 없이 통과|
@@ -66,10 +66,10 @@
 |`SUPPORTED_LOCALES`|en,ko,ja|
 |`LOCALE_FALLBACK`|en|
 |`I18N_TRANSLATIONS_DIR`|src/i18n/translations|
-|`I18N_DISABLED`|false|영문 고정|
+|`I18N_DISABLED`|false|영문 고정 — 프로세스 환경변수로 준다(env 파일만이면 언어 설정 API 만 막힌다)|
 |`SCHEDULER_DISABLED`|false|
 |`SCAMANAGER_SELF_ANALYSIS_DISABLED`|false|분석 skip(202)|
-|**kill-switch**||이 아래는 `Settings` 밖 `os.environ` 직접 read 라 재기동 불요 · `1`/`true`/`yes` → `is_disabled` 참(`src/shared/feature_kill_switch.py`)|
+|**kill-switch**||이 아래는 프로세스 환경변수만 읽는다 — 서버를 직접 띄우면 env 파일 값은 안 먹고(`docker run --env-file` 은 먹는다), 바꾸면 재기동(Railway=재배포) · `1`/`true`/`yes` → `is_disabled` 참(`src/shared/feature_kill_switch.py`)|
 |`AI_REVIEW_DISABLED`|0|정적·게이트 유지|
 |`INSIGHT_DISABLED`|0|
 |`MERGE_VERIFIER_DISABLED`|0|

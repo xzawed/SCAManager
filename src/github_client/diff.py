@@ -1,8 +1,11 @@
 """GitHub API client for fetching changed files from PRs and push commits."""
 import logging
 
-from github import Auth, Github, GithubException
+from github import Auth, BadAttributeException, Github, GithubException, GithubRetry
+from requests.exceptions import RequestException
 
+from src.analyzer.io.static import has_analyzer
+from src.analyzer.pure.language import detect_language
 from src.constants import HTTP_CLIENT_TIMEOUT
 from src.github_client.models import ChangedFile
 from src.shared.log_safety import sanitize_for_log
@@ -10,8 +13,34 @@ from src.shared.log_safety import sanitize_for_log
 logger = logging.getLogger(__name__)
 
 
+# 요청 하나의 재시도 — 횟수와, 한 번에 기다리는 시간의 상한(초). 파일 수집에는 따로 기한이 없고 파이프라인 슬롯은
+# 몇 개뿐이라 여기서 묶는다. / Retries per request and the longest single wait (s); collection has no other deadline.
+_RETRIES = 3
+_MAX_WAIT = 60
+
+
+class _BoundedRetry(GithubRetry):
+    """상한보다 오래 기다리라는 응답이면 자지 않고 포기한다.
+
+    `max_rate_limit_wait` 는 `Retry-After` 헤더에 걸리지 않는다. 상한까지만 자고 다시 물으면 GitHub 이 정한 시각보다
+    이르므로, 줄이지 않고 그만둔다.
+    Give up instead of sleeping past the limit: `max_rate_limit_wait` does not cover `Retry-After`, and waiting
+    less than GitHub asked for would only retry too early.
+    """
+
+    def increment(self, method=None, url=None, response=None, *args, **kwargs):  # pylint: disable=keyword-arg-before-vararg
+        """재시도를 하나 쓴다 — 기다릴 시간이 상한을 넘으면 `GithubException`."""
+        if response is not None and (self.get_retry_after(response) or 0) > _MAX_WAIT:
+            raise GithubException(response.status, "Retry-After exceeds the wait limit", dict(response.headers))
+        return super().increment(method, url, response, *args, **kwargs)
+
+
 def _make_github_client(token: str) -> Github:
-    return Github(auth=Auth.Token(token), timeout=int(HTTP_CLIENT_TIMEOUT))
+    return Github(
+        auth=Auth.Token(token),
+        timeout=int(HTTP_CLIENT_TIMEOUT),
+        retry=_BoundedRetry(total=_RETRIES, backoff_factor=1, max_rate_limit_wait=_MAX_WAIT),
+    )
 
 
 def get_pr_files(github_token: str, repo_name: str, pr_number: int) -> list[ChangedFile]:
@@ -44,35 +73,93 @@ def get_push_files(github_token: str, repo_name: str, commit_sha: str) -> list[C
     return _collect_changed_files(repo, commit.files, commit_sha)
 
 
+# 응답은 왔는데 글을 얻지 못했을 때 나는 예외 — PyGithub 는 본문을 싣지 않은 응답(1 MB 초과 등)에 AssertionError,
+# 본문이 없거나 깨졌으면 TypeError · ValueError(base64) · BadAttributeException 을 낸다.
+# What an answered request raises when it yields no text (PyGithub asserts on bodies GitHub did not inline).
+_NO_TEXT_ERRORS = (AssertionError, BadAttributeException, TypeError, ValueError)
+
+
+# 파일 하나를 읽다 나는 API 오류 — PyGithub 는 5xx 재시도를 다 쓰거나 시간을 넘기면 `requests` 의 예외를 그대로 낸다.
+# API failures while reading one file; exhausted 5xx retries and timeouts surface as `requests` exceptions.
+_API_ERRORS = (GithubException, RequestException)
+
+# 잇달아 이만큼 실패하면 GitHub 장애로 보고 남은 파일은 묻지 않는다 — 파일마다 재시도를 되풀이하면 슬롯이 묶인다.
+# After this many consecutive failures, treat it as an outage and stop asking.
+_MAX_CONSECUTIVE_FAILURES = 2
+
+
+def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> ChangedFile:
+    """글을 얻지 못한 파일 — 분석기가 읽었을 파일이면 «미분석» 이고, 분석기가 없는 언어면 막지 않고 «미커버» 다.
+
+    언어는 이름으로, 이름이 말해 주지 않으면 첫 줄(shebang)로 안다. 끝내 모르면 GitHub 이 답했는지(`answered`)로
+    가른다: 답했으면 소스가 아닌 파일이고, 답하지 않았으면 무엇인지 보지 못했으므로 미분석이다.
+    A file without text: unanalyzed if an analyzer would have read it, merely uncovered if none exists for its
+    language. When the language stays unknown, an answered request means a non-source file; an unanswered one
+    means we never saw what it was, so it counts as unanalyzed.
+    """
+    language = detect_language(filename, head)
+    if language == "unknown":
+        failed, uncovered = not answered, None
+    else:
+        failed = has_analyzer(filename, language)
+        uncovered = None if failed else language
+    return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=failed, uncovered_language=uncovered)
+
+
+def _read_file(repo, filename: str, patch: str, ref: str) -> ChangedFile:
+    """파일 하나를 읽는다. 404 가 아닌 API 오류는 그대로 올린다(`_collect_changed_files` 가 받는다).
+
+    404(삭제된 파일)는 읽을 글이 없는 것이 정상이다. 서브모듈은 가리키는 코드가 이 리포 밖에 있어 이름과 상관없이 미분석이다.
+    Read one file; API errors other than 404 propagate to the caller. A deleted file legitimately has no text,
+    and a submodule always counts as unanalyzed because its code lives outside this repository.
+    """
+    log_args = (sanitize_for_log(filename), sanitize_for_log(ref))
+    try:
+        entry = repo.get_contents(filename, ref=ref)
+    except GithubException as exc:
+        if exc.status != 404:
+            raise
+        logger.debug("파일이 없다(삭제) %s@%s", *log_args)
+        return ChangedFile(filename=filename, content="", patch=patch)
+    if isinstance(entry, list):
+        logger.debug("파일이 아니라 디렉터리 목록이 왔다 %s@%s", *log_args)
+        return _unread(filename, patch, answered=True)
+    if entry.type == "submodule":
+        return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=True)
+    head = ""
+    try:
+        raw = entry.decoded_content
+        head = raw[:200].decode("latin-1")
+        return ChangedFile(filename=filename, content=raw.decode("utf-8"), patch=patch)
+    except _NO_TEXT_ERRORS as exc:
+        logger.debug("파일의 글을 얻지 못했다 %s@%s: %s", *log_args, exc)
+        return _unread(filename, patch, answered=True, head=head)
+
+
 def _collect_changed_files(repo, files, ref: str) -> list[ChangedFile]:
     """Collect file content and patch for each changed file in the given ref.
 
-    transient fetch 실패(403 rate-limit/5xx)는 fetch_failed=True 로 표시해 호출 파이프라인이
-    미분석 코드를 incomplete 로 fail-closed 처리하게 한다. 404(삭제 파일)·UnicodeDecodeError
-    (바이너리/비-UTF8)는 정상 케이스이므로 content='' + fetch_failed=False.
-    Transient fetch failures (403 rate-limit/5xx) set fetch_failed=True so the pipeline can
-    fail-closed; 404 (deleted) and decode errors are legitimate (fetch_failed=False).
+    읽지 못한 파일 하나가 나머지를 멈추지 않는다 — `_unread` 로 표시하고 계속하고, 파이프라인이 그 실행을
+    incomplete 로 잡는다. 잇달아 `_MAX_CONSECUTIVE_FAILURES` 번 실패하면 남은 파일은 묻지 않고 같은 표시를 한다.
+    One unreadable file never stops the rest: it is marked via `_unread` and the pipeline marks the run incomplete.
+    After `_MAX_CONSECUTIVE_FAILURES` in a row the remaining files are marked without asking.
     """
-    result = []
+    result: list[ChangedFile] = []
+    failures = skipped = 0
     for f in files:
-        fetch_failed = False
+        patch = f.patch or ""
+        if failures >= _MAX_CONSECUTIVE_FAILURES:
+            skipped += 1
+            result.append(_unread(f.filename, patch, answered=False))
+            continue
         try:
-            content = repo.get_contents(f.filename, ref=ref).decoded_content.decode("utf-8")
-        except GithubException as exc:
-            # 404 = 삭제된 파일(정상). 그 외(403 secondary rate-limit·5xx)는 transient → fail-closed.
-            # 404 = deleted file (legitimate); others (403 rate-limit, 5xx) are transient.
-            content = ""
-            fetch_failed = getattr(exc, "status", None) != 404
-            logger.debug("파일 내용 로드 실패 %s@%s: %s", sanitize_for_log(f.filename), sanitize_for_log(ref), exc)
-        except UnicodeDecodeError as exc:
-            # 바이너리/비-UTF8 파일 — 분석 불가하나 fetch 자체는 성공 (정상)
-            # Binary/non-UTF8 file — not analyzable but the fetch itself succeeded (legitimate)
-            content = ""
-            logger.debug("파일 디코드 실패 %s@%s: %s", sanitize_for_log(f.filename), sanitize_for_log(ref), exc)
-        result.append(ChangedFile(
-            filename=f.filename,
-            content=content,
-            patch=f.patch or "",
-            fetch_failed=fetch_failed,
-        ))
+            result.append(_read_file(repo, f.filename, patch, ref))
+            failures = 0
+        except _API_ERRORS as exc:
+            failures += 1
+            logger.debug("파일 내용 로드 실패 %s@%s: %s (status=%s)", sanitize_for_log(f.filename),
+                         sanitize_for_log(ref), type(exc).__name__, getattr(exc, "status", None))
+            result.append(_unread(f.filename, patch, answered=False))
+    if skipped:
+        logger.warning("GitHub 이 잇달아 %d번 실패해 남은 파일 %d개를 묻지 않았다", failures, skipped)
     return result

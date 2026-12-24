@@ -576,7 +576,9 @@
   }
 </style>
 
-<div class="settings-wrap">
+{# hx-history="false" — 이 화면의 본문을 브라우저 저장소(htmx 이동 기록)에 남기지 않는다. 뒤로 가면 서버에서 다시 받는다.
+   Keep this page out of htmx's localStorage history; going back re-fetches it. #}
+<div class="settings-wrap" hx-history="false">
 
   <!-- 저장 결과 토스트 / Save result toast -->
   {% if saved %}
@@ -1460,7 +1462,7 @@
               <div class="t-desc">{{ 'settings_page.danger.delete_repo_desc' | i18n_args(locale | default('ko')) | safe }}</div>
             </div>
             <form method="post" action="/repos/{{ repo_name }}/delete"
-                  onsubmit='return confirm({{ 'settings_page.danger.delete_confirm' | i18n_args(locale | default('ko'), repo_name=repo_name) | tojson }});'>
+                  onsubmit='if (!confirm({{ 'settings_page.danger.delete_confirm' | i18n_args(locale | default('ko'), repo_name=repo_name) | tojson }})) { event.stopImmediatePropagation(); return false; }'>
               <button type="submit" style="background:var(--danger);color:var(--danger-text-on);border:none;border-radius:8px;padding:.6rem 1.1rem;font-weight:600;cursor:pointer;">
                 {{ 'settings_page.danger.delete_btn' | i18n_args(locale | default('ko')) }}
               </button>
@@ -1471,12 +1473,14 @@
     </div>
   </div>
 
-  {# Hidden forms — Phase 2 PR-8 — i18n confirm dialog #}
+  {# Hidden forms — hx-boost 는 `return false` 를 보지 않고 자기 submit 리스너로 보낸다 — «취소» 면 그 리스너까지
+     멈춘다(stopImmediatePropagation). hx-confirm 은 쓰지 않는다: htmx 가 못 뜨면 묻지 않고 보낸다.
+     hx-boost ignores `return false`, so cancelling also stops its submit listener; hx-confirm asks nothing without htmx. #}
   <form id="reinstall_hook_form" method="post"
         action="/repos/{{ repo_name }}/reinstall-hook" style="display:none"></form>
   <form id="reinstall_webhook_form" method="post"
         action="/repos/{{ repo_name }}/reinstall-webhook" style="display:none"
-        onsubmit='return confirm({{ 'settings_page.danger.webhook_reinstall_confirm' | i18n_args(locale | default('ko')) | tojson }})'></form>
+        onsubmit='if (!confirm({{ 'settings_page.danger.webhook_reinstall_confirm' | i18n_args(locale | default('ko')) | tojson }})) { event.stopImmediatePropagation(); return false; }'></form>
 
 </div>
 

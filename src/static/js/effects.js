@@ -84,6 +84,30 @@
   document.addEventListener("htmx:afterSettle", document._fxEffectsHandler);
   document.addEventListener("htmx:historyRestore", document._fxEffectsHandler);
 
+  // 떠나는 화면을 htmx 가 이동 기록에 저장하기 직전에 숫자 · 막대를 서버 값으로 되돌린다 — 안 하면 «뒤로» 왔을 때
+  // «0» 이나 세던 도중의 값이 그대로 굳는다. 값은 DOM 속성에서 읽는다(어느 클로저가 바인딩했든 되돌린다). 바인딩 표시는
+  // 남겨, 돌아온 화면은 다시 세지 않고 떠날 때의 끝값을 보인다.
+  // Right before htmx stores the outgoing page, put numbers and bars back to the server's values; otherwise Back shows
+  // a frozen "0" or a mid-count value. The bound marks stay, so the restored page does not count again.
+  if (document._fxSettleHandler) {
+    document.removeEventListener("htmx:beforeHistorySave", document._fxSettleHandler);
+  }
+  document._fxSettleHandler = settleForHistory;
+  document.addEventListener("htmx:beforeHistorySave", document._fxSettleHandler);
+
+  function settleForHistory() {
+    document.querySelectorAll("[data-cu-final]").forEach((el) => {
+      const node = numericTextNode(el);
+      if (node) node.nodeValue = el.dataset.cuFinal;
+    });
+    document.querySelectorAll(".score-bar[data-sb-pct]").forEach((bar) => {
+      bar.style.setProperty("--sb-pct", bar.dataset.sbPct);
+    });
+    document.querySelectorAll(".freq-row__bar-fill[data-target-width]").forEach((fill) => {
+      fill.style.width = fill.dataset.targetWidth;
+    });
+  }
+
   /* ----- shared IntersectionObserver factory ------------------------------ */
   function onceInView(elements, callback, opts = { threshold: 0.15, rootMargin: "0px 0px -60px 0px" }) {
     if (!("IntersectionObserver" in window)) {
@@ -236,6 +260,11 @@
     return int(v);
   }
 
+  // 숫자가 든 첫 글자 노드 / the first text node that holds a number
+  function numericTextNode(el) {
+    return Array.from(el.childNodes).find((node) => node.nodeType === 3 && /\d/.test(node.nodeValue));
+  }
+
   function setupCountUp() {
     // 🔴 «동작 줄이기» 면 서버 글자를 건드리지 않는다 — «0» 을 먼저 칠했다가 화면에 들어올 때 끝값으로 뛰었다
     //    (회고 원장 L04 P2-62). Under reduced motion the server's text is left alone (no "0" pre-fill).
@@ -260,29 +289,24 @@
       // closures) lets only the first closure own the node; later closures skip it — sealing the target
       // corruption at its source (the onceInView safety net only guarantees fire, not the target value).
       if (el.dataset.cuBound) return;
-      // Find first text node with numeric content
-      for (const node of el.childNodes) {
-        if (node.nodeType === 3) {
-          const txt = node.nodeValue.trim();
-          const m = txt.match(/-?\d+(?:\.\d+)?/);
-          if (m) {
-            const target = parseFloat(m[0]);
-            const suffix = txt.slice(m.index + m[0].length); // anything after number (e.g., %)
-            // 숫자 앞 글자(예: «+»·«$»)와 소수 자릿수도 서버 표기 그대로 — 끝값이 서버 글자와 같아야 한다.
-            // Keep the prefix and the server's decimal places so the final text equals the server's.
-            const prefix = txt.slice(0, m.index);
-            const decimals = (m[0].split(".")[1] || "").length;
-            // 최초 캡처한 클로저가 이 노드를 소유 — 이후 클로저는 위 가드로 skip (재캡처 차단).
-            // The first closure to capture owns this node; later closures skip it via the guard above.
-            el.dataset.cuBound = "1";
-            // 원문(공백 포함)을 그대로 쥔다 — 끝값은 이것이다(P2-63). Keep the original text: it is the final value.
-            targets.push({ node, target, suffix, prefix, decimals, host: el, original: node.nodeValue });
-            // pre-fill 0 so the initial paint isn't the final number
-            node.nodeValue = prefix + formatNumber(0, decimals) + suffix;
-            break;
-          }
-        }
-      }
+      const node = numericTextNode(el);
+      if (!node) return;
+      const txt = node.nodeValue.trim();
+      const m = txt.match(/-?\d+(?:\.\d+)?/);
+      const target = parseFloat(m[0]);
+      const suffix = txt.slice(m.index + m[0].length); // anything after number (e.g., %)
+      // 숫자 앞 글자(예: «+»·«$»)와 소수 자릿수도 서버 표기 그대로 — 끝값이 서버 글자와 같아야 한다.
+      // Keep the prefix and the server's decimal places so the final text equals the server's.
+      const prefix = txt.slice(0, m.index);
+      const decimals = (m[0].split(".")[1] || "").length;
+      // 최초 캡처한 클로저가 이 노드를 소유 — 이후 클로저는 위 가드로 skip (재캡처 차단).
+      // The first closure to capture owns this node; later closures skip it via the guard above.
+      el.dataset.cuBound = "1";
+      // 원문(공백 포함)을 그대로 쥔다 — 끝값은 이것이다(P2-63). Keep the original text: it is the final value.
+      el.dataset.cuFinal = node.nodeValue;
+      targets.push({ node, target, suffix, prefix, decimals, host: el, original: node.nodeValue });
+      // pre-fill 0 so the initial paint isn't the final number
+      node.nodeValue = prefix + formatNumber(0, decimals) + suffix;
     });
     onceInView(targets.map((t) => t.host), (host) => {
       const t = targets.find((x) => x.host === host);
@@ -330,9 +354,9 @@
     const fills = [];
     fresh.forEach((fill) => {
       if (fill.dataset.fbBound) return;
-      const target = fill.style.width;
+      // 템플릿은 폭을 `--bar-pct` 로 준다 / the template gives the share as `--bar-pct`
       fill.dataset.fbBound = "1";
-      fill.dataset.targetWidth = target || "100%";
+      fill.dataset.targetWidth = fill.style.getPropertyValue("--bar-pct").trim() || "0%";
       fill.style.width = "0%";
       fills.push(fill);
     });

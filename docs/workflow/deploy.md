@@ -19,7 +19,7 @@
 
 1. `src/config.py::class Settings(` 에 필드 선언. 기본값 없는 필드는 필수가 된다(현재 필수 3종 = `database_url` · `telegram_bot_token` · `telegram_chat_id`. `session_secret` 도 기본값 `""` 이 검증에서 막혀 사실상 필수 — 32자 이상).
 2. 제약이 있으면 `Field(ge=...)` 나 `field_validator` 를 같은 자리에 넣는다 — 잘못된 값은 기동 차단이 기본이다.
-3. `docs/reference/env-vars.md` 표에 `` | `ENV_NAME` | 설명 | 예시 | `` 행 추가. `scripts/check_env_vars_sync.py` 가 Settings 필드와 대조해 미등재면 CI red.
+3. `docs/reference/env-vars.md` 표에 `` |`ENV_NAME`|기본값|무엇을 바꾸는가| `` 행 추가. `scripts/check_env_vars_sync.py` 가 Settings 필드와 대조해 미등재면 CI red.
 4. `.env.example` 에 안전한 기본값으로 추가한다(위험 기본값 출하 금지 — `tests/unit/test_config.py::def test_env_example_does_not_ship_keyless_api_auth`).
 5. 운영은 Railway Variables 탭에 설정한다. 값을 비워 두지 않는다 — pydantic 은 빈 문자열을 "설정된 값"으로 보고 기본값을 덮는다.
 
@@ -35,7 +35,7 @@
 
 ## 머지 뒤 배포 확인
 
-1. 주 체크아웃(railway 가 링크된 폴더)에서 `py -3 scripts/verify_deploy.py <머지 커밋 40자리>` — 상태와 로그(기동 줄 · 앱 오류 · 5xx · 처음 보는 꼴)를 함께 잰다. 5 면 몇 분 뒤 다시, 1 · 2 면 출력이 가리키는 곳을 아래 2 · 3 으로 본다. «배포 확인» 은 0 일 때만 보고한다 — 그 마지막 줄을 옮긴다.
+1. 주 체크아웃(railway 가 링크된 폴더)에서 `py -3 scripts/verify_deploy.py <머지 커밋 40자리>` — 상태와 로그(기동 줄 · 앱 오류 · 5xx · 처음 보는 꼴)를 함께 잰다. 기다릴 땐 `--watch`, 1 · 2 면 출력이 가리키는 곳을 아래 2 · 3 으로 본다. «배포 확인» 은 0 일 때만 보고한다 — 그 마지막 줄을 옮긴다. 마지막 줄이 «기동만 확인» 이면 그대로 보고하고, 분석이 돈 뒤 다시 잰다.
 2. 상태를 직접 볼 때 = `railway deployment list --json` 의 머지 커밋(`meta.commitHash`) 배포(`WAITING` = CI 대기 · `SKIPPED` = `meta.skippedReason`).
 3. 로그를 직접 볼 때 = `railway logs <전체 배포 id> --deployment --lines 4000 --json`(짧은 id 는 «not found» 한 줄 — 거짓 0). 비밀값 꼴부터 세고 그 줄은 열지 않는다. 이상이 있으면 아래로.
 

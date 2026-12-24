@@ -711,6 +711,52 @@
      The server writes no theme on body: tokens inherit from html, so body has the stored theme from the
      first frame. The no-JS default lives on html; this line mirrors the value for body[data-theme] users. #}
   <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');</script>
+  {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다. ① 화면이 뜰 때 저장소의 주인이 이 화면의 계정과
+     다르면 지운다. 주인은 새로 연 문서만 적는다 — 탭 안의 이동(hx-boost)은 늦게 도착한 응답일 수 있다.
+     ② htmx 가 «지금 화면» 을 저장하기 직전에도 견줘, 다르면 크기를 0 으로 둔다 — 그러면 htmx 는 저장하지 않고
+     기록을 비운다(10 = htmx 기본값). 계정이 없는 화면(오류 화면)의 주인은 빈 값이고, 로그인 전 첫 화면은
+     landing.html 이 사본과 주인을 함께 지운다.
+     htmx's stored page copies belong to the account that left them. Checked when a page appears (only a newly
+     opened document records the owner: a boosted response may arrive late) and again right before htmx saves the
+     outgoing page: on a mismatch size 0 makes htmx skip the save and empty the store. #}
+  <script>
+    (function () {
+      var owner = '{{ current_user.id if current_user else "" }}';
+      var newDocument = document._historyOwner === undefined;
+      document._historyOwner = owner;
+      try {
+        if (localStorage.getItem('sca-history-owner') !== owner) {
+          localStorage.removeItem('htmx-history-cache');
+          if (newDocument) localStorage.setItem('sca-history-owner', owner);
+        }
+      } catch (_) { /* private mode */ }
+      if (!newDocument) return;
+      document.addEventListener('htmx:beforeHistorySave', function () {
+        var same = false;
+        try { same = localStorage.getItem('sca-history-owner') === document._historyOwner; } catch (_) { /* private mode */ }
+        window.htmx.config.historyCacheSize = same ? 10 : 0;
+      });
+      // «뒤로» 간 화면의 사본이 없으면 htmx 가 서버에서 다시 받는다. 그 요청이 실패하면(오류 응답 · 네트워크 오류) htmx 는
+      // 주소만 바꾸고 앞 화면을 남긴다 — 그 주소를 새로 연다. 그사이 다른 화면으로 갔거나 가는 중이면(누른 링크의 주소는
+      // 응답이 와야 바뀐다) 열지 않는다. «뒤로» 가기 전에 시작한 이동은 세지 않는다.
+      // When Back has no stored copy and the re-fetch fails, htmx keeps the previous page under the new address; open it,
+      // unless the user has left or is leaving (a clicked link's address changes only once its response arrives); moves
+      // begun before Back do not count.
+      var moves = [];
+      function inFlight(xhr) { return xhr.readyState > 0 && xhr.readyState < 4; }
+      document.addEventListener('htmx:beforeSend', function (e) {
+        if (e.detail.boosted) moves = moves.filter(inFlight).concat(e.detail.xhr);
+      });
+      function openMissedPage(e) {
+        if (!moves.some(inFlight) && e.detail.path === location.pathname + location.search) location.reload();
+      }
+      document.addEventListener('htmx:historyCacheMissLoadError', openMissedPage);
+      document.addEventListener('htmx:historyCacheMiss', function (e) {
+        moves = [];
+        e.detail.xhr.addEventListener('error', function () { openMissedPage(e); });
+      });
+    })();
+  </script>
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
   <div class="atmosphere" aria-hidden="true">
     <span class="atmosphere__orb atmosphere__orb--1"></span>
@@ -1227,6 +1273,7 @@
       // Keep the server's decimal places: String(50.0) is "50", so "50.0%" used to end as "50%".
       var dec = (String(raw).split('.')[1] || '').length;
       var grouped = /\d,\d{3}/.test(finalText);
+      el.dataset.countFinal = finalText;
       var start = performance.now();
       function tick(now) {
         // 하한 0 — rAF 시각(프레임 시작)이 start 보다 이를 수 있다. 음수면 음수가 한 프레임 그려진다.
@@ -1265,6 +1312,13 @@
     // 뒤로가기(historyRestore) 시에도 KPI count-up 재초기화 — 다른 핸들러(_initReveal 등 #766)와 대칭.
     // Re-init KPI count-up on back-nav (historyRestore) too — symmetry with other handlers (#766).
     document.addEventListener('htmx:historyRestore', document._kpiCountupHandler);
+    // 이동 기록에 저장되기 직전에 세던 숫자를 끝값으로 — effects.js `settleForHistory` 와 같은 이유.
+    // Settle a running count before htmx stores the page, for the same reason as effects.js settleForHistory.
+    if (document._kpiSettleHandler) document.removeEventListener('htmx:beforeHistorySave', document._kpiSettleHandler);
+    document._kpiSettleHandler = function() {
+      document.querySelectorAll('[data-count-final]').forEach(function(el) { el.textContent = el.dataset.countFinal; });
+    };
+    document.addEventListener('htmx:beforeHistorySave', document._kpiSettleHandler);
 
     // 네비게이션 로딩 피드백 / Navigation loading feedback
     // fake progress 0→70% → hx-boost afterSettle / beforeunload 100% → pageshow reset

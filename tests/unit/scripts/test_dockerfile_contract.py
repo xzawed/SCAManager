@@ -14,7 +14,8 @@ Railway always builds a detected Dockerfile; deploy settings live in the dashboa
 commands never expand `$PORT`, and a cleared dashboard start command falls back to the image CMD.
 """
 import ast
-import fnmatch
+import re
+import secrets
 import shlex
 
 import pytest
@@ -32,6 +33,7 @@ from tests.unit.scripts._dockerfile import (
     serves_injected_port,
     start_argv,
 )
+from tests.unit.scripts._env_files import ENV_FILES, NOT_ENV_FILES
 
 
 def _dockerfile() -> str:
@@ -223,22 +225,32 @@ def test_install_steps_never_swallow_a_failure():
 # ── 빌드 컨텍스트 ─────────────────────────────────────────────────────────
 
 
-def _excluded(path: str, patterns: list[str]) -> bool:
-    """Docker 의 `.dockerignore` 판정 근사 — 패턴이 경로 자신이나 상위 디렉토리에 맞으면 제외.
+def _docker_regex(pattern: str) -> re.Pattern:
+    """`.dockerignore` 한 줄을 Docker(moby patternmatcher) 규칙의 정규식으로 옮긴다.
 
-    `**/` 접두는 어느 깊이든 맞는다. 부정 패턴(`!`)은 이 저장소에서 쓰지 않는다(아래 단언).
+    `*` 는 `/` 를 넘지 않고 `**` 만 넘는다. 글자 모음의 부정은 `[^…]` 뿐이고 `[!…]` 의 `!` 는 그냥 글자다
+    (`fnmatch` · `.gitignore` 와 다르다).
+    Translate one line the way Docker does: only `**` crosses `/`, and only `[^…]` negates a class.
     """
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "[":
+            end = pattern.index("]", i + 1) + 1
+            out, i = out + pattern[i:end], end
+        else:
+            out, i = out + {"*": "[^/]*", "?": "[^/]"}.get(pattern[i], re.escape(pattern[i])), i + 1
+    return re.compile(out)
+
+
+def _excluded(path: str, patterns: list[str]) -> bool:
+    """패턴이 경로 자신이나 상위 디렉토리에 맞으면 제외. 부정 패턴(`!`)은 이 저장소에서 쓰지 않는다(아래 단언)."""
     parts = path.split("/")
     candidates = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
-    for pattern in patterns:
-        anywhere = pattern.startswith("**/")
-        bare = pattern.removeprefix("**/")
-        for cand in candidates:
-            if fnmatch.fnmatchcase(cand, pattern):
-                return True
-            if anywhere and fnmatch.fnmatchcase(cand.rsplit("/", 1)[-1], bare):
-                return True
-    return False
+    return any(_docker_regex(pattern).fullmatch(cand) for pattern in patterns for cand in candidates)
 
 
 def test_dockerignore_judgement_on_planted_patterns():
@@ -249,19 +261,30 @@ def test_dockerignore_judgement_on_planted_patterns():
     assert _excluded("src/env_utils.py", [".env", ".env.*"]) is False
     assert _excluded("alembic.ini", ["alembic"]) is False
     assert _excluded("src/docs/x.md", ["docs"]) is False
+    # `*` 는 폴더를 넘지 않는다 · `[!…]` 는 부정이 아니다 / `*` stays in one folder, `[!…]` does not negate
+    assert _excluded("a/b.db", ["*.db"]) is False
+    assert _excluded("a/b.db", ["**/*.db"]) is True
+    assert _excluded("b.db~", ["*.db[!a-z]"]) is False
+    assert _excluded("b.db~", ["*.db[^a-z]"]) is True
 
 
 def test_dockerignore_keeps_secrets_out_of_the_image():
-    """🔴 로컬 빌드 컨텍스트에는 개발 `.env` 가 있다 — 이미지에 실리면 레이어에 영구히 남는다."""
+    """🔴 로컬 빌드 컨텍스트에는 개발 `.env` 가 있다 — 이미지에 실리면 레이어에 영구히 남는다.
+
+    이름은 커밋 훅 시험과 한 목록을 쓴다 — 한쪽만 넓히면 여기서 red / the commit-hook tests share this list.
+    """
     patterns = dockerignore_patterns()
     assert not any(p.startswith("!") for p in patterns), "부정 패턴은 아래 판정이 모른다"
-    for secret in (".env", ".env.production", ".git/config", ".dbpw"):
-        assert _excluded(secret, patterns), f"{secret} 이 빌드 컨텍스트에 들어간다"
+    word = "x" + secrets.token_hex(4)  # 목록에 없는 이름 / names nobody listed
+    unlisted = (f".env-{word}", f"{word}/.env.{word}", f"{word}/{word}.env", f"{word}.env~")
+    carried = [name for name in (*ENV_FILES, *unlisted, ".git/config", ".dbpw") if not _excluded(name, patterns)]
+    assert not carried, f"빌드 컨텍스트에 들어간다: {carried}"
 
 
 @pytest.mark.parametrize("needed", [
     "src/main.py", "alembic/env.py", "alembic.ini", "requirements.txt",
     "package.json", "package-lock.json", "setup.cfg",
+    *(path for path in NOT_ENV_FILES if path.startswith("src/")),
 ])
 def test_dockerignore_keeps_what_the_runtime_reads(needed):
     """런타임·빌드가 읽는 경로를 빼면 이미지가 조용히 달라진다(setup.cfg = flake8·pylint 설정)."""
