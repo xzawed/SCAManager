@@ -1491,6 +1491,12 @@ def test_a_merge_with_an_unexpected_tree_still_names_uncarried_checks():
     assert code == 3 and "- (#1836) 옮기지 않은 항목" in out, out
 
 
+def test_a_merge_whose_confirmation_fails_still_names_uncarried_checks():
+    """머지 명령 뒤의 확인이 끊겨 2 로 끝나도 옮길 항목은 남는다(Cursor #2036)."""
+    code, out = _main(_direct(fail=["git", "rev-parse", f"{_MERGE}^{{tree}}"]))
+    assert code == 2 and "- (#1836) 옮기지 않은 항목" in out, out
+
+
 def test_a_ledger_without_a_share_section_is_not_read_as_all_carried():
     """🔴 «사용자 몫» 절이 없으면 옮긴 것이 아니라 못 잰 것이다 — 직접 승인은 알리고 위임은 막는다."""
     items = ["첫째 확인 항목"]
@@ -1507,6 +1513,9 @@ def test_check_mode_names_uncarried_checks_before_any_approval():
     """승인을 묻기 전에 보는 화면이다 — 승인 기록이 없어 막힌 때에도 알린다."""
     code, out = _main(_direct(comments=[]), "--check")
     assert code == 1 and "- (#1836) 옮기지 않은 항목" in out, out
+    # 아직 직접 승인인지 위임인지 모른다 — 위임이면 확인받은 것도 모두 옮긴다(Cursor #2036)
+    # the approval kind is still unknown; a delegated one must carry every item
+    assert "승인 전" in out and "위임이면 모두" in out and "직접 승인 —" not in out, out
 
 
 @pytest.mark.parametrize("kwargs", [{"fail": ["gh", "issue", "view"]}, {"title": "fix(x): 원장 없는 고침"}],

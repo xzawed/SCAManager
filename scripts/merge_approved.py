@@ -556,19 +556,21 @@ def _direct_merge_notes(run, state: dict, record: dict | None) -> list[str]:
     For a directly approved merge, name the human checks the ledger does not carry; never refuses."""
     if _delegation(record)[0]:
         return []
+    kind = "직접 승인" if record else "승인 전"
+    keep = "승인하며 확인받은 것을 빼고 옮긴다" if record else "직접 승인이면 확인받은 것을 빼고, 위임이면 모두 옮긴다"
     items = _check_items(state.get("body") or "")
     if not items:
-        return ["⚠️ 직접 승인 — PR 본문에서 사용자 확인 항목을 못 찾았다(«사람이 눈으로 확인할 것» 절) — 원장에 옮길 것이 있는지 직접 본다"]
+        return [f"⚠️ {kind} — PR 본문에서 사용자 확인 항목을 못 찾았다(«사람이 눈으로 확인할 것» 절) — 원장에 옮길 것이 있는지 직접 본다"]
     number = state.get("number")
     named = _TITLE_LEDGER.search(state.get("title") or "")
     ledger = _ledger_body(run, int(named.group(1))) if named else None
     missing = None if ledger is None else _uncarried(number, items, ledger)
     if missing is None:
         reason = f"원장 #{named.group(1)} 의 «사용자 몫» 을 못 읽어" if named else "PR 제목에 원장 번호가 없어"
-        head = f"⚠️ 직접 승인 — {reason} 사용자 확인 항목을 대조하지 못했다. 아직 확인받지 않은 것은 원장에 옮긴다"
+        head = f"⚠️ {kind} — {reason} 사용자 확인 항목을 대조하지 못했다. {keep}"
     elif missing:
-        head = (f"⚠️ 직접 승인 — 원장 #{named.group(1)} «사용자 몫» 에 없는 사용자 확인 항목 {len(missing)}개. "
-                "승인하며 확인받은 것을 빼고 옮긴다(우회 꼴 · 비밀은 «상세는 작성자 메모»)")
+        head = (f"⚠️ {kind} — 원장 #{named.group(1)} «사용자 몫» 에 없는 사용자 확인 항목 {len(missing)}개. "
+                f"{keep}(우회 꼴 · 비밀은 «상세는 작성자 메모»)")
     else:
         return []
     return [f"{head}:\n- (#{number}) " + " · ".join(items if missing is None else missing)]
@@ -879,6 +881,9 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         out("⛔ 머지 기록 댓글에 비밀값 · 개인정보 꼴 — 머지하지 않는다(값은 열지 않는다)")
         return 1
     expected = tested_tree or state["head_tree"]
+    # 머지 전에 찍는다 — 머지 · 확인이 어디서 끊겨도 옮길 항목이 남는다 / printed first, so no later exit drops it
+    for note in _direct_merge_notes(run, state, evidence):
+        out(note)
     # 기록은 «머지 확인 전» 으로 먼저 올린다 — 머지 · 확인이 어디서 끊겨도 기록이 거짓을 말하지 않는다(N05 P2-47)
     # Post the record as pending first, so an interruption anywhere leaves it truthful.
     try:
@@ -900,8 +905,6 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
     recorded = _mark_merged(run, out, url, final)
     pull = f"`{_pull_command(run)}`"
     out(f"주 체크아웃을 당긴다: {pull} — 리포 훅은 주 체크아웃의 파일로 돈다")
-    for note in _direct_merge_notes(run, state, evidence):
-        out(note)
     if merged != expected:
         out(f"🔴 머지됐지만 머지 커밋 트리 {merged[:8]} ≠ 시험한 트리 {expected[:8]} — main 을 다시 시험한다")
         return 3
