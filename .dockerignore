@@ -3,10 +3,11 @@
 # Excluded from the build context: secrets and trees the runtime never reads. Root config
 # files stay, because analyzers look for their config from the /app working directory.
 
-# 시크릿 / secrets
-.env
-.env.*
-**/.env
+# 시크릿 — env 계열은 `.gitignore` 와 같은 범위(부정은 `[^…]` 다, `[!…]` 는 Docker 에서 부정이 아니다)
+# secrets — same env scope as .gitignore; Docker negates a class with `[^…]`, not `[!…]`
+**/.env*
+**/*.env
+**/*.env[^a-zA-Z0-9]*
 .dbpw
 *.dbpw
 db_probe.py
