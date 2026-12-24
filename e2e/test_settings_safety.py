@@ -205,12 +205,13 @@ def test_a_late_response_does_not_take_the_history_back(seeded_page, base_url):
         route.fulfill(response=response)
         seeded_page.wait_for_url(f"{base_url}/dashboard")
         seeded_page.wait_for_timeout(300)
+        # «뒤로» 앞에서 잰다 — 없는 화면은 새로 열리고, 오류 화면은 주인을 비운다 / before Back: the error page clears the owner
+        assert other_tab.evaluate("() => localStorage.getItem('sca-history-owner')") == "9002"
         with seeded_page.expect_response(lambda r: "testrepo" in r.url) as restored:
             seeded_page.go_back()
         assert restored.value.status == 404, "새 계정이 그 화면을 볼 수 있다 — 재지 못했다"
         seeded_page.wait_for_timeout(300)
         assert _history_entries(other_tab) == []
-        assert other_tab.evaluate("() => localStorage.getItem('sca-history-owner')") == "9002"
 
 
 def test_a_tab_left_open_after_signing_out_adds_nothing(seeded_page, base_url, monkeypatch):
