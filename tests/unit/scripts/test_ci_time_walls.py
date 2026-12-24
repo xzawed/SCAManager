@@ -30,7 +30,7 @@ def _load(path: Path) -> dict:
 
 
 def _e2e() -> dict:
-    return _load(_ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["e2e"]
+    return _load(_ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["e2e-shard"]
 
 
 def test_every_workflow_job_has_a_wall():

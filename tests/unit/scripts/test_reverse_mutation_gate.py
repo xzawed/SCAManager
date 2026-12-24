@@ -818,7 +818,7 @@ def _e2e_job_steps() -> list[dict]:
     import yaml  # noqa: PLC0415
 
     ci = yaml.safe_load((_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    return ci["jobs"]["e2e"]["steps"]
+    return ci["jobs"]["e2e-shard"]["steps"]
 
 
 def test_the_e2e_job_runs_the_gate_last_with_the_live_body():

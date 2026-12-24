@@ -84,11 +84,12 @@
 ### CI (`.github/workflows/ci.yml` — push:main · PR:base 무관)
 
 - `test-and-analyze` — `pytest tests/` 전량 + coverage.xml → Codecov. PR 은
-  역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 `e2e` 잡 끝에서) + 본문 수치 ↔ junit.
+  역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 1번 `e2e-shard` 끝에서) + 본문 수치 ↔ junit.
 - `pg-concurrency` — SKIP LOCKED + 마이그레이션 round-trip.
   **node-id 핀 목록** — 새 PG 테스트를 등재 안 하면 단위 스위트가 red 로 잡는다.
-- `e2e` — CSS 빌드 후 `--e2e-strict-skips`(skip 집합 ↔ `e2e/SKIP_ALLOWLIST`, 양방향 red),
+- `e2e-shard` — CSS 빌드 후 스위트를 matrix 수만큼 나눠 `--e2e-strict-skips`(skip 집합 ↔ `e2e/SKIP_ALLOWLIST`, 양방향 red),
   수집 건수 ↔ `e2e/EXPECTED_COUNT` 대조 · 스위트 시간 ↔ 스텝 벽(85% 초과 red, `scripts/e2e_budget.py`).
+  `e2e`(필수 검사)가 샤드 결과와 «모두 한 번씩 돌았는가» 를 모아 잰다(`scripts/e2e_shards.py`).
 - `lint-changed-tests` — 변경 test: `flake8 --isolated --select=F401,F841` +
   dual-import · noqa 은닉 import · 미배선 dead code · 이 PR 이 쓴 «원문 글자 포함» 단언.
 - `repo-integrity` — stdlib 가드 전량(정본 = `pre_push_gate.py` `_INTEGRITY`).
