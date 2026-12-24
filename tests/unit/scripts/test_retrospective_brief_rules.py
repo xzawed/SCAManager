@@ -348,6 +348,14 @@ def test_a_finding_belongs_to_one_group_only():
     assert sorted(seen) == _titles(_FINDINGS)
 
 
+@pytest.mark.parametrize("n", [1, len(_FINDINGS)])
+def test_a_finder_cannot_bring_its_own_grouping(n):
+    """관점이 `also_reported` 를 달고 와도 버린다 — 그 칸은 묶기만 쓴다(꼴이 틀리면 워크플로가 멈췄다)."""
+    out = _run_workflow(findings=[dict(f, also_reported="x") for f in _FINDINGS[:n]], round2=[], gaps=[])
+    assert _titles(out["result"]["confirmed"]) == _titles(_FINDINGS[:n])
+    assert out["result"]["roi"]["grouped"] == 0
+
+
 def test_a_round_with_one_finding_spawns_no_grouping_agent():
     out = _run_workflow(findings=_FINDINGS[:1], round2=[], gaps=[])
     assert not [c for c in out["calls"] if c["label"].startswith("group:")]

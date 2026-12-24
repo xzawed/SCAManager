@@ -255,7 +255,9 @@ function applyGroups(fresh, groups) {
 }
 
 // 묶기 에이전트 하나 — 실패하면 묶지 않고 전건을 검증한다 / one grouping agent; on failure nothing is grouped
-async function groupRound(fresh, name) {
+async function groupRound(found, name) {
+  // also_reported 는 여기서만 단다 — 관점이 달고 온 값은 버린다 / only this step sets also_reported
+  const fresh = found.map((f) => ({ ...f, also_reported: undefined }))
   if (fresh.length < 2) return fresh
   const label = `group:${name}`
   try {
