@@ -206,6 +206,13 @@ def test_a_non_source_file_without_text_is_not_unanalyzed(filename, attributes):
     assert (result.content, result.fetch_failed) == ("", False)
 
 
+def test_unreadable_text_without_an_analyzer_is_surfaced_not_blocked():
+    """등록된 분석기가 없는 언어의 글을 못 얻으면 막지 않고 «미커버» 로 남긴다(사용자 결정 — 미커버 언어는 막지 않는다)."""
+    result = _collect_one("conf/big.lua", _content_file(**_NOT_INLINED))
+    assert (result.fetch_failed, result.uncovered_language) == (False, "lua")
+    assert _collect_one("src/app.py", _content_file(**_NOT_INLINED)).uncovered_language is None
+
+
 def test_an_empty_source_file_is_analyzed():
     """부정 통제 — 빈 파일(`__init__.py`)은 읽은 것이다."""
     result = _collect_one("src/__init__.py", _content_file(type="file", encoding="base64", content="", size=0))

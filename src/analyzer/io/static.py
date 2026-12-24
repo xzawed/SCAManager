@@ -254,6 +254,20 @@ def temp_suffix(filename: str, language: str) -> str:
     return ".py" if language == "python" else safe_ext
 
 
+def has_analyzer(filename: str, language: str) -> bool:
+    """이 파일을 읽을 분석기가 등록돼 있는가 — `analyze_file` 이 «미커버» 를 정하는 것과 같은 `supports` 에 묻는다.
+
+    내용을 얻지 못한 파일에 쓴다. 바이너리가 있는지는 보지 않는다.
+    Whether any registered analyzer would read this file, asked of the same `supports` that `analyze_file` uses;
+    for files whose content could not be obtained. Does not check binaries.
+    """
+    ctx = AnalyzeContext(
+        filename=filename, content="", language=language, is_test=is_test_file(filename, language),
+        tmp_path=f"analyze{temp_suffix(filename, language)}",
+    )
+    return any(analyzer.supports(ctx) for analyzer in REGISTRY)
+
+
 def analyze_file(  # pylint: disable=too-many-locals
     filename: str, content: str, repo_config: object | None = None
 ) -> StaticAnalysisResult:

@@ -864,7 +864,15 @@ def test_a_commented_out_pragma_does_not_join_the_intersection(monkeypatch):
     "pragma solidity" + " " * 60_000,
     "pragma" + "\n" * 60_000,
     "\n;" * 60_000,
-], ids=["blank-lines", "unterminated-pragmas", "trailing-spaces", "split-keyword", "many-statements"])
+    # `;` 가 있어야 머리 정규식이 돈다 — 위 꼴은 대부분 그 앞에서 끝난다 / only a `;` makes the head regex run
+    "\n" * 60_000 + "contract V {};\n",
+    " " * 60_000 + ";",
+    "pragma solidity" + " " * 60_000 + ";",
+    "pragma" + "\n" * 60_000 + ";",
+    "pragma\n" * 12_000 + ";",
+], ids=["blank-lines", "unterminated-pragmas", "trailing-spaces", "split-keyword", "many-statements",
+        "blank-lines-closed", "leading-spaces-closed", "trailing-spaces-closed", "split-keyword-closed",
+        "keywords-closed"])
 def test_pragma_lookup_time_is_linear_in_file_length(src):
     """구간마다 한 번만 훑으므로 어느 꼴이든 수십 ms 안에 끝난다 / one pass per span, tens of ms for any shape."""
     started = time.perf_counter()
