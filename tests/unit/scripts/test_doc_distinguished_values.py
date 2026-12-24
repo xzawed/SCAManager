@@ -643,10 +643,12 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
 # 점수가 아닌 것이 분명한 수 — 시간 · 용량의 단위가 붙었거나 제품의 판 번호다. 닫기에서 뺀다. 모르는 꼴은 빼지 않는다(red).
 # Numbers that are plainly not scores: a time or size unit, or a product version. Anything unknown stays closed.
 _UNRELATED_NUMBER = re.compile(r"(?:Node\.js|PostgreSQL|Python) \d+|\d+[ -](?:seconds?|minutes?|hours?|days?|[KMG]B)\b"
-                               r"|\d+(?:초|분|시간)(?:간|동안|마다|쯤|에|을)?(?=[\s.,)·]|$)|\d+ ?[KMG]B"
+                               r"|\d+(?:초|분|시간)(?:간|동안|마다|쯤|에|을|입니다|이다|이며|이고)?(?=[\s.,)·]|$)|\d+ ?[KMG]B"
                                # «85일 경우» 의 «일» 은 날이 아니다 — 날짜로만 쓰는 말이 붙은 것만 뺀다
                                # a bare "일" is also the copula; only day-specific endings are exempt
-                               r"|\d+일(?:간|마다|쯤|에|을| (?:동안|이내|뒤|안에))(?=[\s.,)·]|$)")
+                               r"|\d+일(?:간|마다|쯤|에|을|입니다|이다|이며|이고| (?:동안|이내|뒤|안)에?)(?=[\s.,)·]|$)"
+                               # 바로 문장이 끝나거나 닫히면 날이다 / a bare "일" before punctuation is a day count
+                               r"|\d+일(?=[.,)·]|$)")
 # 이보다 작은 수(감점 3 · 1 · 7 · 2)는 «2단계» 같은 글에도 흔해 닫기에서 뺀다 — 그 수는 등록 문장으로만 잰다.
 # Smaller numbers are common in unrelated prose; they are measured only through the registered sentences.
 _CLOSURE_FLOOR = 10
@@ -715,6 +717,9 @@ def test_the_closure_catches_an_unregistered_sentence():
         assert unregistered_numbers(f"{text}\n{unrelated}\n", sentences, facts) == [], unrelated
     ko_sentences = _README_NUMBER_SENTENCES["README.ko.md"]
     assert unregistered_numbers(f"최고 {cap}점입니다.\n", ko_sentences, facts)
+    for phrase in ("보관 기간은 30일.", "기간(30일)", "30일 뒤에 만료된다", "30일 이내에 답한다", "기간은 30일입니다",
+                   "최대 75분입니다", "약 75분이다", "75분이며", "45초이고"):
+        assert unregistered_numbers(phrase, (), {"a": 30, "b": 75, "c": 45}) == [], phrase
     assert unregistered_numbers("세션은 30일 뒤 만료되고, CI 는 20분쯤 걸리며, 기동은 15초에 끝난다. 최근 90일간 · 30일마다 · 12시간.\n",
                                 ko_sentences, facts) == []
     # 상한이 바뀌면 «깨끗하면 N점까지» 문장도 어긋남으로 짚힌다 / a changed cap flags that sentence too
