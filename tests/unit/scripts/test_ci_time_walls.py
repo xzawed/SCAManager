@@ -82,6 +82,17 @@ def test_superseded_pr_runs_are_cancelled_but_main_runs_are_not():
     assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
 
 
+def test_codeql_cancels_only_superseded_pull_requests():
+    """CodeQL 도 같은 PR 의 앞 실행만 끊는다. main push · 주간 schedule 은 그룹이 SHA 이고
+    cancel-in-progress 가 pull_request 일 때만 참이라 끊기지 않는다 — `Analyze (python)` 은 required 다.
+    CodeQL cancels only a superseded PR run. main pushes and the weekly schedule are kept;
+    Analyze (python) is a required check, so the workflow itself must still run.
+    """
+    concurrency = _load(_ROOT / ".github" / "workflows" / "codeql.yml").get("concurrency") or {}
+    assert concurrency.get("group") == "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}"
+    assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
+
+
 def test_suite_prints_its_slowest_tests():
     """예산이 닿았을 때 무엇을 나눌지 보이게 스위트가 가장 느린 시험을 찍는다(#1746 K20 P2-62)."""
     suites = [step for step in _e2e()["steps"] if step.get("name") == _SUITE]
