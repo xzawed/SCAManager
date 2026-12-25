@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess  # nosec B404
 
@@ -32,6 +33,20 @@ _SECURITY_LINTERS: frozenset[str] = frozenset({"gosec", "gas"})
 
 # golangci-lint 가 Go 모듈 없이는 동작 안 하므로 최소 go.mod 를 자동 생성한다.
 _MIN_GO_MOD = "module tempmod\n\ngo 1.21\n"
+
+
+# Go 런타임이 죽으며 남기는 줄 — 줄 맨 앞에 온다. 오류 글 가운데 든 낱말은 세지 않는다.
+# What the Go runtime prints when it dies, at the start of a line; the word inside a message does not count.
+_GO_RUNTIME_DEATH = re.compile(r"^(?:panic: |fatal error: )", re.MULTILINE)
+_SHELL_SIGNAL_BASE = 128
+
+
+def _died(r) -> bool:
+    """도구가 죽었는가 — 신호로 끝났거나(음수 · 셸을 거치면 128 초과) Go 런타임이 panic 을 남겼다.
+
+    Whether the tool itself died: killed by a signal (negative, or above 128 through a shell) or a Go runtime panic.
+    """
+    return r.returncode < 0 or r.returncode > _SHELL_SIGNAL_BASE or bool(_GO_RUNTIME_DEATH.search(r.stderr or ""))
 
 
 class _GolangciLintAnalyzer:
@@ -52,7 +67,7 @@ class _GolangciLintAnalyzer:
         """golangci-lint JSON 출력을 파싱해 이슈 목록 반환.
 
         tmp_path 디렉토리에 go.mod 가 없으면 최소 모듈 정의를 자동 생성한다.
-        다른 패키지를 import 하는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다.
+        다른 패키지를 import 하는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다. 도구가 죽었으면 실패다.
         """
         work_dir = os.path.dirname(ctx.tmp_path) or "."
         _ensure_go_mod(work_dir)
@@ -63,6 +78,8 @@ class _GolangciLintAnalyzer:
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
                 cwd=work_dir,
             )
+            if _died(r):
+                raise analysis_failed("golangci-lint", ctx, r, "died")
             # 깨끗해도 JSON 봉투는 낸다 — 출력이 없으면 못 읽은 것이다.
             # A clean run still emits the JSON envelope, so no output means the file was not read.
             has_output = bool(r.stdout.strip())

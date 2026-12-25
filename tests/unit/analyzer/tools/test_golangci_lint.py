@@ -406,13 +406,23 @@ _CANNOT_LOAD = "can't run linter goanalysis_metalinter: buildir: failed to load 
     (_mock_proc("", 3, _CANNOT_LOAD), "unread"),
     (_mock_proc('{"Issues": []}', 7), "unread"),
     (_mock_proc("", 0), "unread"),
+    (_mock_proc("", 2, "typechecking error: panic: is only a word in this message"), "unread"),
     (_mock_proc("{not valid json"), "failed"),
+    (_mock_proc("", -9), "failed"),
+    (_mock_proc("", 137), "failed"),
+    (_mock_proc('{"Issues": []}', -11), "failed"),
+    (_mock_proc("", 2, "level=info msg=x\npanic: runtime error: index out of range\n\ngoroutine 1 [running]:"),
+     "failed"),
+    (_mock_proc("", 2, "fatal error: runtime: out of memory\n\nruntime stack:"), "failed"),
     (_mock_proc('{"Issues": null}'), "clean"),
-], ids=["다른 패키지를 import", "이슈 없이 비정상 종료", "출력이 없음", "깨진 JSON", "깨끗함"])
+], ids=["다른 패키지를 import", "이슈 없이 비정상 종료", "출력이 없음", "panic 이라는 말만 있음", "깨진 JSON",
+        "강제 종료", "셸을 거친 강제 종료", "출력을 낸 뒤 강제 종료", "panic", "메모리 부족", "깨끗함"])
 def test_golangci_lint_tells_unread_from_clean(make_ctx, proc, expected):
     """파일 하나만 떼어 분석하므로 다른 패키지를 import 하면 못 읽는다 — 실패가 아니라 «못 봄» 이다.
+    도구가 죽은 것은 실패다(사용자 결정 2026-12-25).
 
-    A lone file that imports other packages cannot be loaded: unread, not a crash and not clean.
+    A lone file that imports other packages cannot be loaded: unread, not a crash and not clean. A tool that
+    died is a failure.
     """
     from src.analyzer.io.tools.golangci_lint import _GolangciLintAnalyzer
     from src.analyzer.pure.registry import FileNotReadable
