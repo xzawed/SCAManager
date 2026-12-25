@@ -166,6 +166,7 @@ async def test_approve_action_auto_binds_commit_sha(monkeypatch):
     """
     from src.gate.actions.approve import ApproveAction  # pylint: disable=import-outside-toplevel
     ctx = _make_ctx(approve_mode="auto", score=80, commit_sha="analyzedsha123")
+    ctx.result["pr_base_ref"] = "main"
     with patch("src.gate.actions.approve.post_github_review", new=AsyncMock()) as mock_review, \
          patch("src.gate.actions.approve.gate_decision_repo"), \
          patch("src.gate.actions.approve.SessionLocal") as mock_sess:
@@ -174,6 +175,7 @@ async def test_approve_action_auto_binds_commit_sha(monkeypatch):
         await ApproveAction().execute(ctx)
     assert mock_review.await_args.kwargs.get("commit_id") == "analyzedsha123", \
         "auto approve 가 분석 SHA 를 commit_id 로 결속하지 않음"
+    assert mock_review.await_args.kwargs.get("base_ref") == "main", "분석한 대상 브랜치도 함께 묶는다"
 
 
 @pytest.mark.asyncio

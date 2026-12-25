@@ -66,7 +66,7 @@ def _seed(factory) -> int:
         db.flush()
         analysis = Analysis(
             repo_id=repo.id, commit_sha="seamsha", pr_number=5,
-            score=85, grade="B", result={"score": 85},
+            score=85, grade="B", result={"score": 85, "pr_base_ref": "main"},
         )
         db.add(analysis)
         db.commit()
@@ -98,6 +98,7 @@ async def test_handle_gate_callback_real_db_claims_then_replay_skips(real_sessio
         # (준비도 감사 #8). 무만료 버튼을 몇 시간 뒤 눌러도 미분석 커밋에 APPROVE 부착 차단.
         assert mock_review.await_args.kwargs.get("commit_id") == "seamsha", \
             "semi-auto approve 가 분석 SHA 를 commit_id 로 결속하지 않음"
+        assert mock_review.await_args.kwargs.get("base_ref") == "main", "분석한 대상 브랜치도 함께 묶는다"
         with real_session_factory() as db:
             assert db.query(GateDecision).filter_by(analysis_id=analysis_id).count() == 1
 

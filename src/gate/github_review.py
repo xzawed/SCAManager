@@ -122,7 +122,7 @@ async def find_app_approvals(
     """이 앱이 붙인 승인(`APPROVAL_MARKER`)의 id — `except_sha` 에 붙인 것은 뺀다. 사람이 낸 것은 넣지 않는다.
     Ids of approvals this app posted, except those on `except_sha`; never one a person wrote."""
     reviews = await _marked_reviews(github_token, repo_full_name, pr_number, "APPROVED", APPROVAL_MARKER)
-    return [r["id"] for r in reviews if except_sha is None or r.get("commit_id") != except_sha]
+    return [r["id"] for r in reviews if r.get("commit_id") != except_sha]
 
 
 async def _marked_reviews(
