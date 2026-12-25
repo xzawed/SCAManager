@@ -129,6 +129,7 @@ async def review_code(  # pylint: disable=too-many-locals,too-many-return-statem
     enabled: bool = True,
     repo_id: int | None = None,
     effort: str | None = None,
+    patches_omitted: bool = False,
 ) -> AiReviewResult:
     """Claude API로 코드를 리뷰하고 점수를 반환한다. API key가 없으면 기본값 반환.
 
@@ -143,6 +144,11 @@ async def review_code(  # pylint: disable=too-many-locals,too-many-return-statem
     C1 Phase 3 T3.2 — repo_id is for cost attribution (forwarded to log_claude_api_call
     as-is). None when the caller couldn't obtain it (missing attribution is fail-safe,
     not an error).
+
+    patches_omitted — GitHub 이 diff 를 빼고 준 파일이 있다. `patches` 에는 없으므로 여기서만 알 수 있고, 리뷰가
+    끝까지 가도(전부 빠져 볼 것이 없어도) `truncated` 로 남긴다.
+    patches_omitted: some files' diffs were never delivered; the result is marked `truncated` even when the
+    review succeeds or nothing was left to review.
     """
     # 비용 제어 — 전역 kill-switch(AI_REVIEW_DISABLED) 또는 리포별 enabled=False 시
     # API 호출 없이 disabled 반환. api_key 검사보다 우선(전역이 리포별·키부재보다 우선).
@@ -157,14 +163,14 @@ async def review_code(  # pylint: disable=too-many-locals,too-many-return-statem
     prompt, languages = build_review_prompt(commit_message, patches, language=language)
 
     if not prompt.strip():
-        return _default_result("empty_diff")
+        return _default_result("empty_diff", truncated=patches_omitted)
 
     # diff 유무 확인 — build_review_prompt가 diff_text를 포함하므로 "(없음)" 체크
     diff_text = "\n".join(
         f"--- {fname}\n{patch}" for fname, patch in patches
     )
     if not diff_text.strip():
-        return _default_result("empty_diff")
+        return _default_result("empty_diff", truncated=patches_omitted)
 
     # C22: 프롬프트에 들어가는 diff 가 MAX_DIFF_CHARS 로 잘렸는지 판정 (build_review_prompt 와 동일 길이 기준).
     # 잘렸다면 리뷰는 성공해도 일부만 보고 채점한 것이라 점수가 인플레될 수 있어 마커로 전파한다.
@@ -281,13 +287,13 @@ async def review_code(  # pylint: disable=too-many-locals,too-many-return-statem
                 "AI review truncated at max_tokens=%d (status=%s) — raise CLAUDE_REVIEW_MAX_TOKENS if frequent",
                 max_output_tokens, result.status,
             )
-        # C22: 절단 마커 — 파싱까지 성공(status=="success")한 경우에만 설정. parse_error 는
-        # ai_review_failed 가 차단을 담당하므로 truncated 는 False 유지(success 경로 한정 불변식).
-        # 입력 diff 절단(was_truncated, C22) + 출력 토큰 절단(output_truncated) 양쪽 OR 결합.
-        # C22: set the marker only on success (parse_error is handled by ai_review_failed).
-        # Combines input-diff truncation (was_truncated) and output-token truncation.
+        # C22: 절단 마커 — 응답을 받은 뒤에는 파싱까지 성공(status=="success")한 경우에만 설정. parse_error 는
+        # ai_review_failed 가 차단을 담당하므로 truncated 는 False 유지.
+        # 입력 diff 절단(was_truncated, C22) + 출력 토큰 절단(output_truncated) + 받지 못한 diff 를 OR 결합.
+        # C22: once a response arrives, set the marker only on success (ai_review_failed handles parse_error).
+        # Combines input-diff truncation, output-token truncation and diffs that never arrived.
         if result.status == "success":
-            result.truncated = was_truncated or output_truncated
+            result.truncated = was_truncated or output_truncated or patches_omitted
         return result
     except Exception as exc:  # pylint: disable=broad-exception-caught  # noqa: BLE001
         # anthropic/httpx 는 다양한 예외를 발생시킬 수 있음 — 모두 graceful fallback
@@ -549,6 +555,7 @@ def _default_result(
     error_request_id: str | None = None,
     error_retry_after: str | None = None,
     error_derived_cause: str | None = None,
+    truncated: bool = False,
 ) -> AiReviewResult:
     """API key 없음, 빈 diff, 또는 오류 시 반환하는 중립적 기본값.
 
@@ -569,6 +576,7 @@ def _default_result(
         summary="",
         suggestions=[],
         status=reason,
+        truncated=truncated,
         error_type=error_type,
         error_status_code=error_status_code,
         error_vendor_type=error_vendor_type,

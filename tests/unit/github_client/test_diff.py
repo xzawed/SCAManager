@@ -239,3 +239,47 @@ def test_one_unreadable_file_does_not_drop_the_others():
     result = _collect_changed_files(repo, files, "abc123")
     assert [(r.filename, r.content, r.fetch_failed) for r in result] == [
         ("src/big.py", "", True), ("src/app.py", "import os\n", False)]
+
+
+# ── GitHub 이 빼고 준 patch / patches GitHub left out ─────────────────────────
+
+
+def _gh_file(filename, status="modified", changes=0, patch=None):
+    """GitHub 응답 그대로 만든 진짜 PyGithub `File` — 없는 `patch` 가 무엇으로 읽히는지는 흉내로 정하지 않는다."""
+    from github.File import File
+    raw = {"filename": filename, "status": status, "additions": changes, "deletions": 0, "changes": changes}
+    if patch is not None:
+        raw["patch"] = patch
+    return File(MagicMock(), {}, raw)
+
+
+_TEXT = _gh_file("a.py", changes=1, patch="@@ +1 @@")
+
+
+@pytest.mark.parametrize(("files", "total", "omitted"), [
+    ([_TEXT, _gh_file("big.lock", changes=4949)], 4950, ["big.lock"]),
+    ([_TEXT, _gh_file("late.py")], 60, ["late.py"]),
+    ([_TEXT, _gh_file("gone.py", status="removed")], 264, ["gone.py"]),
+    ([_TEXT, _gh_file("logo.png", status="added"), _gh_file("new.py", status="renamed")], 1, []),
+    ([_TEXT, _gh_file("pkg/__init__.py", status="added")], 1, []),
+    ([_TEXT], 1, []),
+], ids=["파일 하나가 너무 큼", "뒤쪽 파일은 줄 수까지 0", "지운 파일", "그림 · 이름만 바꿈", "빈 파일", "평범한 PR"])
+def test_files_whose_patch_github_left_out_are_marked(files, total, omitted):
+    """GitHub 은 큰 diff 에서 patch 를 빼고, 뒤쪽 파일은 줄 수도 0 으로 준다 — 전체 줄 수와 견줘야 보인다.
+
+    그림 · 이름만 바꾼 파일 · 빈 파일도 patch 가 없지만 전체 줄 수가 맞으면 빠진 것이 아니다.
+    GitHub drops patches from large diffs and zeroes the later files' counts; only the PR total reveals it.
+    Images, pure renames and empty files also lack a patch, but then the totals agree.
+    """
+    text = _content_file(type="file", encoding="base64", content=_b64(b"x = 1\n"))
+    for kind in ("pr", "push"):
+        with patch("src.github_client.diff.Github") as gh:
+            repo = gh.return_value.get_repo.return_value
+            repo.get_contents.return_value = text
+            pr = repo.get_pull.return_value
+            pr.get_files.return_value, pr.additions, pr.deletions = files, total, 0
+            commit = repo.get_commit.return_value
+            commit.files, commit.stats.total = files, total
+            got = get_pr_files("t", "o/r", 1) if kind == "pr" else get_push_files("t", "o/r", "abc")
+        assert [f.filename for f in got] == [f.filename for f in files]
+        assert [f.filename for f in got if f.patch_omitted] == omitted, kind
