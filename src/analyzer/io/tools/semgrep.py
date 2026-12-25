@@ -21,6 +21,8 @@ import shutil
 import subprocess  # nosec B404
 import tempfile
 import threading
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
@@ -78,8 +80,7 @@ def rules_config() -> Path:
     """semgrep `--config` 에 줄 경로 — 고정 룰을 JSON 한 파일로 묶은 것.
 
     semgrep 은 YAML 설정을 위치 정보와 함께 읽느라 느리다: 고정 룰 폴더를 그대로 주면 실행마다 약 10 초,
-    같은 룰을 JSON 으로 주면 약 2 초다(실측 · 결과 같음). 파일마다 semgrep 을 부르므로 이 차이가 파일 수만큼
-    곱해진다. 묶기에 실패하면 경고를 남기고 폴더를 준다 — 같은 룰이고 느릴 뿐이다.
+    같은 룰을 JSON 으로 주면 약 2 초다(실측 · 결과 같음). 묶기에 실패하면 경고를 남기고 폴더를 준다 — 같은 룰이고 느릴 뿐이다.
 
     semgrep parses YAML configs with position tracking and is slow: the vendored folder costs ~10 s per
     run, the same rules as JSON ~2 s (measured, same results). On failure it warns and falls back to the
@@ -190,6 +191,85 @@ def _fail(ctx, r, data=None, reason: str = "") -> RuntimeError:
     )
 
 
+def _scan(targets: list[str], *options: str) -> subprocess.CompletedProcess:
+    """고정한 룰로 대상들을 한 번에 훑는다 — 네트워크에 닿지 않는다(지표 · 판 확인 끔).
+    Scan the targets in one process with the vendored rules; no network (metrics and version check off).
+    """
+    return subprocess.run(  # nosec B603 B607
+        ["semgrep", "scan", f"--config={rules_config()}", "--json",
+         "--metrics=off", "--disable-version-check",
+         "--timeout", str(STATIC_ANALYSIS_TIMEOUT), *options, *targets],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+        # 폴더로 되돌아가면 비-ASCII 가 든 YAML 을 읽는다 — 로캘 인코딩(예: cp949)이면 semgrep 이 죽는다(실측 Windows)
+        # The folder fallback reads YAML with non-ASCII text; a non-UTF-8 locale encoding breaks semgrep.
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
+
+
+class SemgrepBatch:  # pylint: disable=too-few-public-methods
+    """한 분석의 파일들을 semgrep 한 번으로 훑고, 파일마다 제 몫의 출력을 내준다.
+
+    시간의 대부분은 시작 비용이라(실측: 1개 3.1초 · 40개 8.2초) 파일마다 띄우면 60초 기한이 약 11개에서 넘친다.
+    semgrep 이 처음 불릴 때 한 번 돈다 — semgrep 을 끈 저장소에서는 뜨지 않는다. 출력을 믿을 수 없거나 그 파일을 훑지
+    않았으면 `None` 을 내고, 부른 쪽이 그 파일만 따로 돌린다. 판정은 `_SemgrepAnalyzer.run` 한 곳에만 있다.
+
+    One semgrep process for all files of an analysis; each file gets its share of the output. Start-up dominates the
+    cost (measured). Lazy, so a repo that disabled semgrep never starts it. Returns None when the output cannot be
+    trusted or the file was not scanned, and the caller then runs that file alone; all verdicts stay in `run`.
+    """
+
+    def __init__(self, contexts: Callable[[], list[AnalyzeContext]]) -> None:
+        self._contexts = contexts
+        self._outputs: dict[tuple[str, str], subprocess.CompletedProcess] | None = None
+
+    def output_for(self, ctx: AnalyzeContext) -> subprocess.CompletedProcess | None:
+        """이 파일 몫의 semgrep 출력 — 없으면 None. / This file's share of the output, or None."""
+        if self._outputs is None:
+            self._outputs = {}  # 실패해도 다시 시도하지 않는다 / a failed batch is not retried
+            try:
+                self._outputs = self._run()
+            except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+                logger.warning("semgrep batch unusable, running it file by file: %s", exc)
+        return self._outputs.get((ctx.filename, ctx.content))
+
+    def _run(self) -> dict[tuple[str, str], subprocess.CompletedProcess]:
+        contexts = [c for c in self._contexts() if _ANALYZER.supports(c)]
+        if len(contexts) < 2:
+            return {}
+        with tempfile.TemporaryDirectory() as root:
+            targets: dict[str, AnalyzeContext] = {}
+            for index, ctx in enumerate(contexts):
+                folder = Path(root) / str(index)
+                folder.mkdir()
+                path = folder / ctx.tmp_path
+                path.write_text(ctx.content, encoding="utf-8")
+                targets[str(path)] = ctx
+            # 코어가 많은 서버에서도 메모리가 늘지 않게 동시 작업 수를 묶는다 / bound the memory on many-core hosts
+            r = _scan(list(targets), "--jobs", "2")
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+        if not isinstance(data, dict):
+            raise ValueError(f"exit={r.returncode}, no usable JSON")
+        paths = data.get("paths")
+        scanned = Counter(paths["scanned"] if isinstance(paths, dict) else [])
+        results = data["results"]
+        if any(item["path"] not in targets for item in results):
+            raise ValueError("a finding names no file of this analysis")
+        shares = {}
+        for path, ctx in targets.items():
+            if not scanned[path]:
+                continue
+            share = {
+                "results": [item for item in results if item["path"] == path],
+                # 어느 파일인지 적히지 않은 오류는 모든 파일의 것으로 본다 / an error naming no known file counts for all
+                "errors": [e for e in _errors(data) if not isinstance(e, dict) or e.get("path") == path
+                           or e.get("path") not in targets],
+                "paths": {"scanned": [path]},
+            }
+            shares[(ctx.filename, ctx.content)] = subprocess.CompletedProcess(r.args, 0, json.dumps(share), "")
+        return shares
+
+
 class _SemgrepAnalyzer:
     name = "semgrep"
     category = Category.CODE_QUALITY
@@ -241,16 +321,9 @@ class _SemgrepAnalyzer:
         Analyze with the vendored rules and return issues; no network (metrics and version check off).
         """
         try:
-            r = subprocess.run(  # nosec B603 B607
-                ["semgrep", "scan", f"--config={rules_config()}", "--json",
-                 "--metrics=off", "--disable-version-check",
-                 "--timeout", str(STATIC_ANALYSIS_TIMEOUT), ctx.tmp_path],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
-                # 폴더로 되돌아가면 비-ASCII 가 든 YAML 을 읽는다 — 로캘 인코딩(예: cp949)이면 semgrep 이 죽는다(실측 Windows)
-                # The folder fallback reads YAML with non-ASCII text; a non-UTF-8 locale encoding breaks semgrep.
-                env={**os.environ, "PYTHONUTF8": "1"},
-            )
+            r = ctx.batch.output_for(ctx) if ctx.batch is not None else None
+            if r is None:
+                r = _scan([ctx.tmp_path])
             # 🔴 stdout 이 JSON 이 아니면 semgrep 이 **분석하지 않은** 것이다.
             # `--json` 의 정상 «이슈 없음» 도 `{"results": []}` 라 `{` 로 시작한다 —
             # 비-`{` 가 정당한 «이슈 0건» 인 경우는 없다.
@@ -318,8 +391,11 @@ class _SemgrepAnalyzer:
             return []
 
 
+_ANALYZER = _SemgrepAnalyzer()
+
+
 def _register_semgrep_analyzers() -> None:
-    register(_SemgrepAnalyzer())
+    register(_ANALYZER)
 
 
 _register_semgrep_analyzers()
