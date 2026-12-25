@@ -31,6 +31,7 @@ client = TestClient(app)
 
 def _ctx(db_mock):
     ctx = MagicMock()
+    db_mock.execute.return_value.one.return_value = (0.0, 0)  # 이번 달 비용 합 — 기록 없음
     ctx.__enter__ = MagicMock(return_value=db_mock)
     ctx.__exit__ = MagicMock(return_value=False)
     return ctx

@@ -5742,11 +5742,11 @@ def test_all_text_meets_aa_in_arms_after_history_builds_up(
 def test_monthly_cost_arm_opens_after_the_session_crosses_a_utc_month(admin_page, base_url, fresh_user):
     """🔴 세션이 UTC 달 경계를 넘어도 «이번 달 비용» 팔이 열린다.
 
-    `fresh_user` 는 시드 시각의 달에 첫 분석을 심고, 리포 상세는 요청 시각의 달을 센다 — 경계를 넘은 세션은
+    `fresh_user` 는 시드 시각의 달에 첫 리뷰의 비용 기록을 심고, 리포 상세는 요청 시각의 달을 센다 — 경계를 넘은 세션은
     그 행이 «지난달» 에 있는 상태다. 그 상태를 만들어 같은 화면을 두 번 연다: 그대로 연 화면은 팔이 **닫혀야**
     하고(계기가 그 상태를 본다는 대조군), `keep_fresh_analysis_in_this_month` 를 거친 화면은 **열려야** 한다.
     행의 원래 시각은 끝에 되돌린다.
-    A session that crossed a UTC month leaves the fresh analysis in last month: the page must show the
+    A session that crossed a UTC month leaves that cost row in last month: the page must show the
     arm closed as-is (control) and open after the re-anchor. The original timestamp is restored.
     """
     from datetime import datetime, timedelta, timezone  # noqa: PLC0415
@@ -5754,7 +5754,7 @@ def test_monthly_cost_arm_opens_after_the_session_crosses_a_utc_month(admin_page
     from sqlalchemy import create_engine  # noqa: PLC0415
     from sqlalchemy.orm import Session  # noqa: PLC0415
 
-    from src.models.analysis import Analysis  # noqa: PLC0415
+    from src.models.claude_api_call import ClaudeApiCall  # noqa: PLC0415
     from src.models.repository import Repository  # noqa: PLC0415
 
     path, (user_id, login), opened = _HISTORY_ARMS["repo-detail-monthly-cost"]
@@ -5763,7 +5763,7 @@ def test_monthly_cost_arm_opens_after_the_session_crosses_a_utc_month(admin_page
 
     def set_created_at(value):
         with Session(engine) as db:
-            row = db.query(Analysis).join(Repository).filter(
+            row = db.query(ClaudeApiCall).join(Repository, ClaudeApiCall.repo_id == Repository.id).filter(
                 Repository.full_name == FRESH_FIRST_REPO).one()
             before = row.created_at
             row.created_at = value
@@ -5784,8 +5784,8 @@ def test_monthly_cost_arm_opens_after_the_session_crosses_a_utc_month(admin_page
         set_created_at(original)
         engine.dispose()
 
-    assert not closed_as_seeded, "지난달로 밀린 분석인데 팔이 열렸다 — 계기가 달 경계를 못 본다"
-    assert moved, "지난달 분석을 옮기지 않았다"
+    assert not closed_as_seeded, "지난달로 밀린 비용 기록인데 팔이 열렸다 — 계기가 달 경계를 못 본다"
+    assert moved, "지난달 비용 기록을 옮기지 않았다"
     assert open_after_move, "이번 달로 옮긴 뒤에도 «이번 달 비용» 팔이 닫혀 있다"
 
 

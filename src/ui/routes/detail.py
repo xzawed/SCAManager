@@ -13,12 +13,12 @@ from sqlalchemy.orm import Session
 from src.auth.session import CurrentUser, require_login
 from src.database import SessionLocal
 from src.models.analysis import Analysis
-from src.repositories import analysis_feedback_repo
+from src.repositories import analysis_feedback_repo, claude_api_cost_repo
 from src.services.issue_registration_service import (
     make_ai_issue_key,
     make_static_issue_key,
 )
-from src.shared.claude_metrics import estimate_claude_cost_usd
+from src.shared.time_utils import to_naive_utc
 from src.ui._helpers import get_accessible_repo, get_locale, templates
 
 router = APIRouter()
@@ -65,29 +65,6 @@ def annotate_issue_keys(result: dict) -> dict:
         annotated["ai_issue_keys"] = [make_ai_issue_key(str(s)) for s in suggestions]
 
     return annotated
-
-
-def _calc_monthly_cost(rows: list) -> float:
-    """분석 행 목록에서 Anthropic API 예상 비용(USD)을 계산한다.
-
-    Calculate estimated Anthropic API cost (USD) from a list of analysis rows.
-    입력: (review_model, input_tokens, output_tokens) 튜플 목록
-    Input: list of (review_model, input_tokens, output_tokens) tuples.
-
-    🔴 요율은 비용 «기록» 경로와 같은 함수에서 얻는다. 화면이 요율표를 따로 들고 있을 때
-    카탈로그에서 내린 `claude-opus-4-7` 이 화면에선 기본 요율($2/$10), DB 에선 계열 요율
-    ($5/$25)로 매겨져 2.5× 갈렸다(회고 2026-09-16 P1-4).
-    Rates come from the recording path's own function — a separate table drifted 2.5×.
-    """
-    total = sum(
-        estimate_claude_cost_usd(
-            model=row.review_model or "",
-            input_tokens=row.input_tokens or 0,
-            output_tokens=row.output_tokens or 0,
-        )
-        for row in rows
-    )
-    return round(total, 4)
 
 
 class FeedbackRequest(BaseModel):
@@ -261,21 +238,10 @@ def repo_detail(  # pylint: disable=too-many-positional-arguments
         # 이번 달 비용 계산 (매월 1일 00:00 UTC ~ 말일 23:59 UTC 기준)
         # Monthly cost calculation (1st 00:00 UTC to last day of month)
         now = datetime.now(timezone.utc)
-        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        monthly_analyses = (
-            db.query(Analysis.review_model, Analysis.input_tokens, Analysis.output_tokens)
-            .filter(
-                Analysis.repo_id == repo.id,
-                Analysis.created_at >= month_start,
-                Analysis.input_tokens.isnot(None),
-            )
-            .all()
-        )
-        monthly_cost_usd = _calc_monthly_cost(monthly_analyses)
-        monthly_token_count = sum(
-            (row.input_tokens or 0) + (row.output_tokens or 0)
-            for row in monthly_analyses
-        )
+        month_start = to_naive_utc(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+        # 호출마다 남는 비용 기록을 더한다 — 분석 행은 같은 커밋을 다시 분석하면 교체돼 앞 리뷰의 토큰을 잃는다.
+        # Sum the per-call cost rows; a replaced analysis row loses the earlier review's tokens.
+        monthly = claude_api_cost_repo.repo_review_totals(db, repo_id=repo.id, since=month_start)
 
     return templates.TemplateResponse(request, "repo_detail.html", {
         "repo_name": repo_name, "repo_id": repo.id, "analyses": analyses_data,
@@ -284,7 +250,7 @@ def repo_detail(  # pylint: disable=too-many-positional-arguments
         "hook_installed": bool(hook_installed),
         "current_user": current_user,
         "locale": get_locale(request),
-        "monthly_cost_usd": monthly_cost_usd,
-        "monthly_token_count": monthly_token_count,
+        "monthly_cost_usd": monthly["cost_usd"],
+        "monthly_token_count": monthly["tokens"],
         "monthly_cost_month": now.strftime("%Y-%m"),
     })
