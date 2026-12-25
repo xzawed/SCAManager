@@ -262,6 +262,10 @@ def _skipped_titles(run, head: str, checks) -> dict[tuple[str, str], str]:
     return {key: found.pop() for key, found in titles.items() if len(found) == 1}
 
 
+# 이름을 적는 건너뛴 검사의 수 — 많으면 나머지는 개수만 / how many skipped checks are named; the rest are counted
+_NAMED_SKIPS = 5
+
+
 def _check_tally(state: dict) -> str:
     """검사 수 — 통과와 건너뜀을 나누고, 건너뛴 것은 이름(과 제목)을 적는다. 건너뜀은 «검토해서 문제없음» 이 아니다.
     Passed and skipped counted apart; skipped ones are named, since a skip is not a clean review."""
@@ -273,9 +277,11 @@ def _check_tally(state: dict) -> str:
         return line
     titles = state.get("skipped_titles") or {}
     named = []
-    for key in skipped:
+    for key in skipped[:_NAMED_SKIPS]:
         label = _outside_text(key[0]) or "이름을 적지 않음"
         named.append(f"{label} — {titles[key]}" if titles.get(key) else label)
+    if len(skipped) > _NAMED_SKIPS:
+        named.append(f"외 {len(skipped) - _NAMED_SKIPS}개")
     counted = f"{line} · 건너뜀 {len(skipped)}개"
     detailed = f"{counted}({' · '.join(named)})"
     # 조각마다 깨끗해도 이어 붙이면 걸릴 수 있다 — 완성된 줄로 다시 잰다 / clean fragments can still trip once joined

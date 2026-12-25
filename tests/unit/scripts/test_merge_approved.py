@@ -684,6 +684,14 @@ def test_a_very_long_check_name_is_cut():
     assert len(_tally_lines(_Fake(checks=checks))[1]) < 200
 
 
+@pytest.mark.parametrize("count,tail", [(5, "job 4)"), (6, "job 4 · 외 1개)"), (900, "job 4 · 외 895개)")])
+def test_many_skipped_checks_are_named_up_to_a_limit(count, tail):
+    """건너뛴 검사가 많아도 한 줄이 길어져 댓글 올리기가 막히지 않는다 — 다섯까지 적고 나머지는 수로 적는다."""
+    skipped = [dict(_GREEN[2], name=f"job {i}") for i in range(count)]
+    for line in _tally_lines(_Fake(checks=[*(dict(c) for c in _GREEN[:2]), *skipped])):
+        assert f"건너뜀 {count}개(job 0 · job 1" in line and tail in line and len(line) < 200, line
+
+
 def test_all_passed_says_nothing_about_skips():
     passed = [dict(c, bucket="pass") for c in _GREEN]
     for line in _tally_lines(_Fake(checks=passed)):
