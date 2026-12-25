@@ -163,6 +163,7 @@ async def test_pr_synchronize_calls_abandon_stale():
             repo_full_name="owner/repo",
             pr_number=42,
             current_sha="new_sha_789",
+            reason="sha_drift",
         )
 
 

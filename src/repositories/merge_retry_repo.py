@@ -279,6 +279,14 @@ def enqueue_or_bump(  # pylint: disable=too-many-arguments,too-many-locals
     return EnqueueResult(row=new_row, is_first_deferral=True)
 
 
+def holds_claim(db: Session, row_id: int, claim_token: str | None) -> bool:
+    """집어 든 행이 아직 대기 중이고 내 것인가 — 그사이 취소되거나 다른 워커가 가져갔으면 False.
+    Is the claimed row still pending and still ours? False once it was cancelled or reclaimed.
+    """
+    current = db.query(MergeRetryQueue.status, MergeRetryQueue.claim_token).filter_by(id=row_id).one_or_none()
+    return current is not None and tuple(current) == ("pending", claim_token)
+
+
 def claim_batch(
     db: Session,
     *,
@@ -521,7 +529,7 @@ def abandon_stale_for_pr(
     *,
     repo_full_name: str,
     pr_number: int,
-    current_sha: str,
+    current_sha: str | None,
     reason: str = "sha_drift",
     now: datetime | None = None,
 ) -> int:
@@ -530,6 +538,8 @@ def abandon_stale_for_pr(
 
     (repo_full_name, pr_number) 기준으로 commit_sha != current_sha 인 pending 행 모두 처리.
     Updates all pending rows for (repo, pr_number) where commit_sha != current_sha.
+    current_sha=None 이면 SHA 를 가리지 않고 모두 처리한다 — 대상 브랜치가 바뀌면 같은 SHA 의 점수도 낡는다.
+    With current_sha=None every pending row goes: a new base outdates the score of the same SHA too.
     포기 처리된 행 수를 반환한다.
     Returns count of rows abandoned.
     """
@@ -537,16 +547,14 @@ def abandon_stale_for_pr(
 
     # 이전 SHA 의 pending 행 조회
     # Query pending rows with old SHA.
-    stale_rows = (
-        db.query(MergeRetryQueue)
-        .filter(
-            MergeRetryQueue.repo_full_name == repo_full_name,
-            MergeRetryQueue.pr_number == pr_number,
-            MergeRetryQueue.status == "pending",
-            MergeRetryQueue.commit_sha != current_sha,
-        )
-        .all()
+    query = db.query(MergeRetryQueue).filter(
+        MergeRetryQueue.repo_full_name == repo_full_name,
+        MergeRetryQueue.pr_number == pr_number,
+        MergeRetryQueue.status == "pending",
     )
+    if current_sha is not None:
+        query = query.filter(MergeRetryQueue.commit_sha != current_sha)
+    stale_rows = query.all()
 
     for row in stale_rows:
         row.status = "abandoned"

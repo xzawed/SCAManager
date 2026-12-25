@@ -24,11 +24,14 @@ from src.scorer.reliability import score_is_unreliable
 from src.models.repository import Repository
 from src.models.analysis import Analysis
 from src.gate.engine import run_gate_check
+from src.gate.merge_reasons import BASE_CHANGED
 from src.config_manager.manager import get_repo_config
 # src.notifier 임포트 시 각 채널 모듈이 자동으로 REGISTRY 에 등록됨
 import src.notifier  # noqa: F401 — 자동 등록 트리거  # pylint: disable=unused-import
 from src.notifier.registry import NotifyContext, REGISTRY
-from src.repositories import repository_repo, analysis_repo, analysis_attempt_repo
+from src.repositories import (
+    analysis_attempt_repo, analysis_repo, gate_decision_repo, merge_retry_repo, repository_repo,
+)
 from src.shared.http_client import HTTPX_SEND_ERRORS
 from src.shared.off_loop import run_blocking
 
@@ -57,6 +60,11 @@ class _AnalysisSaveParams:  # pylint: disable=too-many-instance-attributes
     # 정적분석 타임아웃 등 불완전 분석 여부 — True 시 result 에 마커 + auto-merge 차단
     # Static analysis incomplete (e.g. timeout) — when True, marks result + blocks auto-merge
     static_incomplete: bool = False
+    # PR 의 대상 브랜치가 바뀌어 다시 하는 분석인가 / reanalysis because the PR's base branch changed
+    base_changed: bool = False
+    # 분석을 시작할 때 PR 의 대상 브랜치 — 머지는 이것과 지금 대상을 견준다
+    # The PR's base branch when the analysis started; merging compares it with the live one
+    pr_base_ref: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +465,13 @@ def _extract_event_metadata(event: str, data: dict) -> tuple[str, str, str, int 
     return repo_name, commit_sha, commit_message, pr_number
 
 
+def is_base_change(data: dict) -> bool:
+    """PR 의 대상 브랜치를 바꾼 이벤트인가 — 제목 · 본문만 고친 `edited` 는 아니다.
+    Did this event change the PR's base branch? An `edited` that only touches the title or body did not.
+    """
+    return data.get("action") == "edited" and bool((data.get("changes") or {}).get("base"))
+
+
 def _is_blank_sha(sha: str) -> bool:
     """SHA 가 비었거나 all-zeros 인지 판정 (브랜치/태그 삭제 push 의 GitHub zero-SHA).
     True if the SHA is empty or all-zeros (GitHub's zero-SHA for branch/tag-delete pushes).
@@ -570,23 +585,28 @@ def _is_cli_only(analysis: Analysis) -> bool:
     return result.get("source") == "cli"
 
 
-def _yields_to(analysis: Analysis, pr_number: int | None) -> bool:
+def _yields_to(analysis: Analysis, pr_number: int | None, base_changed: bool = False) -> bool:
     """이 행이 지금 이벤트의 분석에 자리를 내주는가 — 저장된 분석이 이벤트보다 좁게 봤는가.
 
     CLI 훅 행은 정적분석을 돌리지 않았으므로 언제나 내준다. PR 이벤트에는 PR 을 본 적 없는 행도 내준다:
     push 분석은 head 커밋 하나만 보므로 그 결과로 게이트하면 나머지 커밋을 보지 않은 채 승인 · 머지된다.
     커밋이 하나인 PR 도 예외가 아니다 — 커밋 조회는 파일 300개에서 잘린다.
-    이미 어느 PR 이 쓴 행은 내주지 않는다(first-writer-wins).
+    이미 어느 PR 이 쓴 행은 내주지 않는다(first-writer-wins). 그 PR 자신의 대상 브랜치가 바뀐 때만 예외다 —
+    head 가 같아도 PR 의 diff 와 머지될 곳이 달라져 예전 판정이 맞지 않는다.
     🔴 dedup 예외와 교체 판정의 단일 출처다 — 갈라지면 다시 한 분석이 매번 버려지거나 두 번 게이트된다.
     Does the stored row cover less than this event? CLI rows always yield; a row no PR has claimed yields to a
-    PR event, because a push analysis sees only the head commit. Rows claimed by a PR never yield. Single source
-    for both the dedup exception and the supersede decision.
+    PR event, because a push analysis sees only the head commit. Rows claimed by a PR yield only to that same PR
+    when its base branch changed. Single source for both the dedup exception and the supersede decision.
     """
-    return _is_cli_only(analysis) or (pr_number is not None and analysis.pr_number is None)
+    if _is_cli_only(analysis):
+        return True
+    return pr_number is not None and (
+        analysis.pr_number is None or (base_changed and analysis.pr_number == pr_number)
+    )
 
 
 def _ensure_repo(
-    db: Session, repo_name: str, commit_sha: str, pr_number: int | None = None
+    db: Session, repo_name: str, commit_sha: str, pr_number: int | None = None, base_changed: bool = False,
 ) -> tuple[Repository, str] | None:
     """리포를 조회·등록하고 owner token을 결정한다. SHA 중복이면 None을 반환한다.
 
@@ -629,7 +649,7 @@ def _ensure_repo(
     if repo.owner and repo.owner.plaintext_token:
         owner_token = repo.owner.plaintext_token
     existing = analysis_repo.find_by_sha(db, commit_sha, repo.id)
-    if existing is not None and not _yields_to(existing, pr_number):
+    if existing is not None and not _yields_to(existing, pr_number, base_changed):
         if pr_number is not None and existing.pr_number != pr_number:
             # 같은 head SHA 를 두 PR 이 쓰면 먼저 온 쪽만 게이트한다 — 뒤의 PR 은 판정 없이 남는다.
             # Two PRs on one head SHA: only the first is gated.
@@ -651,7 +671,7 @@ def _claim_and_supersede(
     """더 좁게 본 행을 원자적으로 claim 해 이번 분석으로 **제자리 교체**한다. 패배 시 None.
 
     돌려주는 값은 (행, 이미 알렸는가) — push 분석은 저장하며 스스로 알렸으므로 교체한 쪽은 다시 알리지 않는다.
-    CLI 훅 행은 알린 적이 없다.
+    CLI 훅 행은 알린 적이 없고, 대상 브랜치가 바뀐 PR 은 새로 알린다.
     Atomically claim a narrower row and supersede it in place; None when the race is lost. The flag says whether
     the replaced analysis already sent its own notifications (a push did, a CLI-hook row did not).
 
@@ -683,10 +703,15 @@ def _claim_and_supersede(
         .with_for_update()
         .one_or_none()
     )
-    if locked is None or not _yields_to(locked, params.pr_number):
+    if locked is None or not _yields_to(locked, params.pr_number, params.base_changed):
         logger.info("supersede lost the race (sha=%s) — skipping duplicate gate/notify", params.commit_sha)
         return None
-    already_notified = not _is_cli_only(locked)
+    # 대상이 바뀐 PR 의 새 판정은 다시 알린다 — 앞서 알린 것은 예전 대상의 점수다.
+    # A new base means a new verdict worth announcing; the earlier notice was about the old base.
+    rejudged = params.base_changed and locked.pr_number == params.pr_number
+    already_notified = not _is_cli_only(locked) and not rejudged
+    if rejudged:
+        gate_decision_repo.discard(db, locked.id)
     ai = params.ai_review
     locked.commit_message = params.commit_message
     if params.pr_number is not None:
@@ -706,9 +731,16 @@ def _claim_and_supersede(
     locked.review_model = getattr(ai, "used_model", None)
     locked.input_tokens = getattr(ai, "input_tokens", None) or None
     locked.output_tokens = getattr(ai, "output_tokens", None) or None
+    if rejudged:
+        # 예전 대상으로 돌던 분석이 그사이 예약한 머지까지 취소한다 — 웹훅이 취소한 뒤에 들어온 것이다.
+        # 🔴 커밋 앞에 둔다: 교체와 취소가 한 트랜잭션이어야 새 분석을 가리키는 옛 점수의 행이 보이지 않는다.
+        # Also cancel a merge queued meanwhile for the old base. Before the commit, so both land in one transaction
+        # and no old-score row is ever visible next to the new analysis.
+        merge_retry_repo.abandon_stale_for_pr(
+            db, repo_full_name=params.repo_name, pr_number=params.pr_number, current_sha=None, reason=BASE_CHANGED)
     db.commit()
     logger.info(
-        "Superseded a narrower analysis with a full one (sha=%s, id=%d)",
+        "Superseded a stored analysis (sha=%s, id=%d)",
         params.commit_sha, locked.id,
     )
     return locked, already_notified
@@ -734,7 +766,7 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
     # 멱등성 재확인 — 동시 Webhook 전달로 인한 중복 Analysis 삽입 방지 (TOCTOU 완화)
     # Idempotency re-check — defends against concurrent webhooks racing past the first dedup.
     existing = analysis_repo.find_by_sha(db, params.commit_sha, repo.id)
-    if existing is not None and not _yields_to(existing, params.pr_number):
+    if existing is not None and not _yields_to(existing, params.pr_number, params.base_changed):
         logger.info("Commit %s already saved (concurrent insert detected), skipping", params.commit_sha)
         return None, None, None
     result_dict = build_analysis_result_dict(
@@ -746,6 +778,8 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
     # auto-merge; also persisted on the Analysis row for observability.
     if params.static_incomplete:
         result_dict["static_analysis_incomplete"] = True
+    if params.pr_base_ref:
+        result_dict["pr_base_ref"] = params.pr_base_ref
     ai = params.ai_review
     # AI genuine 실패(#25/#814) 시에만 score/grade NULL 저장 → 집계 오염 차단(쿼리 변경 0).
     # 입력-diff 절단은 NULL 제외(점수 유지)·예외(no_api_key/empty_diff)는 _persisted_score_is_unreliable 도크스트링 참조.
@@ -775,7 +809,7 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
         # Blocked by the unique constraint: supersede the stored row if it is narrower, otherwise step back.
         claimed = (
             _claim_and_supersede(db, analysis, params, result_dict, _null_persist)
-            if _yields_to(analysis, params.pr_number) else None
+            if _yields_to(analysis, params.pr_number, params.base_changed) else None
         )
         if claimed is None:
             logger.info("Commit %s already saved by another run — skipping gate/notify", params.commit_sha)
@@ -1060,6 +1094,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
     try:
         with stage_timer("pipeline_total", event=event):
             repo_name, commit_sha, commit_message, pr_number = _extract_event_metadata(event, data)
+            base_changed = is_base_change(data)
             # user-controlled webhook 입력이므로 로그 인젝션 방어 (CLAUDE.md 규약)
             repo_log = sanitize_for_log(repo_name)
             pr_head_ref = _extract_pr_head_ref(event, data)
@@ -1076,7 +1111,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 return
 
             with SessionLocal() as db:
-                ensure_result = _ensure_repo(db, repo_name, commit_sha, pr_number)
+                ensure_result = _ensure_repo(db, repo_name, commit_sha, pr_number, base_changed)
                 if ensure_result is None:
                     # 기다리기 전에 남긴 흔적도 지운다. / Clear a before-wait breadcrumb too.
                     _clear_trace_of_analyzed_commit(repo_name, commit_sha)
@@ -1212,6 +1247,8 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     score_result=score_result,
                     author_login=_extract_author_login(event, data),
                     static_incomplete=static_timed_out,
+                    base_changed=base_changed,
+                    pr_base_ref=((data.get("pull_request") or {}).get("base") or {}).get("ref"),
                 )
                 with SessionLocal() as db:
                     repo_config, analysis_id, result_dict = await _save_and_gate(db, save_params)

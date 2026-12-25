@@ -47,6 +47,10 @@ DEFERRED = "deferred"
 ALREADY_MERGED = "already_merged"
 # force-push 로 커밋 SHA 변경됨 / Commit SHA changed due to force-push
 SHA_DRIFT = "sha_drift"
+# 분석한 뒤 PR 의 대상 브랜치가 바뀜 / the PR's base branch changed after the analysis
+BASE_CHANGED = "base_changed"
+# 지금 대상 브랜치를 읽지 못함 — 잠시 뒤 다시 본다 / the live base could not be read; look again later
+BASE_UNREADABLE = "base_unreadable"
 
 # 민감 경로(인증·마이그레이션·CI 워크플로) 포함 → 사람 검토 전까지 자동 머지 보류 (B6-a).
 # Sensitive paths present → hold auto-merge until a human reviews (B6-a).
@@ -78,7 +82,7 @@ CONFIG_CHANGED = "config_changed"
 # `blocked` conflates "required checks still running" with "rule cannot be satisfied".
 # Treat it as waitable here; `should_retry` confirms only while CI is actually running.
 _RETRIABLE_TAGS: frozenset[str] = frozenset(
-    {UNSTABLE_CI, UNKNOWN_STATE_TIMEOUT, BRANCH_PROTECTION_BLOCKED}
+    {UNSTABLE_CI, UNKNOWN_STATE_TIMEOUT, BRANCH_PROTECTION_BLOCKED, BASE_UNREADABLE}
 )
 
 

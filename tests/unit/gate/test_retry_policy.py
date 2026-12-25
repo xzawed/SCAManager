@@ -329,3 +329,9 @@ def test_naive_now_still_works_unchanged():
     created = datetime(2026, 4, 25, 11, 0, 0)
     row = _FakeRow(created_at=created)
     assert is_expired(row, now=datetime(2026, 4, 26, 12, 0, 0)) is True
+
+
+@pytest.mark.parametrize("ci_status, retry", [("running", True), ("passed", True), ("unknown", True), ("failed", False)])
+def test_an_unreadable_base_waits_unless_ci_failed(ci_status, retry):
+    """대상 브랜치를 읽지 못한 것은 머지 실패가 아니다 — CI 가 실패로 끝난 때만 그만둔다."""
+    assert should_retry("base_unreadable", ci_status) is retry

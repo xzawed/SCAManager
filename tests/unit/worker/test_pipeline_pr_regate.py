@@ -8,7 +8,7 @@ supersedes it in place, gates once, and does not notify again.
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event as sa_event, text
 from sqlalchemy.orm import sessionmaker
 
 # DB Base 및 ORM 모델 import (conftest.py가 환경변수 주입 후 실행)
@@ -358,3 +358,123 @@ async def test_scenario_c_same_sha_same_pr_number_skips_gate(
     # Then: Analysis.pr_number는 그대로 42여야 한다
     sqlite_db.refresh(existing_analysis)
     assert existing_analysis.pr_number == 42
+
+
+# ---------------------------------------------------------------------------
+# 시나리오 D: PR 의 대상 브랜치가 바뀐다 — head 는 그대로라 같은 SHA 로 다시 온다
+# Scenario D: the PR's base changes; the head SHA stays the same.
+# ---------------------------------------------------------------------------
+
+
+def _base_change(number=42):
+    return {**_event(number=number), "action": "edited", "changes": {"base": {"ref": {"from": "main"}}}}
+
+
+def _waiting_merge(db, analysis_id, pr_number=42):
+    from src.models.merge_retry import MergeRetryQueue
+    from src.repositories import merge_retry_repo
+    merge_retry_repo.enqueue_or_bump(
+        db, repo_full_name="owner/testrepo", pr_number=pr_number, commit_sha="abc123", analysis_id=analysis_id,
+        score=95, threshold_at_enqueue=75, notify_chat_id=None)
+    return db.query(MergeRetryQueue).filter_by(pr_number=pr_number).one()
+
+
+async def test_a_new_base_reanalyzes_and_replaces_the_old_verdict(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """같은 PR 이 쓴 행이라도 새 대상 기준으로 다시 분석해 교체한다 — 예전 결정과 대기 중인 머지는 남지 않는다."""
+    from src.models.gate_decision import GateDecision
+    row = _push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95})
+    sqlite_db.add(GateDecision(analysis_id=row.id, decision="approve", mode="manual", state="posted"))
+    sqlite_db.commit()
+    mine, other = _waiting_merge(sqlite_db, row.id), _waiting_merge(sqlite_db, row.id, pr_number=7)
+
+    gate, notify, pr_files = await _run(
+        sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result, ai=mock_ai_result)
+
+    pr_files.assert_called_once()
+    for r in (row, mine, other):
+        sqlite_db.refresh(r)
+    assert (row.pr_number, row.score, row.result["source"]) == (42, 78, "pr")
+    assert sqlite_db.query(GateDecision).count() == 0, "예전 대상에 내린 결정이 남으면 새 승인 단추가 «이미 결정됨» 으로 막힌다"
+    assert (mine.status, other.status) == ("abandoned", "pending")
+    gate.assert_awaited_once()
+    assert gate.await_args.kwargs["result"]["score"] == 78
+    notify.assert_called_once()
+
+
+async def test_a_new_base_wins_over_an_analysis_still_running_for_the_old_one(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """옛 대상으로 돌던 분석이 먼저 저장하고 머지를 예약해도, 새 대상의 결과가 마지막에 남는다."""
+    seen = []
+
+    def _old_run_finishes():
+        seen.append(_push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95}))
+        seen.append(_waiting_merge(sqlite_db, seen[0].id))
+
+    gate, _, _ = await _run(
+        sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result, ai=mock_ai_result,
+        during_review=_old_run_finishes)
+    row, waiting = seen
+    sqlite_db.refresh(row)
+    sqlite_db.refresh(waiting)
+    assert (row.score, waiting.status) == (78, "abandoned")
+    gate.assert_awaited_once()
+
+
+async def test_a_new_base_does_not_take_another_prs_row(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """다른 PR 이 쓴 행은 대상이 바뀌어도 뺏지 않는다."""
+    row = _push_row(sqlite_db, base_repo, pr_number=10, result={"source": "pr", "score": 95})
+    gate, _, pr_files = await _run(
+        sqlite_db, "pull_request", _base_change(number=11), files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    sqlite_db.refresh(row)
+    assert (row.pr_number, row.score) == (10, 95)
+    pr_files.assert_not_called()
+    gate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind, base", [("pull_request", "release"), ("push", None)])
+async def test_the_analysis_records_the_base_it_was_made_against(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, kind, base
+):
+    """머지는 이 값과 지금 대상을 견준다 — 게이트가 받는 결과와 저장된 행에 같은 값이 있어야 한다."""
+    data = _event()
+    data["pull_request"]["base"] = {"ref": "release"}
+    if kind == "push":
+        data = {"repository": {"full_name": "owner/testrepo"}, "after": "abc123",
+                "head_commit": {"id": "abc123", "message": "feat: x"}, "commits": []}
+    gate, _, _ = await _run(
+        sqlite_db, kind, data, files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    row = sqlite_db.query(Analysis).filter_by(commit_sha="abc123").one()
+    assert row.result.get("pr_base_ref") == base
+    if base:
+        assert gate.await_args.kwargs["result"]["pr_base_ref"] == base
+
+
+async def test_the_verdict_and_the_cancel_commit_together(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """교체된 분석이 보이는 순간 옛 머지 예약은 이미 취소돼 있어야 한다 — 따로 커밋하면 그 틈에 옛 점수로 머지된다."""
+    row = _push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95})
+    seen = []
+
+    def _queued_again():
+        seen.append(_waiting_merge(sqlite_db, row.id))
+        sa_event.listen(sqlite_db, "before_commit", _snapshot)
+
+    def _snapshot(session):
+        session.flush()
+        score, status = session.execute(text(
+            "SELECT a.score, q.status FROM analyses a JOIN merge_retry_queue q ON q.analysis_id = a.id")).one()
+        seen.append((score, status))
+
+    try:
+        await _run(sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result,
+                   ai=mock_ai_result, during_review=_queued_again)
+    finally:
+        sa_event.remove(sqlite_db, "before_commit", _snapshot)
+    assert (78, "abandoned") in seen
+    assert (78, "pending") not in seen

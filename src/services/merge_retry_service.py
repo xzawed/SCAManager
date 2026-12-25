@@ -35,7 +35,7 @@ from src.models.merge_retry import MergeRetryQueue
 from src.notifier._language import resolve_notification_language
 from src.notifier.merge_failure_issue import create_merge_failure_issue
 from src.notifier.telegram import telegram_post_message
-from src.repositories import merge_retry_repo, repository_repo, user_repo
+from src.repositories import analysis_repo, merge_retry_repo, repository_repo, user_repo
 from src.shared.http_client import get_http_client
 from src.gate import _merge_attempt_states as _states
 from src.shared.merge_metrics import log_merge_attempt
@@ -187,6 +187,8 @@ class _Preflight:
     cfg: RepoConfigData
     language: str
     config_changed: bool
+    # 분석한 대상 브랜치 — 남기지 않던 예전 분석이면 None / the base analysed against; None on older rows
+    base_ref: str | None = None
 
 
 def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int],
@@ -385,8 +387,10 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
         merge_retry_repo.mark_abandoned(
             db, view.id, reason=merge_reasons.CONFIG_CHANGED, expected_claim_token=tok,
         )
+    analysis = analysis_repo.find_by_id(db, view.analysis_id)
+    result = analysis.result if analysis is not None and isinstance(analysis.result, dict) else {}
     return _Preflight(view=view, claim_token=tok, token=token, cfg=cfg, language=language,
-                      config_changed=config_changed)
+                      config_changed=config_changed, base_ref=result.get("pr_base_ref"))
 
 
 def _settle_before_merge(
@@ -397,6 +401,11 @@ def _settle_before_merge(
     Record rows that end before the merge call (c) in a worker thread; True when the row is done.
     """
     view, tok, cfg = pre.view, pre.claim_token, pre.cfg
+    # 🔴 집어 든 뒤 취소된 행을 머지하지 않는다 — 분석 행은 제자리에서 교체되므로 아래 대상 비교만으로는 모른다.
+    # Never merge a row cancelled after the claim: its analysis is replaced in place, which the base check can't see.
+    if not merge_retry_repo.holds_claim(db, view.id, tok):
+        logger.info("merge retry: row %d was cancelled or reclaimed after the claim — skipping", view.id)
+        return True
     if pr_data is None:
         merge_retry_repo.release_claim(
             db, view.id, next_retry_at=to_naive_utc(now) + timedelta(seconds=30),
@@ -430,15 +439,20 @@ def _settle_before_merge(
     # head 키가 present-but-None 일 수 있어 `or {}` 정규화 (PR #124 패턴)
     # head key may be present-but-None — normalize with `or {}` (PR #124 pattern)
     head_sha = (pr_data.get("head") or {}).get("sha", "")
-    if head_sha and head_sha != view.commit_sha:
+    drift = merge_reasons.SHA_DRIFT if head_sha and head_sha != view.commit_sha else None
+    # 대상 브랜치도 같은 까닭으로 견준다 — 웹훅의 취소를 지나쳐 이미 집어 든 행이 여기 온다.
+    # The base is bound likewise: a row claimed before the webhook's cancel still ends here.
+    if drift is None and pre.base_ref and (pr_data.get("base") or {}).get("ref") != pre.base_ref:
+        drift = merge_reasons.BASE_CHANGED
+    if drift:
         # 🔴 종결 전 MergeAttempt 미러링 (회고 P2#17) — force-push 로 포기, live threshold(C11).
         log_merge_attempt(
             db, analysis_id=view.analysis_id, repo_name=view.repo_full_name,
             pr_number=view.pr_number, score=view.score,
-            threshold=cfg.merge_threshold, success=False, reason=merge_reasons.SHA_DRIFT,
+            threshold=cfg.merge_threshold, success=False, reason=drift,
         )
         merge_retry_repo.mark_abandoned(
-            db, view.id, reason=merge_reasons.SHA_DRIFT, expected_claim_token=tok,
+            db, view.id, reason=drift, expected_claim_token=tok,
         )
         counts["abandoned"] += 1
         return True

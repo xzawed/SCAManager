@@ -27,6 +27,14 @@ def find_by_analysis_id(db: Session, analysis_id: int) -> GateDecision | None:
     return db.query(GateDecision).filter_by(analysis_id=analysis_id).first()
 
 
+def discard(db: Session, analysis_id: int) -> None:
+    """이 분석에 내린 결정을 지운다 — 커밋은 호출부가 행 교체와 한 트랜잭션으로 한다.
+
+    Delete the decision made on this analysis; the caller commits it together with the row replacement.
+    """
+    db.query(GateDecision).filter_by(analysis_id=analysis_id).delete(synchronize_session=False)
+
+
 def claim_decision(
     db: Session,
     analysis_id: int,

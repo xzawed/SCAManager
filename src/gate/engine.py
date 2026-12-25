@@ -24,9 +24,12 @@ from src.gate.github_review import (
 )
 from src.gate import _merge_attempt_states as _states
 from src.gate.merge_failure_advisor import get_advice
-from src.gate.merge_reasons import is_retriable_tag, DEFERRED
+from src.gate.merge_reasons import BASE_UNREADABLE, DEFERRED, is_retriable_tag
 from src.gate.native_automerge import (
     PATH_NATIVE_ENABLE,
+    PATH_NO_ATTEMPT,
+    MergeOutcome,
+    disable_native_auto_merge,
     enable_or_fallback_with_path as native_enable_with_path,
 )
 from src.gate.retry_policy import parse_reason_tag, should_retry
@@ -34,7 +37,7 @@ from src.github_client.checks import get_ci_status, get_required_check_contexts
 from src.i18n.loader import get_text
 from src.notifier.merge_failure_issue import create_merge_failure_issue
 from src.notifier.telegram import telegram_post_message
-from src.repositories import merge_retry_repo
+from src.repositories import analysis_repo, merge_retry_repo
 from src.shared.log_safety import sanitize_for_log
 from src.shared.merge_metrics import log_merge_attempt
 from src.shared.http_client import HTTPX_SEND_ERRORS
@@ -96,6 +99,53 @@ async def run_gate_check(  # pylint: disable=too-many-positional-arguments
             )
 
 
+# 지금 대상 브랜치를 읽지 못해 머지를 미룬 결과 / the live base could not be read, so the merge waits
+_BASE_UNREADABLE = MergeOutcome(ok=False, reason=BASE_UNREADABLE, head_sha="", path=PATH_NO_ATTEMPT)
+
+
+async def _merge_into_analysed_base(
+    github_token: str, repo_name: str, pr_number: int, *, expected_sha: str | None, analysed_base: str | None,
+) -> MergeOutcome | None:
+    """PR 의 대상 브랜치가 분석한 때와 같을 때만 머지를 시도한다 — 바뀌었으면 None.
+
+    GitHub 의 머지 요청에는 head 의 `sha` 같은 대상 결속이 없어 직접 견준다. 확인과 요청 사이의 틈은 남는다.
+    바뀐 PR 은 `edited` 이벤트가 다시 분석해 스스로 게이트하므로 버려도 잃는 것이 없다. 조회에 실패하면 머지하지
+    않되 `BASE_UNREADABLE` 로 돌려줘 재시도로 넘긴다. `analysed_base` 를 모르는 예전 분석은 견주지 않는다.
+    Merge only while the PR still targets the base it was analysed against; None when it moved. GitHub offers no
+    base binding on merge, so a small gap remains. An unreadable base becomes a retriable outcome, not a drop.
+    """
+    if analysed_base:
+        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback="")
+        if not live:
+            return _BASE_UNREADABLE
+        if _base_moved(repo_name, pr_number, analysed_base, live):
+            return None
+    outcome = await native_enable_with_path(github_token, repo_name, pr_number, expected_sha=expected_sha)
+    if analysed_base and outcome.ok and outcome.path == PATH_NATIVE_ENABLE:
+        # 예약하는 사이 바뀌었으면 스스로 푼다 — 웹훅은 우리 기록이 생기기 전이라 풀지 못한다. 확인할 수 없거나 풀지
+        # 못하면 예약된 그대로 돌려준다: «머지 대기» 로 기록돼야 다음 대상 변경 때 웹훅이 풀 수 있다.
+        # Disarm it ourselves if the base moved meanwhile: the webhook ran before our record existed. If the base
+        # can't be confirmed, or disarming fails, return it as armed so the record lets a later base change cancel it.
+        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback=analysed_base)
+        if _base_moved(repo_name, pr_number, analysed_base, live):
+            if await disable_native_auto_merge(github_token, repo_name, pr_number):
+                return None
+            logger.error("could not cancel GitHub auto-merge after a base change (repo=%s, pr=%d)",
+                         sanitize_for_log(repo_name), pr_number)
+    return outcome
+
+
+def _base_moved(repo_name: str, pr_number: int, analysed_base: str, live: str) -> bool:
+    """대상 브랜치가 분석한 때와 다르면 남기고 True / log and return True when the base differs."""
+    if live == analysed_base:
+        return False
+    logger.warning(
+        "PR base changed since analysis — auto-merge 차단 (repo=%s, pr=%d, analyzed=%s, live=%s)",
+        sanitize_for_log(repo_name), pr_number, sanitize_for_log(analysed_base), sanitize_for_log(live),
+    )
+    return True
+
+
 async def _run_auto_merge(  # pylint: disable=too-many-arguments,too-many-locals
     config: RepoConfigData,
     github_token: str,
@@ -142,17 +192,18 @@ async def _run_auto_merge(  # pylint: disable=too-many-arguments,too-many-locals
         result=result or {}, score=score, merge_threshold=config.merge_threshold,
     ):
         return
+    analysed_base = (result or {}).get("pr_base_ref")
     with SessionLocal() as db:
         if not settings.merge_retry_enabled:
             await _run_auto_merge_legacy(
                 config, github_token, repo_name, pr_number, score,
-                analysis_id=analysis_id, db=db, analyzed_sha=analyzed_sha,
+                analysis_id=analysis_id, db=db, analyzed_sha=analyzed_sha, analysed_base=analysed_base,
             )
             return
         try:
             await _run_auto_merge_retry(
                 config, github_token, repo_name, pr_number, score,
-                analysis_id=analysis_id, db=db, analyzed_sha=analyzed_sha,
+                analysis_id=analysis_id, db=db, analyzed_sha=analyzed_sha, analysed_base=analysed_base,
             )
         except (*HTTPX_SEND_ERRORS, KeyError, RuntimeError, ValueError) as exc:
             logger.error(
@@ -171,6 +222,7 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
     analysis_id: int | None = None,
     db: Session | None = None,
     analyzed_sha: str | None = None,
+    analysed_base: str | None = None,
 ) -> None:
     """Phase 12 재시도 경로의 핵심 로직 — _run_auto_merge 에서 위임받음.
     Core logic of the Phase 12 retry path — delegated from _run_auto_merge.
@@ -217,9 +269,11 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
     # Bind the merge to the analyzed SHA — even when the head lookup failed (head_sha=""), GitHub
     # validates the `sha` parameter and rejects with 409 if the head moved (#962 SHA atomicity).
     merge_sha = analyzed_sha or head_sha
-    outcome = await native_enable_with_path(
-        github_token, repo_name, pr_number, expected_sha=merge_sha or None
+    outcome = await _merge_into_analysed_base(
+        github_token, repo_name, pr_number, expected_sha=merge_sha or None, analysed_base=analysed_base,
     )
+    if outcome is None:
+        return
     ok, reason, observed_sha = outcome.ok, outcome.reason, outcome.head_sha
 
     # 🔴 재시도 큐 결속은 **분석된 SHA(A)** 우선 — observed_sha 아님 (종합감사 P1-1, Grok REAL).
@@ -280,7 +334,7 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
 
     # 5. CI 상태 추가 판별 (D2) — F1: PR base 브랜치 동적 사용
     # 5. Disambiguate CI state (D2) — F1: use actual PR base ref
-    base_ref = await get_pr_base_ref(github_token, repo_name, pr_number)
+    base_ref = await get_pr_base_ref(github_token, repo_name, pr_number, fallback=analysed_base or "main")
     ci_status = await _get_ci_status_safe(
         github_token, repo_name, effective_sha, base_ref=base_ref,
     )
@@ -300,7 +354,7 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
     await _enqueue_merge_retry(
         config=config, repo_name=repo_name, pr_number=pr_number, score=score,
         effective_sha=effective_sha, reason_tag=reason_tag, ci_status=ci_status,
-        analysis_id=analysis_id, db=db,
+        analysis_id=analysis_id, db=db, analysed_base=analysed_base,
     )
 
 
@@ -360,7 +414,7 @@ async def _get_ci_status_safe(
         return "unknown"
 
 
-async def _enqueue_merge_retry(  # pylint: disable=too-many-arguments
+async def _enqueue_merge_retry(  # pylint: disable=too-many-arguments,too-many-locals
     *,
     config: RepoConfigData,
     repo_name: str,
@@ -371,6 +425,7 @@ async def _enqueue_merge_retry(  # pylint: disable=too-many-arguments
     ci_status: str,
     analysis_id: int | None,
     db: Session | None,
+    analysed_base: str | None = None,
 ) -> None:
     """재시도 큐에 등록하고 최초 지연 시 Telegram 알림을 전송한다.
     Enqueue for merge retry and send Telegram notification on first deferral.
@@ -398,6 +453,12 @@ async def _enqueue_merge_retry(  # pylint: disable=too-many-arguments
         logger.warning("merge_attempt 기록 실패 (deferred): %s", log_exc)
 
     try:
+        # 분석 행을 잠근 채 등록한다 — 교체가 먼저면 여기서 멈추고, 나중이면 교체가 이 행을 취소한다.
+        # Queue while holding the analysis row: a replacement that came first stops us, a later one cancels this row.
+        if analysed_base and not analysis_repo.lock_if_base_is(db, analysis_id, analysed_base):
+            db.rollback()
+            logger.info("PR #%d analysis was replaced for a new base — not queued", pr_number)
+            return
         enqueued = merge_retry_repo.enqueue_or_bump(
             db,
             repo_full_name=repo_name,
@@ -458,6 +519,7 @@ async def _run_auto_merge_legacy(  # pylint: disable=too-many-arguments,too-many
     analysis_id: int | None = None,
     db: Session | None = None,
     analyzed_sha: str | None = None,
+    analysed_base: str | None = None,
 ) -> None:
     """Auto Merge 레거시 경로 — 재시도 없이 단일 시도.
 
@@ -479,9 +541,11 @@ async def _run_auto_merge_legacy(  # pylint: disable=too-many-arguments,too-many
         # 🔴 expected_sha=analyzed_sha is required — without it native fetches the live head itself
         # and merges that, so a commit pushed mid-analysis merges under the old score (same defect
         # as the retry path had).
-        outcome = await native_enable_with_path(
-            github_token, repo_name, pr_number, expected_sha=analyzed_sha or None,
+        outcome = await _merge_into_analysed_base(
+            github_token, repo_name, pr_number, expected_sha=analyzed_sha or None, analysed_base=analysed_base,
         )
+        if outcome is None:
+            return
         ok, reason = outcome.ok, outcome.reason
 
         # Phase 3 PR-B1: state 분류 분리 (사이클 93 PR-B — S3776 16→<15)

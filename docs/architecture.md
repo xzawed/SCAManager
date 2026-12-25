@@ -45,7 +45,7 @@ src/
 ```
 POST /webhooks/github (webhook/providers/github.py)
   HMAC 실패 → 401 · HANDLED_EVENTS·PR_HANDLED_ACTIONS 밖 → ignored
-  synchronize → 구 SHA 포기 · check_suite → _trigger_retry_for_sha()
+  synchronize → 구 SHA 포기 · edited(대상 브랜치 변경) → 대기 중인 머지 모두 취소 후 재분석 · check_suite → _trigger_retry_for_sha()
   loop_guard(봇·skip 마커) → BackgroundTasks → 202
 run_analysis_pipeline() (worker/pipeline.py)
   blank·중복 SHA → 조기 return · gather(정적, review_code()) 타임아웃 → static_incomplete 마커

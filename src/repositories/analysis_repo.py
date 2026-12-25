@@ -17,6 +17,14 @@ def find_by_id(db: Session, analysis_id: int) -> Analysis | None:
     return db.query(Analysis).filter_by(id=analysis_id).first()
 
 
+def lock_if_base_is(db: Session, analysis_id: int, base_ref: str) -> bool:
+    """분석 행을 잠그고, 아직 이 대상 브랜치로 한 분석인지 답한다 — 잠금은 호출부의 커밋 · 롤백까지 간다.
+    Lock the analysis row and tell whether it still describes this base; held until the caller commits or rolls back.
+    """
+    row = db.query(Analysis).populate_existing().with_for_update().filter_by(id=analysis_id).one_or_none()
+    return row is not None and isinstance(row.result, dict) and row.result.get("pr_base_ref") == base_ref
+
+
 def save_new(db: Session, analysis: Analysis) -> tuple[Analysis, bool]:
     """신규 Analysis를 저장하고 (analysis, created) 를 반환한다.
     Save a new Analysis and return (analysis, created).
