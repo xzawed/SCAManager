@@ -6,12 +6,17 @@ from __future__ import annotations
 
 import pytest
 
-from src.analyzer.io import static  # noqa: F401  # 등록부를 채운다 / fills the registry
+from src.analyzer.io import static
 from src.analyzer.pure.language import detect_language
 from src.analyzer.pure.registry import REGISTRY, AnalyzeContext
 from src.analyzer.pure.suppressions import DIRECTIVES, count_added_suppressions
 from src.github_client.models import ChangedFile
 from src.notifier.score_warnings import reliability_payload, unreliable_score_warning_lines
+
+# import 만으로 분석기가 등록된다 — 사라지면 아래 대조가 빈 등록부를 본다.
+# Importing it registers the analyzers.
+if not callable(static.analyze_file) or not REGISTRY:
+    raise RuntimeError("분석기 등록 import 소실 — 등록부가 비었다")
 
 
 def _file(name, *lines):
@@ -91,6 +96,34 @@ def test_test_files_of_any_language_are_skipped(name):
 ])
 def test_an_attribute_quoted_in_a_comment_is_not_counted(name, line):
     assert count_added_suppressions([_file(name, line)]) == 0
+
+
+# witness-corpus: 도구 문서에 있는 억제 표기인데 이 목록이 알아보지 못하는 것 — 드물게 쓰여 «알려진 한계» 로 둔다
+_KNOWN_MISSES = [
+    ("a.js", '/* eslint no-eval: "off" */'),
+    ("a.rs", "#[cfg_attr(test, allow(clippy::unwrap_used))]"),
+    ("a.sql", "-- sqlfluff:exclude_rules:LT01"),
+    ("a.go", "// #nosec G404"),
+]
+
+
+@pytest.mark.parametrize(("name", "line"), _KNOWN_MISSES)
+def test_known_misses_stay_uncounted(name, line):
+    """기록 시험 — 목록을 넓혀 이것이 세어지면 여기서 빼고 `_FORMS` 로 옮긴다.
+
+    A record of known limits: when the catalog learns one of these, move it to `_FORMS`.
+    """
+    assert count_added_suppressions([_file(name, "+" + line)]) == 0
+
+
+# witness-corpus: 시험에 딸린 파일인데 경로에 test · spec 낱말이 홀로 서지 않아 제품 코드로 세는 것 — «알려진 한계»
+_KNOWN_TEST_PATHS = ["pkg/testdata/a.go", "src/__mocks__/api.js", "conftest_helpers/a.c"]
+
+
+@pytest.mark.parametrize("name", _KNOWN_TEST_PATHS)
+def test_known_test_support_paths_are_still_counted(name):
+    lines = ["+x() //nolint", "+// eslint-disable-line", "+// cppcheck-suppress a"]
+    assert count_added_suppressions([_file(name, *lines)]) == 1
 
 
 def test_a_line_with_two_directives_counts_once_and_files_add_up():
