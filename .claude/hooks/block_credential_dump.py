@@ -334,7 +334,40 @@ def _lists_environment(stage):
             return False
         letters = {ch for w in rest for ch in w.lstrip("-")}
         return not rest or not letters <= {"f", "F"}
+    if head == "local":
+        # declare 와 달리 `-f` 만이어도 지역 변수 값을 찍고, `-F` 만 이름을 낸다(bash 5.2 · 5.3 실측).
+        # Unlike declare, `-f` alone still prints values; only `-F` prints names.
+        return _lists_values(rest, "F")
+    if head == "readonly":
+        # `-f` 만이면 함수라 값이 아니다 / `-f` alone lists functions, not values.
+        return _lists_values(rest, "f")
     return False
+
+
+def _lists_values(rest, names_only):
+    """local · readonly 가 변수 값을 찍는가 — 인자가 없거나 플래그뿐이면 나열이고(`names_only` 플래그가 있으면 아니다),
+    이름이 있으면 `-p` · `+p` 일 때만 찍는다(무해 이름만이면 통과). 대입은 찍지 않는다. `--` 뒤는 이름이다.
+    Whether local/readonly prints values: flags-only or bare lists them (except `names_only`); with names, only
+    -p/+p prints, unless every name is harmless; assignments print nothing. Words after `--` are names.
+    """
+    if rest[:1] == ["--help"]:
+        return False  # 도움말이다 / help text
+    letters, operands, options = set(), [], True
+    for word in rest:
+        # 맨 `-` 는 플래그가 아니라 인자다 — `local -` 는 셸 옵션을 함수 안에 가둔다 / a lone `-` is an operand
+        if options and word[:1] in "-+" and word not in ("-", "--"):
+            letters.update(word[1:])
+            continue
+        options = False
+        if word != "--":
+            operands.append(word)
+    if names_only in letters:
+        return False
+    if not operands:
+        return True
+    names = [word for word in operands if "=" not in word]
+    return "p" in letters and any(
+        not (_ENV_NAME.fullmatch(name) and _harmless_env_name(name, exact=True)) for name in names)
 
 
 def _declare_named_dump(rest):

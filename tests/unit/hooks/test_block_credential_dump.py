@@ -235,6 +235,27 @@ _BLOCKED = [
     pytest.param("declare -p X=1 -f DATABASE_URL", id="declare-f-after-an-assignment"),
     pytest.param("railway run -- declare +f -p DATABASE_URL", id="run-inner-declare-plus-f"),
     pytest.param("railway run -- declare -p DATABASE_URL", id="run-inner-declare-p-named"),
+    # 🔴 local · readonly 도 값을 찍는다. bash 5.2 에서 `local -p NAME` · `local -f` · `readonly -p` 는
+    # 변수 값을 내고, `declare -p` 만 막던 동안 같은 값이 대화 기록에 남았다.
+    # local and readonly print values too: local -p NAME, flags-only local -f, and readonly -p.
+    pytest.param("local -p DATABASE_URL", id="local-p-named"),
+    pytest.param("local +p DATABASE_URL", id="local-plus-p-named"),
+    pytest.param("local -p PATH DATABASE_URL", id="local-p-mixed-harmless-and-secret"),
+    pytest.param("local -f", id="local-f-lists-values"),
+    pytest.param("local -a", id="local-a-lists-values"),
+    pytest.param("local -rp", id="local-rp-lists-values"),
+    pytest.param(
+        "f(){ local DATABASE_URL=x; local -p DATABASE_URL; }; f",
+        id="local-p-inside-function",
+    ),
+    pytest.param("readonly -p", id="readonly-p"),
+    pytest.param("readonly", id="readonly-bare"),
+    pytest.param("readonly --", id="readonly-end-of-options"),
+    pytest.param("f(){ local TOKEN=x; local; }; f", id="local-bare-inside-function"),
+    pytest.param("f(){ local TOKEN=x; local --; }; f", id="local-end-of-options"),
+    pytest.param("readonly -ap", id="readonly-ap"),
+    pytest.param("readonly -p --", id="readonly-p-end-of-options"),
+    pytest.param("railway run -- local -p DATABASE_URL", id="run-inner-local-p-named"),
     pytest.param("cmd /c set", id="cmd-set"),
     # cmd 의 `set NAME` 은 접두어로 나열한다(`set A` → A 로 시작하는 변수 전부) — 보안 리뷰 지적.
     # cmd's `set NAME` is a prefix listing (security review).
@@ -463,6 +484,27 @@ _ALLOWED = [
     pytest.param("declare -pf myfunc", id="declare-pf-one-function"),
     pytest.param("declare -f +f -p myfunc", id="declare-minus-f-wins-over-plus-f"),
     pytest.param("typeset -F -p -- myfunc", id="typeset-capital-f-before-the-end-of-options"),
+    # local · readonly 의 대입과, 값 없이 이름만 내는 local -F 는 덤프가 아니다.
+    # Assignments, and local -F which prints names without values, are not dumps.
+    pytest.param("local DATABASE_URL=value", id="local-assignment"),
+    pytest.param("local -p PATH", id="local-p-harmless-path"),
+    pytest.param("local -F", id="local-function-names-only"),
+    pytest.param("local +F", id="local-plus-function-names-only"),
+    pytest.param("readonly DATABASE_URL=value", id="readonly-assignment"),
+    pytest.param("local -r DATABASE_URL=value", id="local-r-assignment"),
+    pytest.param("readonly -a LIST=(1 2)", id="readonly-a-assignment"),
+    pytest.param("readonly DATABASE_URL", id="readonly-name-only"),
+    # 함수 안의 `local -` 는 셸 옵션을 지키는 관용구이고 값을 찍지 않는다(Grok ba698581 반례)
+    pytest.param("f() {\n  local -\n  set +e\n  local msg=\"$1\"\n}", id="local-dash-saves-options"),
+    pytest.param("local --help", id="local-help"),
+    pytest.param("local +F -p DATABASE_URL", id="local-plus-function-names-with-p"),
+    # 이름 · 함수만 내는 글자가 섞이면 다른 글자와 함께여도 값이 없다(Grok 6e2ae1cf 반례 · bash 5.3 실측)
+    pytest.param("local -Fp", id="local-names-with-p"),
+    pytest.param("local -xF", id="local-names-with-x"),
+    pytest.param("readonly -pf", id="readonly-functions-with-p"),
+    pytest.param("readonly --help", id="readonly-help"),
+    pytest.param("f(){ local a b; local x=1; }; f", id="local-names-only"),
+    pytest.param("readonly -f", id="readonly-functions-only"),
 ]
 
 
