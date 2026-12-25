@@ -22,6 +22,7 @@ from src.github_client.diff import ChangedFile
 from src.models.analysis import Analysis
 from src.models.analysis_attempt import AnalysisAttempt
 from src.models.repository import Repository
+from src.repositories import analysis_attempt_repo
 from src.scorer.calculator import ScoreResult
 
 _REPO = "owner/trace"
@@ -170,3 +171,28 @@ async def test_a_lost_prs_trace_survives_another_pr_on_the_same_commit(world):
     await _lose(lost)
     await _finish(other)
     assert world.traces() == [(_SHA, 7)]
+
+
+@pytest.mark.parametrize("step", ["queued", "body"])
+def test_a_push_finishing_during_the_takeover_leaves_the_prs_trace(world, monkeypatch, step):
+    """🔴 PR 이 «흔적이 이미 있다» 를 본 뒤 넘겨받기 전에 push 가 끝나 행을 지워도, PR 의 흔적은 남는다."""
+    # pylint: disable=protected-access
+    with world.make() as db:
+        repo_id = db.query(Repository).one().id
+    pipeline._begin_attempt(repo_id, _SHA, None, "push")
+    real_restart = analysis_attempt_repo.restart_attempt
+    calls = []
+
+    def _push_finishes_first(db, **kwargs):
+        if not calls:
+            pipeline._finish_attempt(repo_id, _SHA, None, "push")
+        calls.append(kwargs)
+        return real_restart(db, **kwargs)
+
+    monkeypatch.setattr(analysis_attempt_repo, "restart_attempt", _push_finishes_first)
+    if step == "queued":
+        pipeline._begin_queued_attempt(_REPO, _SHA, 42, "pull_request")
+    else:
+        pipeline._begin_attempt(repo_id, _SHA, 42, "pull_request")
+    assert calls, "끼어드는 자리를 지나지 않았다 — 이 시험이 재는 것이 없다"
+    assert world.traces() == [(_SHA, 42)]

@@ -111,6 +111,23 @@ def restart_attempt(
     return updated
 
 
+def claim_attempt(
+    db: Session, *, repo_id: int, commit_sha: str, pr_number: int | None, event: str | None,
+) -> None:
+    """이 실행의 흔적을 남긴다 — 새로 쓰거나, 이 실행이 대신하는 흔적이 있으면 넘겨받는다.
+
+    두 번 돈다: «이미 있다» 를 본 뒤 넘겨받기 전에 앞 실행이 끝나 행을 지우면 넘겨받을 것이 없으니 새로 쓴다.
+    두 번 다 못 하면 이 실행이 대신하지 않는 흔적(더 본 실행 · 다른 PR)이 있는 것이라 그대로 둔다.
+    Leave this run's breadcrumb: insert it, or take over one it covers. Two rounds, because the earlier run may
+    finish and delete the row between the conflict and the takeover; if both rounds miss, the row
+    belongs to a run this one does not cover (one that sees more, or another PR).
+    """
+    run = {"repo_id": repo_id, "commit_sha": commit_sha, "pr_number": pr_number, "event": event}
+    for _ in range(2):
+        if begin_attempt(db, **run) or restart_attempt(db, **run):
+            return
+
+
 def finish_attempt(
     db: Session, *, repo_id: int, commit_sha: str, pr_number: int | None, event: str | None,
 ) -> None:

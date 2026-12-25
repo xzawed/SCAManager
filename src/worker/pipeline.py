@@ -524,7 +524,7 @@ def _begin_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: 
     🔴 흔적 기록은 best-effort observability — write 실패(IntegrityError 외 DB 오류)가 정상 분석을
     중단시키면 관측용 흔적이 관측 대상을 죽이는 자기모순이다. `_finish_attempt` 와 대칭으로 예외를
     삼킨다(로그만) — 최악은 소실 창 1건 미기록(탐지 누락)이며 정상 분석 abort 보다 훨씬 가볍다.
-    반환값(`begin_attempt` first-writer-wins False)은 의도적 무시 — dedup 게이트가 아니다.
+    흔적을 못 남겨도 분석은 계속한다 — dedup 게이트가 아니다.
     🔴 자체 세션 사용 — 실패가 원 파이프라인 세션을 오염(PendingRollbackError)시키지 않게 격리(#1069 학습).
     🔴 Breadcrumb write is best-effort — swallow non-IntegrityError DB failures (symmetric to
     `_finish_attempt`) so a write failure can't abort a healthy analysis. Own session isolates the
@@ -532,16 +532,12 @@ def _begin_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: 
     """
     try:
         with SessionLocal() as db:
-            started = analysis_attempt_repo.begin_attempt(
-                db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event,
-            )
-            if not started:
-                # 슬롯 대기 전에 남긴 흔적이면 시작 시각을 지금으로 — 긴 대기가 고아 판정 기준을 먹지 않게.
-                # 덜 본 실행의 흔적이면 넘겨받는다 — 그 실행이 끝나며 지우지 못하게.
-                # A breadcrumb written before the slot wait restarts its clock, so a long wait does not
-                # count toward the orphan threshold; one left by a lesser run is taken over.
-                analysis_attempt_repo.restart_attempt(
-                    db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event)
+            # 슬롯 대기 전에 남긴 흔적이면 시작 시각을 지금으로 — 긴 대기가 고아 판정 기준을 먹지 않게.
+            # 덜 본 실행의 흔적이면 넘겨받는다 — 그 실행이 끝나며 지우지 못하게.
+            # A breadcrumb written before the slot wait restarts its clock, so a long wait does not
+            # count toward the orphan threshold; one left by a lesser run is taken over.
+            analysis_attempt_repo.claim_attempt(
+                db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 시작 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
 
@@ -557,13 +553,9 @@ def _begin_queued_attempt(repo_name: str, commit_sha: str, pr_number: int | None
             repo = repository_repo.find_by_full_name(db, repo_name)
             if repo is None:
                 return
-            started = analysis_attempt_repo.begin_attempt(
-                db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event,
-            )
-            if not started:
-                # 덜 본 실행이 남긴 흔적은 넘겨받는다. / Take over a breadcrumb left by a lesser run.
-                analysis_attempt_repo.restart_attempt(
-                    db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event)
+            # 덜 본 실행이 남긴 흔적은 넘겨받는다. / Take over a breadcrumb left by a lesser run.
+            analysis_attempt_repo.claim_attempt(
+                db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 대기 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
 
