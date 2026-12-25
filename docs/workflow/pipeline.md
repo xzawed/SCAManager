@@ -22,7 +22,7 @@
 
 미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다.
 
-- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 전량 실패 · 분석기가 읽었을 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎).
+- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 전량 실패 · 분석기가 읽었을 파일이나 GitHub 이 답하지 않은 모르는 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 서브모듈 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎).
 - `ai_review_truncated`(`::ai_review_truncated"`) — 입출력 절단. 점수는 유지한다.
 - `static_uncovered_languages`(`::"static_uncovered_languages": sorted({`) — 지원 분석기 없음(글을 못 얻은 파일 포함). 차단하지 않고 가시화만.
 - `static_no_dedicated_observers`(`::def _aggregate_no_dedicated_observers`) — 지원은 되나 전담 분석기가

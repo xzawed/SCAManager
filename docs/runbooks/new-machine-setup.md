@@ -4,10 +4,12 @@
 
 1. **`.env`** — `cp .env.example .env`, 의미 = [env-vars.md](../reference/env-vars.md).
    값은 비-AI 채널로만(AI 세션·Issue·PR 붙여넣기 금지).
-2. **메모리 · 전역 규칙** — `py -3 scripts/check_memory_refs.py` 첫 줄이 이 머신의 메모리
-   디렉토리를 인쇄한다(슬러그 = 리포 절대경로 유도 — 하드코딩 금지). 그것과
-   `%USERPROFILE%\.claude\CLAUDE.md` 를 구 PC 에서 **private** 경로로 옮긴다(이 리포는 PUBLIC).
-   없어도 세션은 뜨고 "패턴 작성 전 메모리 grep" 만 공전한다 — 실패로 안 드러난다.
+2. **메모리 · 전역 규칙** — 이 리포에서 Claude Code 를 한 번 연 뒤 `py -3 scripts/check_memory_refs.py` 를
+   돌리면 첫 줄이 이 머신의 메모리 디렉토리다. 아직 없으면 «탐색 위치» · «기대 슬러그» 를 찍는다 — 그 아래
+   `memory` 가 자리다. 거기에 **private** 메모리 리포를 `git clone` 한다(폴더 복사 금지 — 두 PC 의 메모리가
+   갈라진다). 스크립트를 다시 돌려 찍히는 훅 설치 명령을 `!` 로 친다. 그 뒤로는 시작할 때 pull, 고치면
+   바로 commit · push 다(자동 동기 없음). `%USERPROFILE%\.claude\CLAUDE.md` 는 private 경로로 옮긴다.
+   메모리가 없어도 세션은 뜬다 — 없는 것은 이 스크립트만 알린다.
 3. **MCP** — 리포에 `.mcp.json` 없음. 서버는 사용자 스코프(`~/.claude.json`)에 재등록(토큰 §1).
 4. **`gh`** — `gh auth status` 에 `workflow` scope 없으면 `.github/workflows/**` PR 거부.
 

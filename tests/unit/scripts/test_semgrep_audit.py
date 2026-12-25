@@ -167,6 +167,36 @@ def test_the_report_file_carries_the_audit_output(audit, tmp_path):
     assert "CVE-2099-0001" in report.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("out,want", [
+    ("No known vulnerabilities found, 2 ignored", 2),
+    ("Found 1 known vulnerability, ignored 2 in 1 package\nName Version", 2),
+    ("Found 3 known vulnerabilities, ignored 1 in 2 packages", 1),
+    ("No known vulnerabilities found", 0),
+    ("Found 1 known vulnerability in 1 package", 0),
+    ("ERROR: could not resolve", None),
+    ("", None),
+])
+def test_ignored_count_reads_the_pip_audit_summary(out, want):
+    """pip-audit 요약 줄의 두 꼴에서 무시한 건수를 읽는다 — 요약이 없으면 «모름» 이다."""
+    assert mod.ignored_count(out) == want
+
+
+@pytest.mark.parametrize("ignored,warned", [(1, True), (2, False)])
+def test_an_exception_nothing_needs_is_reported(audit, monkeypatch, capsys, ignored, warned):
+    """쓰이지 않는 예외 — 조건이 풀린 뒤에도 남으면 같은 권고가 다시 걸려도 조용히 덮는다. 알리되 막지 않는다.
+    An exception that no longer matches anything would silently hide the advisory later; report it, do not block."""
+    monkeypatch.setattr(mod, "IGNORED_VULNS", ("CVE-2099-0001", "CVE-2099-0002"))
+    monkeypatch.setattr(mod, "run_audit", lambda: (0, f"No known vulnerabilities found, {ignored} ignored"))
+    assert mod.main(["--always-block"]) == 0
+    assert ("쓰이지 않는 예외 1건" in capsys.readouterr().out) is warned
+
+
+def test_an_audit_without_a_summary_does_not_guess(audit, monkeypatch, capsys):
+    monkeypatch.setattr(mod, "run_audit", lambda: (2, "pip-audit 를 돌리지 못했다"))
+    assert mod.main(["--always-block"]) == 1
+    assert "쓰이지 않는 예외" not in capsys.readouterr().out
+
+
 def test_a_clean_audit_passes_everywhere(audit, monkeypatch):
     audit["rc"] = 0
     assert mod.main(["--always-block"]) == 0

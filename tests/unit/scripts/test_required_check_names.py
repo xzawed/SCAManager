@@ -77,6 +77,32 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
+def _always_judges_its_needs(job: dict) -> bool:
+    """`if: always()` 이고 첫 스텝이 선행 잡 하나의 결과를 success 와 견주는 잡인가 — 선행의 skip · 실패가 red 가 된다.
+    An always() job whose first step compares its single needed job's result with success."""
+    first = (job.get("steps") or [{}])[0]
+    env, needs = first.get("env") or {}, _needs(job)
+    return (job.get("if") == "always()" and not job.get("continue-on-error") and len(needs) == len(env) == 1
+            and "if" not in first and not first.get("continue-on-error")
+            and list(env.values()) == [f"${{{{ needs.{needs[0]}.result }}}}"]
+            and first.get("run", "").strip() == f'[ "${next(iter(env))}" = "success" ]')
+
+
+_JUDGING = {"if": "always()", "needs": ["a"],
+            "steps": [{"env": {"R": "${{ needs.a.result }}"}, "run": '[ "$R" = "success" ]'}]}
+
+
+def test_only_an_always_job_that_reads_its_needs_is_exempt():
+    """두 심음 — 결과를 보는 always() 만 예외이고, 하나라도 빠지면 예외가 아니다."""
+    step = _JUDGING["steps"][0]
+    assert _always_judges_its_needs(_JUDGING)
+    for change in ({"if": "success()"}, {"if": "!cancelled()"}, {"needs": ["b"]}, {"needs": ["a", "b"]}, {"steps": []},
+                   {"continue-on-error": True}, {"steps": [{**step, "run": "echo ok"}]},
+                   {"steps": [{**step, "run": '[ "$R" != "failure" ]'}]}, {"steps": [{**step, "if": "false"}]},
+                   {"steps": [{**step, "continue-on-error": True}]}):
+        assert not _always_judges_its_needs({**_JUDGING, **change}), change
+
+
 def test_ci_defines_every_required_job_name():
     """🔴 이름이 바뀌면 GitHub 이 기다리는 체크가 **영원히 보고되지 않는다**.
 
@@ -102,7 +128,8 @@ def test_the_pinned_list_is_not_vacuous():
 def test_promoted_jobs_colour_tracks_only_the_code():
     """🔴 승격한 job 의 색은 코드 결함만 따라야 한다 — 세 경로를 닫는다.
 
-    1. 자기 `if:` — skip 은 성공으로 취급돼 빨간 required check 를 **세탁**한다.
+    1. 자기 `if:` — skip 은 성공으로 취급돼 빨간 required check 를 **세탁**한다. 예외는 `always()` 하나다:
+       그 잡은 건너뛰어지지 않는다. 대신 첫 스텝이 선행 잡의 `result` 가 success 인지 직접 봐야 한다.
     2. `needs:` 선행의 skip — 선행이 skip 되면 이 job 도 skip 이다. 그래서 선행 사슬 전체가
        `if:` 없는 required 여야 한다 — 그래야 선행의 빨강이 직접 머지를 막는다.
     3. 캐시 export — gha 캐시 서비스 429·503 이 빌드와 무관하게 job 을 red 로 만든다.
@@ -117,7 +144,7 @@ def test_promoted_jobs_colour_tracks_only_the_code():
         chain, todo = [], [by_name[name]]
         while todo:
             key = todo.pop()
-            if key not in chain:
+            if key not in chain and not _always_judges_its_needs(jobs[key]):
                 chain.append(key)
                 todo.extend(_needs(jobs[key]))
         for key in chain:

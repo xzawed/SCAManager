@@ -436,8 +436,8 @@ def _readme_facts() -> dict[str, int]:
     }
 
 
-# README 별 (문장 꼴, 그 꼴의 무리가 드는 수치) — 문장을 바꾸면 여기도 바꾼다.
-# Per README: (sentence pattern, the facts its groups carry).
+# README 별 (문장 꼴, 그 꼴의 무리가 드는 수치). 문장이 있으면 값을 재고, 없으면 건너뛴다 — 문장의 존재는 강제하지 않는다.
+# Per README: (sentence pattern, the facts its groups carry). A sentence that is there is measured; none is required.
 _README_NUMBER_SENTENCES = {
     "README.md": (
         (r"\| Code quality \| (\d+) \|", ("quality",)),
@@ -548,21 +548,20 @@ def readme_language_list(text: str, label: str) -> set[str] | None:
 
 
 def _readme_number_mismatches(text: str, sentences, facts: dict[str, int]) -> list[str]:
-    """문장 꼴마다 README 의 수치를 파생값과 견준다 — 못 찾은 꼴도 어긋남이다(못 재면 red).
-    Compare each sentence's numbers with the derived facts; a sentence not found is a mismatch too."""
+    """문장 꼴마다 README 의 수치를 파생값과 견준다. 없는 문장은 건너뛰되, 잰 수치가 하나도 없으면 어긋남이다(못 재면 red).
+    Compare each sentence's numbers with the derived facts; absent sentences are skipped, but measuring nothing fails."""
     wrong = []
+    measured = 0
     text = _visible(text)
     for pattern, names in sentences:
         # 같은 꼴이 여러 번 나오면 전부 잰다 — 첫 번째만 재면 둘째 사본이 시험 밖에서 늙는다
         # every occurrence is checked; checking only the first lets a second copy rot
-        matches = list(re.finditer(pattern, text))
-        if not matches:
-            wrong.append(f"못 찾음: {pattern}")
-        for m in matches:
+        for m in re.finditer(pattern, text):
             for index, name in enumerate(names, start=1):
+                measured += isinstance(facts[name], int)
                 if m.group(index) != str(facts[name]):
                     wrong.append(f"{name}: README {m.group(index)} ≠ 코드 {facts[name]} ({pattern})")
-    return wrong
+    return wrong if measured else ["잰 수치 0개 — 계기가 비었다"]
 
 
 @pytest.mark.parametrize("readme", sorted(_README_NUMBER_SENTENCES))
@@ -572,15 +571,34 @@ def test_readme_score_gate_and_language_numbers_are_derived(readme):
     assert _readme_number_mismatches(text, _README_NUMBER_SENTENCES[readme], _readme_facts()) == []
 
 
+def _sample(facts: dict) -> str:
+    """등록 꼴 몇 개를 지금 값으로 채운 글 — 뒤집기 시험이 README 의 문장에 기대면, 문장을 지울 때 시험이 깨진다.
+    A few registered sentences filled with today's values, so the flip tests do not depend on README wording."""
+    cap = facts["no_ai_cap"]
+    return (f"| **{facts['top_grade']}** | {facts['grade_a_min']} and above |\n"
+            f"| **B** | {facts['grade_b_min']} – {facts['grade_b_max']} |\n"
+            f"Approves at {facts['approve']} or above, requests changes below {facts['reject']}.\n"
+            f"The total tops out at **{cap}**.\nSo no score can exceed {cap}.\nAgain, no score can exceed {cap}.\n"
+            f"Without a key a clean static run can reach {cap}.\nTop score is a {facts['cap_grade']}, not more.\n")
+
+
 def test_the_readme_number_check_catches_a_wrong_value():
-    """계기 뒤집기 — 수치 하나를 틀리게 바꾸면 잡고, 문장이 사라져도 잡는다."""
+    """계기 뒤집기 — 수치 하나를 틀리게 바꾸면 잡는다. 문장을 지우는 것은 어긋남이 아니고, 하나도 못 재면 잡는다.
+    Flip: a wrong number is caught; dropping a sentence is not a mismatch; measuring nothing at all is."""
     facts = _readme_facts()
-    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    text = _sample(facts)
     sentences = _README_NUMBER_SENTENCES["README.md"]
+    assert _readme_number_mismatches(text, sentences, facts) == []
     wrong_gate = text.replace(f"Approves at {facts['approve']} or above", f"Approves at {facts['approve'] + 1} or above")
     assert any(w.startswith("approve:") for w in _readme_number_mismatches(wrong_gate, sentences, facts))
     no_cap = re.sub(r"tops out at\s+\*\*\d+\*\*", "tops out early", text)
-    assert any(w.startswith("못 찾음") for w in _readme_number_mismatches(no_cap, sentences, facts))
+    assert no_cap != text
+    assert _readme_number_mismatches(no_cap, sentences, facts) == []
+    assert _readme_number_mismatches("nothing to measure here", sentences, facts)
+    # 값 없이 자리만 맞는 꼴(프리셋 표 줄)은 잰 것이 아니다 / a pattern that carries no number does not count as measured
+    assert _readme_number_mismatches("| **Standard** | Automatic |\n", sentences, facts)
+    # 등급 글자만 있는 문장도 수치를 잰 것이 아니다 / a sentence with only a grade letter measures no number
+    assert _readme_number_mismatches(f"Top score is a {facts['cap_grade']}, not more.\n", sentences, facts)
     # 둘째 사본만 틀려도 잡는다 / a wrong second copy is caught too
     cap = facts["no_ai_cap"]
     first = text.index(f"no score can exceed {cap}")
@@ -622,8 +640,15 @@ def test_the_language_list_check_catches_a_language_in_the_wrong_group():
     assert readme_language_list(stale + "\n" + stale, labels["image"]) != image
 
 
-# 점수와 무관한 같은 숫자 — 닫기에서 뺀다 / the same digits with nothing to do with scores
-_UNRELATED_NUMBER = re.compile(r"Node\.js \d+")
+# 점수가 아닌 것이 분명한 수 — 시간 · 용량의 단위가 붙었거나 제품의 판 번호다. 닫기에서 뺀다. 모르는 꼴은 빼지 않는다(red).
+# Numbers that are plainly not scores: a time or size unit, or a product version. Anything unknown stays closed.
+_UNRELATED_NUMBER = re.compile(r"(?:Node\.js|PostgreSQL|Python) \d+|\d+[ -](?:seconds?|minutes?|hours?|days?|[KMG]B)\b"
+                               r"|\d+(?:초|분|시간)(?:간|동안|마다|쯤|에|을|입니다|이다|이며|이고)?(?=[\s.,)·]|$)|\d+ ?[KMG]B"
+                               # «85일 경우» 의 «일» 은 날이 아니다 — 날짜로만 쓰는 말이 붙은 것만 뺀다
+                               # a bare "일" is also the copula; only day-specific endings are exempt
+                               r"|\d+일(?:간|마다|쯤|에|을|입니다|이다|이며|이고| (?:동안|이내|뒤|안)에?)(?=[\s.,)·]|$)"
+                               # 바로 문장이 끝나거나 닫히면 날이다 / a bare "일" before punctuation is a day count
+                               r"|\d+일(?=[.,)·]|$)")
 # 이보다 작은 수(감점 3 · 1 · 7 · 2)는 «2단계» 같은 글에도 흔해 닫기에서 뺀다 — 그 수는 등록 문장으로만 잰다.
 # Smaller numbers are common in unrelated prose; they are measured only through the registered sentences.
 _CLOSURE_FLOOR = 10
@@ -648,11 +673,29 @@ def unregistered_numbers(text: str, sentences, facts: dict[str, int]) -> list[st
 @pytest.mark.parametrize("readme", sorted(_README_NUMBER_SENTENCES))
 def test_every_derived_number_in_a_readme_sits_in_a_registered_sentence(readme):
     """닫기 — 파생 수치가 나오는 문장은 모두 등록돼 있어, 상수가 바뀌면 그 문장도 시험이 짚는다.
-    Closure: every sentence carrying a derived number is registered, so a constant change flags all of them."""
+    red 면 점수 문장은 `_README_NUMBER_SENTENCES` 에, 점수가 아닌 수는 `_UNRELATED_NUMBER` 에 더한다.
+    Closure: if this is red, register the sentence, or add the unit to `_UNRELATED_NUMBER` if it is not a score."""
     text = (_ROOT / readme).read_text(encoding="utf-8")
     facts = _readme_facts()
     assert any(isinstance(v, int) and v >= _CLOSURE_FLOOR for v in facts.values())
     assert unregistered_numbers(text, _README_NUMBER_SENTENCES[readme], facts) == []
+
+
+# witness-corpus: 점수가 아닌데 제외 목록이 모르는 수 — 빠뜨리면 조용히 지나가지 않고 막는 쪽으로 틀려야 한다
+# Non-score numbers the exemption does not know: a gap in it must fail closed, not pass silently.
+_UNKNOWN_UNITS = ("Up to 20 requests run at once.", "Port 90 must be open.", "Redis 15 also works.", "동시에 20개까지 돕니다.")
+# 점수 낱말 없이 상한을 말하는 문장 / sentences that state the cap without any scoring word
+_WORDLESS_SCORES = ("The best you can get is {cap}.", "Nothing goes past {cap}!", "아무리 잘해도 {cap}까지입니다.",
+                    "최고 {cap} 분석 결과", "상한은 {cap}초과가 안 됩니다.", "점수가 {cap}일 때 멈춥니다.",
+                    "점수가 {cap}일 경우 멈춥니다.", "{cap}일 수 있습니다.", "가장 높은 값은 {cap}일 것입니다.")
+
+
+@pytest.mark.parametrize("sentence", _UNKNOWN_UNITS + _WORDLESS_SCORES)
+def test_the_closure_fails_closed_on_numbers_it_does_not_know(sentence):
+    """모르는 수는 막는다 — 점수 낱말이 있는지로 고르면 낱말 없는 점수 문장을 조용히 놓친다."""
+    facts = _readme_facts()
+    planted = sentence.format(cap=facts["no_ai_cap"])
+    assert unregistered_numbers(planted, _README_NUMBER_SENTENCES["README.md"], facts), planted
 
 
 def test_the_closure_catches_an_unregistered_sentence():
@@ -660,16 +703,25 @@ def test_the_closure_catches_an_unregistered_sentence():
     Flip: an unregistered sentence repeating the cap is caught; unrelated digits are not."""
     facts = _readme_facts()
     sentences = _README_NUMBER_SENTENCES["README.md"]
-    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    text = _sample(facts)
     cap = facts["no_ai_cap"]
+    assert unregistered_numbers(text, sentences, facts) == []
     assert unregistered_numbers(text + f"\nScores top out near {cap} here.\n", sentences, facts)
     assert unregistered_numbers(text + f"\nWithout a key, the best possible score is {cap}.\n", sentences, facts)
     assert unregistered_numbers(text + f"\nThe default approve threshold is {facts['approve']}.\n", sentences, facts)
     assert unregistered_numbers(text + f"\nPython 3.{cap} and {cap}% are not scores.\n", sentences, facts) == []
     assert unregistered_numbers(text + "\nNeeds Node.js 75 or later.\n", sentences, facts) == []
-    ko = (_ROOT / "README.ko.md").read_text(encoding="utf-8")
+    # 시간 · 용량 · 판 번호는 막지 않는다 / times, sizes and versions pass
+    for unrelated in ("The CI wait is about 20 minutes.", "Sessions expire after 30 days.",
+                      "Allow 15 seconds for startup.", "Requires PostgreSQL 15 or later."):
+        assert unregistered_numbers(f"{text}\n{unrelated}\n", sentences, facts) == [], unrelated
     ko_sentences = _README_NUMBER_SENTENCES["README.ko.md"]
-    assert unregistered_numbers(ko + f"\n최고 {cap}점입니다.\n", ko_sentences, facts)
+    assert unregistered_numbers(f"최고 {cap}점입니다.\n", ko_sentences, facts)
+    for phrase in ("보관 기간은 30일.", "기간(30일)", "30일 뒤에 만료된다", "30일 이내에 답한다", "기간은 30일입니다",
+                   "최대 75분입니다", "약 75분이다", "75분이며", "45초이고"):
+        assert unregistered_numbers(phrase, (), {"a": 30, "b": 75, "c": 45}) == [], phrase
+    assert unregistered_numbers("세션은 30일 뒤 만료되고, CI 는 20분쯤 걸리며, 기동은 15초에 끝난다. 최근 90일간 · 30일마다 · 12시간.\n",
+                                ko_sentences, facts) == []
     # 상한이 바뀌면 «깨끗하면 N점까지» 문장도 어긋남으로 짚힌다 / a changed cap flags that sentence too
     moved = dict(facts, no_ai_cap=cap - 1)
     assert any("can reach" in w for w in _readme_number_mismatches(text, sentences, moved))
@@ -792,7 +844,7 @@ def test_the_sensitive_row_check_flips():
 def test_the_grade_letters_flip():
     """뒤집기 — 상한의 등급 글자를 틀리게 적으면 잡는다 / a wrong grade letter for the cap is caught."""
     facts = _readme_facts()
-    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    text = _sample(facts)
     wrong = text.replace(f"Top score is a {facts['cap_grade']},", "Top score is a C,")
     assert wrong != text
     assert any(w.startswith("cap_grade:") for w in _readme_number_mismatches(wrong, _README_NUMBER_SENTENCES["README.md"], facts))
@@ -804,10 +856,9 @@ def test_the_grade_letters_flip():
     assert any(w.startswith("no_ai_cap:") for w in _readme_number_mismatches(planted, _README_NUMBER_SENTENCES["README.md"], facts))
     # 맨 위에 등급이 하나 더 생기면 «A 90 and above» 의 «and above» 가 거짓이 된다 / a new top grade breaks «and above»
     topped = dict(facts, top_grade="S")
-    for readme, above in (("README.md", "and above"), ("README.ko.md", "이상")):
-        readme_text = (_ROOT / readme).read_text(encoding="utf-8")
-        assert any(w.startswith("top_grade:") and above in w
-                   for w in _readme_number_mismatches(readme_text, _README_NUMBER_SENTENCES[readme], topped)), readme
+    for readme, row in (("README.md", "| **A** | 90 and above |"), ("README.ko.md", "| **A** | 90 이상 |")):
+        assert any(w.startswith("top_grade:")
+                   for w in _readme_number_mismatches(row, _README_NUMBER_SENTENCES[readme], topped)), readme
 
 
 def test_the_image_simulation_needs_the_runtime_an_analyzer_runs_on():

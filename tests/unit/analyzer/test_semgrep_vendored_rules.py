@@ -1,7 +1,7 @@
 """semgrep 은 리포에 고정한 허용 라이선스 룰만 쓴다 (회고 2026-11-06 원장 L03 P1-40).
 
 레지스트리 룰(`p/default`)은 «내부 업무 목적만 · 남에게 서비스로 제공 금지» 라이선스라 서비스로 쓸 수 없고,
-실행마다 레지스트리에 기대면 그 장애가 분석 실패가 된다. 그래서 GitLab sast-rules v2.10.1 에서 파일 머리의
+실행마다 레지스트리에 기대면 그 장애가 분석 실패가 된다. 그래서 GitLab sast-rules v2.10.3 에서 파일 머리의
 라이선스가 MIT(GitLab) · Apache-2.0(gosec) · LGPL-3.0 인 룰만 `src/analyzer/configs/semgrep/rules/<라이선스>/`
 에 고정했다. 이 파일은 그 고정이 깨지지 않는지 잰다 — 허용 밖 라이선스의 룰이 섞이지 않는가, 목록 ·
 라이선스 원문이 같이 다니는가, semgrep 이 지원한다고 말하는 언어가 실제 룰이 있는 언어와 같은가.
@@ -144,7 +144,7 @@ def test_manifest_lists_exactly_the_vendored_files():
     root = _rules_dir()
     actual = {(p.relative_to(root).as_posix(), p.relative_to(root).parts[0]) for p in _rule_files()}
     assert listed == actual, f"목록에만: {sorted(listed - actual)[:3]} · 파일에만: {sorted(actual - listed)[:3]}"
-    assert manifest["version"] == "v2.10.1" and manifest["source"].endswith("/sast-rules")
+    assert manifest["version"] == "v2.10.3" and manifest["source"].endswith("/sast-rules")
 
 
 @pytest.mark.parametrize("relpath,needles", [
@@ -320,6 +320,27 @@ def test_real_semgrep_loads_the_rules_offline_and_finds_an_issue(tmp_path):
     data = json.loads(r.stdout)
     assert not data.get("errors"), f"룰 · 대상 오류: {data['errors'][:2]}"
     assert data.get("results"), "취약 코드에서 이슈가 하나도 안 나왔다"
+
+
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep 바이너리 없음 — CI · 이미지에서 잰다")
+def test_real_semgrep_catches_a_csharp_callback_that_accepts_every_certificate(tmp_path):
+    """`=> true` 로 모든 인증서를 받는 콜백을 잡고, 검사를 하는 콜백은 놔둔다 — v2.10.1 의 룰은 앞의 것도 못 잡았고,
+    semgrep 1.189 부터는 그 룰을 읽지 못해 다른 언어의 분석까지 끝내지 못했다.
+    The always-true callback is caught and a real check is not; the older rule missed it and broke newer semgrep."""
+    sample = tmp_path / "Program.cs"
+    hook = "    ServicePointManager.ServerCertificateValidationCallback += (sender, cert, chain, errors) => "
+    sample.write_text("using System.Net;\nclass A {\n  static void M() {\n"
+                      f"{hook}true;\n{hook}Check(cert);\n  }}\n}}\n", encoding="utf-8")
+    r = subprocess.run(
+        ["semgrep", "scan", f"--config={_adapter_config()}", "--json", "--metrics=off",
+         "--disable-version-check", str(sample)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
+    assert r.returncode == 0, f"semgrep 종료 {r.returncode}: {r.stdout[:300]} {r.stderr[-300:]}"
+    lines = [x["start"]["line"] for x in json.loads(r.stdout)["results"]
+             if x["check_id"].endswith("csharp_crypto_rule-CertificateValidationDisabled")]
+    assert lines == [4]
 
 
 # 지원 언어 → 그 언어로 읽히는 확장자. 지원 언어가 늘면 여기서 KeyError — 대응을 강제한다.
