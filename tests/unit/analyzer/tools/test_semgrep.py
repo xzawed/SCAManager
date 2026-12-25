@@ -533,7 +533,8 @@ class TestSemgrepSecurityCategoryMapping:
     ])
     def test_assert_is_not_a_security_issue_in_a_test_file(self, make_ctx, is_test, rule, kept):
         """🔴 룰은 «시험이 아닌 코드» 의 assert 를 말하는데 `import pytest` 가 없는 시험 파일도 잡는다."""
-        from src.analyzer.io.tools.semgrep import _SemgrepAnalyzer
+        import importlib
+        analyzer = importlib.import_module("src.analyzer.io.tools.semgrep")._SemgrepAnalyzer()
         ctx = make_ctx(language="python", is_test=is_test)
         output = json.dumps({
             "results": [{"check_id": f"tmp.bundle.{rule}", "start": {"line": 2},
@@ -541,7 +542,7 @@ class TestSemgrepSecurityCategoryMapping:
             "paths": {"scanned": ["/tmp/test_file.py"]},
         })
         with patch("subprocess.run", return_value=_mock_semgrep_proc(output)):
-            issues = _SemgrepAnalyzer().run(ctx)
+            issues = analyzer.run(ctx)
         assert len(issues) == (1 if kept else 0)
 
 
