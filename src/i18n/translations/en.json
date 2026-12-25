@@ -58,6 +58,7 @@
       "insight": "Insight",
       "security": "Security",
       "usage": "Usage",
+      "repos": "Repos",
       "security_tooltip": "GitHub Code Scanning + Secret Scanning alert audit (Cycle 73 F2 — read-only)",
       "usage_tooltip": "Own usage (SaaS Phase 1 read-only — Cycle 79 PR 3b)"
     },
@@ -103,7 +104,7 @@
       "empty_hint_link": "View directly on GitHub Security tab",
       "empty_hint_part2": " is also available.",
       "load_failed": "⚠️ Failed to load Security data — please try again later.",
-      "card_aria": "Security audit 4 cards",
+      "card_aria": "Security alert summary",
       "closed_title": "✅ Closed on GitHub",
       "closed_label": "Alerts fixed or dismissed",
       "total_label": "Total alerts (cumulative)",
@@ -153,8 +154,8 @@
       "loading": "✨ Generating the AI insight — a new one takes a moment.",
       "load_failed": "⚠️ AI Insight generation failed ({status}) — please try again later.",
       "disabled": "AI insight is disabled by configuration (INSIGHT_DISABLED).",
-      "daily_limit": "⏳ You have used today's {cap} AI insight generations — new ones are available tomorrow (UTC).",
-      "daily_limit_stale": "Today's generation limit ({cap}) reached — showing the last insight"
+      "daily_limit": "⏳ Today's {cap} AI calls are used up (insights and repository summaries combined) — new ones are available tomorrow (UTC).",
+      "daily_limit_stale": "Today's AI call limit ({cap}) reached — showing the last insight"
     },
     "select_repo_placeholder": "— Select a Repo —",
     "score_trend": "Score Trend",
@@ -670,7 +671,7 @@
       "api_cost_input_tokens": "input tokens",
       "api_cost_hint": "Sum of {count} recorded calls (claude_api_calls) — survives redeploys",
       "cache_dist_title": "📊 Cache token distribution",
-      "cache_dist_hint": "read = 0.1× / creation = 1.25× input rate",
+      "cache_dist_hint": "Cache reads cost less than input and cache writes cost more; the rates depend on the model.",
       "merge_title": "🔀 Merge Success",
       "merge_period_label": "Last {days} days success rate",
       "merge_attempts_label": "Attempts / success",
@@ -967,8 +968,8 @@
     "chart_qual_warn": "Code quality warning",
     "count_items": "{count}",
     "total_items": "Total {count}",
-    "narrative_daily_limit": "You have used today's {cap} AI summary generations — new ones are available tomorrow (UTC).",
-    "narrative_daily_limit_stale": "Today's generation limit ({cap}) reached — showing the last summary"
+    "narrative_daily_limit": "Today's {cap} AI calls are used up (insights and repository summaries combined) — new ones are available tomorrow (UTC).",
+    "narrative_daily_limit_stale": "Today's AI call limit ({cap}) reached — showing the last summary"
   },
   "landing": {
     "page_title": "SCAManager — AI Code Review Automation",
