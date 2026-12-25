@@ -3,6 +3,7 @@ yamllint YAML analyzer tests.
 """
 import json
 import subprocess
+import sys
 import pytest
 from unittest.mock import patch, MagicMock
 from src.analyzer.pure.registry import AnalyzeContext, Severity, REGISTRY
@@ -272,3 +273,58 @@ class TestYamllintSpawnAxisFailClosed:
             with patch("shutil.which", return_value="/usr/bin/yamllint"):
                 with pytest.raises(OSError):
                     _YamllintAnalyzer().run(ctx)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 규칙 설정 — 핀된 yamllint 를 실제로 돌린다. 가짜 응답으로는 설정이 먹는지 알 수 없다.
+# Rule settings — these run the pinned yamllint; a fake response cannot show whether the settings work.
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _run_for_real(tmp_path, text: str):
+    from src.analyzer.io.tools.yamllint import _YamllintAnalyzer
+    target = tmp_path / "c.yml"
+    target.write_text(text, encoding="utf-8", newline="\n")
+    ctx = AnalyzeContext(filename="c.yml", content=text, language="yaml", is_test=False, tmp_path=str(target))
+    real_run = subprocess.run
+
+    def _module_run(argv, **kwargs):
+        # PATH 에 기대지 않는다 — 시험을 돌리는 파이썬에 깔린 yamllint 를 부른다.
+        # Do not rely on PATH; call the yamllint installed for the interpreter running the tests.
+        assert argv[0] == "yamllint"
+        return real_run([sys.executable, "-m", "yamllint", *argv[1:]], **kwargs)  # pylint: disable=subprocess-run-check
+
+    with patch("subprocess.run", side_effect=_module_run):
+        return _YamllintAnalyzer().run(ctx)
+
+
+_WORKFLOW = (
+    "name: CI\n"
+    "on:\n"
+    "  push:\n"
+    "    branches: [main]\n"
+    "jobs:\n"
+    "  test:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@0123456789012345678901234567890123456789  # v5.0.0 긴 핀 주석이 붙은 줄은 흔하다\n"
+    "      - run: " + "echo hello && " * 12 + "true\n"
+)
+
+
+class TestYamllintRuleSettings:
+    def test_an_ordinary_workflow_costs_nothing(self, tmp_path):
+        """🔴 정상 GitHub Actions 워크플로는 이슈 0건이다 — 긴 줄 · `on:` · `---` 없음은 결함이 아니다."""
+        assert max(map(len, _WORKFLOW.splitlines())) > 120
+        assert _run_for_real(tmp_path, _WORKFLOW) == []
+
+    @pytest.mark.parametrize("text, rule, severity", [
+        ("key: 1\nother: 2\nkey: 3\n", "key-duplicates", Severity.ERROR),
+        ("a:\n  b: 1\n   c: 2\n", "syntax", Severity.ERROR),
+        ("a:\n    b: 1\nc:\n  d: 2\n", "indentation", Severity.ERROR),
+        ("enabled: yes\n", "truthy", Severity.WARNING),
+    ], ids=["duplicate-key", "syntax", "indentation", "truthy-value"])
+    def test_real_defects_are_still_reported(self, tmp_path, text, rule, severity):
+        """대조군 — 진짜 결함은 그대로 잡고 등급도 그대로다."""
+        issues = _run_for_real(tmp_path, text)
+        assert [(rule in i.message, i.severity) for i in issues] == [(True, severity)], issues

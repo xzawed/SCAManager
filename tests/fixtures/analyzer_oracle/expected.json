@@ -732,13 +732,6 @@
    "issues": [
     {
      "category": "code_quality",
-     "line": 1,
-     "message": "[document-start] missing document start \"---\"",
-     "severity": "warning",
-     "tool": "yamllint"
-    },
-    {
-     "category": "code_quality",
      "line": 2,
      "message": "[truthy] truthy value should be one of [false, true]",
      "severity": "warning",
@@ -760,13 +753,6 @@
     },
     {
      "category": "code_quality",
-     "line": 6,
-     "message": "[line-length] line too long (114 > 80 characters)",
-     "severity": "error",
-     "tool": "yamllint"
-    },
-    {
-     "category": "code_quality",
      "line": 7,
      "message": "[key-duplicates] duplication of key \"key\" in mapping",
      "severity": "error",
@@ -774,7 +760,7 @@
     }
    ],
    "score": {
-    "code_quality": 11,
+    "code_quality": 15,
     "security": 20
    },
    "tools": [
