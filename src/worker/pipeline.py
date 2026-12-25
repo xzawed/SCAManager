@@ -484,10 +484,18 @@ def _is_blank_sha(sha: str) -> bool:
     return not sha or set(sha) == {"0"}
 
 
-def _finish_attempt(repo_id: int, commit_sha: str) -> None:
-    """분석 흔적을 지운다 — 파이프라인 **정상 종료** 신호 (소실 탐지 페어).
+def _trace_event(event: str, data: dict) -> str:
+    """흔적에 적을 이벤트 이름 — 대상 브랜치가 바뀐 재분석은 옛 대상의 분석과 갈라 적는다.
 
-    Clear the analysis breadcrumb — signals a NORMAL pipeline exit (loss-detection pair).
+    The event name for the breadcrumb; a base-changed re-analysis is told apart from the run for the old base.
+    """
+    return analysis_attempt_repo.BASE_CHANGE_EVENT if is_base_change(data) else event
+
+
+def _finish_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: str) -> None:
+    """이 실행이 대신하는 분석 흔적을 지운다 — 파이프라인 **정상 종료** 신호 (소실 탐지 페어).
+
+    Clear the breadcrumb this run covers — signals a NORMAL pipeline exit (loss-detection pair).
 
     🔴 정상 종료 경로에서만 호출한다. 예외/크래시 경로에서 호출하면 소실 증거가 사라져
     이 메커니즘 전체가 무의미해진다. SIGTERM/OOM 은 코드가 아예 안 돌아 자동으로 행이 남는다.
@@ -502,7 +510,8 @@ def _finish_attempt(repo_id: int, commit_sha: str) -> None:
     """
     try:
         with SessionLocal() as db:
-            analysis_attempt_repo.finish_attempt(db, repo_id=repo_id, commit_sha=commit_sha)
+            analysis_attempt_repo.finish_attempt(
+                db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 정리 실패 (sha=%s): %s", commit_sha[:8], exc)
 
@@ -515,7 +524,7 @@ def _begin_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: 
     🔴 흔적 기록은 best-effort observability — write 실패(IntegrityError 외 DB 오류)가 정상 분석을
     중단시키면 관측용 흔적이 관측 대상을 죽이는 자기모순이다. `_finish_attempt` 와 대칭으로 예외를
     삼킨다(로그만) — 최악은 소실 창 1건 미기록(탐지 누락)이며 정상 분석 abort 보다 훨씬 가볍다.
-    반환값(`begin_attempt` first-writer-wins False)은 의도적 무시 — dedup 게이트가 아니다.
+    흔적을 못 남겨도 분석은 계속한다 — dedup 게이트가 아니다.
     🔴 자체 세션 사용 — 실패가 원 파이프라인 세션을 오염(PendingRollbackError)시키지 않게 격리(#1069 학습).
     🔴 Breadcrumb write is best-effort — swallow non-IntegrityError DB failures (symmetric to
     `_finish_attempt`) so a write failure can't abort a healthy analysis. Own session isolates the
@@ -523,14 +532,12 @@ def _begin_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: 
     """
     try:
         with SessionLocal() as db:
-            started = analysis_attempt_repo.begin_attempt(
-                db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event,
-            )
-            if not started:
-                # 슬롯 대기 전에 남긴 흔적이면 시작 시각을 지금으로 — 긴 대기가 고아 판정 기준을 먹지 않게.
-                # A breadcrumb written before the slot wait restarts its clock, so a long wait
-                # does not count toward the orphan threshold.
-                analysis_attempt_repo.restart_attempt(db, repo_id=repo_id, commit_sha=commit_sha)
+            # 슬롯 대기 전에 남긴 흔적이면 시작 시각을 지금으로 — 긴 대기가 고아 판정 기준을 먹지 않게.
+            # 덜 본 실행의 흔적이면 넘겨받는다 — 그 실행이 끝나며 지우지 못하게.
+            # A breadcrumb written before the slot wait restarts its clock, so a long wait does not
+            # count toward the orphan threshold; one left by a lesser run is taken over.
+            analysis_attempt_repo.claim_attempt(
+                db, repo_id=repo_id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 시작 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
 
@@ -546,30 +553,32 @@ def _begin_queued_attempt(repo_name: str, commit_sha: str, pr_number: int | None
             repo = repository_repo.find_by_full_name(db, repo_name)
             if repo is None:
                 return
-            analysis_attempt_repo.begin_attempt(
-                db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event,
-            )
+            # 덜 본 실행이 남긴 흔적은 넘겨받는다. / Take over a breadcrumb left by a lesser run.
+            analysis_attempt_repo.claim_attempt(
+                db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 대기 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
 
 
-def _clear_trace_of_analyzed_commit(repo_name: str, commit_sha: str) -> None:
+def _clear_trace_of_analyzed_commit(repo_name: str, commit_sha: str, pr_number: int | None, event: str) -> None:
     """이미 분석된 커밋의 흔적을 지운다 — «이미 분석함» 출구(자체 세션 · fail-safe).
 
     Clear the breadcrumb of an already-analyzed commit on the dedup exit (own session, fail-safe).
 
     🔴 슬롯을 기다린 이벤트는 기다리기 전에 흔적을 남긴다(`_begin_queued_attempt`). 본문이 «이미 분석함» 으로
     끝나면 `_begin_attempt` · `_finish_attempt` 짝에 닿지 않아, 지우지 않으면 30분 뒤 고아 정리가 잃은 것 없는
-    분석을 «사라진 분석» 으로 알린다. 이 커밋의 분석은 저장돼 있으니 (리포, SHA) 흔적은 소실 증거가 아니다.
+    분석을 «사라진 분석» 으로 알린다. 저장된 분석이 이 이벤트를 대신하니, 이 이벤트가 덮는 흔적은 소실 증거가 아니다.
+    더 본 실행(도는 중인 PR 분석)의 흔적은 남긴다.
     🔴 An event that waited for a slot wrote a breadcrumb first. A body ending on the dedup path never reaches the
-    begin/finish pair, so the orphan sweep would report a lost analysis 30 minutes later; the commit's analysis
-    is persisted, so a (repo, sha) breadcrumb is no evidence of a loss.
+    begin/finish pair, so the orphan sweep would report a lost analysis 30 minutes later; the persisted analysis
+    stands in for this event, so a breadcrumb it covers is no evidence of a loss. A run that sees more keeps its own.
     """
     try:
         with SessionLocal() as db:
             repo = repository_repo.find_by_full_name(db, repo_name)
             if repo is not None:
-                analysis_attempt_repo.finish_attempt(db, repo_id=repo.id, commit_sha=commit_sha)
+                analysis_attempt_repo.finish_attempt(
+                    db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 정리 실패 (sha=%s): %s", commit_sha[:8], exc)
 
@@ -1074,7 +1083,7 @@ async def run_analysis_pipeline(event: str, data: dict) -> None:
         # 🔴 기다리는 동안 배포 · 재시작에 사라지면 흔적이 없어 고아 정리도 못 찾았다(회고 원장 L17 P2-32).
         #   기다리기 **전에** 남긴다 — 루프 밖(대기분 수만큼 겹칠 수 있다).
         # A pipeline lost while waiting used to leave no breadcrumb; write it before waiting, off the loop.
-        await run_blocking(_begin_queued_attempt, repo_name, commit_sha, pr_number, event)
+        await run_blocking(_begin_queued_attempt, repo_name, commit_sha, pr_number, _trace_event(event, data))
 
     async with _pipeline_slot(sha=commit_sha, on_wait=_note_queued):
         await _run_pipeline_body(event, data)
@@ -1104,6 +1113,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
         with stage_timer("pipeline_total", event=event):
             repo_name, commit_sha, commit_message, pr_number = _extract_event_metadata(event, data)
             base_changed = is_base_change(data)
+            trace_event = _trace_event(event, data)
             # user-controlled webhook 입력이므로 로그 인젝션 방어 (CLAUDE.md 규약)
             repo_log = sanitize_for_log(repo_name)
             pr_head_ref = _extract_pr_head_ref(event, data)
@@ -1123,7 +1133,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 ensure_result = _ensure_repo(db, repo_name, commit_sha, pr_number, base_changed)
                 if ensure_result is None:
                     # 기다리기 전에 남긴 흔적도 지운다. / Clear a before-wait breadcrumb too.
-                    _clear_trace_of_analyzed_commit(repo_name, commit_sha)
+                    _clear_trace_of_analyzed_commit(repo_name, commit_sha, pr_number, trace_event)
                     return
                 _ensured_repo, owner_token = ensure_result
                 # C1 T3.2 — Anthropic 비용 귀속용 repo id. 세션이 아직 열려있는 동안(이 with
@@ -1151,7 +1161,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 # short-circuiting here would entangle the two mechanisms and diverge.
                 # 🔴 자체 세션·fail-safe 헬퍼 — 흔적 write 실패가 정상 분석을 abort 하지 않는다(P2#18).
                 # Own-session, fail-safe helper — a breadcrumb-write failure never aborts the analysis.
-                _begin_attempt(_review_repo_id, commit_sha, pr_number, event)
+                _begin_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
 
             with stage_timer("collect_files", repo=repo_log) as ctx:
                 # Phase H PR-3A: PyGithub 동기 I/O 를 별도 스레드로 격리
@@ -1170,7 +1180,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 logger.info("No changed files in %s @ %s", repo_log, commit_sha)
                 # 정상 종료 — 분석할 게 없었을 뿐 소실이 아니다 (false-positive orphan 방지).
                 # Normal exit — nothing to analyze, not a loss (avoids a false-positive orphan).
-                _finish_attempt(_review_repo_id, commit_sha)
+                _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
                 return
 
             patches = [(f.filename, f.patch) for f in files if f.patch]
@@ -1274,7 +1284,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 )
                 # 정상 종료 — 이 SHA 분석이 증발한 게 아니다 (false-positive orphan 방지).
                 # Normal exit; this SHA's analysis did not vanish (avoids a false-positive orphan).
-                _finish_attempt(_review_repo_id, commit_sha)
+                _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
                 return
 
             # 🔴 Analysis 영속화 성공(result_dict 존재) — 이 시점 이후의 실패(notify 등)는 소실이
@@ -1284,7 +1294,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
             # 🔴 Analysis is persisted here, so any later failure (notify) is not a loss — clear the
             # breadcrumb now (#21). Previously finish ran after notify, so a swallowed notify-stage
             # exception left the row and misreported a healthy analysis as an orphan.
-            _finish_attempt(_review_repo_id, commit_sha)
+            _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
 
             with stage_timer("notify", repo=repo_log) as ctx:
                 notify_tasks, task_names = build_notification_tasks(

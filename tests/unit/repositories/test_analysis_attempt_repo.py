@@ -187,8 +187,10 @@ def test_restart_attempt_moves_only_the_matching_clock(db_session):
                         AnalysisAttempt(repo_id=repo.id, commit_sha="other", started_at=old)])
     db_session.commit()
 
-    assert analysis_attempt_repo.restart_attempt(db_session, repo_id=repo.id, commit_sha="queued") == 1
-    assert analysis_attempt_repo.restart_attempt(db_session, repo_id=repo.id, commit_sha="absent") == 0
+    assert analysis_attempt_repo.restart_attempt(
+        db_session, repo_id=repo.id, commit_sha="queued", pr_number=None, event="push") == 1
+    assert analysis_attempt_repo.restart_attempt(
+        db_session, repo_id=repo.id, commit_sha="absent", pr_number=None, event="push") == 0
 
     db_session.expire_all()
     started = {row.commit_sha: row.started_at for row in db_session.query(AnalysisAttempt).all()}
@@ -205,7 +207,8 @@ def test_finish_attempt_deletes_row(db_session):
     )
     assert db_session.query(AnalysisAttempt).count() == 1
 
-    analysis_attempt_repo.finish_attempt(db_session, repo_id=repo.id, commit_sha="abc123")
+    analysis_attempt_repo.finish_attempt(
+        db_session, repo_id=repo.id, commit_sha="abc123", pr_number=7, event="pull_request")
 
     assert db_session.query(AnalysisAttempt).count() == 0
 
@@ -222,7 +225,8 @@ def test_finish_attempt_is_idempotent_when_row_absent(db_session):
     # 예외가 나면 파이프라인 터미널 except 가 삼켜 정상 완료가 실패로 기록된다
     # An exception here would be swallowed by the pipeline's terminal except, logging a
     # successful run as a failure
-    analysis_attempt_repo.finish_attempt(db_session, repo_id=repo.id, commit_sha="never-began")
+    analysis_attempt_repo.finish_attempt(
+        db_session, repo_id=repo.id, commit_sha="never-began", pr_number=None, event="push")
 
     assert db_session.query(AnalysisAttempt).count() == 0
 
@@ -245,7 +249,8 @@ def test_finish_attempt_deletes_only_the_matching_row(db_session):
         db_session, repo_id=repo_b.id, commit_sha="sha-1", pr_number=None, event="push",
     )
 
-    analysis_attempt_repo.finish_attempt(db_session, repo_id=repo_a.id, commit_sha="sha-1")
+    analysis_attempt_repo.finish_attempt(
+        db_session, repo_id=repo_a.id, commit_sha="sha-1", pr_number=None, event="push")
 
     remaining = {(r.repo_id, r.commit_sha) for r in db_session.query(AnalysisAttempt).all()}
     assert remaining == {(repo_a.id, "sha-2"), (repo_b.id, "sha-1")}
@@ -261,7 +266,8 @@ def test_begin_after_finish_succeeds(db_session):
     analysis_attempt_repo.begin_attempt(
         db_session, repo_id=repo.id, commit_sha="abc123", pr_number=None, event="push",
     )
-    analysis_attempt_repo.finish_attempt(db_session, repo_id=repo.id, commit_sha="abc123")
+    analysis_attempt_repo.finish_attempt(
+        db_session, repo_id=repo.id, commit_sha="abc123", pr_number=None, event="push")
 
     assert analysis_attempt_repo.begin_attempt(
         db_session, repo_id=repo.id, commit_sha="abc123", pr_number=None, event="push",
