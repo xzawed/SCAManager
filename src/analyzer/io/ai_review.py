@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import anthropic
 
@@ -119,7 +119,7 @@ class AiReviewResult:  # pylint: disable=too-many-instance-attributes
 
 
 # 다국어 + caching + 예외 분기 + 거절 분기로 인한 누적 (사이클 84 i18n · #1905) / i18n, caching, error and refusal branches
-async def review_code(  # pylint: disable=too-many-locals,too-many-return-statements
+async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too-many-return-statements
     api_key: str,
     commit_message: str,
     patches: list[tuple[str, str]],
@@ -163,14 +163,14 @@ async def review_code(  # pylint: disable=too-many-locals,too-many-return-statem
     prompt, languages = build_review_prompt(commit_message, patches, language=language)
 
     if not prompt.strip():
-        return _default_result("empty_diff", truncated=patches_omitted)
+        return replace(_default_result("empty_diff"), truncated=patches_omitted)
 
     # diff 유무 확인 — build_review_prompt가 diff_text를 포함하므로 "(없음)" 체크
     diff_text = "\n".join(
         f"--- {fname}\n{patch}" for fname, patch in patches
     )
     if not diff_text.strip():
-        return _default_result("empty_diff", truncated=patches_omitted)
+        return replace(_default_result("empty_diff"), truncated=patches_omitted)
 
     # C22: 프롬프트에 들어가는 diff 가 MAX_DIFF_CHARS 로 잘렸는지 판정 (build_review_prompt 와 동일 길이 기준).
     # 잘렸다면 리뷰는 성공해도 일부만 보고 채점한 것이라 점수가 인플레될 수 있어 마커로 전파한다.
@@ -555,7 +555,6 @@ def _default_result(
     error_request_id: str | None = None,
     error_retry_after: str | None = None,
     error_derived_cause: str | None = None,
-    truncated: bool = False,
 ) -> AiReviewResult:
     """API key 없음, 빈 diff, 또는 오류 시 반환하는 중립적 기본값.
 
@@ -576,7 +575,6 @@ def _default_result(
         summary="",
         suggestions=[],
         status=reason,
-        truncated=truncated,
         error_type=error_type,
         error_status_code=error_status_code,
         error_vendor_type=error_vendor_type,
