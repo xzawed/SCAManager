@@ -144,6 +144,9 @@ class StaticAnalysisResult:
     # 🔴 차단하지 않는다(가시화만) — 차단하면 조달 실패가 다시 벽이 된다(#1568).
     # Supported and observed only by the generic fallback (csharp · java · scala · swift on the image).
     no_dedicated_observer: str | None = None
+    # 전담 분석기가 이 파일을 하나라도 읽었는가 — 못 읽은 언어가 섞인 분석의 점수를 집계에 넣을지 가른다.
+    # Whether any dedicated analyzer read this file; decides if a partly unread analysis still counts in aggregates.
+    dedicated_observer_ran: bool = False
     # 이 파일에 **실제로 부른** 분석기 이름(성공 · 크래시 모두) — 끈 것 · 바이너리 없는 것 · 지원 안 하는 것은
     # 빠진다. 분석 행의 출처 기록(`static_provenance`)이 이 이름들의 판을 싣는다(회고 원장 L03 P2-104).
     # Analyzers actually called on this file (success or crash); the provenance record carries their versions.
@@ -200,6 +203,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             ran += 1
             if not is_generic:
                 dedicated_ran += 1
+                result.dedicated_observer_ran = True
         except FileNotReadable as exc:
             # 바이너리는 있는데 이 파일을 못 돎 — 위 `is_enabled` 갈래와 같은 뜻인데 돌려 봐야 안다.
             # Present but unable to run this file: same meaning as the `is_enabled` branch, only known after running.

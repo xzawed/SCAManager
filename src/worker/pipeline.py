@@ -167,6 +167,10 @@ def build_analysis_result_dict(
         # `static_uncovered_languages` 와 같은 계약이다 — **게이트를 건드리지 않고 알린다.**
         # Supported but observed only by the generic fallback. Informational, never gates.
         "static_no_dedicated_observers": _aggregate_no_dedicated_observers(analysis_results),
+        # 전담 분석기가 읽은 파일이 하나라도 있는가 — 위 두 목록이 «일부» 인지 «전부» 인지 가른다(집계 판정용).
+        # Whether any file got a dedicated check: tells "some" from "all" for the two lists above (aggregates only).
+        "static_dedicated_observer_ran": any(
+            getattr(r, "dedicated_observer_ran", False) is True for r in analysis_results),
         # 🔴 출처 — 이 행을 만든 빌드 커밋 · 부른 분석기의 판 · 고정 룰(회고 원장 L03 P2-104). 이것이 있어야
         # «분석기를 올린 배포 전후» 대조를 날짜가 아니라 판으로 가를 수 있다. 메모리만 읽는다 —
         # 판은 저장 전에 `_probe_static_provenance` 가 루프 밖에서 읽어 둔다. 점수 · 게이트는 읽지 않는다.

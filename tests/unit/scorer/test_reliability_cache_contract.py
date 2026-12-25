@@ -64,7 +64,7 @@ _VERSIONS = _ROOT / "alembic" / "versions"
 #
 # Hash the predicate's BEHAVIOUR over a corpus built from keys that actually exist in production,
 # not its AST: ast.dump is version-dependent (measured) and blind to the frozensets and delegate.
-_BEHAVIOUR_SHA = "6e36c9b592da815b"
+_BEHAVIOUR_SHA = "3b4944b921fc94c0"
 
 # 이 벡터를 마지막으로 백필한 리비전. 판정이 바뀌면 새 리비전 번호로 올린다.
 _BACKFILL_REVISION = "0046"
@@ -109,6 +109,11 @@ def _corpus():
     samples.append({"source": "cli", "ai_review_status": "success"})
     samples.append({"ai_review_status": "api_error", "static_analysis_incomplete": False})
     samples.append({"breakdown": {"ai_defaults_applied": True}, "ai_review_status": "success"})
+    # 2026-12-25 에 생긴 표시 — 그 전 행에는 없다. 없는 표본의 판정은 그대로라 0046 의 캐시는 낡지 않았다.
+    # A marker added 2026-12-25; verdicts of samples without it did not change, so the 0046 cache is still right.
+    for ran in (True, False):
+        for key in ("static_uncovered_languages", "static_no_dedicated_observers"):
+            samples.append({"ai_review_status": "success", key: ["go"], "static_dedicated_observer_ran": ran})
     return samples
 
 
@@ -165,7 +170,8 @@ def test_the_corpus_covers_every_marker_the_predicate_uses():
     """🔴 공허화 차단 — 마커 키가 표본에 없으면 그 축의 변경을 못 본다."""
     corpus_keys = {k for s in _corpus() if isinstance(s, dict) for k in s}
     for marker in ("ai_review_status", "static_analysis_incomplete", "source",
-                   "breakdown", "static_uncovered_languages"):
+                   "breakdown", "static_uncovered_languages", "static_no_dedicated_observers",
+                   "static_dedicated_observer_ran"):
         assert marker in corpus_keys, f"표본에 마커 {marker!r} 가 없다"
 
 

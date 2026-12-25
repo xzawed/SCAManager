@@ -199,6 +199,23 @@ def test_telegram_gate_warns_next_to_approve_buttons():
     assert "gate:approve" in buttons and "gate:reject" in buttons
 
 
+def test_telegram_gate_still_names_the_languages_we_could_not_read():
+    """🔴 못 읽은 언어가 일부라 집계에는 들어가도, 승인 단추 곁의 안내는 남는다."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from src.gate.telegram_gate import send_gate_request
+    result = {**_unreliable_result(), "ai_review_status": "success", "static_analysis_incomplete": False,
+              "static_uncovered_languages": ["lua"], "static_dedicated_observer_ran": True,
+              "breakdown": {**_unreliable_result()["breakdown"], "ai_defaults_applied": False}}
+    with patch("src.gate.telegram_gate.telegram_post_message", new=AsyncMock()) as post:
+        asyncio.run(send_gate_request(
+            bot_token="t", chat_id="1", analysis_id=9, repo_full_name="o/r", pr_number=3,
+            score_result=_score_result(), language="en", result=result))
+    text = post.await_args.args[2]["text"]
+    assert "lua" in text and _FP_GATE in text, text
+
+
 def test_reliable_result_has_no_disclosure_noise():
     """정상 점수는 고지를 붙이지 않는다 (false warning 방지)."""
     from src.notifier.score_warnings import unreliable_score_warning_lines
