@@ -66,9 +66,9 @@ def test_i18n_model_hint_carries_no_prices(locale):
 # 그래서 예전에 저장된 `claude-sonnet-4-6` 은 운영자가 아무것도 안 해도 계속 흐른다 —
 # family 요율(sonnet=$2/$10)로 매기면 그 호출만 33% 과소 계상된다.
 #
-# 🔴 화면(리포 상세 월 비용)은 이제 요율표를 따로 들지 않고 기록 함수를 그대로 쓴다 — 예전의
+# 🔴 화면(리포 상세 월 비용)은 요율을 매기지 않고 기록된 비용을 더하기만 한다 — 예전의
 #    화면 전용 표·fallback 이 `claude-opus-4-7` 을 2.5× 과소 계상했다(회고 2026-09-16 K09).
-#    화면 == 기록 은 `tests/unit/ui/test_monthly_cost_single_price_path.py` 가 id 무관하게 잠근다.
+#    화면 == 기록 은 `tests/unit/ui/test_monthly_cost_counts_every_review.py` 가 잠근다.
 
 def test_retired_model_rates_are_honored_by_the_recording_path():
     """🔴 내린 모델은 계열 요율이 아니라 표의 세대 요율로 매긴다 — 입력·출력 둘 다."""
