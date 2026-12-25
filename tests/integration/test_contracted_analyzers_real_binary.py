@@ -486,7 +486,7 @@ _W2_CONVERTED = {
     "cppcheck": "빈 stderr — 성공하면 항상 결과 XML 봉투를 낸다",
     "hadolint": "빈 stdout — 성공하면 항상 JSON 배열을 낸다(깨끗해도 `[]`)",
     "shellcheck": "읽어 낸 이슈 0건 + 비정상 종료 — 크래시 stdout 이 깨끗과 동일해 모양으로는 못 가른다",
-    "golangci-lint": "읽어 낸 이슈 0건 + 비정상 종료 — 실패가 아니라 «못 읽음»(`FileNotReadable`)이라 막지 않는다",
+    "golangci-lint": "신호 · panic 은 실패로 막고(`_died`), 그 밖의 이슈 0건 + 비정상 종료는 «못 읽음»(`FileNotReadable`)이다",
 }
 
 _W2_DIRTY = {
@@ -611,8 +611,8 @@ def test_w2_crash_shape_is_recorded_and_is_still_fail_open(tool, tmp_path):
         _w2_record(tool, case, seen, verdict, exc)
 
         if tool == "golangci-lint" and case != "clean":
-            # 떼어 놓은 파일을 못 읽은 것과 크래시를 가를 수 없다 — 둘 다 표시만 한다(사용자 결정 2026-12-25).
-            # Unreadable and crashed look alike for this tool; both only surface.
+            # 없는 경로 · 깨진 입력은 도구가 멀쩡히 돌고 못 읽은 것이다 — 표시만 한다. 도구가 죽은 것은 따로 막는다(`_died`).
+            # The tool ran fine but could not read these; that only surfaces. A tool that died blocks (`_died`).
             assert isinstance(exc, FileNotReadable), "%s/%s: %r %r" % (tool, case, verdict, exc)
             continue
         if tool in _W2_CONVERTED and case == "missing":
