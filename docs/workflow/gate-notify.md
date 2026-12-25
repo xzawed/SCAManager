@@ -23,7 +23,7 @@ POST `src/webhook/providers/github.py::/webhooks/github.` → HMAC 검증 → `s
 
 ### 자동 머지 차단 순서
 1. `src/gate/engine.py::config.auto_merge and score >=` merge_threshold 아니면 반환
-2. `static_analysis_incomplete` · `ai_review_truncated` · `ai_review_failed` 중 하나라도 참이면 중단(`src/gate/actions/auto_merge.py::static_analysis_incomplete"` — approve 도 같은 3가드)
+2. `static_analysis_incomplete` · `ai_review_truncated` · `ai_review_failed` 중 하나라도 참이면 중단(`src/gate/actions/auto_merge.py::static_analysis_incomplete"`) · 승인은 `src/gate/actions/approve.py::if partial and ctx.score` — 일부만 본 결과(앞의 둘)는 승인만 보류하고 «변경 요청» · 반자동 요청은 그 사실을 적어 낸다 · AI 실패는 아무것도 안 낸다
 3. head 리포 ≠ base 리포(fork)거나 조회가 실패하면 중단 — `src/gate/pr_origin.py::async def origin_blocks_merge`. auto 승인도 같다(봇이 낸 변경 요청만 걷고 사람 몫이라고 남긴다 — `src/gate/github_review.py::async def find_auto_rejections`) · 사람이 누른 Telegram 승인은 지나지 않는다 · 해제 스위치 없음
 4. 민감 경로 검사 `src/gate/engine.py::sensitive_paths_block_merge  #` — auth/·token·jwt·`webhook/validator.py` 등. 해제 `SENSITIVE_PATH_GUARD_DISABLED=1`
 5. 2차 LLM 검증 `src/gate/engine.py::verifier_blocks_merge  #` — `OPENAI_API_KEY` 설정 시에만. 해제 `MERGE_VERIFIER_DISABLED=1`

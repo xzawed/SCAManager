@@ -895,6 +895,8 @@
       "tg_repo_line": "리포: `{repo}` — PR #{pr}",
       "tg_score_line": "점수: *{score}점* ({grade}등급)",
       "tg_reliability_warning": "⚠️ *미검증·미완료 점수* — 승인/반려 전에 신중히 확인하세요.",
+      "partial_view": "⚠️ 변경의 일부만 보고 매긴 점수입니다 — 보지 못한 부분은 직접 확인해 주세요.",
+      "tg_partial_no_merge": "승인해도 SCAManager 가 이 PR 을 자동으로 머지하지는 않습니다.",
       "tg_choose": "승인 또는 반려를 선택하세요.",
       "tg_btn_approve": "✅ 승인",
       "tg_btn_reject": "❌ 반려",

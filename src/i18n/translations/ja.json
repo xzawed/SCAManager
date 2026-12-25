@@ -895,6 +895,8 @@
       "tg_repo_line": "リポ: `{repo}` — PR #{pr}",
       "tg_score_line": "スコア: *{score}点* ({grade})",
       "tg_reliability_warning": "⚠️ *未検証・未完了のスコア* — 承認/却下の前によく確認してください。",
+      "partial_view": "⚠️ 変更の一部だけを見て付けたスコアです — 見ていない部分はご自身で確認してください。",
+      "tg_partial_no_merge": "承認しても、SCAManager がこの PR を自動でマージすることはありません。",
       "tg_choose": "承認または却下を選択してください。",
       "tg_btn_approve": "✅ 承認",
       "tg_btn_reject": "❌ 却下",

@@ -263,40 +263,81 @@ async def test_approve_action_semi_auto_skips_when_ai_review_failed():
     mock_gate.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_approve_action_semi_auto_skips_when_static_analysis_incomplete():
-    """🔴 C6: 정적분석 불완전(타임아웃) 시 semi-auto 승인 요청 미발송 (_run_auto 가드 대칭)."""
-    from src.gate.actions.approve import ApproveAction  # pylint: disable=import-outside-toplevel
+_PARTIAL = pytest.mark.parametrize("marker", ["static_analysis_incomplete", "ai_review_truncated"])
+
+
+def _partial_ctx(mode, score, **result):
     from src.gate.actions import GateContext  # pylint: disable=import-outside-toplevel
-    cfg = _make_config(approve_mode="semi-auto")
-    cfg.notify_chat_id = "-100123"
-    ctx = GateContext(
-        repo_name="owner/repo", pr_number=42, analysis_id=1,
-        result={"score": 90, "static_analysis_incomplete": True},
-        github_token="ghp_test", config=cfg, score=90,
-    )
-    with patch("src.gate.actions.approve.send_gate_request", new=AsyncMock()) as mock_gate:
+    return GateContext(
+        repo_name="owner/repo", pr_number=42, analysis_id=1, commit_sha="abc123",
+        result={"score": score, "grade": "D", **result}, github_token="ghp_test",
+        config=_make_config(approve_mode=mode), score=score)
+
+
+async def _run_approve(ctx):
+    """ApproveAction 을 돌리고 (리뷰 게시, Telegram 전송, 결정 기록) mock 을 돌려준다."""
+    from src.gate.actions.approve import ApproveAction  # pylint: disable=import-outside-toplevel
+    with patch("src.gate.actions.approve.post_github_review", new=AsyncMock()) as review, \
+         patch("src.gate.telegram_gate.telegram_post_message", new=AsyncMock()) as telegram, \
+         patch("src.gate.actions.approve.gate_decision_repo") as decisions, \
+         patch("src.gate.actions.approve.resolve_notification_language", return_value="ko"), \
+         patch("src.gate.actions.approve.shared_origin", new=AsyncMock(return_value=True)), \
+         patch("src.gate.actions.approve.settings") as settings, \
+         patch("src.gate.actions.approve.SessionLocal"):
+        settings.telegram_bot_token = "123:ABC"
         await ApproveAction().execute(ctx)
-    mock_gate.assert_not_awaited()
+    return review, telegram, decisions
 
 
 @pytest.mark.asyncio
-async def test_approve_action_semi_auto_skips_when_ai_review_truncated():
-    """🔴 C22: AI 리뷰 diff 절단(truncated) 시 semi-auto 승인 요청 미발송 (static 가드 대칭).
-    절단된 일부만 보고 매긴 점수가 인플레될 수 있으므로 사람 승인 버튼으로 노출하지 않는다.
-    """
-    from src.gate.actions.approve import ApproveAction  # pylint: disable=import-outside-toplevel
-    from src.gate.actions import GateContext  # pylint: disable=import-outside-toplevel
-    cfg = _make_config(approve_mode="semi-auto")
-    cfg.notify_chat_id = "-100123"
-    ctx = GateContext(
-        repo_name="owner/repo", pr_number=42, analysis_id=1,
-        result={"score": 90, "ai_review_truncated": True},  # 90 >= threshold 이나 diff 절단
-        github_token="ghp_test", config=cfg, score=90,
-    )
-    with patch("src.gate.actions.approve.send_gate_request", new=AsyncMock()) as mock_gate:
-        await ApproveAction().execute(ctx)
-    mock_gate.assert_not_awaited()
+@_PARTIAL
+async def test_a_partial_result_below_the_reject_threshold_still_requests_changes(marker):
+    """🔴 일부만 본 결과라도 반려 기준 아래면 «변경 요청» 을 낸다 — 못 본 부분이 있다는 말을 함께 적는다."""
+    review, _, decisions = await _run_approve(_partial_ctx("auto", 30, **{marker: True}))
+    review.assert_awaited_once()
+    assert review.await_args.args[3] == "reject"
+    assert "일부만 보고" in review.await_args.args[4]
+    assert decisions.upsert.call_args.args[2] == "reject"
+
+
+@pytest.mark.asyncio
+@_PARTIAL
+@pytest.mark.parametrize("score", [50, 69, 70, 100])
+async def test_a_partial_result_is_never_approved_on_its_own(marker, score):
+    """🔴 반려 기준(50) 이상이면 지금처럼 아무 결정도 하지 않는다 — 승인 기준(70)을 넘어도 승인하지 않는다."""
+    review, _, decisions = await _run_approve(_partial_ctx("auto", score, **{marker: True}))
+    review.assert_not_awaited()
+    decisions.upsert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ai_review_does_not_request_changes_either():
+    """AI 리뷰가 실패하면 점수의 큰 몫이 기본값이다 — 기준 아래여도, 일부만 본 표시가 함께 있어도 행동하지 않는다."""
+    ctx = _partial_ctx("auto", 30, ai_review_status="api_error", static_analysis_incomplete=True)
+    review, _, _ = await _run_approve(ctx)
+    review.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_whole_result_does_not_claim_to_be_partial():
+    """대조군 — 전부 본 결과의 «변경 요청» 과 Telegram 요청에는 «일부만» 이라는 말이 없다."""
+    review, _, _ = await _run_approve(_partial_ctx("auto", 30))
+    assert "일부만" not in review.await_args.args[4]
+    _, telegram, _ = await _run_approve(_partial_ctx("semi-auto", 30))
+    assert "일부만" not in telegram.await_args.args[2]["text"]
+
+
+@pytest.mark.asyncio
+@_PARTIAL
+@pytest.mark.parametrize("score", [30, 90])
+async def test_a_partial_result_is_sent_to_a_person_with_the_fact_stated(marker, score):
+    """🔴 반자동 요청은 나간다 — 일부만 봤다는 것과, 승인해도 앱이 머지하지는 않는다는 것을 적어서."""
+    _, telegram, _ = await _run_approve(_partial_ctx("semi-auto", score, **{marker: True}))
+    telegram.assert_awaited_once()
+    payload = telegram.await_args.args[2]
+    assert "일부만 보고" in payload["text"]
+    assert "머지하지는 않습니다" in payload["text"]
+    assert len(payload["reply_markup"]["inline_keyboard"][0]) == 2
 
 
 @pytest.mark.asyncio

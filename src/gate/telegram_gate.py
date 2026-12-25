@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 
+from src.gate._common import saw_only_part
 from src.i18n.loader import get_text
 from src.notifier.score_warnings import unreliable_score_warning_lines
 from src.notifier.telegram import telegram_post_message
@@ -85,6 +86,10 @@ async def send_gate_request(
         detail = unreliable_score_warning_lines(result, language, flavor="plain")
         parts.extend(detail)
         parts.append(get_text("notifier.gate.tg_reliability_warning", language))
+    if saw_only_part(result):
+        parts.append(get_text("notifier.gate.partial_view", language))
+        # 콜백이 이런 결과의 자동 머지를 막는다 / the callback refuses to auto-merge such a result
+        parts.append(get_text("notifier.gate.tg_partial_no_merge", language))
     parts.append("")
     parts.append(get_text("notifier.gate.tg_choose", language))
     text = "\n".join(parts)

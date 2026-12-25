@@ -9,7 +9,7 @@ import logging
 
 from src.config import settings
 from src.database import WorkerSessionLocal as SessionLocal
-from src.gate._common import ai_review_failed
+from src.gate._common import ai_review_failed, saw_only_part
 from src.gate._common import score_from_result as _score_from_result
 from src.gate.actions import GateAction, GateContext, register
 from src.gate.github_review import (
@@ -49,29 +49,13 @@ class ApproveAction(GateAction):
     async def _run_auto(self, ctx: GateContext) -> None:
         """Auto Approve — score 기준 approve/reject/skip.
 
-        정적분석 불완전(타임아웃) 시 자동 approve 보류 — 미분석 코드는 점수가 인플레이션될 수
-        있고, auto-approve 가 branch-protection "approval 시 자동머지" 를 간접 트리거할 수
-        있으므로 결정을 내리지 않는다 (#779 auto-merge 가드의 approve 경로 확장).
-        Hold auto-approve when static analysis is incomplete (timeout) — unanalyzed code may have an
-        inflated score, and an auto-approve could indirectly trigger branch-protection
-        "auto-merge on approval", so make no decision (#779 auto-merge guard extended to approve).
+        일부만 본 결과(정적 분석 미완료 · AI 리뷰 diff 절단)는 승인만 보류한다 — 못 본 코드가 점수를 부풀릴 수 있고,
+        승인은 branch protection 의 «승인되면 자동 머지» 를 부를 수 있다(#779 · C22). 반려 기준 아래의 «변경 요청» 은
+        일부만 봤다는 말과 함께 낸다(사용자 결정 2026-12-25).
+        A partial result (incomplete static analysis or a truncated AI review) only holds the approval: unseen code
+        may inflate the score, and an approval may trigger branch protection's auto-merge. Below the reject
+        threshold it still requests changes, saying that it saw only part.
         """
-        if ctx.result.get("static_analysis_incomplete"):
-            logger.warning(
-                "static analysis incomplete — auto-approve skipped (repo=%s, pr=%s)",
-                ctx.repo_name, ctx.pr_number,
-            )
-            return
-        # C22: AI 리뷰 diff 절단(truncated) 시 보류 — 잘린 부분 미검토로 점수가 인플레될 수
-        # 있고, auto-approve 가 branch-protection 자동머지를 간접 트리거할 수 있어 결정하지 않는다.
-        # C22: hold auto-approve when the AI-review diff was truncated — the unseen part may inflate
-        # the score and auto-approve could indirectly trigger branch-protection auto-merge.
-        if ctx.result.get("ai_review_truncated"):
-            logger.warning(
-                "AI review diff truncated — auto-approve skipped (repo=%s, pr=%s)",
-                ctx.repo_name, ctx.pr_number,
-            )
-            return
         # AI 리뷰 실제 실패(api_error/parse_error) 시도 보류 — 중립-고점 기본값이 점수를
         # 인플레이션하고, auto-approve 가 branch-protection "approval 시 자동머지" 를 간접
         # 트리거할 수 있으므로 결정을 내리지 않는다 (#8, auto-merge 가드의 approve 경로 확장).
@@ -87,6 +71,13 @@ class ApproveAction(GateAction):
         # Resolve notification language (3-layer fallback) — post PR review in owner's language
         with SessionLocal() as db:
             language = resolve_notification_language(db, config=ctx.config)
+        partial = saw_only_part(ctx.result)
+        if partial and ctx.score >= ctx.config.reject_threshold:
+            logger.warning(
+                "only part of the change was analyzed — auto-approve skipped (repo=%s, pr=%s)",
+                sanitize_for_log(ctx.repo_name), ctx.pr_number,
+            )
+            return
         if ctx.score >= ctx.config.approve_threshold:
             # 이 리포 안의 브랜치일 때만 스스로 승인한다 — 모르면(None) 승인하지 않는다(`src/gate/pr_origin.py`).
             # Approve on our own only for a branch of this repository; undetermined means no.
@@ -110,6 +101,8 @@ class ApproveAction(GateAction):
                 "notifier.gate.auto_reject", language,
                 score=ctx.score, threshold=ctx.config.reject_threshold,
             )
+            if partial:
+                body += "\n\n" + get_text("notifier.gate.partial_view", language)
         else:
             with SessionLocal() as db:
                 gate_decision_repo.upsert(db, ctx.analysis_id, "skip", "auto")
@@ -193,30 +186,11 @@ class ApproveAction(GateAction):
     async def _run_semi_auto(self, ctx: GateContext) -> None:
         """Semi-auto Approve — Telegram 인라인 키보드 발송.
 
-        🔴 정적분석 불완전·AI 리뷰 실패 시 가드(_run_auto 와 대칭): 인플레 기본 점수를 사람에게
-        승인 버튼으로 노출하면 오해된 점수로 approve+merge 될 수 있으므로 발송하지 않는다
-        (#8/#779 fail-open 봉인의 semi-auto 경로 — 이전엔 자동 경로에만 가드 존재).
-        Hold the semi-auto approval request when static analysis is incomplete or the AI review
-        genuinely failed (mirrors _run_auto): showing an inflated default score on a human approval
-        button could lead to approve+merge of unvetted code (#8/#779 fail-open seal for the semi-auto
-        path — previously only the auto path had the guard).
+        🔴 AI 리뷰가 실패하면 보내지 않는다(_run_auto 와 대칭) — 점수의 큰 몫이 기본값이다(#8).
+        일부만 본 결과는 보내되, 그 사실과 승인해도 앱이 머지하지 않는다는 것을 적는다(사용자 결정 2026-12-25).
+        A failed AI review sends nothing, as in _run_auto: much of its score is defaults. A partial result is sent,
+        stating that fact and that the app will not merge even when approved.
         """
-        if ctx.result.get("static_analysis_incomplete"):
-            logger.warning(
-                "static analysis incomplete — semi-auto approve skipped (repo=%s, pr=%s)",
-                ctx.repo_name, ctx.pr_number,
-            )
-            return
-        # C22: AI 리뷰 diff 절단(truncated) 시 미발송 — 절단된 일부만 보고 매긴 인플레 점수를
-        # 사람 승인 버튼으로 노출하면 오해된 점수로 approve+merge 될 수 있다 (_run_auto 가드 대칭).
-        # C22: don't send when the AI-review diff was truncated — showing a partial-diff inflated
-        # score on a human approval button could lead to approve+merge (mirrors _run_auto).
-        if ctx.result.get("ai_review_truncated"):
-            logger.warning(
-                "AI review diff truncated — semi-auto approve skipped (repo=%s, pr=%s)",
-                ctx.repo_name, ctx.pr_number,
-            )
-            return
         if ai_review_failed(ctx.result):
             logger.warning(
                 "AI review failed (%s) — semi-auto approve skipped (repo=%s, pr=%s)",
