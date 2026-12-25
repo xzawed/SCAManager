@@ -299,14 +299,18 @@ def _lines_of(values: list[str]) -> frozenset[str]:
 
 
 def _read_usage(session_factory) -> _Usage:
-    """워커 스레드에서 — 처음 한 번 재시작 기준을 세우고, 쓰는 계열 · 따르는 리포 수 · 고정 판을 값으로 읽는다.
+    """워커 스레드에서 — 재시작 기준을 세우고, 쓰는 계열 · 따르는 리포 수 · 고정 판을 값으로 읽는다.
 
-    Worker thread: build the restart baseline once, then read lines in use, follower counts and pins as values.
+    기준은 API 목록으로 한 번 세우면 끝이다. 대체 목록뿐이면 그 목록이 모르는 판의 기록이 빠지므로, 다음 갱신 때
+    다시 세운다.
+    Worker thread: build the restart baseline, then read lines in use, follower counts and pins as values. The baseline
+    is final once built from the API listing; from the fallback listing it misses models that listing does not
+    know, so the next refresh builds it again.
     """
     with session_factory() as db:
         if not _SVC.bootstrapped:
             bootstrap_from_history(db)
-            _SVC.bootstrapped = True
+            _SVC.bootstrapped = mc.snapshot_source() == "api"
         repo_values = _stored_review_values(db)
     values = repo_values + [settings.claude_review_model, settings.claude_insight_model]
     choices = [c for c in map(_choice, values) if c is not None]

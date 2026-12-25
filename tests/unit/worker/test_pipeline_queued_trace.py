@@ -30,6 +30,7 @@ from src.database import Base
 from src.models.analysis import Analysis
 from src.models.analysis_attempt import AnalysisAttempt
 from src.models.repository import Repository
+from src.repositories import analysis_attempt_repo
 
 _LIMIT = "src.worker.pipeline.PIPELINE_MAX_CONCURRENCY"
 _SHA = "c0ffee" + "0" * 33 + "1"
@@ -276,3 +277,55 @@ async def test_a_queued_event_for_an_analyzed_commit_leaves_no_trace(world, even
     _seed_analysis(world, pr_number=pr_number)
     await _queue_then_run(world, event, payload)
     assert world.attempts() == [], "이미 분석된 커밋인데 대기 전 흔적이 남았다"
+
+
+def _age_trace(world, minutes: int) -> None:
+    with world.make() as db:
+        row = db.query(AnalysisAttempt).one()
+        row.started_at = row.started_at - timedelta(minutes=minutes)
+        db.commit()
+
+
+def _orphans(world) -> int:
+    with world.make() as db:
+        return len(analysis_attempt_repo.find_orphaned(db, older_than_minutes=30))
+
+
+async def test_a_long_wait_is_not_reported_as_a_lost_analysis(world, monkeypatch):
+    """🔴 30분 넘게 줄 서 있어도 살아 있으면 «사라진 분석» 이 아니다 — 기다리는 동안 흔적의 시각을 다시 잡는다."""
+    monkeypatch.setattr(pipeline, "_QUEUED_TRACE_REFRESH_SECONDS", 0.02)
+    with patch(_LIMIT, 1, create=True):
+        async with _Holder():
+            waiter = asyncio.create_task(pipeline.run_analysis_pipeline("push", _push(_KNOWN)))
+            await _until(lambda: world.attempts() == [(world.repo_id, _SHA)])
+            _age_trace(world, 45)
+            await _until(lambda: _orphans(world) == 0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                _ = await waiter
+            # 사라진 뒤에는 더 잡지 않는다 — 그래야 고아 정리가 찾는다 / once gone, nothing refreshes it
+            await _until(lambda: not pipeline._queued_notes)  # pylint: disable=protected-access
+            _age_trace(world, 45)
+            await asyncio.sleep(0.1)
+            assert _orphans(world) == 1
+
+
+async def test_no_refresh_lands_after_the_body_starts(world, monkeypatch):
+    """본문이 시작하면 대기 갱신은 끝나 있다 — 늦은 갱신이 정상 종료로 지운 흔적을 되살리지 않는다."""
+    monkeypatch.setattr(pipeline, "_QUEUED_TRACE_REFRESH_SECONDS", 0.01)
+    left: list[int] = []
+
+    async def body(_event, _data):
+        left.append(len(pipeline._queued_notes))  # pylint: disable=protected-access
+        with world.make() as db:
+            db.query(AnalysisAttempt).delete()
+            db.commit()
+        await asyncio.sleep(0.1)
+
+    with patch(_LIMIT, 1, create=True), patch.object(pipeline, "_run_pipeline_body", body):
+        async with _Holder() as holder:
+            waiter = asyncio.create_task(pipeline.run_analysis_pipeline("push", _push(_KNOWN)))
+            await _until(lambda: len(world.queued_calls) >= 3)
+            holder.release.set()
+        await asyncio.wait_for(waiter, timeout=5)
+    assert left == [0] and world.attempts() == []

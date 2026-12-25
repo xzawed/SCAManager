@@ -15,9 +15,12 @@ exits. On SIGTERM/OOM the handler never runs, so the row survives = the loss sig
 must precede `_collect_files`, and the terminal `except` must never delete.
 """
 # pylint: disable=redefined-outer-name
+import logging
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.github_client.diff import CommitNotFoundError
 from src.worker.pipeline import run_analysis_pipeline
 
 # begin/finish patch 대상 — string-path 우선 (testing.md: 이중 import 회피)
@@ -442,4 +445,14 @@ async def test_begin_attempt_failure_does_not_abort_pipeline(pipeline_deps):
     # The pipeline proceeds past the begin failure — analysis, notification, and normal finish run.
     pipeline_deps["ai"].assert_called_once()
     pipeline_deps["telegram"].assert_called_once()
+    finish.assert_called_once()
+
+
+async def test_a_push_whose_commit_github_no_longer_has_is_skipped_quietly(pipeline_deps, caplog):
+    """🔴 강제 push 뒤의 웹훅처럼 커밋이 없으면(422) 경고 한 줄로 끝난다 — ERROR 도, 남는 흔적도 없다."""
+    with patch("src.worker.pipeline.get_push_files", side_effect=CommitNotFoundError("abc123de")), \
+         patch(_BEGIN), patch(_FINISH) as finish, caplog.at_level("INFO"):
+        await run_analysis_pipeline("push", PUSH_DATA)
+    ours = [r for r in caplog.records if r.name == "src.worker.pipeline" and r.levelno >= logging.WARNING]
+    assert [(r.levelname, r.exc_info) for r in ours] == [("WARNING", None)]
     finish.assert_called_once()

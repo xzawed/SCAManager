@@ -16,7 +16,7 @@ from src.constants import PIPELINE_MAX_CONCURRENCY
 from src.shared.log_safety import sanitize_for_log
 from src.shared.stage_metrics import stage_timer
 from src.shared.time_utils import now_naive_utc
-from src.github_client.diff import get_pr_files, get_push_files, ChangedFile
+from src.github_client.diff import CommitNotFoundError, get_pr_files, get_push_files, ChangedFile
 from src.analyzer.io.static import analyze_file, StaticAnalysisResult
 from src.analyzer.io.static_provenance import ensure_probed, invoked_tools, static_provenance
 from src.analyzer.io.ai_review import review_code
@@ -973,6 +973,24 @@ def _current_slots() -> _SlotGeneration:
 # Spawned before-wait breadcrumb writes; held here so none is garbage-collected mid-flight.
 _queued_notes: set[asyncio.Task] = set()
 
+# 기다리는 동안 흔적의 시각을 다시 잡는 간격 — 고아 판정 기준(cron_service 의 30분)보다 넉넉히 짧아야 한다.
+# How often a waiting pipeline refreshes its breadcrumb; well under the 30-minute orphan threshold (cron_service).
+_QUEUED_TRACE_REFRESH_SECONDS = 600
+
+
+async def _keep_queued_note(write: Callable[[], Awaitable[None]], waiting_over: asyncio.Event) -> None:
+    """흔적을 쓰고, 기다리는 동안 다시 쓴다 — 살아서 줄 선 파이프라인이 «사라진 분석» 으로 알려지지 않게.
+
+    Write the breadcrumb and rewrite it while waiting, so a live queued pipeline is not reported as lost.
+    """
+    await write()
+    while True:
+        try:
+            await asyncio.wait_for(waiting_over.wait(), timeout=_QUEUED_TRACE_REFRESH_SECONDS)
+            return
+        except TimeoutError:
+            await write()
+
 
 def _spawn_queued_note(note: Awaitable[None]) -> asyncio.Task:
     """대기 전 흔적 쓰기를 따로 띄운다 — 줄은 곧바로 서고, 대기 중 취소에도 쓰기는 끝까지 간다."""
@@ -992,9 +1010,11 @@ async def _pipeline_slot(*, sha: str = "", on_wait: Callable[[], Awaitable[None]
     기다려야 할 때만 `on_wait`(대기 전 흔적)를 **따로 띄우고 곧바로 줄을 선다** — 그 쓰기를 기다렸다 줄을 서면 쓰기가
     끝나는 순서대로 줄이 서 도착 순서가 깨진다. 슬롯을 잡은 뒤 본문 전에 그 쓰기를 기다려, 늦게 끝난 흔적이 정상
     종료 뒤에 생겨 고아로 남지 않게 한다. 대기 중 취소돼도 그 쓰기는 따로 끝난다. 바로 들어가면 본문이 흔적을 남긴다.
+    대기가 길면 그 쓰기를 되풀이하고(`_keep_queued_note`), 대기가 끝나면(취소 포함) 멈춘다.
     `on_wait` is spawned and the pipeline queues at once (awaiting it first would order the queue by write
     completion, not arrival); it is awaited after the slot is taken and before the body. Cancellation while
-    waiting leaves it running. An immediate entry leaves the breadcrumb to the body.
+    waiting leaves it running. An immediate entry leaves the breadcrumb to the body. A long wait repeats the write
+    (`_keep_queued_note`) until the wait ends, by a slot or by cancellation.
 
     🔴 이미 슬롯을 쥔 태스크가 또 잡으면 기다리지 않고 바로 RuntimeError — 상한 2 에서는 남는 자리가
     교착을 가려 테스트는 초록이다가 파이프라인 2 개가 겹치는 운영에서 멈춘다.
@@ -1007,6 +1027,7 @@ async def _pipeline_slot(*, sha: str = "", on_wait: Callable[[], Awaitable[None]
     slots = _current_slots()
     queued_at: float | None = None
     queued_note: asyncio.Task | None = None
+    waiting_over = asyncio.Event()
     if slots.semaphore.locked():
         queued_at = time.monotonic()
         # 대기 수 증가와 대기 로그도 try 안 — 로그가 예외를 내도 finally 가 수를 되돌린다.
@@ -1015,10 +1036,11 @@ async def _pipeline_slot(*, sha: str = "", on_wait: Callable[[], Awaitable[None]
             slots.waiting += 1
             logger.info("pipeline queued: waiting=%d limit=%d sha=%s", slots.waiting, slots.limit, sha[:8])
             if on_wait is not None:
-                queued_note = _spawn_queued_note(on_wait())
+                queued_note = _spawn_queued_note(_keep_queued_note(on_wait, waiting_over))
             await slots.semaphore.acquire()
         finally:
             slots.waiting -= 1
+            waiting_over.set()
     else:
         await slots.semaphore.acquire()
     # 🔴 acquire 직후부터는 전부 이 try 안이다 — 대기 끝 로그도 여기서 남겨야 그것이 예외를 내도 슬롯이
@@ -1179,9 +1201,16 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 # Phase H PR-3A: offload PyGithub sync I/O to a worker thread.
                 # Direct calls block the event loop (~5-15s on 20-file PRs);
                 # asyncio.to_thread keeps other BackgroundTasks responsive.
-                files = await asyncio.to_thread(
-                    _collect_files, event, owner_token, repo_name, commit_sha, pr_number,
-                )
+                try:
+                    files = await asyncio.to_thread(
+                        _collect_files, event, owner_token, repo_name, commit_sha, pr_number,
+                    )
+                except CommitNotFoundError:
+                    # 강제 push 등으로 커밋이 사라졌다 — 잃은 분석이 아니라 볼 것이 없는 push 다.
+                    # The commit is gone (e.g. a force push): nothing to analyse, not a lost analysis.
+                    logger.warning("GitHub 에 커밋이 없어 분석을 건너뛴다: %s @ %s", repo_log, sanitize_for_log(commit_sha))
+                    _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
+                    return
                 ctx["file_count"] = len(files)
 
             if not files:

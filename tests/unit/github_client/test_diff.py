@@ -2,8 +2,9 @@ import base64
 from unittest.mock import MagicMock, patch
 
 import pytest
+from github import GithubException
 
-from src.github_client.diff import get_pr_files, get_push_files
+from src.github_client.diff import CommitNotFoundError, get_pr_files, get_push_files
 from src.constants import HTTP_CLIENT_TIMEOUT
 
 
@@ -53,6 +54,23 @@ def test_get_push_files_returns_all_file_types():
     assert len(result) == 2
     assert result[0].filename == "utils.py"
     assert result[1].filename == "app.js"
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (422, {"message": "No commit found for SHA: abc123"}, CommitNotFoundError),
+    (422, {"message": "Sorry, this diff is taking too long to generate."}, GithubException),
+    (422, None, GithubException),
+    (404, {"message": "Not Found"}, GithubException),
+    (500, {"message": "No commit found for SHA: abc123"}, GithubException),
+])
+def test_only_a_missing_commit_is_reported_as_missing(status, body, expected):
+    """그런 커밋이 없다는 422 만 «없음» 이다 — 다른 오류까지 조용히 건너뛰면 분석을 잃는다."""
+    repo = MagicMock()
+    repo.get_commit.side_effect = GithubException(status, body, {})
+    with patch("src.github_client.diff.Github") as mock_github:
+        mock_github.return_value.get_repo.return_value = repo
+        with pytest.raises(expected):
+            get_push_files("token", "owner/repo", "abc123")
 
 
 def test_get_pr_files_handles_content_error():
