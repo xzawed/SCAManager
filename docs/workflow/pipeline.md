@@ -22,11 +22,11 @@
 
 미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다.
 
-- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 전량 실패 · 분석기가 읽었을 파일이나 GitHub 이 답하지 않은 모르는 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 서브모듈 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎).
+- `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 분석기가 읽었을 파일이나 GitHub 이 답하지 않은 모르는 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 서브모듈 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 깨진 파일 · 조달 분석기 부재 · 그 파일을 못 돎).
 - `ai_review_truncated`(`::ai_review_truncated"`) — 입출력 절단. 점수는 유지한다.
-- `static_uncovered_languages`(`::"static_uncovered_languages": sorted({`) — 지원 분석기 없음(글을 못 얻은 파일 포함). 차단하지 않고 가시화만.
+- `static_uncovered_languages`(`::"static_uncovered_languages": sorted({`) — 지원 분석기 없음(글을 못 얻은 파일 · tflint 이 읽지 않는 `.hcl` 포함). 차단하지 않고 가시화만.
 - `static_no_dedicated_observers`(`::def _aggregate_no_dedicated_observers`) — 지원은 되나 전담 분석기가
-  하나도 안 돎(범용 semgrep 만). 같은 계약 — 차단하지 않고 가시화만. 새 분석기가 범용이면
+  하나도 안 돎(범용 semgrep 만 · 전담이 `src/analyzer/pure/registry.py::class FileNotReadable` 을 올림). 같은 계약 — 차단하지 않고 가시화만. 새 분석기가 범용이면
   클래스에 선언한다(`src/analyzer/io/tools/semgrep.py::is_generic = True`). 프로토콜 속성으로는
   선언하지 않는다 — `runtime_checkable` 이 인스턴스에 요구해 미선언 어댑터가 전부 떨어진다(실측 3건 red).
 - 신뢰도 판정 = `src/scorer/reliability.py` — `should_null_persist_score`(AI 실패만 컬럼 NULL) / `score_is_unreliable`(그 외는 집계만 제외).

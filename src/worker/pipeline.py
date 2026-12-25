@@ -302,17 +302,14 @@ async def _run_static_with_timeout(
     and the loop continues — it does not abort the batch or AI review.
 
     Returns:
-        (results, incomplete). incomplete=True 는 (a) deadline 초과, 또는 (b) 비어있지 않은
-        배치의 모든 파일이 실패한 경우의 신호로, 부분/누락 분석이 "이슈 없음"(만점)으로 오인되어
-        미분석 코드가 auto-merge 되는 것을 막는다. 일부 파일만 실패(나머지 정상 분석)는 Q2=A
-        결정에 따라 incomplete 로 처리하지 않는다. AI 리뷰는 계속 진행.
-        incomplete=True flags (a) a deadline overrun or (b) every file in a non-empty batch
-        failing, so partial/missing analysis is not mistaken for "no issues" and auto-merged.
-        A partial failure (some files analyzed) is NOT incomplete per the Q2=A decision.
+        (results, incomplete). incomplete=True 는 (a) deadline 초과, 또는 (b) 끝까지 분석하지 못한
+        파일이 하나라도 있다는 신호로, 부분/누락 분석이 "이슈 없음"(만점)으로 오인되어
+        미분석 코드가 auto-merge 되는 것을 막는다. AI 리뷰는 계속 진행.
+        incomplete=True flags (a) a deadline overrun or (b) any file that was not fully analyzed,
+        so partial/missing analysis is not mistaken for "no issues" and auto-merged.
     """
     results: list[StaticAnalysisResult] = []
     incomplete = False
-    failed = 0
     loop = asyncio.get_running_loop()
     deadline = loop.time() + PIPELINE_ANALYSIS_TIMEOUT
     for f in files:
@@ -340,26 +337,13 @@ async def _run_static_with_timeout(
             )
             break
         except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-            # 파일 단위 격리(Q2) — 실패 파일은 빈 결과(이슈0)로 처리하고 다음 파일 진행
-            # Per-file isolation (Q2) — failed file yields an empty result; loop continues
-            failed += 1
-            results.append(StaticAnalysisResult(filename=f.filename))
+            # 파일 단위 격리(Q2) — 실패 파일은 이슈 0건 · 미완료로 남기고 다음 파일 진행
+            # Per-file isolation (Q2) — a failed file yields an empty, incomplete result; the loop continues
+            results.append(StaticAnalysisResult(filename=f.filename, incomplete=True))
             logger.warning(
                 "static analysis failed for %s — isolated as empty result",
                 f.filename, exc_info=True,
             )
-    # 안전망: 비어있지 않은 배치의 모든 파일이 예외 실패 → 실 분석 0건 → 미분석 코드
-    # auto-merge 차단(fail-closed). 변경 전 동작(파일 예외 시 파이프라인 abort)이 Q2=A 격리로
-    # 바뀌며 생길 수 있는 전량-실패 fail-open 회귀를 막는다.
-    # Safety net: every file in a non-empty batch failed → zero real analysis → block auto-merge
-    # of unanalyzed code (fail-closed). Prevents the total-failure fail-open regression that Q2=A
-    # isolation could introduce versus the previous abort-on-exception behavior.
-    if files and failed == len(files):
-        incomplete = True
-        logger.warning(
-            "all %d files failed static analysis — marking incomplete (auto-merge blocked)",
-            len(files),
-        )
     # 파일 하나라도 «미완료» 면 실행 전체를 incomplete 로 전파 — 무음 폐기된 이슈가 만점 인플레로
     # auto-merge 되는 것 차단(#7). 원인은 파일마다 `analyze_file` 이 이미 로그에 남겼다: 도구 타임아웃
     # (per-tool 30s, 파일 deadline 60s 미트립) · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎.

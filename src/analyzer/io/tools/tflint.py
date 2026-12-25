@@ -34,10 +34,10 @@ class _TflintAnalyzer:
     SUPPORTED_LANGUAGES: frozenset[str] = frozenset({"terraform"})
 
     def supports(self, ctx: AnalyzeContext) -> bool:
-        """Terraform 계열 파일 여부 확인 — `.hcl` 도 `terraform` 으로 들어온다.
-        Check whether the file is a Terraform-family file (`.hcl` detects as `terraform`).
+        """tflint 이 읽는 Terraform 파일인가 — `.hcl` 도 `terraform` 으로 들어오지만 tflint 은 읽지 않는다.
+        Whether tflint reads this file: `.hcl` also detects as `terraform`, but tflint skips it silently.
         """
-        return ctx.language in self.SUPPORTED_LANGUAGES
+        return ctx.language in self.SUPPORTED_LANGUAGES and not ctx.tmp_path.lower().endswith(".hcl")
 
     def is_enabled(self, ctx: AnalyzeContext) -> bool:  # pylint: disable=unused-argument
         """tflint 바이너리 설치 여부 확인.
@@ -53,8 +53,10 @@ class _TflintAnalyzer:
             # tflint은 디렉토리 기준으로 동작 — tmp 파일이 있는 디렉토리를 --chdir로 전달
             # tflint operates on directories — pass the directory containing the tmp file via --chdir
             chdir = os.path.dirname(ctx.tmp_path)
+            # 로컬 모듈은 읽지 않는다 — 파일 하나만 떼어 놓아 그 디렉터리가 늘 없고, 기본값이면 파일 전체가 실패한다.
+            # Do not load local modules: their directories never exist here, and the default fails the whole file.
             r = subprocess.run(  # nosec B603 B607
-                ["tflint", "--format=json", "--chdir", chdir],
+                ["tflint", "--format=json", "--call-module-type=none", "--chdir", chdir],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
             )
@@ -68,6 +70,8 @@ class _TflintAnalyzer:
                 raise analysis_failed(
                     "tflint", ctx, r, "did not produce a JSON object")
             data = json.loads(raw)
+            if data.get("errors"):
+                raise analysis_failed("tflint", ctx, r, "reported errors")
             issues = []
             for issue in data.get("issues", []):
                 rule_sev = issue.get("rule", {}).get("severity", "warning").lower()

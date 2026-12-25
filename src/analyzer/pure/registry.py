@@ -61,6 +61,15 @@ class AnalyzeContext:
     timed_out: bool = False
 
 
+class FileNotReadable(Exception):
+    """도구는 멀쩡한데 이 파일 하나만으로는 읽을 수 없다 — `run()` 이 올린다.
+
+    실패(그 밖의 예외)는 «미완료» 로 막지만, 이것은 막지 않고 «전담 검사가 안 돌았다» 로 드러낸다.
+    The tool is healthy but cannot read this file on its own. Any other exception blocks as incomplete; this one
+    only surfaces that no dedicated analyzer saw the file.
+    """
+
+
 @runtime_checkable
 class Analyzer(Protocol):
     """정적 분석 도구가 구현해야 하는 프로토콜.

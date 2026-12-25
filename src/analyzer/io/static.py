@@ -29,7 +29,7 @@ import src.analyzer.io.tools.tflint  # noqa: F401 — 모듈 로드 시 자동 �
 import src.analyzer.io.tools.tsc  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.yamllint  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 from src.analyzer.pure.language import detect_language, is_test_file
-from src.analyzer.pure.registry import REGISTRY, AnalyzeContext, AnalysisIssue
+from src.analyzer.pure.registry import REGISTRY, AnalysisIssue, AnalyzeContext, FileNotReadable
 from src.analyzer.io.tools.python import _BanditAnalyzer, _Flake8Analyzer, _PylintAnalyzer
 
 logger = logging.getLogger(__name__)
@@ -199,6 +199,11 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             ran += 1
             if not is_generic:
                 dedicated_ran += 1
+        except FileNotReadable as exc:
+            # 바이너리는 있는데 이 파일을 못 돎 — 위 `is_enabled` 갈래와 같은 뜻인데 돌려 봐야 안다.
+            # Present but unable to run this file: same meaning as the `is_enabled` branch, only known after running.
+            logger.info("analyzer %s could not read %s: %s", analyzer.name, ctx.filename, exc)
+            result.unavailable_tools.append(analyzer.name)
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             # 🔴 감사 ④ (옵션 B): 도구가 내부에서 못 잡은 예상외 crash 는 이슈를 무음 폐기하므로
             # incomplete 로 승격 — 타임아웃(ctx.timed_out)과 동일하게 fail-closed 처리해 미분석

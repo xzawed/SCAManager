@@ -31,7 +31,7 @@ import pytest
 
 from src.analyzer.io.tools.ktlint import json_array_payload
 from src.analyzer.io.tools.sqlfluff import _SqlfluffAnalyzer
-from src.analyzer.pure.registry import AnalyzeContext
+from src.analyzer.pure.registry import AnalyzeContext, FileNotReadable
 
 # 🔴 하니스 상한과 서브프로세스 허용치를 맞춘다 (2026-08-21 CI 실측).
 #    `pytest.ini` 의 `--timeout=30` 이 이 파일의 `_run(..., timeout=180)` 보다 **작아서**,
@@ -486,6 +486,7 @@ _W2_CONVERTED = {
     "cppcheck": "빈 stderr — 성공하면 항상 결과 XML 봉투를 낸다",
     "hadolint": "빈 stdout — 성공하면 항상 JSON 배열을 낸다(깨끗해도 `[]`)",
     "shellcheck": "읽어 낸 이슈 0건 + 비정상 종료 — 크래시 stdout 이 깨끗과 동일해 모양으로는 못 가른다",
+    "golangci-lint": "읽어 낸 이슈 0건 + 비정상 종료 — 실패가 아니라 «못 읽음»(`FileNotReadable`)이라 막지 않는다",
 }
 
 _W2_DIRTY = {
@@ -609,6 +610,11 @@ def test_w2_crash_shape_is_recorded_and_is_still_fail_open(tool, tmp_path):
             raise
         _w2_record(tool, case, seen, verdict, exc)
 
+        if tool == "golangci-lint" and case != "clean":
+            # 떼어 놓은 파일을 못 읽은 것과 크래시를 가를 수 없다 — 둘 다 표시만 한다(사용자 결정 2026-12-25).
+            # Unreadable and crashed look alike for this tool; both only surface.
+            assert isinstance(exc, FileNotReadable), "%s/%s: %r %r" % (tool, case, verdict, exc)
+            continue
         if tool in _W2_CONVERTED and case == "missing":
             # 🔴 전환된 도구는 크래시에서 **올린다** — 그것이 이 작업의 목적이다.
             assert exc is not None, (
@@ -702,13 +708,12 @@ def test_w2_ordinary_dirty_input_must_not_look_like_a_crash(tool, tmp_path):
 #    `golangci_lint.py::            if not r.stdout.strip():` 갈래에서 나온 값이다.
 #    (Grok claim-review `01a05124` Q4.)
 #
-# 🔴 그래서 **golangci-lint 는 전환하지 않는다.** `empty_output_is_a_crash` 를 걸면
-#    형제를 참조하는 모든 Go 파일이 `incomplete` 가 된다. 종료코드 허용목록(3 은 봐주고
-#    5·7 은 올린다)은 이 리포가 반복해 다친 **얼어붙은 목록**이고, stderr 를 보는 것은
-#    헬퍼의 계약(「stderr 는 보지 않는다」)을 깬다.
+# 🔴 그래서 golangci-lint 의 이 모양은 **막지 않는다** — `incomplete` 로 올리면 다른 패키지를 import 하는
+#    모든 Go 파일이 벽에 걸린다. 대신 «깨끗함» 으로 세지도 않는다: `FileNotReadable` 을 올려
+#    «전담 검사가 안 돌았다» 로 드러낸다.
 #
-# The measured answer is (B): converting would wall every Go file that references anything
-# outside itself.
+# The measured answer is (B): blocking would wall every Go file that imports another package, so the
+# adapter raises `FileNotReadable`, which surfaces the gap without blocking.
 
 
 def test_w2_golangci_sibling_import_shape_is_recorded(tmp_path):
@@ -737,18 +742,13 @@ def test_w2_golangci_sibling_import_shape_is_recorded(tmp_path):
         raise
     _w2_record("golangci-lint", "sibling_import", seen, verdict, exc)
 
-    assert exc is None, (
-        "golangci-lint 가 형제 임포트에서 이미 raise 한다 — 전환된 것이다. (%r)" % exc)
-    assert isinstance(verdict, list), "목록이 아니다 — %r" % verdict
-    # 🔴 개수를 단언하지 않는다. (A) 면 비지 않고 (B) 면 빈다 — **그것이 측정 대상**이다.
-    #    `W2-SHAPE` 줄의 `adapter=issues=N` 과 `exit=` 를 CI 로그에서 읽어 판단한다.
+    assert isinstance(exc, FileNotReadable), "못 읽은 파일이 드러나지 않았다 — %r %r" % (verdict, exc)
 
 
 # ── golangci-lint: 같은 패키지의 다른 파일을 참조하는 모양 (#1557 W2) ──────────
 #
 # 🔴 형제 **패키지** 임포트는 이미 쟀고 결과는 (B) 였다 — `exit=3` · stdout **0바이트** ·
-#    `issues=0`(#1582 의 `W2-SHAPE`). 그래서 `empty_output_is_a_crash` 로 전환하면
-#    형제를 참조하는 모든 Go 파일이 `incomplete` 가 된다. **전환하지 않기로 했다.**
+#    `issues=0`(#1582 의 `W2-SHAPE`). 그래서 막지 않고 «못 읽음» 으로 드러낸다.
 #
 # 🔴 그런데 그보다 **훨씬 흔한** 모양이 하나 더 있다. Go 는 같은 패키지의 다른 파일에
 #    있는 심볼을 **임포트 없이** 그냥 쓴다. 어댑터는 파일 하나를 임시 디렉터리에 떼어
@@ -941,3 +941,38 @@ def test_w2_golangci_an_ill_typed_file_shape_is_recorded(tmp_path):
     assert exc is None, (
         "golangci-lint 가 이 모양에서 이미 raise 한다 — 전환된 것이다. (%r)" % exc)
     assert isinstance(verdict, list), "목록이 아니다 — %r" % verdict
+
+
+# ── 못 읽은 파일을 «깨끗함» 으로 내지 않는다 — bandit · tflint ─────────────────
+#
+# 둘 다 파싱 실패를 JSON 봉투의 `errors` 에만 적는다. 「봉투를 냈는가」로는 깨끗함과 구별되지 않는다.
+# Both report a parse failure only in the envelope's `errors`; the envelope itself looks clean.
+
+_UNREAD_CASES = {
+    "bandit": ("python", "_BanditAnalyzer", "python", "a.py", "def f(:\n",
+               {"평범": "x = 1\n"}),
+    "tflint": ("tflint", "_TflintAnalyzer", "terraform", "main.tf", 'resource "a" "b" {\n  c = \n',
+               {"다른 파일의 변수": 'resource "aws_instance" "w" {\n  ami = var.ami\n  count = local.n\n}\n',
+                "로컬 모듈": 'module "net" {\n  source = "./modules/net"\n  cidr = var.cidr\n}\n',
+                "원격 모듈": 'module "vpc" {\n  source = "terraform-aws-modules/vpc/aws"\n}\n'}),
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_UNREAD_CASES))
+def test_a_file_the_tool_cannot_parse_is_reported_and_ordinary_files_are_not(tool, tmp_path):
+    """깨진 파일은 올리고, 떼어 놓으면 참조가 끊기는 **평범한** 파일은 올리지 않는다 — 과차단 방어."""
+    module_name, class_name, language, name, broken, ordinary = _UNREAD_CASES[tool]
+    _require(tool)
+    adapter = _w2_adapter(module_name, class_name)
+
+    def observe(case, text):
+        src = tmp_path / case.replace(" ", "_") / name
+        src.parent.mkdir()
+        src.write_text(text, encoding="utf-8")
+        ctx = AnalyzeContext(filename=name, content=text, language=language, is_test=False, tmp_path=str(src))
+        seen, verdict, exc = _w2_observe(adapter, ctx)
+        _w2_record(tool, case, seen, verdict, exc)
+        return exc
+
+    assert isinstance(observe("broken", broken), RuntimeError)
+    assert {case: observe(case, text) for case, text in ordinary.items()} == dict.fromkeys(ordinary)

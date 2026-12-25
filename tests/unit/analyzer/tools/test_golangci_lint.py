@@ -396,19 +396,38 @@ def test_golangci_lint_handles_timeout(make_ctx):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Test 9 — JSON 파싱 실패 시 빈 리스트
+# Test 9 — 못 읽은 파일을 «깨끗함» 으로 내지 않는다
 # ──────────────────────────────────────────────────────────────────────────────
 
-def test_golangci_lint_handles_invalid_json(make_ctx):
-    # stdout 이 유효하지 않은 JSON → JSONDecodeError → 빈 리스트 반환
+_CANNOT_LOAD = "can't run linter goanalysis_metalinter: buildir: failed to load package"
+
+
+@pytest.mark.parametrize(("proc", "expected"), [
+    (_mock_proc("", 3, _CANNOT_LOAD), "unread"),
+    (_mock_proc('{"Issues": []}', 7), "unread"),
+    (_mock_proc("", 0), "unread"),
+    (_mock_proc("{not valid json"), "failed"),
+    (_mock_proc('{"Issues": null}'), "clean"),
+], ids=["다른 패키지를 import", "이슈 없이 비정상 종료", "출력이 없음", "깨진 JSON", "깨끗함"])
+def test_golangci_lint_tells_unread_from_clean(make_ctx, proc, expected):
+    """파일 하나만 떼어 분석하므로 다른 패키지를 import 하면 못 읽는다 — 실패가 아니라 «못 봄» 이다.
+
+    A lone file that imports other packages cannot be loaded: unread, not a crash and not clean.
+    """
     from src.analyzer.io.tools.golangci_lint import _GolangciLintAnalyzer
+    from src.analyzer.pure.registry import FileNotReadable
     with tempfile.TemporaryDirectory() as d:
-        go_file = os.path.join(d, "broken.go")
+        go_file = os.path.join(d, "probe.go")
         with open(go_file, "w", encoding="utf-8") as f:
             f.write("package main\n")
         ctx = make_ctx(language="go", tmp_path=go_file)
         with patch(
             "src.analyzer.io.tools.golangci_lint.subprocess.run",
-            return_value=_mock_proc("{not valid json"),
+            return_value=proc,
         ):
-            assert _GolangciLintAnalyzer().run(ctx) == []
+            if expected == "clean":
+                assert _GolangciLintAnalyzer().run(ctx) == []
+                return
+            with pytest.raises(Exception) as caught:
+                _GolangciLintAnalyzer().run(ctx)
+    assert isinstance(caught.value, FileNotReadable) is (expected == "unread")

@@ -20,7 +20,10 @@ import os
 import shutil
 import subprocess  # nosec B404
 
-from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
+from src.analyzer.pure.registry import (
+    AnalyzeContext, AnalysisIssue, Category, FileNotReadable, Severity, register,
+)
+from src.analyzer.io.tools._common import ERR_EXCERPT, analysis_failed, empty_output_is_a_crash
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -49,6 +52,7 @@ class _GolangciLintAnalyzer:
         """golangci-lint JSON 출력을 파싱해 이슈 목록 반환.
 
         tmp_path 디렉토리에 go.mod 가 없으면 최소 모듈 정의를 자동 생성한다.
+        다른 패키지를 import 하는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다.
         """
         work_dir = os.path.dirname(ctx.tmp_path) or "."
         _ensure_go_mod(work_dir)
@@ -59,16 +63,25 @@ class _GolangciLintAnalyzer:
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
                 cwd=work_dir,
             )
-            if not r.stdout.strip():
-                return []
-            return _parse_golangci_json(r.stdout, ctx.language)
+            # 깨끗해도 JSON 봉투는 낸다 — 출력이 없으면 못 읽은 것이다.
+            # A clean run still emits the JSON envelope, so no output means the file was not read.
+            has_output = bool(r.stdout.strip())
+            issues = _parse_golangci_json(r.stdout, ctx.language) if has_output else []
+            if not has_output or empty_output_is_a_crash(issues, r):
+                # 파일 하나만 떼어 놓아 import 한 다른 패키지를 적재하지 못했다 — Go 에서는 평범한 파일이다.
+                # The lone file's imports could not be loaded; that is an ordinary Go file here, not a crash.
+                raise FileNotReadable(str(r.stderr or "").strip()[-ERR_EXCERPT:])
+            return issues
         except subprocess.TimeoutExpired:
             ctx.timed_out = True
             logger.warning("golangci-lint timed out for %s", ctx.tmp_path)
             return []
-        except (OSError, json.JSONDecodeError, ValueError,
-                AttributeError, TypeError) as exc:
-            logger.warning("golangci-lint failed for %s: %s", ctx.tmp_path, exc)
+        except json.JSONDecodeError as exc:
+            raise analysis_failed("golangci-lint", ctx, r, "produced malformed JSON") from exc
+        except FileNotFoundError as exc:
+            # which() 통과 뒤 사라진 바이너리 — 조달 축(`unavailable_tools`)이 담당한다.
+            # A binary that vanished after the which() gate; procurement owns it.
+            logger.warning("golangci-lint unavailable for %s: %s", ctx.tmp_path, exc)
             return []
 
 
