@@ -455,7 +455,7 @@ jobs:
           node-version: "20"
 
       - name: Install global eslint
-        run: npm install -g eslint@10.16.0
+        run: npm install -g eslint@10.17.0
 
       # 🔴 `npm ci` 필수 — eslint 분석기의 flat config(`src/analyzer/configs/*.mjs`)가
       # `@typescript-eslint/parser` 를 **리포 로컬**에서 import 한다. 전역 설치본은 설정 파일
@@ -890,20 +890,26 @@ jobs:
   #    모은 뒤 판단한다» 로 남아 있었고, 승격 이후에도 갱신되지 않아 거짓이었다.
   #    이름을 바꾸면 required check 가 영영 pending 이 된다 — `branch-protection.md` §이름 변경 4곳.
   # Promoted to a required check; the old "not promoted yet" note outlived the promotion.
-  e2e:
-    # 잡 이름에 건수를 박지 않는다 — 스위트가 늘면 이름이 조용히 거짓이 된다.
-    # No count in the job name: it silently goes stale as the suite grows.
-    name: E2E (Playwright)
+  #
+  # 스위트를 샤드로 나눠 나란히 돌린다 — 필수 검사 이름은 아래 모으는 잡 `e2e` 가 갖는다.
+  # 샤드 수는 matrix 목록 하나가 정한다(`strategy.job-total`) — 다른 곳에 적지 않는다.
+  # The suite runs in parallel shards; the required check name belongs to the collecting job `e2e` below.
+  e2e-shard:
+    name: E2E shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
     needs: secret-scan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # 벽은 두 층이다. 내려받는 준비 스텝마다 벽이 있어 미러가 멈추면 그 스텝이 실패로 끝나고(잡 취소가 아니라
     #    아래 실패 아티팩트가 남는다), 스위트 스텝의 벽이 시간 예산이다 — 스위트가 그 85% 를 넘으면
     #    `e2e_budget.py` 가 red 를 낸다(벽에 닿아 결과가 지워지기 전에 스위트를 나누거나 벽을 다시 잰다).
     #    잡 벽은 준비 + 스위트 벽을 덮는 마지막 방어선이다. 기다리다 멈춘 시험 하나는 `--timeout=120` 이 끊는다.
     # Two layers: each download step has its own wall (a stalled mirror fails that step instead of cancelling
     # the job), and the suite step's wall is the time budget — e2e_budget.py goes red above 85% of it.
-    # 잡 벽 75 = 준비 + 스위트 벽 + 마지막 역-뮤테이션 스텝 벽(20)을 덮는다 / covers the reverse-mutation step too.
-    timeout-minutes: 75
+    # 잡 벽 60 = 준비 + 스위트 벽 + 마지막 역-뮤테이션 스텝 벽(20)을 덮는다 / covers the reverse-mutation step too.
+    timeout-minutes: 60
     steps:
       # 전체 이력 — 마지막 역-뮤테이션 스텝이 PR base 의 파일로 되돌린다 / the last step reverts to the PR base
       - name: Checkout
@@ -977,8 +983,8 @@ jobs:
       # Mass-skip passes the collection baseline (pytest exits 0); --e2e-strict-skips closes it by matching the skip
       # set against e2e/SKIP_ALLOWLIST both ways. --durations=15 shows what to split when the budget is reached.
       - name: Run E2E suite
-        timeout-minutes: 40
-        run: python -m pytest e2e/ -q -rs -p no:asyncio --timeout=120 --e2e-strict-skips --durations=15
+        timeout-minutes: 20
+        run: python -m pytest e2e/ -q -rs -p no:asyncio --timeout=120 --e2e-strict-skips --durations=15 --e2e-shard=${{ matrix.shard }}/${{ strategy.job-total }} --e2e-shard-report=e2e-shard-${{ matrix.shard }}.json
 
       # 시간 예산 — 벽은 위 스텝의 timeout-minutes 한 곳에서 읽는다(숫자를 복사하지 않는다). 75% 부터 경고.
       # Time budget: the wall is read from the suite step above (no copied number); a warning from 75%.
@@ -987,6 +993,18 @@ jobs:
         env:
           SUITE_STARTED_AT: ${{ steps.suite_start.outputs.at }}
         run: python scripts/e2e_budget.py --started-at "$SUITE_STARTED_AT"
+
+      # 모은 시험 · 돈 시험의 목록 — 아래 `e2e` 잡이 합쳐서 빠진 시험이 없는지 잰다. 다시 돌린 실행은 덮어쓴다.
+      # What this shard collected and ran; the `e2e` job checks the union. A re-run overwrites it.
+      - name: 샤드 보고 올리기
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-shard-report-${{ matrix.shard }}
+          path: e2e-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       # 🔴 실패 시 trace/스크린샷을 남긴다 — 이게 없어서 R52 진단이 **로그 고고학**이
       #    됐다(요약이 잘린 텍스트 로그만으로 30건을 역추적). 다음 회귀는 그러지 않도록.
@@ -997,7 +1015,8 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-failure-artifacts
+          name: e2e-failure-artifacts-${{ matrix.shard }}
+          overwrite: true
           path: |
             test-results/
             e2e/**/*.png
@@ -1009,7 +1028,7 @@ jobs:
       # The live PR body for the exemption marker (not the frozen event payload).
       - name: PR 본문 조회 (살아 있는 값 — 고정 페이로드 아님)
         id: prbody
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.shard == 1
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1023,6 +1042,7 @@ jobs:
             echo "__PR_BODY_EOF__"
           } >> "$GITHUB_OUTPUT"
 
+      # 한 번이면 되므로 1번 샤드에서만 돈다 / once is enough, so only shard 1 runs it.
       # 🔴 역-뮤테이션 — e2e 시험까지(회고 원장 L12 P2-23 · P2-53). 단위 잡의 게이트는 e2e 시험이 바뀐 PR 을 이리로 넘긴다.
       #    생산 변경을 **제자리에서** 되돌리고 CSS 를 다시 빌드한 뒤 이 PR 의 단위 시험 → (관측 못 했으면) 이 PR 이 고친
       #    e2e 시험 함수를 돌린다. 빨간 e2e 시험은 복원한 트리에서 다시 초록이어야 관측이다. 제자리라 **마지막 스텝**이다.
@@ -1030,10 +1050,46 @@ jobs:
       # Reverse-mutation including e2e: revert in place, rebuild CSS, run this PR's unit tests, then its changed e2e
       # test functions; an e2e red counts only if that test passes again after the restore. Must be the last step.
       - name: 역-뮤테이션 — e2e 시험까지 (PR)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.shard == 1
         timeout-minutes: 20
         env:
           PR_BODY: ${{ steps.prbody.outputs.body }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python scripts/check_reverse_mutation.py --with-e2e --rebuild npm run build
+
+  # 필수 검사 — 샤드를 모아 판정한다. 🔴 `if: always()` 가 있어야 한다: 없으면 샤드가 실패했을 때 이 잡이 건너뛰어지고,
+  #    건너뛴 필수 검사는 성공으로 취급돼 머지가 열린다. 그래서 언제나 돌고, 첫 스텝이 샤드 결과를 직접 본다.
+  # The required check. Without always() a failed shard would skip this job, and a skipped required check counts
+  # as success; so it always runs and its first step reads the shards' result.
+  e2e:
+    # 잡 이름에 건수를 박지 않는다 — 스위트가 늘면 이름이 조용히 거짓이 된다.
+    # No count in the job name: it silently goes stale as the suite grows.
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+    needs: [e2e-shard]
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: 샤드가 모두 성공했는가
+        timeout-minutes: 1
+        env:
+          SHARDS: ${{ needs.e2e-shard.result }}
+        run: '[ "$SHARDS" = "success" ]'
+
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+
+      - name: 샤드 보고 받기
+        timeout-minutes: 5
+        uses: actions/download-artifact@v8
+        with:
+          pattern: e2e-shard-report-*
+          path: e2e-shards
+          merge-multiple: true
+
+      # 모은 시험이 모두 정확히 한 번씩 돌았는가 · 합계 ↔ `e2e/EXPECTED_COUNT` / every test ran exactly once
+      - name: 샤드 합계 판정
+        timeout-minutes: 1
+        run: python3 scripts/e2e_shards.py e2e-shards

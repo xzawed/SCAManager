@@ -104,7 +104,7 @@ def rules_config() -> Path:
 
 @functools.lru_cache(maxsize=4)
 def vendored_ruleset(manifest: Path = MANIFEST) -> str | None:
-    """고정한 룰의 출처 — MANIFEST.json 의 `<저장소 이름> <판>`(예: `sast-rules v2.10.1`). 못 읽으면 None.
+    """고정한 룰의 출처 — MANIFEST.json 의 `<저장소 이름> <판>`(예: `sast-rules v2.10.3`). 못 읽으면 None.
 
     The vendored rules' "<repository name> <version>" from MANIFEST.json, or None when unreadable.
     """
@@ -184,7 +184,7 @@ class _SemgrepAnalyzer:
     # 🔴 **범용 대체 관측면** — 한 언어의 전담 분석기가 아니라 여러 언어의 폭넓은 fallback 이다.
     #    그래서 「전담 관측면이 돌았는가」를 셀 때 이것은 세지 않는다
     #    (`static.py::no_dedicated_observer`). 규칙 밀도가 언어마다 크게 다르므로
-    #    (고정한 룰: swift 5 · typescript 12 · scala 86) semgrep 이 돌았다는 사실만으로
+    #    (고정한 룰: swift 는 한 자릿수 · scala 는 수십 개) semgrep 이 돌았다는 사실만으로
     #    그 언어를 봤다고 말할 수 없다 — 그 판단이 이 표식의 이유다.
     # The generic multi-language fallback: running it does not mean the language was observed.
     is_generic = True

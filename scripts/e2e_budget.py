@@ -1,9 +1,9 @@
 """E2E 시간 예산 — 스위트가 그 스텝 벽(ci.yml)의 85% 를 넘으면 red, 75% 부터 경고(회고 원장 L08).
 E2E time budget: red above 85% of the suite step's wall in ci.yml, a warning from 75%.
 
-    python scripts/e2e_budget.py --started-at 1763190000   # CI E2E 잡 — 스위트 바로 앞 스텝이 적은 시작 시각(epoch 초)
+    python scripts/e2e_budget.py --started-at 1763190000   # CI E2E 샤드 잡 — 스위트 바로 앞 스텝이 적은 시작 시각(epoch 초)
 
-스위트 시간 = 지금 − 시작 시각(스위트 스텝은 한 줄 그대로 둔다). 벽은 ci.yml 의 E2E 잡 «Run E2E suite» 스텝
+스위트 시간 = 지금 − 시작 시각(스위트 스텝은 한 줄 그대로 둔다). 벽은 ci.yml 의 E2E 샤드 잡 «Run E2E suite» 스텝
 `timeout-minutes` 한 곳에서 읽는다(숫자를 복사하지 않는다). 스위트가 그 벽에 닿으면 스텝이 시간 초과로 끝나 시험 결과가
 남지 않으므로, 그 전에 이 검사가 red 를 내 «스위트를 나누거나 벽을 다시 잰다» 를 먼저 하게 한다. 시작 시각을 못 읽거나
 (빈 값 · 숫자 아님 · 미래) 벽을 못 찾으면 red 다(못 재면 red).
@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 _CI = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
-_JOB = "e2e"
+_JOB = "e2e-shard"
 _STEP = "Run E2E suite"
 WARN = 0.75
 FAIL = 0.85

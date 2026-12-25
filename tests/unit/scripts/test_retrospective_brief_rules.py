@@ -29,11 +29,12 @@ import pytest
 _WF = Path(__file__).resolve().parents[3] / ".claude" / "workflows" / "retrospective.mjs"
 _F = {"severity": "P1", "title": "T", "domain": "code", "claim": "c", "file": "a.py", "line": 1}
 
-# 분석 에이전트에게 가는 빌더 넷 — (이름, 폴더 자리 `FOLDER` 를 둔 호출식)
+# 분석 에이전트에게 가는 빌더 다섯 — (이름, 폴더 자리 `FOLDER` 를 둔 호출식)
 _BUILDERS = {
     "finderPrompt": "finderPrompt({id: 'code', focus: 'f'}, 'ctx', 1, [], FOLDER)",
     "verifyPrompt": f"verifyPrompt({json.dumps(_F)}, 'ctx', FOLDER)",
     "completenessPrompt": "completenessPrompt([{id: 'code'}], [], 'scope', FOLDER)",
+    "groupPrompt": f"groupPrompt([{json.dumps(_F)}, {json.dumps(_F)}], FOLDER)",
     "gapFinderPrompt": "gapFinderPrompt({domain: 'code', modality: 'm', why: 'w'}, 'ctx', FOLDER)",
 }
 
@@ -65,7 +66,7 @@ def _js(names: list[str], expr: str):
 
 @pytest.mark.parametrize("builder", sorted(_BUILDERS))
 def test_every_analysis_brief_carries_the_run_rules_for_its_folder(builder):
-    """🔴 네 빌더가 돌려주는 브리프에 실행 제약 전부가 실제로 들어간다 — 넘긴 폴더로 만든 줄까지."""
+    """🔴 다섯 빌더가 돌려주는 브리프에 실행 제약 전부가 실제로 들어간다 — 넘긴 폴더로 만든 줄까지."""
     folder = "007-retro:code:r1"
     rules, prompt = _js(["priorList", "runRules", builder],
                         f"[runRules({json.dumps(folder)}), {_BUILDERS[builder].replace('FOLDER', json.dumps(folder))}]")
@@ -111,14 +112,15 @@ def test_the_agent_cap_accepts_only_a_positive_integer_and_says_when_it_could_no
 
 # ── 2. 워크플로 본문 전체 ─────────────────────────────────────────────────────────
 
+# 차례는 워크플로가 관점을 도는 차례(code → docs → tooling)와 같다 — 묶기 번호가 이 목록의 차례다.
 # 같은 관점에 제목 앞 24자가 같은 한글 finding 둘 · 다른 관점 · 같은 관점의 gap 둘 — 라벨만으로는 폴더가 겹치는 꼴(패스 반례).
 _SAME_PREFIX = "게시 전 검사의 배선 범위와 이 창에서 더한 "
 _FINDINGS = [
     {"domain": "code", "severity": "P1", "title": _SAME_PREFIX + "첫째", "claim": "c1"},
     {"domain": "code", "severity": "P2", "title": _SAME_PREFIX + "둘째", "claim": "c2"},
     {"domain": "code", "severity": "P2", "title": "README 시드 하나", "claim": "c3"},
-    {"domain": "tooling", "severity": "P2", "title": "훅 기록 하나", "claim": "c4"},
     {"domain": "docs", "severity": "P2", "title": "문서 하나", "claim": "c5"},
+    {"domain": "tooling", "severity": "P2", "title": "훅 기록 하나", "claim": "c4"},
 ]
 _ROUND2 = [{"domain": "process", "severity": "P2", "title": "둘째 라운드 하나", "claim": "c6"}]
 _GAPS = [{"domain": "process", "modality": "m1", "why": "w"}, {"domain": "process", "modality": "m2", "why": "w"}]
@@ -141,6 +143,12 @@ async function agent(prompt, o) {
     const pool = r === 'r1' ? S.findings : r === 'r2' ? S.round2 : []
     return { findings: pool.filter((f) => f.domain === d) }
   }
+  if (o.label.startsWith('group:')) {
+    if (S.groupFails) throw new Error('no structured output')
+    return { groups: S.groups[o.label] ?? [] }
+  }
+  const scripted = S.verdicts.find((v) => o.label.startsWith('verify:') && prompt.includes(`] ${v.title} (`))
+  if (scripted) return { reason: 'scripted', ...scripted.verdict }
   if (o.label.startsWith('verify:')) {
     if (S.failAllVerify) return null
     if (S.failFirstVerify && !o.label.includes(':retry')) return null
@@ -163,7 +171,8 @@ const parallel = (fns) => Promise.all(fns.map((f) => f()))
 
 def _run_workflow(**scenario):
     text = _WF.read_text(encoding="utf-8")
-    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "failAllVerify": False, "args": {}, **scenario}
+    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "failAllVerify": False,
+            "groups": {}, "groupFails": False, "verdicts": [], "args": {}, **scenario}
     program = (_HARNESS.replace("__SRC__", json.dumps(text)).replace("__SCENARIO__", json.dumps(full))
                .replace("__RUN_RULES__", _function_source(text, "runRules")))
     return _node(program)
@@ -218,8 +227,8 @@ def test_a_cap_large_enough_lets_the_whole_run_through():
     assert out["result"]["rounds"] >= 2, out["result"]
 
 
-# 첫 라운드 뒤 띄운 에이전트 = 범위 산출 1 + finder 5 + verify 5(_FINDINGS) = 11.
-_AFTER_ROUND_ONE = 1 + 5 + len(_FINDINGS)
+# 첫 라운드 뒤 띄운 에이전트 = 범위 산출 1 + finder 5 + 겹침 묶기 1 + verify 5(_FINDINGS) = 12.
+_AFTER_ROUND_ONE = 1 + 5 + 1 + len(_FINDINGS)
 
 
 @pytest.mark.parametrize("cap, round_two_starts", [(_AFTER_ROUND_ONE, False), (_AFTER_ROUND_ONE + 1, True)])
@@ -260,3 +269,98 @@ def test_the_result_names_the_token_figure_for_what_it_is():
     """반환의 토큰 수는 턴 전체의 출력 토큰이라는 이름을 단다 — 하위 에이전트 총 토큰과 나란히 놓으면 단위가 섞인다."""
     budget = _run_workflow(args={"agent_cap": 500})["result"]["budget"]
     assert budget["output_tokens_spent"] == 12345 and "spent" not in budget, budget
+
+
+# ── 3. 한 라운드의 겹침 묶기 (원장 #2027 P2-39) ────────────────────────────────────
+#
+# 관점들이 동시에 돌아 같은 결함을 다른 말로 내면 글자 키가 못 거르고 저마다 검증을 받았다. 검증 전에 한 번 묶는다 —
+# 묶기는 비용을 줄일 뿐 결함을 지우지 못한다: 확정이 아니거나 검증관이 다르다고 한 보고는 따로 검증한다.
+
+
+def _verified(out) -> list[str]:
+    return [c["label"] for c in out["calls"] if c["label"].startswith("verify:")]
+
+
+def _titles(items) -> list[str]:
+    return sorted(f["title"] for f in items)
+
+
+def test_the_same_defect_from_two_lenses_is_verified_once_at_the_higher_severity():
+    """🔴 본체 — 묶인 둘은 검증 한 번이고, 심각도가 높은 쪽이 대표이며, 다른 보고는 결과에 남는다."""
+    out = _run_workflow(groups={"group:r1": [[2, 1, 3]]}, round2=[], gaps=[])   # P2 · P1 · P2
+    assert len(_verified(out)) == len(_FINDINGS) - 2, _verified(out)
+    confirmed = out["result"]["confirmed"]
+    rep = next(f for f in confirmed if f["also_reported"])
+    assert (rep["title"], rep["severity"]) == (_FINDINGS[0]["title"], "P1")
+    assert _titles(rep["also_reported"]) == _titles([_FINDINGS[1], _FINDINGS[2]])
+    assert out["result"]["roi"]["grouped"] == 2, out["result"]["roi"]
+    assert out["result"]["findings_total"] == len(_FINDINGS) - 2
+
+
+@pytest.mark.parametrize("verdict", ["FALSE_POSITIVE", None])
+def test_a_representative_that_is_not_confirmed_does_not_bury_the_others(verdict):
+    """🔴 대표가 기각되거나 판정을 못 받으면 묶였던 보고를 저마다 검증한다 — 대표의 오류가 다른 보고를 지우지 않는다."""
+    out = _run_workflow(groups={"group:r1": [[1, 4]]}, round2=[], gaps=[],
+                        verdicts=[{"title": _FINDINGS[0]["title"], "verdict": {"verdict": verdict}}])
+    assert _FINDINGS[3]["title"] in _titles(out["result"]["confirmed"]), out["result"]["confirmed"]
+    assert out["result"]["roi"]["grouped"] == 0, out["result"]["roi"]
+    assert out["result"]["findings_total"] == len(_FINDINGS)
+
+
+def test_the_verifier_can_split_a_report_that_is_a_different_defect():
+    """검증관이 «다른 결함» 이라고 한 번호만 따로 검증한다 — 나머지는 묶인 채다."""
+    out = _run_workflow(groups={"group:r1": [[1, 4, 5]]}, round2=[], gaps=[],
+                        verdicts=[{"title": _FINDINGS[0]["title"], "verdict": {"verdict": "CONFIRMED", "not_same": [2]}}])
+    rep = next(f for f in out["result"]["confirmed"] if f["also_reported"])
+    assert _titles(rep["also_reported"]) == [_FINDINGS[3]["title"]]
+    assert _FINDINGS[4]["title"] in _titles(out["result"]["confirmed"])
+
+
+@pytest.mark.parametrize("extra", [{"also_reported": []}, {"title": "문서 하나", "not_same": [1]}, {"severity": "P2", "claim": "x"}])
+def test_a_verdict_cannot_rewrite_the_finding_it_judges(extra):
+    """🔴 검증 답에 섞인 다른 칸은 버린다 — 보고의 제목 · 묶음을 덮으면 묶인 보고가 결과에서 사라진다."""
+    out = _run_workflow(groups={"group:r1": [[1, 4]]}, round2=[], gaps=[],
+                        verdicts=[{"title": _FINDINGS[0]["title"], "verdict": {"verdict": "CONFIRMED", **extra}}])
+    confirmed = out["result"]["confirmed"]
+    seen = _titles(confirmed) + [f["title"] for c in confirmed for f in c["also_reported"]]
+    assert sorted(seen) == _titles(_FINDINGS)
+    first = next(f for f in confirmed if f["title"] == _FINDINGS[0]["title"])
+    assert (first["severity"], first["claim"]) == ("P1", "c1")
+
+
+@pytest.mark.parametrize("scenario", [
+    {"groupFails": True},
+    {"groups": {"group:r1": [[1], [], [0, 2], [2, 99], [3, 3], ["1", 2], "12", None]}},   # 하나뿐 · 범위 밖 · 되풀이 · 글자
+    {"groups": {"group:r1": None}},
+])
+def test_an_unusable_grouping_verifies_every_finding(scenario):
+    """🔴 묶기가 실패하거나 못 쓸 답이면 묶지 않는다 — 전건 검증이 기본값이다."""
+    out = _run_workflow(round2=[], gaps=[], **scenario)
+    assert len(_verified(out)) == len(_FINDINGS), _verified(out)
+    assert _titles(out["result"]["confirmed"]) == _titles(_FINDINGS)
+
+
+def test_a_finding_belongs_to_one_group_only():
+    """두 묶음에 든 번호는 먼저 온 묶음에만 든다 — 뒤 묶음은 버리고 따로 검증한다(빠지는 것이 없다)."""
+    out = _run_workflow(groups={"group:r1": [[1, 2], [2, 3]]}, round2=[], gaps=[])
+    result = out["result"]
+    seen = _titles(result["confirmed"]) + [f["title"] for c in result["confirmed"] for f in c["also_reported"]]
+    assert sorted(seen) == _titles(_FINDINGS)
+
+
+@pytest.mark.parametrize("n", [1, len(_FINDINGS)])
+def test_a_finder_cannot_bring_its_own_grouping(n):
+    """관점이 `also_reported` 를 달고 와도 버린다 — 그 칸은 묶기만 쓴다(꼴이 틀리면 워크플로가 멈췄다)."""
+    out = _run_workflow(findings=[dict(f, also_reported="x") for f in _FINDINGS[:n]], round2=[], gaps=[])
+    assert _titles(out["result"]["confirmed"]) == _titles(_FINDINGS[:n])
+    assert out["result"]["roi"]["grouped"] == 0
+
+
+def test_a_round_with_one_finding_spawns_no_grouping_agent():
+    out = _run_workflow(findings=_FINDINGS[:1], round2=[], gaps=[])
+    assert not [c for c in out["calls"] if c["label"].startswith("group:")]
+
+
+def test_the_gap_round_is_grouped_too():
+    out = _run_workflow(groups={"group:gap": [[1, 2]]}, round2=[])
+    assert out["result"]["roi"]["grouped"] == 1, out["result"]["roi"]

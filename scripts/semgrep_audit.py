@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess  # nosec B404 — git · pip-audit · gh 만, 인자는 이 파일의 상수
 import sys
 import tempfile
@@ -49,22 +50,6 @@ _REPORT_TAIL = 15000
 #      (1) semgrep 이 mcp 핀을 >=1.30.0 으로 올리면(그 판으로 semgrep 을 올리고 예외 삭제)
 #      (2) 우리가 MCP 서버를 Streamable HTTP 로 실제 띄우게 되면(도달 불가 근거가 무효)
 #
-# CVE-2026-114603 · CVE-2026-126360 (opentelemetry-api 1.37.0, 10-22 · 11-13) — semgrep 이 강제하는 전이 핀.
-#    semgrep 이 `opentelemetry-api~=1.37.0` 을 요구해 **버전 업으로 해결 불가**(수정판 114603 = 1.45.1 ·
-#    126360 = 1.45.2). 둘 다 바깥 값이 전파 extract 에 들어와야 한다 — 114603 = 들어오는 `tracestate` 헤더
-#    (`TraceState.from_header`), 126360 = 조작한 `traceparent` 의 정규식 역추적(`TraceContextTextMapPropagator.extract`).
-#    우리 사용 방식에선 **도달 불가**:
-#      · 앱 코드는 OpenTelemetry 를 쓰지 않는다 — src/·scripts/ 에 opentelemetry·tracestate·traceparent·OTEL_ 0건.
-#        Starlette 의 `OpenTelemetryMiddleware` 는 직접 붙여야 켜지고 붙이는 곳 0건.
-#      · 운영 의존성 설치본에서 extract 를 부르는 곳은 그 미들웨어 · semgrep 자체 텔레메트리 · OTel 계측의
-#        서버 span 도우미(`_start_internal_or_server_span`)뿐이다. 도우미를 부르는 설치 패키지는 0개다.
-#        semgrep 은 `--trace` 일 때만 extract 하고(우리는 `semgrep scan` 에 주지 않는다) 그 `traceparent` 도
-#        부모 프로세스 환경변수로 스스로 만든다. anthropic SDK 의 추적은 extract 하지 않는다.
-#    재검토 조건 — 충족되면 해당 ID 를 즉시 지운다:
-#      (1) semgrep 이 그 ID 의 수정판을 허용하면(그 판으로 semgrep 을 올리고 예외 삭제)
-#      (2) 앱에 OpenTelemetry 서버 계측(Starlette `OpenTelemetryMiddleware` · asgi/fastapi 계측)을 켜거나
-#          semgrep 에 `--trace` 를 주게 되면(둘 다 삭제)
-#
 # CVE-2026-116684 · CVE-2026-116685 · CVE-2026-116686 (mcp 1.29.0, 2026-10-28) — CVE-2026-59951 과 같은 semgrep
 #    정확 핀(`mcp==1.29.0`)이라 **버전 업으로 해결 불가**(수정판 1.30.0). 권고 전제와 우리 쪽:
 #      · 116685(리다이렉트를 따라 헤더 전송) · 116686(도구 출력 스키마의 `$ref` 를 가져옴)은 MCP «클라이언트»
@@ -79,7 +64,7 @@ _REPORT_TAIL = 15000
 # CVE-2026-115563 (mcp 1.29.0, 2026-11-23) — 위와 같은 semgrep 정확 핀(`mcp==1.29.0`)이라 **버전 업으로 해결 불가**
 #    (수정판 1.30.0 · 2.2.0). 권고 전제 = SDK 를 HTTP MCP «클라이언트»로 쓰며 `mcp.client.auth` 의 OAuth 공급자
 #    (`OAuthClientProvider` · `ClientCredentialsOAuthProvider` · `PrivateKeyJWTOAuthProvider` · `RFC7523OAuthClientProvider`)를
-#    전송 인증으로 붙일 때만이다. semgrep 1.185.0 · 1.186.0 소스는 `mcp.client` 를 한 번도 import 하지 않고(서버 · 공용 타입만 —
+#    전송 인증으로 붙일 때만이다. semgrep 1.188.0 · 1.190.0 소스는 `mcp.client` 를 한 번도 import 하지 않고(서버 · 공용 타입만 —
 #    핀을 올리면 다시 잰다), 앱 설치본에는 `mcp` 가 없다.
 #    재검토 조건 — 위 세 ID 의 (1) · (2) 와 같다(함께 지운다).
 #
@@ -95,19 +80,26 @@ _REPORT_TAIL = 15000
 #      (1) semgrep 이 wcmatch >=11.2 를 허용하면(그 판으로 semgrep 을 올리고 예외 삭제)
 #      (2) 룰 `paths:` 에 별이 둘 이상인 패턴이 들어오거나, semgrep 에 `--include` · `--exclude` 를 주거나, 분석 대상의
 #          원래 이름을 semgrep 에 넘기게 되면
+#
+# CVE-2026-141598 (wcmatch 8.5.2, 2026-12-23) — 위와 같은 `wcmatch~=8.3` 이라 **버전 업으로 해결 불가**(수정판 13.0.0).
+#    권고 전제 = `**` 가 셋 이상인 패턴에 긴 경로를 맞춤. 우리 사용 방식에선 **도달 불가**: 룰 `paths:` 는 `**/*.m` 뿐이고,
+#    semgrep 이 붙이는 것까지 더해도 `**` 는 둘이다(`/**/*.m/**`). 대상 경로도 우리가 짓는다. 실측(wcmatch 8.5.2):
+#    우리 패턴 × 최악 경로의 한 번 대조가 최대 21 µs — 같은 계기에서 `**` 셋인 권고 꼴은 120단 경로에 50 ms.
+#    재검토 조건 — 충족되면 즉시 지운다:
+#      (1) semgrep 이 wcmatch >=13.0.0 을 허용하면(그 판으로 semgrep 을 올리고 예외 삭제)
+#      (2) 룰 `paths:` 에 맨 앞 `**/` 말고 `**` 가 더 있는 패턴이 들어오거나, 위 CVE-2026-132276 의 (2) 가 일어나면
 # «도달 불가» 전제(앱은 `semgrep scan` 만 · `--trace` · `mcp` · 경로 필터 인자 없음 · 대상 = 임시 파일 · 앱에 `mcp` 없음 ·
-# 룰 `paths:` 패턴은 별 하나까지)는 tests/unit/scripts/test_semgrep_own_venv.py 가 잰다.
+# 룰 `paths:` 패턴은 별 하나 · 맨 앞 `**/` 까지)는 tests/unit/scripts/test_semgrep_own_venv.py 가 잰다.
 # Exceptions: each needs a reason and a removal condition above; try bumping semgrep first. The reachability
 # premises are measured by test_semgrep_own_venv.py.
 IGNORED_VULNS: tuple[str, ...] = (
     "CVE-2026-59951",
-    "CVE-2026-114603",
-    "CVE-2026-126360",
     "CVE-2026-116684",
     "CVE-2026-116685",
     "CVE-2026-116686",
     "CVE-2026-115563",
     "CVE-2026-132276",
+    "CVE-2026-141598",
 )
 
 
@@ -177,6 +169,27 @@ def run_audit() -> tuple[int, str]:
     except (OSError, subprocess.SubprocessError) as exc:
         return 2, f"pip-audit 를 돌리지 못했다: {exc}"
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def ignored_count(out: str) -> int | None:
+    """pip-audit 요약 줄이 말하는 «무시한 건수» — 요약이 없으면 None(감사가 끝나지 못했다).
+    The number pip-audit says it ignored; None when there is no summary line."""
+    summary = re.search(r"^(?:No known vulnerabilities found|Found \d+ known vulnerabilit(?:y|ies)).*$", out, re.MULTILINE)
+    if summary is None:
+        return None
+    count = re.search(r"\bignored (\d+)|(\d+) ignored\b", summary.group(0))
+    return int(count.group(1) or count.group(2)) if count else 0
+
+
+def _report_unused_exceptions(out: str) -> None:
+    """예외 수보다 적게 무시했으면 알린다 — 풀린 예외는 같은 권고가 다시 걸려도 조용히 덮는다. 판정은 바꾸지 않는다.
+    Fewer ignored than listed means a stale exception; warn without changing the verdict."""
+    ignored = ignored_count(out)
+    if ignored is not None and ignored < len(IGNORED_VULNS):
+        text = (f"쓰이지 않는 예외 {len(IGNORED_VULNS) - ignored}건 — 예외 {len(IGNORED_VULNS)}개 중 {ignored}건만 걸렸다. "
+                "scripts/semgrep_audit.py 에서 제거 조건이 충족된 것을 지운다.")
+        print(f"::warning title=semgrep venv 감사::{text}")
+        _append_step_summary(f"- ⚠️ **semgrep venv 감사** — {text}\n")
 
 
 def _append_step_summary(markdown: str) -> None:
@@ -284,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rc, out = run_audit()
     print(out)
+    _report_unused_exceptions(out)
     if args.report:
         Path(args.report).write_text(out, encoding="utf-8")
     if rc == 0:

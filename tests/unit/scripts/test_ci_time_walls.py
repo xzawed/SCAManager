@@ -30,7 +30,7 @@ def _load(path: Path) -> dict:
 
 
 def _e2e() -> dict:
-    return _load(_ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["e2e"]
+    return _load(_ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["e2e-shard"]
 
 
 def test_every_workflow_job_has_a_wall():
@@ -78,6 +78,17 @@ def test_superseded_pr_runs_are_cancelled_but_main_runs_are_not():
     """덧쓰인 PR 푸시의 실행은 끊고(#1746 K20 P2-49), main 은 커밋마다 그룹이 따로라 끊지 않는다 — 배포가 커밋마다
     그 커밋의 CI 를 기다린다. / Superseded PR runs are cancelled; main runs are grouped per commit and kept."""
     concurrency = _load(_ROOT / ".github" / "workflows" / "ci.yml").get("concurrency") or {}
+    assert concurrency.get("group") == "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}"
+    assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_codeql_cancels_only_superseded_pull_requests():
+    """CodeQL 도 같은 PR 의 앞 실행만 끊는다. main push · 주간 schedule 은 그룹이 SHA 이고
+    cancel-in-progress 가 pull_request 일 때만 참이라 끊기지 않는다 — `Analyze (python)` 은 required 다.
+    CodeQL cancels only a superseded PR run. main pushes and the weekly schedule are kept;
+    Analyze (python) is a required check, so the workflow itself must still run.
+    """
+    concurrency = _load(_ROOT / ".github" / "workflows" / "codeql.yml").get("concurrency") or {}
     assert concurrency.get("group") == "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}"
     assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
 

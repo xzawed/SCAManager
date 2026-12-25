@@ -1,7 +1,7 @@
 {
  "source": "https://gitlab.com/gitlab-org/security-products/sast-rules",
- "version": "v2.10.1",
- "archive_sha256": "627a73135374fdb9122eb3dcca268ea0fbb11d889d1126c6c52fd28b9df2236b",
+ "version": "v2.10.3",
+ "archive_sha256": "68ca3097aa5f811eeeb9b307e7c8ce9d964c2f91289a82f4a93a196795756ff0",
  "selection": "rule YAML whose header license is MIT (GitLab) · Apache 2.0 (gosec) · LGPL-3.0; GPL-2.0 · Commons Clause · LGPL-2.1 · GitLab EE files are left out",
  "files": [
   {

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -16,7 +17,9 @@ from pathlib import Path
 import pytest
 import requests
 
-E2E_PORT = 8001
+# 로컬에서 샤드를 나란히 돌릴 때만 바꾼다(`E2E_PORT=8002 … --e2e-shard=2/3`) — 포트가 같으면 남의 서버를 잰다
+# Override only to run shards side by side locally; sharing a port would measure the other session's app.
+E2E_PORT = int(os.environ.get("E2E_PORT") or 8001)
 # 서버 기동 대기 상한(초) — 초과 시 **실패**(skip 아님, R58)
 # Server startup budget; exceeding it fails the suite rather than skipping it.
 _STARTUP_TIMEOUT = 30
@@ -33,7 +36,6 @@ def _get_alembic_head() -> str:
     모든 revision 중 down_revision 으로 참조되지 않는 것이 head. 선형 DAG 가정.
     분기 상태(head 가 여러 개)면 즉시 실패해 DAG 오류를 조기 포착한다.
     """
-    import re
     versions_dir = os.path.join(
         os.path.dirname(__file__), "..", "alembic", "versions"
     )
@@ -2288,12 +2290,60 @@ def pytest_addoption(parser):
         "--e2e-strict-skips", action="store_true",
         help="skip 집합이 e2e/SKIP_ALLOWLIST 와 다르면 세션을 실패시킨다(공허화 차단).",
     )
+    parser.addoption("--e2e-shard", default=None, metavar="N/전체",
+                     help="모은 시험을 차례로 나눠 N번째 몫만 돌린다(1부터).")
+    parser.addoption("--e2e-shard-report", default=None, metavar="경로",
+                     help="모은 시험과 실제로 돈 시험을 JSON 으로 남긴다 — scripts/e2e_shards.py 가 합쳐 잰다.")
+
+
+def _parse_shard(raw: str) -> tuple[int, int]:
+    """`N/전체` — 꼴이 틀리면 멈춘다(전부 돌거나 0건 도는 쪽으로 흘리지 않는다) / malformed stops the run."""
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", raw)
+    if not match or int(match[1]) > int(match[2]):
+        raise pytest.UsageError(f"--e2e-shard 는 1/3 꼴이고 N 은 전체 이하여야 한다: {raw!r}")
+    return int(match[1]), int(match[2])
+
+
+def _node(item) -> str:
+    return item.nodeid.replace("\\", "/")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """시험을 차례로 하나씩 나눠 담는다 — 느린 시험이 몰린 파일도 샤드마다 고르게 갈린다.
+    Deal the collected tests out one by one, so a slow file is spread across the shards."""
+    config.e2e_collected = [_node(item) for item in items]
+    raw = config.getoption("--e2e-shard")
+    if raw is None:
+        return
+    shard, total = _parse_shard(raw)
+    kept = items[shard - 1::total]
+    if not kept:
+        raise pytest.UsageError(f"--e2e-shard={raw}: 이 몫에 시험이 없다(모은 시험 {len(items)}건)")
+    chosen = set(map(id, kept))
+    config.hook.pytest_deselected(items=[item for item in items if id(item) not in chosen])
+    items[:] = kept
+
+
+def _write_shard_report(session, reporter) -> None:
+    """모은 시험과 결과가 나온 시험을 남긴다 / write what was collected and what produced a result."""
+    path = session.config.getoption("--e2e-shard-report")
+    if not path:
+        return
+    shard, total = _parse_shard(session.config.getoption("--e2e-shard") or "1/1")
+    ran = {_node(report) for kind in ("passed", "failed", "skipped", "error", "xfailed", "xpassed")
+           for report in reporter.stats.get(kind, []) if hasattr(report, "nodeid")}
+    Path(path).write_text(json.dumps({
+        "shard": shard, "of": total, "collected": getattr(session.config, "e2e_collected", []), "ran": sorted(ran),
+    }, ensure_ascii=False), encoding="utf-8")
 
 
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        _write_shard_report(session, reporter)
     if not session.config.getoption("--e2e-strict-skips"):
         return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is None:
         return
 

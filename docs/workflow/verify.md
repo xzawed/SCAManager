@@ -45,6 +45,8 @@
    감사 · 회고 항목을 원장에 올릴 땐 겹치는 원장 항목 번호를, 보고서와 등급이 다르면 그 까닭을 그 줄에 적는다.
    에이전트가 원장에 새로 붙이는 항목 · «정할 것» 줄에는 «(에이전트 추가)» 를 달고, 사용자가 정하기 전에는 위임 범위로 쓰지 않는다.
    «사용자 몫» 줄은 에이전트가 닫지 않는다 — 머지 · 결정으로 답이 났거나 알림이라 답할 것이 없는 줄만 «닫을 후보» 로 표시해 묻는다.
+   원장을 마감하거나 회고를 착수할 때 `gh pr list --state open --limit 200` 을 «머지 가능 · 재실행이면 풀림 · 보류(결정 번호)» 로 나눠 «정할 것» 에 올린다.
+   PR 이 다른 원장의 항목도 고쳤으면 머지 뒤 그 원장의 줄도 닫는다.
    «다음» 은 원장의 미체크 항목 가운데 «(에이전트 추가)» 가 아닌 것에서만 고른다. 한 묶음이 PR 3개를 넘거나 마지막 외부 판정이 같은 출처에서 BROKEN 2연속이면,
    계속할지를 장단점 표 · 권장안과 함께 묻는다. 사용자가 항목 목록을 보고 승인한 묶음은 PR 수를 세지 않는다 —
    그 안에서도 게이트 · 권한 · API 의 뜻을 바꾸는 항목은 따로 묻는다.
@@ -84,11 +86,12 @@
 ### CI (`.github/workflows/ci.yml` — push:main · PR:base 무관)
 
 - `test-and-analyze` — `pytest tests/` 전량 + coverage.xml → Codecov. PR 은
-  역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 `e2e` 잡 끝에서) + 본문 수치 ↔ junit.
+  역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 1번 `e2e-shard` 끝에서) + 본문 수치 ↔ junit.
 - `pg-concurrency` — SKIP LOCKED + 마이그레이션 round-trip.
   **node-id 핀 목록** — 새 PG 테스트를 등재 안 하면 단위 스위트가 red 로 잡는다.
-- `e2e` — CSS 빌드 후 `--e2e-strict-skips`(skip 집합 ↔ `e2e/SKIP_ALLOWLIST`, 양방향 red),
+- `e2e-shard` — CSS 빌드 후 스위트를 matrix 수만큼 나눠 `--e2e-strict-skips`(skip 집합 ↔ `e2e/SKIP_ALLOWLIST`, 양방향 red),
   수집 건수 ↔ `e2e/EXPECTED_COUNT` 대조 · 스위트 시간 ↔ 스텝 벽(85% 초과 red, `scripts/e2e_budget.py`).
+  `e2e`(필수 검사)가 샤드 결과와 «모두 한 번씩 돌았는가» 를 모아 잰다(`scripts/e2e_shards.py`).
 - `lint-changed-tests` — 변경 test: `flake8 --isolated --select=F401,F841` +
   dual-import · noqa 은닉 import · 미배선 dead code · 이 PR 이 쓴 «원문 글자 포함» 단언.
 - `repo-integrity` — stdlib 가드 전량(정본 = `pre_push_gate.py` `_INTEGRITY`).
