@@ -7,7 +7,9 @@ No DB / HTTP dependencies — enables fast unit testing.
 import random
 from datetime import datetime, timedelta
 
-from src.gate.merge_reasons import BRANCH_PROTECTION_BLOCKED, UNKNOWN_STATE_TIMEOUT, UNSTABLE_CI, is_retriable_tag
+from src.gate.merge_reasons import (
+    BASE_UNREADABLE, BRANCH_PROTECTION_BLOCKED, UNKNOWN_STATE_TIMEOUT, UNSTABLE_CI, is_retriable_tag,
+)
 from src.shared.time_utils import to_naive_utc
 
 
@@ -51,6 +53,11 @@ def should_retry(reason_tag: str, ci_status: str) -> bool:
     # merge_reasons.is_retriable_tag. (The per-tag branches below only decide the WHEN/ci_status timing.)
     if not is_retriable_tag(reason_tag):
         return False
+
+    if reason_tag == BASE_UNREADABLE:
+        # 머지를 시도하지도 못했다 — CI 가 실패로 끝난 때만 그만둔다
+        # The merge was never attempted; give up only when CI has actually failed
+        return ci_status != "failed"
 
     if reason_tag == UNSTABLE_CI:
         # CI 진행 중이거나 방금 통과했으면 재시도 — merge API 갱신 지연(lag) 또는 일부 check suite pending 대비
