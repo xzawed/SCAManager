@@ -240,7 +240,7 @@ def test_every_analysis_construction_sets_the_cache():
     """🔴 생성 시 캐시를 함께 넣는다 — **AST 키워드 인자**로 확인한다.
 
     초판은 `Analysis(` 이후 1400자에 `score_unreliable` 문자열이 있는지 봤다. 그런데
-    같은 창에 `_claim_and_supersede_cli(..., _score_unreliable)` 호출이 있어
+    같은 창에 `_claim_and_supersede(..., _score_unreliable)` 호출이 있어
     **부분 문자열이 걸려** 대입을 지워도 초록이었다(뮤테이션으로 실측).
     산문 가드는 양방향으로 틀린다 — 구조로 본다.
     Substring matching gave a false pass; assert the keyword argument in the AST instead.

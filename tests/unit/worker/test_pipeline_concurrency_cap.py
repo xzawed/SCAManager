@@ -78,7 +78,7 @@ class _Probe:
 
     # --- 파이프라인 본문에 끼우는 가짜들 / fakes wired into the pipeline body ---------------
 
-    def ensure_repo(self, _db, _repo_name, commit_sha):
+    def ensure_repo(self, _db, _repo_name, commit_sha, _pr_number=None):
         self.inside += 1
         self.max_inside = max(self.max_inside, self.inside)
         self.started.append(commit_sha)

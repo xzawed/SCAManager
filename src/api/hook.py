@@ -272,8 +272,8 @@ def save_hook_result(  # pylint: disable=unused-argument,too-many-locals
         persisted_grade = score_result.grade if scores_ok else None
 
         # 🔴 CLI 훅은 정적분석을 **한 번도 돌리지 않는다** — code_quality 25 + security 20 = 45점이
-        # 무검증으로 부여된다(위 calculate_score([]) 참조). 이 분석이 동일 SHA PR 로
-        # `_regate_pr_if_needed` 될 때 gate 는 result dict 의 인플레 score 를 읽으므로,
+        # 무검증으로 부여된다(위 calculate_score([]) 참조). 이 결과로
+        # gate 가 돌면 result dict 의 인플레 score 를 읽으므로(PR 이벤트는 이 행을 full 분석으로 교체한다),
         # incomplete 마커가 없으면 **정적분석 0회 상태로 auto-merge/auto-approve 가 통과**한다.
         # 이전엔 `ai_review_failed`(api_error/parse_error) 단일 가드에만 의존했고, AI 리뷰가
         # 성공한 정상 경로(status="success")에는 차단이 전혀 없었다.

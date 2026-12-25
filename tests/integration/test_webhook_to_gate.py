@@ -1,6 +1,6 @@
 """Integration tests: HTTP webhook → BackgroundTask → pipeline → gate.
 
-실제로 실행하는 것: run_analysis_pipeline, _regate_pr_if_needed, DB(SQLite), 서명 검증
+실제로 실행하는 것: run_analysis_pipeline, DB(SQLite), 서명 검증
 Mock 대상: get_pr_files/get_push_files, review_code, analyze_file, run_gate_check, build_notification_tasks
 """
 import hashlib
@@ -117,7 +117,7 @@ def _post_webhook(client: TestClient, event: str, payload: dict):
 
 
 # ---------------------------------------------------------------------------
-# 시나리오 1: push 먼저 → 동일 SHA PR opened → re-gate
+# 시나리오 1: push 먼저 → 동일 SHA PR opened → PR 전체 분석으로 교체 + gate
 # ---------------------------------------------------------------------------
 
 def test_push_then_pr_regate(integration_db, mock_deps):
@@ -142,7 +142,7 @@ def test_push_then_pr_regate(integration_db, mock_deps):
     finally:
         session.close()
 
-    # 2. PR opened 이벤트 → _regate_pr_if_needed 경로
+    # 2. PR opened 이벤트 → PR 전체를 분석해 push 행을 제자리 교체
     _post_webhook(client, "pull_request", _pr_payload(repo, sha, pr_num))
 
     session = integration_db()
@@ -151,6 +151,7 @@ def test_push_then_pr_regate(integration_db, mock_deps):
         analyses = session.query(Analysis).filter_by(repo_id=db_repo.id).all()
         assert len(analyses) == 1, "Analysis가 중복 생성되면 안 됨"
         assert analyses[0].pr_number == pr_num, "pr_number가 업데이트되어야 함"
+        assert analyses[0].result["source"] == "pr", "push 가 본 커밋 하나의 결과가 PR 판정에 쓰였다"
     finally:
         session.close()
 
@@ -301,17 +302,15 @@ def test_gate_block_triggers_notifier(integration_db, mock_deps):
 # 그런데 재전송은 예외 상황이 아니라 **운영자가 누르는 버튼**이고 GitHub 플랫폼이
 # 지연 재시도로도 만든다 — 즉 상시 입력이다.
 #
-# 재전송을 막는 것은 `pipeline.py` `_regate_pr_if_needed` 의 이른 반환:
-#     if existing is None or existing.pr_number == pr_number:
-#         return
-# 이 한 줄이 단순화되면 같은 SHA 에 대해 게이트가 다시 돌아 **리뷰 코멘트 2회 ·
+# 재전송을 막는 것은 `pipeline.py` `_yields_to` 다 — 어느 PR 이 쓴 행은 자리를 내주지 않는다.
+# 이 판정이 단순화되면 같은 SHA 에 대해 게이트가 다시 돌아 **리뷰 코멘트 2회 ·
 # auto-merge 2회 · Telegram 승인 프롬프트 2회**가 나간다. SHA 유니크 제약과
 # `claim_decision` 은 이 경로를 덮지 않는다 — 자동 승인은 `approve.py` 의 upsert 라
 # 재기록될 수 있다.
 #
 # The five scenarios above all send *different* events; none sends the same signed payload
 # twice. Redelivery is a normal, operator-generated input, and the only thing stopping a
-# double gate is one early-return in `_regate_pr_if_needed`.
+# double gate is `_yields_to`: a row already claimed by a PR never yields.
 # ---------------------------------------------------------------------------
 
 def test_identical_pr_webhook_redelivery_does_not_regate(integration_db, mock_deps):
@@ -366,11 +365,10 @@ def test_same_sha_different_pr_does_not_steal_the_gate(integration_db, mock_deps
     """대조군 — 같은 SHA 라도 **다른 PR#** 는 first-writer-wins 로 게이트를 뺏지 못한다.
 
     ⓷ 이 "2회 호출을 무조건 막는" 것으로 오해되면 안 된다. 막는 근거는 *동일성*이지
-    *2회라는 횟수*가 아니다. 이 대조군이 없으면 `_regate_pr_if_needed` 를 통째로
-    `return` 으로 바꿔도 위 테스트가 통과한다 — 그건 재전송 방어가 아니라 기능 삭제다.
+    *2회라는 횟수*가 아니다. 같은 SHA 를 두 번째로 만난 PR 이
+    행을 뺏으면 앞 PR 의 판정이 사라진다.
 
-    Control axis: the guard's basis is *identity*, not *call count*. Without this, stubbing
-    the whole function to `return` would satisfy the test above.
+    Control axis: the guard's basis is *identity*, not *call count*.
     """
     repo = "owner/repo-same-sha-two-prs"
     sha = "sha_two_prs_0001"

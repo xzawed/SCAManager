@@ -581,20 +581,33 @@ def _is_cli_only(analysis: Analysis) -> bool:
     Whether this Analysis came from the CLI hook, i.e. no analyzer ever ran for it.
 
     🔴 CLI 훅(`src/api/hook.py`)은 `calculate_score([], ...)` 로 정적 45/45 를 무검증 부여한다.
-    이 판정은 dedup 예외 + supersede 판정의 단일 출처다 — 두 곳이 갈라지면 CLI 행이 dedup 은
-    통과하는데 교체는 안 되는 상태(= full 분석이 매번 버려짐)가 된다.
-    🔴 Single source for both the dedup exception and the supersede decision; if the two diverge,
-    the full analysis would be recomputed and discarded on every event.
     """
     result = analysis.result or {}
     return result.get("source") == "cli"
 
 
-def _ensure_repo(db: Session, repo_name: str, commit_sha: str) -> tuple[Repository, str] | None:
+def _yields_to(analysis: Analysis, pr_number: int | None) -> bool:
+    """이 행이 지금 이벤트의 분석에 자리를 내주는가 — 저장된 분석이 이벤트보다 좁게 봤는가.
+
+    CLI 훅 행은 정적분석을 돌리지 않았으므로 언제나 내준다. PR 이벤트에는 PR 을 본 적 없는 행도 내준다:
+    push 분석은 head 커밋 하나만 보므로 그 결과로 게이트하면 나머지 커밋을 보지 않은 채 승인 · 머지된다.
+    커밋이 하나인 PR 도 예외가 아니다 — 커밋 조회는 파일 300개에서 잘린다.
+    이미 어느 PR 이 쓴 행은 내주지 않는다(first-writer-wins).
+    🔴 dedup 예외와 교체 판정의 단일 출처다 — 갈라지면 다시 한 분석이 매번 버려지거나 두 번 게이트된다.
+    Does the stored row cover less than this event? CLI rows always yield; a row no PR has claimed yields to a
+    PR event, because a push analysis sees only the head commit. Rows claimed by a PR never yield. Single source
+    for both the dedup exception and the supersede decision.
+    """
+    return _is_cli_only(analysis) or (pr_number is not None and analysis.pr_number is None)
+
+
+def _ensure_repo(
+    db: Session, repo_name: str, commit_sha: str, pr_number: int | None = None
+) -> tuple[Repository, str] | None:
     """리포를 조회·등록하고 owner token을 결정한다. SHA 중복이면 None을 반환한다.
 
-    🔴 예외: 기존 Analysis 가 CLI 훅 산출물이면 중복으로 보지 않고 full 분석을 진행시킨다
-    (`_is_cli_only` 단일 출처 — 감사 결정 ①).
+    🔴 예외: 기존 Analysis 가 이 이벤트보다 좁게 봤으면(`_yields_to`) 중복으로 보지 않고 분석을 진행시킨다 —
+    `_save_and_gate` 가 그 행을 제자리 교체한다.
     """
     owner_token: str = settings.github_token
     repo = repository_repo.find_by_full_name(db, repo_name)
@@ -632,195 +645,46 @@ def _ensure_repo(db: Session, repo_name: str, commit_sha: str) -> tuple[Reposito
     if repo.owner and repo.owner.plaintext_token:
         owner_token = repo.owner.plaintext_token
     existing = analysis_repo.find_by_sha(db, commit_sha, repo.id)
-    if existing is not None and not _is_cli_only(existing):
+    if existing is not None and not _yields_to(existing, pr_number):
+        if pr_number is not None and existing.pr_number != pr_number:
+            # 같은 head SHA 를 두 PR 이 쓰면 먼저 온 쪽만 게이트한다 — 뒤의 PR 은 판정 없이 남는다.
+            # Two PRs on one head SHA: only the first is gated.
+            logger.warning(
+                "sha=%s already gated for PR #%s, skip PR #%d (first-writer-wins)",
+                commit_sha[:8], existing.pr_number, pr_number,
+            )
         logger.info("Commit %s already analyzed, skipping", commit_sha)
         return None
     if existing is not None:
-        # 🔴 CLI 훅 분석은 dedup 을 만족시키지 않는다 (2026-07-30 감사 결정 ①).
-        # CLI 훅은 정적분석을 한 번도 돌리지 않으므로(hook.py `calculate_score([])`), 이 행이
-        # dedup 을 만족시키면 webhook 의 full 정적분석이 **영영 실행되지 않고** PR 이 무검증
-        # 결과로 게이트된다. 즉 CLI 훅이 실제 분석을 **가린다**. full 분석을 진행시키고
-        # `_save_and_gate` 가 이 행을 교체(supersede)한다.
-        # 🔴 A CLI-hook analysis does not satisfy dedup: it ran zero analyzers, so letting it stand
-        # would permanently shadow the webhook's full static analysis for that SHA.
-        logger.info(
-            "Commit %s has a CLI-hook-only analysis — running full analysis to supersede it",
-            commit_sha,
-        )
+        logger.info("Commit %s has only a narrower analysis — running a full one to supersede it", commit_sha)
     return repo, owner_token
 
 
-async def _regate_pr_if_needed(
-    db: Session, repo_name: str, commit_sha: str, pr_number: int
-) -> None:
-    """push 이후 도착한 PR 이벤트에서 기존 Analysis에 pr_number를 부여하고 gate만 재실행한다.
-
-    동일 SHA Analysis가 pr_number=None으로 저장된 경우(push 이벤트가 PR보다 먼저 도착),
-    PR 이벤트 수신 시 분석을 재실행하지 않고 gate 경로만 진입한다.
-    pr_number가 이미 같으면 아무 작업도 하지 않는다.
-    """
-    repo = repository_repo.find_by_full_name(db, repo_name)
-    if repo is None:
-        return
-    existing = analysis_repo.find_by_sha(db, commit_sha, repo.id)
-    if existing is None or existing.pr_number == pr_number:
-        return
-    if _is_cli_only(existing):
-        # 🔴 CLI 훅 결과로는 게이트하지 않는다 (감사 결정 ①) — 정적분석 0회 결과에 pr_number 를
-        # 붙여 게이트하면 그 SHA 는 영영 full 분석 없이 확정된다. `_ensure_repo` 가 이 행을
-        # 중복으로 보지 않으므로 같은 이벤트의 full 분석 경로가 이어서 실행·교체한다.
-        # 🔴 Never gate on a CLI-hook result; the full-analysis path supersedes it in the same event.
-        logger.info(
-            "_regate_pr_if_needed: sha=%s is CLI-hook-only — deferring to full analysis",
-            commit_sha[:8],
-        )
-        return
-    if existing.pr_number is not None:
-        # 동일 SHA가 이미 다른 PR#로 gate된 경우 덮어쓰지 않는다 (first-writer-wins) —
-        # _race_recover_existing 과 대칭. 동일 head SHA 멀티 PR 시 잘못된 PR 에 gate 적용 차단.
-        # Don't overwrite when this SHA was already gated for a different PR (first-writer-wins),
-        # mirroring _race_recover_existing — prevents gate actions hitting the wrong PR.
-        logger.warning(
-            "_regate_pr_if_needed: sha=%s already gated for PR #%d, skip PR #%d (first-writer-wins)",
-            commit_sha[:8], existing.pr_number, pr_number,
-        )
-        return
-    try:
-        existing.pr_number = pr_number
-        db.commit()
-    except SQLAlchemyError:
-        # Phase H PR-6A: logger.exception 으로 stack trace 보존
-        logger.exception(
-            "pr_number update failed (sha=%s, pr=#%d)", commit_sha, pr_number,
-        )
-        db.rollback()
-        return
-    owner_token: str = settings.github_token
-    if repo.owner and repo.owner.plaintext_token:
-        owner_token = repo.owner.plaintext_token
-    if existing.result is None:
-        # result=None 이면 run_gate_check 내부에서 AttributeError 발생 — 조기 종료
-        # Skip if result is None to avoid AttributeError inside run_gate_check
-        logger.warning("_regate_pr_if_needed: analysis %d has no result, skipping gate", existing.id)
-        return
-    try:
-        await run_gate_check(
-            repo_name=repo_name,
-            pr_number=pr_number,
-            analysis_id=existing.id,
-            result=existing.result,
-            github_token=owner_token,
-            db=db,
-            commit_sha=commit_sha,
-        )
-        logger.info("Re-gated PR #%d for existing Analysis %d (sha=%s)",
-                    pr_number, existing.id, commit_sha[:8])
-    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        # Phase 2: logger.exception 으로 stack trace 보존 — PR #105 silent skip
-        # 사고에서 line 211 의 `logger.error(... %s, exc)` 가 메시지만 남겨
-        # Railway 로그에서 원인 추적 불가능했던 문제 해결.
-        # Phase 2: use logger.exception so the full traceback is captured in
-        # Railway logs (the previous `logger.error` only left the exc message,
-        # making the PR #105 silent-skip incident unreproducible from logs).
-        logger.exception(
-            "Re-gate check failed (pr=#%d, sha=%s)", pr_number, commit_sha[:8],
-        )
-
-
-async def _race_recover_existing(
-    db: Session,
-    params: _AnalysisSaveParams,
-    existing,
-):
-    """기존 Analysis 발견 시 race-recovery 분기 — 사이클 93 PR-B (S3776 분리).
-
-    Race-recovery branch when existing Analysis is found (Cycle 93 PR-B — S3776 split).
-    PR 이벤트가 push 이벤트와 동시 도착해 dedup 통과 시 pr_number 보정 + gate 재실행.
-    """
-    try:
-        repo_config = get_repo_config(db, params.repo_name)
-    except (SQLAlchemyError, KeyError):
-        repo_config = None
-
-    # 🔴 `existing` None 가드 (2026-07-31 다관점 검증 P2) — 유일하게 None 이 도달 가능한
-    #   호출처는 `_save_and_gate` 의 `find_by_sha` 직후다. 자매 호출처 2곳은 non-None 을
-    #   보장하는데 여기만 무가드라 계약이 비대칭이었다. 실측: PR 이벤트에서 AttributeError 재현
-    #   (push 이벤트는 `or` 단락 평가로 **우연히** 안전 — 우연에 의존하지 않는다).
-    #   터미널 `except Exception` 이 삼켜 크래시는 없지만 traceback 소음 + orphan attempt 행이 남는다.
-    # Guard the only call site where `existing` can be None; the sibling call sites guarantee non-None.
-    if existing is None:
-        logger.warning(
-            "_race_recover_existing: existing analysis vanished (sha=%s) — skipping gate",
-            params.commit_sha,
-        )
-        return repo_config
-    if params.pr_number is None or existing.pr_number is not None:
-        return repo_config
-    if existing.result is None:
-        # result=None 이면 run_gate_check 내부에서 AttributeError 발생 — 조기 종료
-        # Skip if result is None to avoid AttributeError inside run_gate_check
-        logger.warning("_race_recover_existing: analysis %d has no result, skipping gate", existing.id)
-        return repo_config
-
-    try:
-        existing.pr_number = params.pr_number
-        db.commit()
-        await run_gate_check(
-            repo_name=params.repo_name,
-            pr_number=params.pr_number,
-            analysis_id=existing.id,
-            result=existing.result,
-            github_token=params.owner_token,
-            db=db,
-            config=repo_config,
-            commit_sha=params.commit_sha,
-        )
-        logger.info(
-            "Race-recovered: PR #%d re-gated on concurrent existing Analysis %d (sha=%s)",
-            params.pr_number, existing.id, params.commit_sha[:8],
-        )
-    except SQLAlchemyError:
-        # Phase H PR-6A: logger.exception 으로 stack trace 보존
-        logger.exception(
-            "Race-recovery pr_number commit failed (sha=%s, pr=#%d)",
-            params.commit_sha, params.pr_number,
-        )
-        db.rollback()
-    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        # logger.exception 으로 stack trace 보존 — Railway 로그에서 진짜 원인 추적
-        # logger.exception preserves the stack trace for Railway log triage
-        logger.exception(
-            "Race-recovery gate check failed (pr=#%d, sha=%s)",
-            params.pr_number, params.commit_sha[:8],
-        )
-    return repo_config
-
-
-def _claim_and_supersede_cli(
+def _claim_and_supersede(
     db: Session, analysis: Analysis, params: "_AnalysisSaveParams",
     result_dict: dict, null_persist_score: bool,
-) -> Analysis | None:
-    """CLI 훅 행을 원자적으로 claim 해 full 분석 결과로 **제자리 교체**한다. 패배 시 None.
+) -> tuple[Analysis, bool] | None:
+    """더 좁게 본 행을 원자적으로 claim 해 이번 분석으로 **제자리 교체**한다. 패배 시 None.
 
-    Atomically claim the CLI-hook row and supersede it in place; None when the race is lost.
+    돌려주는 값은 (행, 이미 알렸는가) — push 분석은 저장하며 스스로 알렸으므로 교체한 쪽은 다시 알리지 않는다.
+    CLI 훅 행은 알린 적이 없다.
+    Atomically claim a narrower row and supersede it in place; None when the race is lost. The flag says whether
+    the replaced analysis already sent its own notifications (a push did, a CLI-hook row did not).
 
     🔴 제자리 교체인 이유 — row id 를 유지해야 `analysis_feedback`·`gate_decisions` 등 FK 가
-    살아남는다. 교체 후 `source` 가 pr/push 가 되므로 다음 이벤트부터 통상 dedup 이 재개된다
-    (무한 재분석 없음).
+    살아남는다. 교체 뒤에는 `_yields_to` 가 거짓이 되므로 다음 이벤트부터 통상 dedup 이 재개된다.
 
-    🔴 원자적 claim 인 이유 (Grok claim-review P0) — 동시 webhook 2건이 **둘 다** CLI 행을 보면
-    둘 다 dedup 을 통과해 둘 다 여기 도달한다. 잠금 없이 두면 둘 다 gate+notify 를 실행해
-    **이중 머지 시도·이중 알림**이 난다(기존 코드는 `result_dict=None` race 신호로 이를 억제하는데
-    교체 분기가 그 신호를 우회한다). 행을 잠그고 **여전히 CLI 인 경우에만** 승자가 교체한다.
-    🔴 Two concurrent webhooks can both reach here; only the lock winner supersedes, so the loser
-    falls back to race-recovery and no duplicate gate/notify occurs.
+    🔴 원자적 claim 인 이유 — 동시 webhook 2건이 **둘 다** 좁은 행을 보면 둘 다 dedup 을 통과해 둘 다 여기
+    도달한다. 잠금 없이 두면 둘 다 gate 를 실행해 **이중 머지 시도**가 난다. 행을 잠그고 **여전히 자리를
+    내주는 경우에만** 승자가 교체한다.
+    🔴 Two concurrent webhooks can both reach here; only the lock winner supersedes, so no duplicate gate occurs.
     """
     # 🔴 `populate_existing()` 필수 (2026-07-31 회고 P0-A · 교차 세션 실측 재현).
     #   `analysis` 는 이미 이 Session 의 identity map 에 **만료되지 않은 채** 존재한다
     #   (`save_new` 의 IntegrityError → rollback → `find_by_sha` 경로가 방금 로드했다).
     #   그 상태에서 SQLAlchemy 는 재조회 결과를 **버리고 캐시된 인스턴스를 반환**하므로,
     #   다른 세션의 승자가 이미 `source` 를 pr/push 로 바꿔 commit 한 뒤에도 패자에게는
-    #   여전히 `source == "cli"` 로 보인다 → 패자도 교체를 강행해 **gate(auto-merge 시도) +
+    #   여전히 교체 전 행으로 보인다 → 패자도 교체를 강행해 **gate(auto-merge 시도) +
     #   notify(Telegram/PR 코멘트)가 2회** 실행된다.
     # 🔴 `with_for_update()` 는 **별개 축**이다 — SQL 잠금만 걸고 ORM 속성은 갱신하지 않는다.
     #   PG READ COMMITTED 에서 잠금이 없으면 두 트랜잭션이 둘 다 supersede 이전 행을 읽어
@@ -835,12 +699,10 @@ def _claim_and_supersede_cli(
         .with_for_update()
         .one_or_none()
     )
-    if locked is None or not _is_cli_only(locked):
-        logger.info(
-            "CLI supersede lost the race (sha=%s) — race-recovery, skipping duplicate gate/notify",
-            params.commit_sha,
-        )
+    if locked is None or not _yields_to(locked, params.pr_number):
+        logger.info("supersede lost the race (sha=%s) — skipping duplicate gate/notify", params.commit_sha)
         return None
+    already_notified = not _is_cli_only(locked)
     ai = params.ai_review
     locked.commit_message = params.commit_message
     if params.pr_number is not None:
@@ -862,10 +724,10 @@ def _claim_and_supersede_cli(
     locked.output_tokens = getattr(ai, "output_tokens", None) or None
     db.commit()
     logger.info(
-        "Superseded CLI-hook-only analysis with full analysis (sha=%s, id=%d)",
+        "Superseded a narrower analysis with a full one (sha=%s, id=%d)",
         params.commit_sha, locked.id,
     )
-    return locked
+    return locked, already_notified
 
 
 async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
@@ -873,8 +735,10 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
 
     Returns:
         (repo_config, analysis_id, result_dict) 튜플.
-        중복 커밋이면 (repo_config_or_None, None, None).
-    사이클 93 PR-B: race-recovery 분기 = `_race_recover_existing` 분리 (S3776 20→<15).
+        알림을 보내지 않을 실행이면 result_dict 가 None 이다 — 이미 저장된 커밋(None, None, None)이거나,
+        이미 알림을 보낸 push 행을 교체하고 게이트까지 마친 경우.
+        result_dict is None means "do not notify": the commit was already saved, or this run replaced and
+        gated a push row that had already notified.
     """
     repo = repository_repo.find_by_full_name(db, params.repo_name)
     if repo is None:
@@ -886,10 +750,9 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
     # 멱등성 재확인 — 동시 Webhook 전달로 인한 중복 Analysis 삽입 방지 (TOCTOU 완화)
     # Idempotency re-check — defends against concurrent webhooks racing past the first dedup.
     existing = analysis_repo.find_by_sha(db, params.commit_sha, repo.id)
-    if existing is not None and not _is_cli_only(existing):
+    if existing is not None and not _yields_to(existing, params.pr_number):
         logger.info("Commit %s already saved (concurrent insert detected), skipping", params.commit_sha)
-        repo_config = await _race_recover_existing(db, params, existing)
-        return repo_config, None, None
+        return None, None, None
     result_dict = build_analysis_result_dict(
         params.ai_review, params.score_result, params.analysis_results,
         source="pr" if params.pr_number else "push",
@@ -922,26 +785,18 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
         input_tokens=getattr(ai, "input_tokens", None) or None,
         output_tokens=getattr(ai, "output_tokens", None) or None,
     ))
-    if not created and _is_cli_only(analysis):
-        analysis = _claim_and_supersede_cli(db, analysis, params, result_dict, _null_persist)
-        created = analysis is not None  # None = claim 패배 → 아래 race-recovery 로 강등
-        if analysis is None:
-            existing_row = analysis_repo.find_by_sha(db, params.commit_sha, repo.id)
-            repo_config = await _race_recover_existing(db, params, existing_row)
-            return repo_config, None, None
+    already_notified = False
     if not created:
-        # 동시 insert 가 find_by_sha 재확인(410)을 통과했으나 DB unique 제약이 차단 →
-        # 기존 레코드 반환. find_by_sha race 경로와 동일 처리: 중복 알림/PR 코멘트 방지
-        # (result_dict=None race-recovery 신호 재사용).
-        # Concurrent insert raced past the find_by_sha re-check but was blocked by the DB
-        # constraint → existing returned. Same handling as the find_by_sha race path:
-        # prevent duplicate notify/PR-comment via the result_dict=None race-recovery signal.
-        logger.info(
-            "Concurrent insert blocked by DB constraint (sha=%s) — race-recovery, skipping duplicate gate/notify",
-            params.commit_sha,
+        # unique 제약이 막았다 — 먼저 저장된 행이 더 좁으면 교체하고, 아니면(교체 경합에서 진 것 포함) 물러난다.
+        # Blocked by the unique constraint: supersede the stored row if it is narrower, otherwise step back.
+        claimed = (
+            _claim_and_supersede(db, analysis, params, result_dict, _null_persist)
+            if _yields_to(analysis, params.pr_number) else None
         )
-        repo_config = await _race_recover_existing(db, params, analysis)
-        return repo_config, None, None
+        if claimed is None:
+            logger.info("Commit %s already saved by another run — skipping gate/notify", params.commit_sha)
+            return None, None, None
+        analysis, already_notified = claimed
     analysis_id = analysis.id
     try:
         repo_config = get_repo_config(db, params.repo_name)
@@ -968,7 +823,7 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
             logger.exception("Gate check failed")
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             logger.error("Gate check unexpected error: %s", exc, exc_info=True)
-    return repo_config, analysis_id, result_dict
+    return repo_config, analysis_id, None if already_notified else result_dict
 
 
 def _collect_files(
@@ -1237,14 +1092,10 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 return
 
             with SessionLocal() as db:
-                ensure_result = _ensure_repo(db, repo_name, commit_sha)
+                ensure_result = _ensure_repo(db, repo_name, commit_sha, pr_number)
                 if ensure_result is None:
-                    # 기다리기 전에 남긴 흔적도 지운다 — 재게이트보다 먼저(저장 뒤 실패는 소실이 아니다, 알림과 같다).
-                    # Clear a before-wait breadcrumb too, ahead of the regate: failures after persistence
-                    # are not losses (same rule as notify).
+                    # 기다리기 전에 남긴 흔적도 지운다. / Clear a before-wait breadcrumb too.
                     _clear_trace_of_analyzed_commit(repo_name, commit_sha)
-                    if event == "pull_request" and pr_number is not None:
-                        await _regate_pr_if_needed(db, repo_name, commit_sha, pr_number)
                     return
                 _ensured_repo, owner_token = ensure_result
                 # C1 T3.2 — Anthropic 비용 귀속용 repo id. 세션이 아직 열려있는 동안(이 with
@@ -1380,28 +1231,18 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 with SessionLocal() as db:
                     repo_config, analysis_id, result_dict = await _save_and_gate(db, save_params)
 
-            # Phase H PR-2A: race-recovery 또는 repo 누락 시 notify skip
-            # `_save_and_gate` 가 result_dict=None 을 반환하면 두 가지 경우다:
-            #   (1) repo 가 두 번째 세션에서 사라짐 — 알림 의미 없음
-            #   (2) 동시 webhook race 로 기존 Analysis 가 이미 알림을 발송함 —
-            #       중복 알림 방지 + result_dict=None 으로 인한 silent KeyError 차단
-            # `analysis_id` 는 실 운영에서 항상 int 이지만 단위 테스트의 mock db
-            # 에서는 refresh() 가 동작하지 않아 None 일 수 있음 — race-recovery
-            # 시그널은 두 값 동시 None 인 `result_dict is None` 으로 판정.
-            # Phase H PR-2A: skip notify on race-recovery or missing repo.
-            # `result_dict is None` is the canonical race-recovery signal — only
-            # set when `_save_and_gate` early-returned without building the dict.
-            # `analysis_id is None` cannot be used alone because mock-DB tests
-            # leave it None (refresh() no-op) even on the normal path.
+            # `_save_and_gate` 가 result_dict=None 을 주면 알리지 않는다: repo 가 사라졌거나, 다른 실행이 이미
+            # 저장했거나, 이미 알림을 보낸 push 행을 교체했다. `analysis_id` 로는 가르지 않는다 — 교체한 실행은
+            # id 가 있고, mock db 시험에서는 정상 경로도 None 이다.
+            # result_dict is None = do not notify (repo gone, saved by another run, or a push row that had
+            # already notified was replaced). `analysis_id` cannot tell: a replacing run has one.
             if result_dict is None:
                 logger.info(
-                    "Race-recovery or repo missing for %s @ %s — skipping notify stage",
+                    "Already notified or saved by another run, or repo missing for %s @ %s — skipping notify stage",
                     repo_log, commit_sha,
                 )
-                # 정상 종료 — 다른 워커가 이미 저장했거나(race) repo 가 사라진 경우로,
-                # 이 SHA 분석이 증발한 게 아니다 (false-positive orphan 방지).
-                # Normal exit — another worker already persisted it (race) or the repo is gone;
-                # this SHA's analysis did not vanish (avoids a false-positive orphan).
+                # 정상 종료 — 이 SHA 분석이 증발한 게 아니다 (false-positive orphan 방지).
+                # Normal exit; this SHA's analysis did not vanish (avoids a false-positive orphan).
                 _finish_attempt(_review_repo_id, commit_sha)
                 return
 
