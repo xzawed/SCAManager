@@ -81,9 +81,12 @@ async def send_gate_request(
     ]
     # R46: 승인 버튼 옆 신뢰도 경고 — incomplete/uncovered/defaults 가 여기 없으면 0 고지였다.
     # R46: reliability warning next to approve buttons (was zero disclosure here).
-    if score_is_unreliable(result):
+    # 안내할 것이 있으면 적는다 — 못 읽은 언어가 일부면 집계에는 들어가지만 승인할 사람은 알아야 한다.
+    # Disclose whenever there is something to say: a partly unread analysis counts in aggregates, yet the approver
+    # still needs to know.
+    detail = unreliable_score_warning_lines(result, language, flavor="plain")
+    if detail or score_is_unreliable(result):
         # 상세 사유(채널 공통 배너) + gate 전용 한 줄
-        detail = unreliable_score_warning_lines(result, language, flavor="plain")
         parts.extend(detail)
         parts.append(get_text("notifier.gate.tg_reliability_warning", language))
     if saw_only_part(result):

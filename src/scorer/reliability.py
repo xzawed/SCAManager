@@ -61,6 +61,13 @@ def score_is_unreliable(result: dict | None) -> bool:
     #    Measured: 0 non-boolean values in production, so this is a provable no-op today.
     if isinstance(breakdown, dict) and breakdown.get("ai_defaults_applied"):
         return True
+    # 못 읽은 언어가 있어도 전담 분석기가 읽은 파일이 하나라도 있으면 집계에 넣는다(사용자 결정 2026-12-25) —
+    # 파일 하나 때문에 분석 전체가 평균 · 추세에서 빠지지 않게. 알림의 안내는 이 판정과 무관하게 남는다.
+    # 🔴 이 표시가 없는 옛 행은 전처럼 뺀다 — 일부였는지 알 수 없다. 그래서 기존 캐시는 낡지 않는다.
+    # Languages we could not read exclude the score only when no file got a dedicated check (user decision); notices
+    # stay either way. Older rows without the marker remain excluded, so their cached verdict does not change.
+    if result.get("static_dedicated_observer_ran") is True:
+        return False
     uncovered = result.get("static_uncovered_languages") or []
     if uncovered:
         return True

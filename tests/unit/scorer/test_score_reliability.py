@@ -4,6 +4,8 @@ Pin expected cases as literals — never import the expected set from the module
 """
 from __future__ import annotations
 
+import pytest
+
 from src.scorer.reliability import score_is_unreliable, should_null_persist_score
 
 
@@ -110,6 +112,29 @@ def test_uncovered_languages_are_unreliable_but_not_null_persist():
     }
     assert score_is_unreliable(result) is True
     assert should_null_persist_score(result) is False
+
+
+@pytest.mark.parametrize("key", ["static_uncovered_languages", "static_no_dedicated_observers"])
+@pytest.mark.parametrize(("dedicated_ran", "unreliable"), [(True, False), (False, True), (None, True)],
+                         ids=["일부는 전담 검사를 받음", "아무 파일도 못 받음", "표시가 생기기 전의 행"])
+def test_languages_we_could_not_read_count_against_the_score_only_when_nothing_was_read(
+    key, dedicated_ran, unreliable
+):
+    """🔴 못 읽은 언어가 일부면 평균 · 추세에 넣는다(사용자 결정 2026-12-25). 전부 못 읽었으면 전처럼 뺀다."""
+    result = {"source": "pr", "ai_review_status": "success", key: ["go"]}
+    if dedicated_ran is not None:
+        result["static_dedicated_observer_ran"] = dedicated_ran
+    assert score_is_unreliable(result) is unreliable
+
+
+@pytest.mark.parametrize("other", [
+    {"static_analysis_incomplete": True}, {"ai_review_status": "api_error"}, {"source": "cli"},
+    {"breakdown": {"ai_defaults_applied": True}},
+], ids=["미완료", "AI 실패", "CLI", "AI 기본값"])
+def test_a_dedicated_run_does_not_excuse_any_other_reason(other):
+    """대조군 — 전담 검사가 돌았다는 표시는 다른 신뢰 불가 사유를 덮지 않는다."""
+    assert score_is_unreliable({
+        "source": "pr", "ai_review_status": "success", "static_dedicated_observer_ran": True, **other}) is True
 
 
 def test_truncated_alone_is_still_reliable_for_aggregate():

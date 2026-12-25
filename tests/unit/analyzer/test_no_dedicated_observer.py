@@ -309,3 +309,51 @@ def test_no_adapter_claims_to_be_a_dedicated_csharp_observer():
         f"C# 전담 어댑터가 등록돼 있다: {dedicated}. 그것이 실제로 분석하는지 먼저 재라 — "
         "무동작이면 이 축을 지우고 그 파일은 「완전 · 깨끗」이 된다(#1565)."
     )
+
+
+# ── 일부는 전담 검사를 받았는가 (회고 2026-12-25 P2-6) ─────────────────────
+
+
+class _Tool:
+    """등록 분석기 대역 — 맡은 언어만 보고, 시키면 못 읽었다고 한다."""
+
+    def __init__(self, name, *languages, is_generic=False, raises=None):
+        self.name, self._languages, self.is_generic, self._raises = name, languages, is_generic, raises
+
+    def supports(self, ctx):
+        return ctx.language in self._languages
+
+    def is_enabled(self, _ctx):
+        return True
+
+    def run(self, _ctx):
+        if self._raises:
+            raise self._raises
+        return []
+
+
+@pytest.mark.parametrize(("filenames", "ran", "unreliable"), [
+    (["a.py", "b.go"], True, False),
+    (["b.go"], False, True),
+    (["b.go", "README.md"], False, True),
+], ids=["파이썬은 봤고 Go 는 못 봄", "Go 만 있음", "Go 와 코드가 아닌 파일"])
+def test_the_stored_result_says_whether_any_file_got_a_dedicated_check(monkeypatch, filenames, ran, unreliable):
+    """🔴 못 읽은 Go 파일 하나가 나머지까지 집계에서 빼지 않는다 — 안내는 그대로 남는다."""
+    from src.analyzer.io import static
+    from src.analyzer.io.ai_review import AiReviewResult
+    from src.analyzer.pure.registry import FileNotReadable
+    from src.notifier.score_warnings import unreliable_score_warning_lines
+    from src.scorer.calculator import calculate_score
+    from src.scorer.reliability import score_is_unreliable
+    from src.worker.pipeline import build_analysis_result_dict
+
+    monkeypatch.setattr(static, "REGISTRY", [
+        _Tool("generic", "python", "go", is_generic=True), _Tool("py-tool", "python"),
+        _Tool("go-tool", "go", raises=FileNotReadable("imports another package"))])
+    results = [static.analyze_file(name, "x = 1\n") for name in filenames]
+    ai = AiReviewResult(commit_score=13, ai_score=18, test_score=7, summary="s", suggestions=[], status="success")
+    stored = build_analysis_result_dict(ai, calculate_score(results, ai), results, "pr")
+    assert stored["static_no_dedicated_observers"] == ["go"], "전제 붕괴 — 못 읽은 파일이 없다"
+    assert stored["static_dedicated_observer_ran"] is ran
+    assert score_is_unreliable(stored) is unreliable
+    assert unreliable_score_warning_lines(stored, "ko", flavor="codes") == ["static_no_dedicated_observer"]
