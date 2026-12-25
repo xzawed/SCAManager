@@ -11,14 +11,15 @@ import pytest
 from fastapi import BackgroundTasks
 
 from src.gate import github_review
-from src.gate.github_review import APPROVAL_MARKER, HeadMovedError, post_github_review
+from src.gate.github_review import HeadMovedError, approval_marker, post_github_review
 from src.webhook.providers import github as gh
 
 _OLD, _NEW = "a" * 40, "b" * 40
 
 
-def _approval(number, commit=_OLD, body=f"{APPROVAL_MARKER}\n✅", state="APPROVED"):
-    return {"id": number, "state": state, "body": body, "commit_id": commit}
+def _approval(number, commit=_OLD, body=None, state="APPROVED", listed_on=None):
+    body = f"{approval_marker(commit)}\n✅" if body is None else body
+    return {"id": number, "state": state, "body": body, "commit_id": listed_on or commit}
 
 
 class _GitHub:
@@ -58,16 +59,31 @@ async def _post(github, decision="approve", **binding):
 async def test_a_new_commit_lifts_only_our_approvals_of_older_commits():
     github = _GitHub([
         _approval(1), _approval(2, commit=_NEW), _approval(3, body="LGTM"), _approval(4, state="DISMISSED"),
-        _approval(5, state="COMMENTED"), _approval(6, body=None), _approval(7, body=f"> {APPROVAL_MARKER}\n인용"),
+        _approval(5, state="COMMENTED"), _approval(6, body=""), _approval(7, body=f"> {approval_marker(_OLD)}\n인용"),
+        {**_approval(8), "body": None},
     ])
     await _lift(github, _NEW)
     assert github.dismissed() == [1]
 
 
+async def test_the_analysed_commit_is_read_from_our_own_marker():
+    """GitHub 이 옛 리뷰의 `commit_id` 를 새 head 로 바꿔 보여 줘도 옛 분석의 승인은 걷는다."""
+    github = _GitHub([_approval(1, listed_on=_NEW), _approval(2, commit=_NEW, listed_on=_OLD)])
+    await _lift(github, _NEW)
+    assert github.dismissed() == [1]
+
+
+async def test_nothing_is_written_when_no_approval_is_stale():
+    github = _GitHub([_approval(1, commit=_NEW), _approval(2, body="LGTM")])
+    await _lift(github, _NEW)
+    assert github.writes == []
+
+
 async def test_a_base_change_lifts_our_approval_of_the_same_commit_too():
-    github = _GitHub([_approval(1), _approval(2, commit=_NEW), _approval(3, body="LGTM", commit=_NEW)])
+    github = _GitHub([_approval(1), _approval(2, commit=_NEW), _approval(3, body="LGTM", commit=_NEW),
+                       _approval(4, commit=None)])
     await _lift(github, None)
-    assert github.dismissed() == [1, 2]
+    assert github.dismissed() == [1, 2, 4]
 
 
 @pytest.mark.parametrize("status", [403, 503])
@@ -86,10 +102,10 @@ async def test_an_unexpected_error_does_not_stop_the_analysis():
 async def test_only_approvals_carry_the_marker():
     """표식이 있어야 다음 커밋 때 걷을 수 있다 — 자동 승인과 텔레그램 승인이 같은 함수를 지난다."""
     github = _GitHub()
-    await _post(github)
-    await _post(github, decision="reject")
+    await _post(github, commit_id=_NEW)
+    await _post(github, decision="reject", commit_id=_NEW)
     approve, reject = (body for _, _, body in github.writes)
-    assert approve["body"] == f"{APPROVAL_MARKER}\n본문" and reject["body"] == "본문"
+    assert approve["body"] == f"<!-- scamanager:approve {_NEW} -->\n본문" and reject["body"] == "본문"
 
 
 @pytest.mark.parametrize(("live", "posted"), [("main", 1), ("release", 0), ("", 0)], ids=["그대로", "바뀜", "못 읽음"])

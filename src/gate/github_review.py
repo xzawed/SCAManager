@@ -26,8 +26,14 @@ _MERGEABLE_BLOCK = frozenset({"dirty", "blocked", "behind", "draft", "unstable"}
 # Marks a change request posted automatically from a score; the bot posts with the owner's token, so the author
 # cannot tell it apart from one a person wrote.
 AUTO_REJECT_MARKER = "<!-- scamanager:auto-reject -->"
-# 이 앱이 붙인 승인의 표식 — 자동 승인과 텔레그램 승인 모두 / marks every approval this app posted, automatic or Telegram
-APPROVAL_MARKER = "<!-- scamanager:approve -->"
+# 이 앱이 붙인 승인의 표식 — 자동 승인과 텔레그램 승인 모두 / starts every approval this app posted, automatic or Telegram
+_APPROVAL_MARKER = "<!-- scamanager:approve "
+
+
+def approval_marker(commit_sha: str | None) -> str:
+    """승인 본문의 첫 줄 — 분석한 커밋을 우리가 직접 적는다(GitHub 이 보여 주는 `commit_id` 에 기대지 않는다).
+    First line of an approval; we record the analysed commit rather than rely on the review's `commit_id`."""
+    return f"{_APPROVAL_MARKER}{commit_sha or '-'} -->"
 
 
 class HeadMovedError(Exception):
@@ -76,7 +82,7 @@ async def post_github_review(
     event = "APPROVE" if decision == "approve" else "REQUEST_CHANGES"
     if decision == "approve":
         # 표식이 있어야 다음 커밋 · 대상 변경 때 걷을 수 있다 / the marker lets a later change lift it
-        body = f"{APPROVAL_MARKER}\n{body}"
+        body = f"{approval_marker(commit_id)}\n{body}"
     payload: dict = {"body": body, "event": event}
     if commit_id:
         # 🔴 클라이언트 측 결속 — GitHub 이 막아주지 않으므로 POST 전에 우리가 확인한다.
@@ -119,10 +125,10 @@ async def find_auto_rejections(github_token: str, repo_full_name: str, pr_number
 async def find_app_approvals(
     github_token: str, repo_full_name: str, pr_number: int, *, except_sha: str | None = None,
 ) -> list[int]:
-    """이 앱이 붙인 승인(`APPROVAL_MARKER`)의 id — `except_sha` 에 붙인 것은 뺀다. 사람이 낸 것은 넣지 않는다.
-    Ids of approvals this app posted, except those on `except_sha`; never one a person wrote."""
-    reviews = await _marked_reviews(github_token, repo_full_name, pr_number, "APPROVED", APPROVAL_MARKER)
-    return [r["id"] for r in reviews if r.get("commit_id") != except_sha]
+    """이 앱이 붙인 승인(`approval_marker`)의 id — `except_sha` 를 분석한 것은 뺀다. 사람이 낸 것은 넣지 않는다.
+    Ids of approvals this app posted, except those for `except_sha`; never one a person wrote."""
+    reviews = await _marked_reviews(github_token, repo_full_name, pr_number, "APPROVED", _APPROVAL_MARKER)
+    return [r["id"] for r in reviews if not except_sha or not r["body"].startswith(approval_marker(except_sha))]
 
 
 async def _marked_reviews(

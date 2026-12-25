@@ -186,9 +186,8 @@ async def _lift_stale_approvals(repo_name: str, pr_number: int, new_sha: str | N
         with SessionLocal() as db:
             language = resolve_notification_language(db, config=get_repo_config(db, repo_name))
         await dismiss_reviews(token, repo_name, pr_number, stale, get_text("notifier.gate.approval_lifted", language))
-    except Exception as exc:  # pylint: disable=broad-exception-caught  # 새면 분석이 돌지 않는다 / would drop the analysis
-        logger.error("earlier approvals not lifted (repo=%s, pr=%d): %s",
-                     sanitize_for_log(repo_name), pr_number, type(exc).__name__)
+    except Exception:  # pylint: disable=broad-exception-caught  # 새면 분석이 돌지 않는다 / would drop the analysis
+        logger.exception("earlier approvals not lifted (repo=%s, pr=%d)", sanitize_for_log(repo_name), pr_number)
 
 
 async def _close_referenced_issues(repo_name: str, numbers: list[int]) -> None:
