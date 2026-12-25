@@ -5,7 +5,6 @@ Count the check-suppression directives a change adds. Shown in notices only; nev
 from __future__ import annotations
 
 import re
-from pathlib import PurePosixPath
 
 from src.analyzer.pure.language import detect_language, is_test_file
 
@@ -25,7 +24,7 @@ DIRECTIVES: dict[str, tuple[frozenset[str], str]] = {
     "tsc": (frozenset({"typescript"}), r"(?://|/\*)\s*@ts-(?:ignore|expect-error|nocheck)\b"),
     "cppcheck": (frozenset({"c", "cpp"}), r"(?://|/\*)\s*cppcheck-suppress"),
     "golangci-lint": (frozenset({"go"}), r"//\s*(?:nolint\b|lint:(?:file-)?ignore\b)"),
-    "clippy": (frozenset({"rust"}), r"#!?\[\s*(?:allow|expect)\s*\("),
+    "clippy": (frozenset({"rust"}), r"^\s*#!?\[\s*(?:allow|expect)\s*\("),
     "rubocop": (frozenset({"ruby"}), r"#.*?\brubocop:\s*(?:disable|todo)\b"),
     "shellcheck": (frozenset({"shell"}), r"#\s*shellcheck\s.*?\bdisable="),
     "slither": (frozenset({"solidity"}), r"//\s*slither-disable"),
@@ -33,14 +32,14 @@ DIRECTIVES: dict[str, tuple[frozenset[str], str]] = {
     "yamllint": (frozenset({"yaml"}), r"#\s*yamllint\s+disable"),
     "hadolint": (frozenset({"dockerfile"}), r"#\s*hadolint\s+(?:global\s+)?ignore\s*="),
     "tflint": (frozenset({"terraform"}), r"(?:#|//|/\*)\s*tflint-ignore"),
-    "ktlint": (frozenset({"kotlin"}), r"(?://|/\*)\s*ktlint-disable|@(?:file:)?Suppress\(.*\bktlint\b"),
+    "ktlint": (frozenset({"kotlin"}), r"(?://|/\*)\s*ktlint-disable|@(?:file:)?Suppress\([^)]*\bktlint\b"),
     "phpstan": (frozenset({"php"}), r"(?:#|//|/?\*).*?@phpstan-ignore"),
     "stylelint": (frozenset({"css"}), r"(?://|/\*)\s*stylelint-disable"),
     "swiftlint": (frozenset({"swift"}), r"//\s*swiftlint:disable"),
     "dart_analyze": (frozenset({"dart"}), r"//\s*ignore(?:_for_file)?\s*:"),
     "buf_lint": (frozenset({"protobuf"}), r"//\s*buf:lint:ignore\b"),
     "htmlhint": (frozenset({"html"}), r"<!--\s*htmlhint\b"),
-    "psscriptanalyzer": (frozenset({"powershell"}), r"\bSuppressMessage(?:Attribute)?\s*\("),
+    "psscriptanalyzer": (frozenset({"powershell"}), r"^\s*\[[\w.]*\bSuppressMessage(?:Attribute)?\s*\("),
 }
 
 _BY_LANGUAGE: dict[str, re.Pattern[str]] = {
@@ -48,9 +47,9 @@ _BY_LANGUAGE: dict[str, re.Pattern[str]] = {
     for language in {name for langs, _ in DIRECTIVES.values() for name in langs}
 }
 
-# 언어별 시험 파일 규칙이 없는 언어(C · Rust 등)도 있어, 시험 폴더는 이름으로도 거른다.
-# Some languages have no test-file rule, so test folders are also recognised by name.
-_TEST_DIRS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
+# 언어별 시험 파일 규칙이 없는 언어(C · Swift 등)도 있어, 경로의 낱말로도 거른다 — `Tests/a.swift` · `tests.py` · `X.Tests.ps1`.
+# Some languages have no test-file rule, so a test word in the path counts too.
+_TEST_PATH = re.compile(r"(?:^|[./_-])(?:tests?|specs?|e2e|cypress)(?:[./_-]|$)", re.IGNORECASE)
 
 
 def count_added_suppressions(files: list) -> int:
@@ -62,11 +61,10 @@ def count_added_suppressions(files: list) -> int:
     for changed in files:
         language = detect_language(changed.filename, changed.content or "")
         pattern = _BY_LANGUAGE.get(language)
-        folders = PurePosixPath(changed.filename).parts[:-1]
-        if pattern is None or is_test_file(changed.filename, language) or _TEST_DIRS.intersection(folders):
+        if pattern is None or is_test_file(changed.filename, language) or _TEST_PATH.search(changed.filename):
             continue
         total += sum(
             1 for line in (changed.patch or "").splitlines()
-            if line.startswith("+") and pattern.search(line, 1)
+            if line.startswith("+") and pattern.search(line[1:])
         )
     return total

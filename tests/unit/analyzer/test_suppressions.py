@@ -73,6 +73,26 @@ def test_anything_else_is_not_counted(name, line):
     assert count_added_suppressions([_file(name, line)]) == 0
 
 
+@pytest.mark.parametrize("name", [
+    "app/tests.py", "Tests/MyLibTests/A.swift", "cypress/e2e/login.cy.js", "Foo.Tests.ps1", "My.Tests/UnitTest1.cs",
+    "src/tests/main.c",
+])
+def test_test_files_of_any_language_are_skipped(name):
+    lines = ["+x # noqa", "+// swiftlint:disable a", "+// eslint-disable-line", "+[SuppressMessageAttribute('a', '')]",
+             "+// nosemgrep", "+// cppcheck-suppress a"]
+    assert count_added_suppressions([_file(name, *lines)]) == 0
+    assert count_added_suppressions([_file("src/contest" + name[name.rindex("."):], *lines)]) > 0, "전제 붕괴"
+
+
+@pytest.mark.parametrize(("name", "line"), [
+    ("a.rs", "+/// Use #[allow(dead_code)] on the method."),
+    ("a.kt", '+@Suppress("UNCHECKED_CAST") // ktlint baseline'),
+    ("a.ps1", "+# [SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]"),
+])
+def test_an_attribute_quoted_in_a_comment_is_not_counted(name, line):
+    assert count_added_suppressions([_file(name, line)]) == 0
+
+
 def test_a_line_with_two_directives_counts_once_and_files_add_up():
     files = [_file("a.py", "+x = 1  # noqa: E501  # nosec", "+y = 2  # nosec"), _file("b.js", "+// eslint-disable-line")]
     assert count_added_suppressions(files) == 3
