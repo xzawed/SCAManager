@@ -108,6 +108,27 @@ def window_totals(db: Session, *, since: datetime, until: datetime) -> dict:
             "input_tokens": int(input_tokens), "output_tokens": int(output_tokens)}
 
 
+def repo_review_totals(db: Session, *, repo_id: int, since: datetime) -> dict:
+    """`since`(naive UTC · 포함) 이후 이 리포의 AI 리뷰 호출의 비용 · 토큰(입력 + 출력) 합.
+
+    호출마다 한 행이라 같은 커밋을 다시 분석해 분석 행을 교체해도 앞 리뷰의 비용이 남는다.
+    🔴 `user_id` 가 있는 행은 뺀다 — 인사이트 서술도 `repo_id` 를 달지만 리뷰가 아니다.
+    Cost and input+output tokens of this repo's AI review calls since `since` (naive UTC, inclusive). One row per
+    call, so replacing an analysis row keeps the earlier review's cost. Rows with `user_id` are insight narratives,
+    not reviews.
+    """
+    cost, tokens = db.execute(
+        select(
+            func.coalesce(func.sum(ClaudeApiCall.cost_usd), 0.0),
+            func.coalesce(func.sum(ClaudeApiCall.input_tokens + ClaudeApiCall.output_tokens), 0),
+        )
+        .where(ClaudeApiCall.repo_id == repo_id)
+        .where(ClaudeApiCall.user_id.is_(None))
+        .where(ClaudeApiCall.created_at >= since)
+    ).one()
+    return {"cost_usd": float(cost), "tokens": int(tokens)}
+
+
 def _owned_repo_ids_subquery(user_id: int):
     """사용자 소유 repo id 서브쿼리 — 레거시 repo(user_id IS NULL) 포함, dashboard owner 필터와 동일 컨벤션
     (`dashboard_service._apply_analysis_user_filter`/`_apply_merge_attempt_user_filter`, db.md: 레거시
