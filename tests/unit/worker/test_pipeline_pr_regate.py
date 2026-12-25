@@ -173,6 +173,25 @@ async def test_pr_after_push_is_gated_on_the_whole_pr(
     _assert_gated_on_the_whole_pr(sqlite_db, row_id, gate, notify)
 
 
+async def test_the_replaced_analysis_counts_on_the_day_it_ran(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """🔴 push 날의 행을 PR 분석이 교체하면 저장 시각도 분석한 시각이다 — 옛 날의 점수로 집계되지 않는다."""
+    from datetime import timedelta
+
+    from src.shared.time_utils import now_naive_utc
+    row = _push_row(sqlite_db, base_repo)
+    row.created_at = now_naive_utc() - timedelta(days=40)
+    sqlite_db.commit()
+    row_id, before = row.id, now_naive_utc()
+    await _run(sqlite_db, "pull_request", _event(), files=mock_files, score=mock_score_result,
+               ai=mock_ai_result)
+    sqlite_db.expire_all()
+    (saved,) = sqlite_db.query(Analysis).all()
+    assert saved.id == row_id and saved.result["source"] == "pr", "교체되지 않았다 — 이 시험이 재는 것이 없다"
+    assert before <= saved.created_at <= now_naive_utc()
+
+
 async def test_push_saved_during_the_pr_analysis_does_not_win(
     sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
 ):

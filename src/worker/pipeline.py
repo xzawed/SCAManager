@@ -15,6 +15,7 @@ from src.config import settings
 from src.constants import PIPELINE_MAX_CONCURRENCY
 from src.shared.log_safety import sanitize_for_log
 from src.shared.stage_metrics import stage_timer
+from src.shared.time_utils import now_naive_utc
 from src.github_client.diff import get_pr_files, get_push_files, ChangedFile
 from src.analyzer.io.static import analyze_file, StaticAnalysisResult
 from src.analyzer.io.static_provenance import ensure_probed, invoked_tools, static_provenance
@@ -735,6 +736,9 @@ def _claim_and_supersede(
     # result 를 다시 쓰면 캐시도 함께 갱신한다 — 이 경로를 빠뜨리면 CLI 행이 승격된 뒤에도
     # 옛 판정으로 남아 평균이 조용히 틀어진다.
     locked.score_unreliable = score_is_unreliable(result_dict)
+    # 저장 시각도 이번 분석의 것으로 — 추세 · 주간 요약이 새 점수를 옛 날에 세지 않게.
+    # The time is this analysis' too, so trends and weekly digests do not count the new score on the old day.
+    locked.created_at = now_naive_utc()
     locked.author_login = params.author_login
     locked.review_model = getattr(ai, "used_model", None)
     locked.input_tokens = getattr(ai, "input_tokens", None) or None
