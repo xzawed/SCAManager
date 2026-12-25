@@ -1,6 +1,7 @@
 """GateDecisionRepo — GateDecision ORM 쿼리·upsert 단일 출처."""
 from datetime import datetime, timedelta
 
+from sqlalchemy import Row, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,12 +28,18 @@ def find_by_analysis_id(db: Session, analysis_id: int) -> GateDecision | None:
     return db.query(GateDecision).filter_by(analysis_id=analysis_id).first()
 
 
-def discard(db: Session, analysis_id: int) -> None:
-    """이 분석에 내린 결정을 지운다 — 커밋은 호출부가 행 교체와 한 트랜잭션으로 한다.
+def discard(db: Session, analysis_id: int) -> Row | None:
+    """이 분석에 내린 결정을 지우고 지운 값(decision · mode · decided_by · decided_at)을 돌려준다 — 없었으면 None.
 
-    Delete the decision made on this analysis; the caller commits it together with the row replacement.
+    커밋은 호출부가 행 교체와 한 트랜잭션으로 한다. 삭제가 곧 조회라, 사이에 끼어든 결정도 빠짐없이 돌려준다.
+    Delete the decision made on this analysis and return what was deleted (None if there was none); the caller
+    commits it together with the row replacement. Deleting and reading are one statement, so none slips by unseen.
     """
-    db.query(GateDecision).filter_by(analysis_id=analysis_id).delete(synchronize_session=False)
+    return db.execute(
+        delete(GateDecision).where(GateDecision.analysis_id == analysis_id)
+        .returning(GateDecision.decision, GateDecision.mode, GateDecision.decided_by, GateDecision.decided_at)
+        .execution_options(synchronize_session=False)
+    ).first()
 
 
 def claim_decision(
