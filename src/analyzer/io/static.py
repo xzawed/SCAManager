@@ -167,6 +167,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     #    `tests/unit/analyzer/test_no_dedicated_observer.py` 가 강제한다.
     # Did any *dedicated* analyzer run? The generic fallback does not count.
     dedicated_ran = 0
+    unread = False
     for analyzer in REGISTRY:
         if not analyzer.supports(ctx):
             continue
@@ -204,6 +205,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             # Present but unable to run this file: same meaning as the `is_enabled` branch, only known after running.
             logger.info("analyzer %s could not read %s: %s", analyzer.name, ctx.filename, exc)
             result.unavailable_tools.append(analyzer.name)
+            unread = True
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             # 🔴 감사 ④ (옵션 B): 도구가 내부에서 못 잡은 예상외 crash 는 이슈를 무음 폐기하므로
             # incomplete 로 승격 — 타임아웃(ctx.timed_out)과 동일하게 fail-closed 처리해 미분석
@@ -242,6 +244,10 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     # `uncovered_language` already owns that case.
     if ran > 0 and dedicated_ran == 0:
         result.no_dedicated_observer = ctx.language
+    elif unread and ran == 0:
+        # 범용도 꺼져 있어 아무도 읽지 않았다 — «검사 안 함» 으로 드러낸다.
+        # The generic scanner was off too, so nobody read the file: surface it as uncovered.
+        result.uncovered_language = ctx.language
     return ran, opted_out, supported
 
 

@@ -131,12 +131,23 @@ def test_a_dedicated_tool_that_cannot_read_the_file_sets_the_axis_without_blocki
                 raise self.outcome
             return self.outcome
 
+    class _GenericOff:
+        disabled_tools = ["generic"]
+
     seen = {}
-    for case, outcome in (("unread", FileNotReadable("x")), ("failed", RuntimeError("x")), ("clean", [])):
+    for case, outcome, config in (
+        ("unread", FileNotReadable("x"), None), ("failed", RuntimeError("x"), None), ("clean", [], None),
+        # 범용까지 끈 리포면 아무도 안 봤다 — «범용만 봤다» 가 아니라 «검사 안 함» 이다
+        # With the generic scanner switched off nobody saw the file: uncovered, not "generic only"
+        ("unread, generic off", FileNotReadable("x"), _GenericOff()), ("clean, generic off", [], _GenericOff()),
+    ):
         with patch.object(static, "REGISTRY", [_Tool("go-tool", outcome), _Tool("generic", [], generic=True)]):
-            r = static.analyze_file("a.go", "package a\n")
-        seen[case] = (r.no_dedicated_observer, r.incomplete)
-    assert seen == {"unread": ("go", False), "failed": ("go", True), "clean": (None, False)}
+            r = static.analyze_file("a.go", "package a\n", repo_config=config)
+        seen[case] = (r.no_dedicated_observer, r.uncovered_language, r.incomplete)
+    assert seen == {
+        "unread": ("go", None, False), "failed": ("go", None, True), "clean": (None, None, False),
+        "unread, generic off": (None, "go", False), "clean, generic off": (None, None, False),
+    }
 
 
 def test_a_file_type_the_terraform_tool_does_not_read_is_uncovered():
