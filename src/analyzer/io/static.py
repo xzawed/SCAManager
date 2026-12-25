@@ -138,7 +138,7 @@ class StaticAnalysisResult:
     # 배포 이미지에서 여기 걸리는 언어(semgrep 이 고정한 룰로 지원 × 전담 분석기 미조달 ·
     # 부재): csharp · java · scala · swift. 전담 어댑터 자체가 없거나(csharp 은 #1565 로 지웠다)
     # 있으나 미조달이다. 거기서는 범용 semgrep 하나만 도는데 규칙 밀도가 언어마다 크게 달라
-    # (고정한 룰: swift 5 · typescript 12 · scala 86) 돌았다는 사실만으로 그 언어를 봤다고 할 수 없다.
+    # (고정한 룰: swift 는 한 자릿수 · scala 는 수십 개) 돌았다는 사실만으로 그 언어를 봤다고 할 수 없다.
     # 고정한 룰이 0개인 언어(elixir · clojure 등)는 semgrep 이 지원하지 않아 `uncovered_language` 쪽이다.
     #
     # 🔴 차단하지 않는다(가시화만) — 차단하면 조달 실패가 다시 벽이 된다(#1568).
