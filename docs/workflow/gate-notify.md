@@ -6,7 +6,7 @@ POST `src/webhook/providers/github.py::/webhooks/github.` → HMAC 검증 → `s
 `src/gate/actions/__init__.py::GATE_ACTIONS:` 를 `is_applicable(config)` 로 거른 뒤 `asyncio.gather`. 각 액션은 자기 `SessionLocal()` 을 연다.
 
 - review_comment — `pr_review_comment` 참이면 PR 리뷰 댓글
-- approve — auto 면 `score >= approve_threshold` APPROVE / `< reject_threshold` REQUEST_CHANGES / 사이는 skip, semi-auto 면 Telegram 인라인 버튼(`src/gate/actions/approve.py::def _run_semi_auto`)
+- approve — auto 면 `score >= approve_threshold` APPROVE / `< reject_threshold` REQUEST_CHANGES / 사이는 skip, semi-auto 면 Telegram 인라인 버튼(`src/gate/actions/approve.py::def _run_semi_auto`). 새 커밋 · 대상 변경이 오면 이 앱이 붙인 승인을 걷는다(`src/webhook/providers/github.py::async def _lift_stale_approvals`)
 - auto_merge — `score >= merge_threshold` 면 squash merge
 
 ### 알림 채널 추가

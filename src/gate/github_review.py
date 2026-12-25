@@ -26,6 +26,8 @@ _MERGEABLE_BLOCK = frozenset({"dirty", "blocked", "behind", "draft", "unstable"}
 # Marks a change request posted automatically from a score; the bot posts with the owner's token, so the author
 # cannot tell it apart from one a person wrote.
 AUTO_REJECT_MARKER = "<!-- scamanager:auto-reject -->"
+# 이 앱이 붙인 승인의 표식 — 자동 승인과 텔레그램 승인 모두 / marks every approval this app posted, automatic or Telegram
+APPROVAL_MARKER = "<!-- scamanager:approve -->"
 
 
 class HeadMovedError(Exception):
@@ -43,6 +45,7 @@ async def post_github_review(
     body: str,
     *,
     commit_id: str | None = None,
+    base_ref: str | None = None,
 ) -> None:
     """Post an APPROVE or REQUEST_CHANGES review on a GitHub pull request.
 
@@ -64,16 +67,27 @@ async def post_github_review(
     이것이 가용 최선이다. 놓친 드리프트는 손실이 아니다 — 새 head 의 synchronize 웹훅이 그 커밋을
     분석해 자체 게이트를 돈다(`_run_auto_merge_retry` 드롭 논리와 동일).
 
+    `base_ref` = 분석한 대상 브랜치. 전달 시 지금 대상과 다르거나 읽지 못하면 같은 예외로 멈춘다.
+    With `base_ref`, the PR must also still target the base it was analysed against.
+
     Raises:
-        HeadMovedError: commit_id 가 주어졌는데 현재 head 와 다르거나 head 를 판정할 수 없을 때.
+        HeadMovedError: 현재 head 나 대상 브랜치가 분석한 때와 다르거나 판정할 수 없을 때.
     """
     event = "APPROVE" if decision == "approve" else "REQUEST_CHANGES"
+    if decision == "approve":
+        # 표식이 있어야 다음 커밋 · 대상 변경 때 걷을 수 있다 / the marker lets a later change lift it
+        body = f"{APPROVAL_MARKER}\n{body}"
     payload: dict = {"body": body, "event": event}
     if commit_id:
         # 🔴 클라이언트 측 결속 — GitHub 이 막아주지 않으므로 POST 전에 우리가 확인한다.
         # Client-side binding — GitHub does not enforce it, so verify before POSTing.
         await require_head(github_token, repo_full_name, pr_number, commit_id)
         payload["commit_id"] = commit_id
+    if base_ref:
+        live = await get_pr_base_ref(github_token, repo_full_name, pr_number, fallback="")
+        if live != base_ref:
+            raise HeadMovedError(f"analyzed base={sanitize_for_log(base_ref)} "
+                                 f"live={sanitize_for_log(live) or '<undeterminable>'}")
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client = get_http_client()  # 싱글톤
     r = await client.post(
@@ -98,16 +112,33 @@ async def require_head(github_token: str, repo_full_name: str, pr_number: int, c
 async def find_auto_rejections(github_token: str, repo_full_name: str, pr_number: int) -> list[int]:
     """점수로 자동으로 낸 «변경 요청»(`AUTO_REJECT_MARKER`)의 id — 사람이 낸 것은 넣지 않는다.
     Ids of change requests posted automatically from a score; never one a person wrote."""
+    return [r["id"] for r in await _marked_reviews(
+        github_token, repo_full_name, pr_number, "CHANGES_REQUESTED", AUTO_REJECT_MARKER)]
+
+
+async def find_app_approvals(
+    github_token: str, repo_full_name: str, pr_number: int, *, except_sha: str | None = None,
+) -> list[int]:
+    """이 앱이 붙인 승인(`APPROVAL_MARKER`)의 id — `except_sha` 에 붙인 것은 뺀다. 사람이 낸 것은 넣지 않는다.
+    Ids of approvals this app posted, except those on `except_sha`; never one a person wrote."""
+    reviews = await _marked_reviews(github_token, repo_full_name, pr_number, "APPROVED", APPROVAL_MARKER)
+    return [r["id"] for r in reviews if except_sha is None or r.get("commit_id") != except_sha]
+
+
+async def _marked_reviews(
+    github_token: str, repo_full_name: str, pr_number: int, state: str, marker: str,
+) -> list[dict]:
+    """본문이 `marker` 로 시작하고 상태가 `state` 인 리뷰 / reviews in `state` whose body starts with `marker`."""
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews"
     client, headers, page = get_http_client(), github_api_headers(github_token), 1
-    found: list[int] = []
+    found: list[dict] = []
     while True:
         response = await client.get(url, params={"per_page": _REVIEWS_PER_PAGE, "page": page}, headers=headers)
         response.raise_for_status()
         reviews = response.json()
         found += [
-            r["id"] for r in reviews
-            if r.get("state") == "CHANGES_REQUESTED" and (r.get("body") or "").startswith(AUTO_REJECT_MARKER)
+            r for r in reviews
+            if r.get("state") == state and (r.get("body") or "").startswith(marker)
         ]
         if len(reviews) < _REVIEWS_PER_PAGE:
             break
@@ -128,7 +159,7 @@ async def dismiss_reviews(
             )
             response.raise_for_status()
         except HTTPX_SEND_ERRORS as exc:
-            logger.warning("change request not dismissed (repo=%s, pr=%s, review=%s): %s",
+            logger.warning("review not dismissed (repo=%s, pr=%s, review=%s): %s",
                            sanitize_for_log(repo_full_name), pr_number, review_id, type(exc).__name__)
 
 

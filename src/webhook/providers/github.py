@@ -20,9 +20,12 @@ from src.config_manager.manager import get_repo_config
 from src.constants import HANDLED_EVENTS, PR_HANDLED_ACTIONS
 from src.database import WorkerSessionLocal as SessionLocal
 from src.gate._merge_attempt_states import ENABLED_PENDING_MERGE
+from src.gate.github_review import dismiss_reviews, find_app_approvals
 from src.gate.merge_reasons import BASE_CHANGED, SHA_DRIFT
 from src.gate.native_automerge import disable_native_auto_merge
 from src.github_client.issues import close_issue
+from src.i18n.loader import get_text
+from src.notifier._language import resolve_notification_language
 from src.notifier.n8n import notify_n8n_issue
 from src.repositories import merge_attempt_repo, merge_retry_repo, repository_repo
 from src.shared.http_client import HTTPX_SEND_ERRORS
@@ -166,6 +169,26 @@ async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
             "base change: could not cancel GitHub auto-merge (repo=%s, pr=%d) — it may merge on the old score",
             sanitize_for_log(repo_name), pr_number,
         )
+
+
+async def _lift_stale_approvals(repo_name: str, pr_number: int, new_sha: str | None) -> None:
+    """이 앱이 앞서 붙인 승인을 걷는다 — `new_sha` 에 붙인 것은 두고, None(대상 변경)이면 모두 걷는다.
+
+    사람이 GitHub 에서 직접 낸 승인은 건드리지 않는다. 실패해도 뒤에 선 분석은 돌아야 하므로 예외를 삼킨다.
+    Lift approvals this app posted earlier, keeping those on `new_sha`; None (base change) lifts them all. Errors
+    stay here, because the analysis is queued behind this task.
+    """
+    try:
+        token = _owner_token(repo_name)
+        stale = await find_app_approvals(token, repo_name, pr_number, except_sha=new_sha)
+        if not stale:
+            return
+        with SessionLocal() as db:
+            language = resolve_notification_language(db, config=get_repo_config(db, repo_name))
+        await dismiss_reviews(token, repo_name, pr_number, stale, get_text("notifier.gate.approval_lifted", language))
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # 새면 분석이 돌지 않는다 / would drop the analysis
+        logger.error("earlier approvals not lifted (repo=%s, pr=%d): %s",
+                     sanitize_for_log(repo_name), pr_number, type(exc).__name__)
 
 
 async def _close_referenced_issues(repo_name: str, numbers: list[int]) -> None:
@@ -486,6 +509,7 @@ async def _preprocess_pull_request(
     # Force-push guard: abandon stale pending rows on synchronize
     if action == "synchronize":
         await _handle_pr_synchronize(data)
+        _queue_approval_lift(data, background_tasks, ((data.get("pull_request") or {}).get("head") or {}).get("sha"))
     if action == "edited":
         if not is_base_change(data):
             return {"status": "ignored"}
@@ -496,9 +520,18 @@ async def _preprocess_pull_request(
         if isinstance(pr_number, int):
             background_tasks.add_task(
                 _cancel_native_auto_merge, (data.get("repository") or {}).get("full_name", ""), pr_number)
+        _queue_approval_lift(data, background_tasks, None)
     # 이하 _loop_guard_check / _run_pipeline 으로 fall-through
     # Fall through to _loop_guard_check / _run_pipeline below
     return None
+
+
+def _queue_approval_lift(data: dict, background_tasks: BackgroundTasks, new_sha: str | None) -> None:
+    """옛 승인 걷기를 분석보다 앞에 세운다 / queue lifting earlier approvals ahead of the analysis."""
+    repo_name = (data.get("repository") or {}).get("full_name")
+    pr_number = (data.get("pull_request") or {}).get("number")
+    if repo_name and isinstance(pr_number, int):
+        background_tasks.add_task(_lift_stale_approvals, repo_name, pr_number, new_sha)
 
 
 async def _handle_pr_synchronize(  # NOSONAR python:S7503 — caller awaits for uniform interface
