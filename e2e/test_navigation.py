@@ -1,6 +1,8 @@
 """E2E — 네비게이션 테스트."""
 import re
 
+from playwright.sync_api import expect
+
 
 def test_overview_page_loads(page, base_url):
     """Overview 페이지가 정상적으로 로드되어야 한다."""
@@ -339,3 +341,26 @@ def test_a_second_issue_can_be_registered_on_the_same_page(seeded_page, base_url
         seeded_page.wait_for_selector("#issueModalOverlay", state="hidden")
         assert rows.count() == before - done
     assert len(sent) == 2
+
+
+def test_an_issue_being_registered_cannot_be_sent_again(seeded_page, base_url, seeded_analysis):
+    """🔴 보내는 중인 항목은 창을 닫았다 다시 열어도, 다른 항목의 응답이 목록을 다시 그린 뒤에도 또 보내지지 않는다."""
+    held = []
+    seeded_page.route("**/api/issues/register", lambda route: held.append(route))
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo/analyses/{seeded_analysis}")
+    seeded_page.click(".issue-tab[data-tab='static']")
+    rows = seeded_page.locator("#staticIssueList .btn-register")
+    submit = seeded_page.locator("#issueModalSubmit")
+    for index in (0, 1):
+        rows.nth(index).click()
+        submit.click()
+        seeded_page.click("#issueModalCancel")
+    expect(rows).to_have_count(2)
+    assert len(held) == 2, "전제 — 두 건이 응답을 기다린다"
+    held[0].fulfill(status=200, json={"github_issue_number": 1, "github_issue_url": "https://example.test/1"})
+    expect(rows).to_have_count(1)
+    rows.first.click()
+    assert submit.is_disabled(), "아직 응답을 기다리는 항목의 등록 버튼이 눌린다"
+    held[1].fulfill(status=500, json={"detail": "nope"})
+    seeded_page.wait_for_selector("#issueModalError", state="visible")
+    assert submit.is_enabled(), "실패한 뒤에는 다시 보낼 수 있어야 한다"

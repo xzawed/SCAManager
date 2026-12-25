@@ -757,9 +757,14 @@
   }
 
   /* ── 렌더링 / Rendering ── */
+  /* 항목은 한 번만 만든다 — 다시 그릴 때 새로 만들면 «보내는 중»(`item.sending`)을 잃어 같은 건이 두 번 나간다.
+     Build the items once: rebuilding them on re-render would lose `item.sending` and let one be sent twice. */
+  var aiItems = aiSuggestions.map(buildAiItem);
+  var staticItems = staticIssues.map(buildStaticItem);
+
   function renderAll() {
-    renderList('aiIssueList', 'aiCount', aiSuggestions.map(buildAiItem));
-    renderList('staticIssueList', 'staticCount', staticIssues.map(buildStaticItem));
+    renderList('aiIssueList', 'aiCount', aiItems);
+    renderList('staticIssueList', 'staticCount', staticItems);
   }
 
   function renderList(listId, countId, items) {
