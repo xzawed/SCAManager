@@ -37,6 +37,14 @@ _PARSABLE = re.compile(
 # findings). Parse first, then treat 'nonzero and nothing parsed' as the failure.
 _ERR_EXCERPT = 200
 
+# 기본 규칙에서 정상 YAML 을 깎는 셋만 바꾼다 — 긴 줄(80자)과 `---` 없음은 결함이 아니고, GitHub Actions 의 `on:` 은
+# 키라서 참 · 거짓 값이 아니다. 문법 · 중복 키 · 들여쓰기 등 나머지는 기본값 그대로다.
+# Only the three defaults that penalize ordinary YAML change: long lines and a missing `---` are not defects, and
+# the `on:` of GitHub Actions is a key, not a boolean value. Every other rule keeps its default.
+_CONFIG = (
+    "{extends: default, rules: {line-length: disable, document-start: disable, truthy: {check-keys: false}}}"
+)
+
 
 class _YamllintAnalyzer:
     """yamllint YAML 분석기 — `-f parsable` 출력 파싱.
@@ -77,7 +85,7 @@ class _YamllintAnalyzer:
         """
         try:
             r = subprocess.run(  # nosec B603 B607
-                ["yamllint", "-f", "parsable", ctx.tmp_path],
+                ["yamllint", "-d", _CONFIG, "-f", "parsable", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
             )
