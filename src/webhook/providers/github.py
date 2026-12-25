@@ -21,7 +21,7 @@ from src.constants import HANDLED_EVENTS, PR_HANDLED_ACTIONS
 from src.database import WorkerSessionLocal as SessionLocal
 from src.gate._merge_attempt_states import ENABLED_PENDING_MERGE
 from src.gate.merge_reasons import BASE_CHANGED, SHA_DRIFT
-from src.github_client.graphql import disable_pull_request_auto_merge, get_pr_node_id
+from src.gate.native_automerge import disable_native_auto_merge
 from src.github_client.issues import close_issue
 from src.notifier.n8n import notify_n8n_issue
 from src.repositories import merge_attempt_repo, merge_retry_repo, repository_repo
@@ -156,9 +156,12 @@ async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
         return
     if not armed:
         return
-    token = _owner_token(repo_name)
-    node_id = await get_pr_node_id(token, repo_name, pr_number)
-    if node_id is None or not await disable_pull_request_auto_merge(token, node_id):
+    try:
+        cancelled = await disable_native_auto_merge(_owner_token(repo_name), repo_name, pr_number)
+    except Exception:  # pylint: disable=broad-exception-caught  # 새면 뒤에 선 재분석이 돌지 않는다 / would drop the reanalysis
+        logger.exception("base change: cancelling GitHub auto-merge raised (pr=%d)", pr_number)
+        cancelled = False
+    if not cancelled:
         logger.error(
             "base change: could not cancel GitHub auto-merge (repo=%s, pr=%d) — it may merge on the old score",
             sanitize_for_log(repo_name), pr_number,

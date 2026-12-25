@@ -8,7 +8,7 @@ supersedes it in place, gates once, and does not notify again.
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event as sa_event, text
 from sqlalchemy.orm import sessionmaker
 
 # DB Base 및 ORM 모델 import (conftest.py가 환경변수 주입 후 실행)
@@ -436,19 +436,45 @@ async def test_a_new_base_does_not_take_another_prs_row(
     gate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("event, base", [("pull_request", "release"), ("push", None)])
+@pytest.mark.parametrize("kind, base", [("pull_request", "release"), ("push", None)])
 async def test_the_analysis_records_the_base_it_was_made_against(
-    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, event, base
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, kind, base
 ):
     """머지는 이 값과 지금 대상을 견준다 — 게이트가 받는 결과와 저장된 행에 같은 값이 있어야 한다."""
     data = _event()
     data["pull_request"]["base"] = {"ref": "release"}
-    if event == "push":
+    if kind == "push":
         data = {"repository": {"full_name": "owner/testrepo"}, "after": "abc123",
                 "head_commit": {"id": "abc123", "message": "feat: x"}, "commits": []}
     gate, _, _ = await _run(
-        sqlite_db, event, data, files=mock_files, score=mock_score_result, ai=mock_ai_result)
+        sqlite_db, kind, data, files=mock_files, score=mock_score_result, ai=mock_ai_result)
     row = sqlite_db.query(Analysis).filter_by(commit_sha="abc123").one()
     assert row.result.get("pr_base_ref") == base
     if base:
         assert gate.await_args.kwargs["result"]["pr_base_ref"] == base
+
+
+async def test_the_verdict_and_the_cancel_commit_together(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """교체된 분석이 보이는 순간 옛 머지 예약은 이미 취소돼 있어야 한다 — 따로 커밋하면 그 틈에 옛 점수로 머지된다."""
+    row = _push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95})
+    seen = []
+
+    def _queued_again():
+        seen.append(_waiting_merge(sqlite_db, row.id))
+        sa_event.listen(sqlite_db, "before_commit", _snapshot)
+
+    def _snapshot(session):
+        session.flush()
+        score, status = session.execute(text(
+            "SELECT a.score, q.status FROM analyses a JOIN merge_retry_queue q ON q.analysis_id = a.id")).one()
+        seen.append((score, status))
+
+    try:
+        await _run(sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result,
+                   ai=mock_ai_result, during_review=_queued_again)
+    finally:
+        sa_event.remove(sqlite_db, "before_commit", _snapshot)
+    assert (78, "abandoned") in seen
+    assert (78, "pending") not in seen

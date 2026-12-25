@@ -277,7 +277,18 @@ async def test_native_auto_merge_is_cancelled_only_when_we_armed_it(state, cance
     with patch.object(gh, "SessionLocal"), \
             patch.object(gh.merge_attempt_repo, "find_latest_for_pr", return_value=attempt), \
             patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
-            patch.object(gh, "get_pr_node_id", new=AsyncMock(return_value="PR_x")), \
-            patch.object(gh, "disable_pull_request_auto_merge", new=AsyncMock(return_value=True)) as disable:
+            patch.object(gh, "disable_native_auto_merge", new=AsyncMock(return_value=True)) as disable:
         await gh._cancel_native_auto_merge("owner/repo", 42)
     assert disable.await_count == int(cancelled)
+
+
+async def test_a_failed_cancel_does_not_stop_the_reanalysis():
+    """취소 작업은 재분석보다 먼저 돈다 — 여기서 예외가 새면 뒤의 분석이 통째로 사라진다."""
+    from src.webhook.providers import github as gh
+
+    with patch.object(gh, "SessionLocal"), \
+            patch.object(gh.merge_attempt_repo, "find_latest_for_pr",
+                         return_value=MagicMock(state="enabled_pending_merge")), \
+            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "disable_native_auto_merge", new=AsyncMock(side_effect=ValueError("not json"))):
+        await gh._cancel_native_auto_merge("owner/repo", 42)

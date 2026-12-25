@@ -731,12 +731,14 @@ def _claim_and_supersede(
     locked.review_model = getattr(ai, "used_model", None)
     locked.input_tokens = getattr(ai, "input_tokens", None) or None
     locked.output_tokens = getattr(ai, "output_tokens", None) or None
-    db.commit()
     if rejudged:
         # 예전 대상으로 돌던 분석이 그사이 예약한 머지까지 취소한다 — 웹훅이 취소한 뒤에 들어온 것이다.
-        # Also cancel a merge queued meanwhile by a run for the old base, after the webhook's own cancel.
+        # 🔴 커밋 앞에 둔다: 교체와 취소가 한 트랜잭션이어야 새 분석을 가리키는 옛 점수의 행이 보이지 않는다.
+        # Also cancel a merge queued meanwhile for the old base. Before the commit, so both land in one transaction
+        # and no old-score row is ever visible next to the new analysis.
         merge_retry_repo.abandon_stale_for_pr(
             db, repo_full_name=params.repo_name, pr_number=params.pr_number, current_sha=None, reason=BASE_CHANGED)
+    db.commit()
     logger.info(
         "Superseded a stored analysis (sha=%s, id=%d)",
         params.commit_sha, locked.id,

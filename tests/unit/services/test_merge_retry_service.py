@@ -1139,3 +1139,32 @@ async def test_a_retry_merges_only_into_the_base_it_was_analysed_against(db_sess
     if status == "abandoned":
         assert row.last_failure_reason == "base_changed"
         assert (log.call_args.kwargs["success"], log.call_args.kwargs["reason"]) == (False, "base_changed")
+
+
+@pytest.mark.parametrize("taken", ["cancelled", "reclaimed"])
+async def test_a_row_lost_after_the_claim_is_not_merged(db_session, taken):
+    """집어 든 뒤 취소되거나 다른 워커가 가져간 행은 머지하지 않는다 — 분석 행이 새 대상으로 교체돼 대상 비교는 통과한다."""
+    from src.repositories import merge_retry_repo
+    row = _seed_queue_row(db_session)
+    db_session.get(Analysis, row.analysis_id).result = {"pr_base_ref": "release"}
+    db_session.commit()
+
+    async def _meanwhile(*_args):
+        if taken == "cancelled":
+            merge_retry_repo.abandon_stale_for_pr(
+                db_session, repo_full_name="owner/repo", pr_number=42, current_sha=None, reason="base_changed")
+        else:
+            db_session.query(MergeRetryQueue).update({"claim_token": "other"})
+            db_session.commit()
+        return {"merged": False, "head": {"sha": "abc123"}, "base": {"ref": "release"}, "state": "open"}
+
+    patches = _standard_patches()
+    with (
+        patches["token"], patches["repo_config"], patches["merge_pr"] as mock_merge, patches["ci"],
+        patches["notify_succeeded"], patches["notify_terminal"], patches["notify_config"], patches["log_attempt"],
+        patch("src.services.merge_retry_service._get_pr_data", _meanwhile),
+    ):
+        await process_pending_retries(db_session, only_ids=[row.id])
+    mock_merge.assert_not_called()
+    db_session.refresh(row)
+    assert (row.status, row.claim_token) == (("abandoned", None) if taken == "cancelled" else ("pending", "other"))

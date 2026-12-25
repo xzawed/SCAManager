@@ -470,3 +470,14 @@ async def test_fail_closed_does_not_swallow_unrelated_runtime_error():
     with p_enable, p_merge, p_node, p_state:
         with pytest.raises(RuntimeError, match="우리 코드 버그"):
             await enable_or_fallback_with_path(TOKEN, REPO, PR)
+
+
+@pytest.mark.parametrize("node_id, confirmed, ok", [("PR_x", True, True), ("PR_x", False, False), (None, True, False)])
+async def test_disable_native_auto_merge_needs_a_node_id_and_a_confirmation(node_id, confirmed, ok):
+    """예약 해제는 PR 을 찾고 GitHub 이 확인했을 때만 성공이다."""
+    from src.gate import native_automerge as mod
+
+    with patch.object(mod, "get_pr_node_id", AsyncMock(return_value=node_id)), \
+            patch.object(mod, "disable_pull_request_auto_merge", AsyncMock(return_value=confirmed)) as disable:
+        assert await mod.disable_native_auto_merge("tok", "owner/repo", 42) is ok
+    assert disable.await_count == int(node_id is not None)

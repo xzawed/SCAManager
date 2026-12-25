@@ -31,13 +31,14 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "")
 
 import httpx
 import pytest
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.config_manager.manager import RepoConfigData
 from src.gate.actions import GateContext
 from src.gate.actions.auto_merge import AutoMergeAction
 from src.gate.engine import _run_auto_merge, _run_auto_merge_legacy, run_gate_check
-from src.gate.native_automerge import MergeOutcome, PATH_REST_FALLBACK
+from src.gate.native_automerge import MergeOutcome, PATH_NATIVE_ENABLE, PATH_REST_FALLBACK
 from src.repositories.merge_retry_repo import EnqueueResult
 
 
@@ -531,8 +532,6 @@ async def test_enqueue_binds_analyzed_sha_when_merge_observes_drifted_head():
 @pytest.mark.parametrize("result, live, merges", [
     ({"pr_base_ref": "main"}, "main", True),
     ({"pr_base_ref": "main"}, "release", False),
-    # 지금 대상을 알 수 없으면 머지하지 않는다 / unknown live base: do not merge
-    ({"pr_base_ref": "main"}, "", False),
     # 대상을 남기지 않던 예전 분석은 종전대로다 / older analyses carry no base: unchanged
     ({}, "release", True), (None, "release", True),
 ])
@@ -552,3 +551,68 @@ async def test_a_changed_base_blocks_the_merge(retry_enabled, result, live, merg
             _config(), "tok", "owner/repo", 42, 95, analysis_id=1, result=result, analyzed_sha=_ANALYZED_SHA)
     assert mock_merge.await_count == int(merges)
     mock_queue.enqueue_or_bump.assert_not_called()
+
+
+def _base_patches(*, live, outcome, retry_enabled=True, ci="running"):
+    settings = MagicMock(merge_retry_enabled=retry_enabled, telegram_chat_id="-100123")
+    return (
+        patch("src.gate.engine.settings", settings),
+        patch("src.gate.engine.SessionLocal", _mock_session_local(MagicMock())),
+        patch("src.gate.engine.native_enable_with_path", AsyncMock(return_value=outcome)),
+        patch("src.gate.engine.get_pr_mergeable_state", AsyncMock(return_value=("clean", _ANALYZED_SHA))),
+        patch("src.gate.engine.get_pr_base_ref", live),
+        patch("src.gate.engine._get_ci_status_safe", AsyncMock(return_value=ci)),
+        patch("src.gate.engine._enqueue_merge_retry", new_callable=AsyncMock),
+        patch("src.gate.engine._handle_terminal_merge_failure", new_callable=AsyncMock),
+        patch("src.gate.engine.disable_native_auto_merge", AsyncMock(return_value=True)),
+        patch("src.gate.engine.log_merge_attempt"),
+    )
+
+
+async def _merge_with(result, **kwargs):
+    with ExitStack() as stack:
+        mocks = [stack.enter_context(p) for p in _base_patches(**kwargs)]
+        await _run_auto_merge(
+            _config(), "tok", "owner/repo", 42, 95, analysis_id=1, result=result, analyzed_sha=_ANALYZED_SHA)
+    return dict(zip(("merge", "enqueue", "terminal", "disable", "log"), (mocks[i] for i in (2, 6, 7, 8, 9))))
+
+
+def _lookup(*answers):
+    """GitHub 이 차례로 돌려주는 대상 — None 은 조회 실패라 호출자가 준 fallback 이 나온다."""
+    queue = list(answers)
+
+    async def _get(_token, _repo, _pr, fallback="main"):
+        answer = queue.pop(0)
+        return fallback if answer is None else answer
+    return _get
+
+
+async def test_an_unknown_base_is_queued_instead_of_dropped():
+    """대상 조회가 한 번 실패했다고 평범한 머지가 조용히 사라지면 안 된다 — 머지하지 않고 재시도로 넘긴다."""
+    seen = await _merge_with({"pr_base_ref": "main"}, live=_lookup(None, None), outcome=None)
+    seen["merge"].assert_not_awaited()
+    seen["enqueue"].assert_awaited_once()
+    assert seen["enqueue"].await_args.kwargs["effective_sha"] == _ANALYZED_SHA
+    seen["terminal"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("later, queued", [("main", True), ("release", False)])
+async def test_a_merge_is_not_queued_after_the_base_changed(later, queued):
+    """머지를 시도하는 사이 대상이 바뀌면 큐에 넣지 않는다 — 넣으면 옛 점수가 새 대상의 분석에 붙는다."""
+    outcome = MergeOutcome(ok=False, reason="unstable_ci: x", head_sha=_ANALYZED_SHA, path=PATH_REST_FALLBACK)
+    seen = await _merge_with({"pr_base_ref": "main"}, live=_lookup("main", later), outcome=outcome)
+    assert seen["enqueue"].await_count == int(queued)
+    seen["terminal"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("retry_enabled", [True, False], ids=["retry", "legacy"])
+@pytest.mark.parametrize("path, later, disabled", [
+    (PATH_NATIVE_ENABLE, "release", True), (PATH_NATIVE_ENABLE, "main", False), (PATH_NATIVE_ENABLE, None, False),
+])
+async def test_an_armed_merge_is_disarmed_when_the_base_changed_meanwhile(retry_enabled, path, later, disabled):
+    """GitHub 에 예약하는 사이 대상이 바뀌면 스스로 푼다 — 웹훅은 우리 기록이 아직 없어 풀지 못했다."""
+    outcome = MergeOutcome(ok=True, reason=None, head_sha=_ANALYZED_SHA, path=path)
+    seen = await _merge_with(
+        {"pr_base_ref": "main"}, live=_lookup("main", later), outcome=outcome, retry_enabled=retry_enabled)
+    assert seen["disable"].await_count == int(disabled)
+    assert seen["log"].call_count == int(not disabled), "풀린 예약을 «머지 대기» 로 기록하면 안 된다"

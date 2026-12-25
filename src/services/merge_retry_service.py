@@ -401,6 +401,11 @@ def _settle_before_merge(
     Record rows that end before the merge call (c) in a worker thread; True when the row is done.
     """
     view, tok, cfg = pre.view, pre.claim_token, pre.cfg
+    # 🔴 집어 든 뒤 취소된 행을 머지하지 않는다 — 분석 행은 제자리에서 교체되므로 아래 대상 비교만으로는 모른다.
+    # Never merge a row cancelled after the claim: its analysis is replaced in place, which the base check can't see.
+    if not merge_retry_repo.holds_claim(db, view.id, tok):
+        logger.info("merge retry: row %d was cancelled or reclaimed after the claim — skipping", view.id)
+        return True
     if pr_data is None:
         merge_retry_repo.release_claim(
             db, view.id, next_retry_at=to_naive_utc(now) + timedelta(seconds=30),

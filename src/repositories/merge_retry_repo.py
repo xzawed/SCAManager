@@ -279,6 +279,14 @@ def enqueue_or_bump(  # pylint: disable=too-many-arguments,too-many-locals
     return EnqueueResult(row=new_row, is_first_deferral=True)
 
 
+def holds_claim(db: Session, row_id: int, claim_token: str | None) -> bool:
+    """집어 든 행이 아직 대기 중이고 내 것인가 — 그사이 취소되거나 다른 워커가 가져갔으면 False.
+    Is the claimed row still pending and still ours? False once it was cancelled or reclaimed.
+    """
+    current = db.query(MergeRetryQueue.status, MergeRetryQueue.claim_token).filter_by(id=row_id).one_or_none()
+    return current is not None and tuple(current) == ("pending", claim_token)
+
+
 def claim_batch(
     db: Session,
     *,

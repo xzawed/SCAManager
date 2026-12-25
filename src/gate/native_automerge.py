@@ -60,6 +60,7 @@ from src.github_client.graphql import (  # noqa: F401  # pylint: disable=unused-
     ENABLE_FORCE_PUSHED,
     ENABLE_OK,
     ENABLE_PERMISSION_DENIED,
+    disable_pull_request_auto_merge,
     enable_pull_request_auto_merge,
     get_pr_node_id,
 )
@@ -99,6 +100,12 @@ logger = logging.getLogger(__name__)
 # - ENABLE_FORCE_PUSHED: head SHA 가 이미 변경됨 — REST 머지도 stale 상태로 실패
 # - ENABLE_FORCE_PUSHED: head SHA already changed — REST merge would also fail stale
 _NO_FALLBACK_STATUSES = frozenset({ENABLE_FORCE_PUSHED})
+
+
+async def disable_native_auto_merge(github_token: str, repo_full_name: str, pr_number: int) -> bool:
+    """GitHub 에 예약된 자동 머지를 푼다 — 확인됐을 때만 True / cancel the armed auto-merge; True once confirmed."""
+    node_id = await get_pr_node_id(github_token, repo_full_name, pr_number)
+    return node_id is not None and await disable_pull_request_auto_merge(github_token, node_id)
 
 
 async def enable_or_fallback(
