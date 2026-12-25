@@ -1,16 +1,9 @@
-"""tests/test_pipeline_pr_regate.py
+"""PR 은 PR 전체를 본 분석으로만 게이트한다.
 
-TDD Red 단계 — push 이벤트 먼저 도착 후 pull_request 이벤트가 뒤따르는 경우
-run_analysis_pipeline이 gate 재실행(re-gate)을 올바르게 수행하는지 검증한다.
-
-근본 원인:
-    _ensure_repo()가 동일 SHA를 발견하면 즉시 None 반환 → early-return.
-    이로 인해 push로 저장된 Analysis(pr_number=None)에 대해
-    이후 PR 이벤트에서 run_gate_check가 영구적으로 누락된다.
-
-수정 후 기대 동작:
-    pull_request 이벤트에서 동일 SHA + pr_number=None Analysis 발견 시
-    → pr_number 업데이트 + run_gate_check 1회 호출 + 알림 dispatcher 미호출
+같은 head SHA 로 push 와 pull_request 가 함께 온다. push 분석은 head 커밋 하나만 보므로 그 결과로 PR 을 판정하면
+나머지 커밋은 보지 않은 채 승인 · 머지된다. PR 이벤트는 그 행을 전체 분석으로 제자리 교체하고 한 번 게이트한다.
+A PR is gated only on an analysis of the whole PR: a push row covers just the head commit, so the PR event
+supersedes it in place, gates once, and does not notify again.
 """
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -91,76 +84,159 @@ def _make_mock_session_cls(sqlite_db):
 
 
 # ---------------------------------------------------------------------------
-# 시나리오 A: push 먼저 → PR opened — gate 재실행 검증
+# 시나리오 A: push 행이 있는 SHA 의 PR — 전체 분석으로 교체하고 그 결과로 게이트한다
+# Scenario A: a push row exists for the PR's SHA — supersede it and gate on the full result.
 # ---------------------------------------------------------------------------
 
-async def test_scenario_a_pr_regate_updates_pr_number_and_calls_gate(
-    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
-):
-    """push로 저장된 Analysis(pr_number=None)에 PR 이벤트가 도착하면
-    pr_number를 PR 번호로 업데이트하고 run_gate_check를 1회 호출해야 한다."""
+def _push_row(db, repo, sha="abc123", **over):
+    row = Analysis(**{
+        "repo_id": repo.id, "commit_sha": sha, "commit_message": "feat: push commit", "pr_number": None,
+        "score": 95, "grade": "A", "result": {"source": "push", "score": 95}, **over,
+    })
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
 
-    # Given: push 이벤트가 먼저 도착해 pr_number=None Analysis가 존재
-    existing_analysis = Analysis(
-        repo_id=base_repo.id,
-        commit_sha="abc123",
-        commit_message="feat: push commit",
-        pr_number=None,
-        score=75,
-        grade="B",
-        result={"source": "push"},
-    )
-    sqlite_db.add(existing_analysis)
-    sqlite_db.commit()
-    sqlite_db.refresh(existing_analysis)
-    existing_id = existing_analysis.id
 
-    pr_data = {
+def _event(sha="abc123", number=42):
+    return {
         "repository": {"full_name": "owner/testrepo"},
-        "number": 42,
-        "pull_request": {
-            "head": {"sha": "abc123"},
-            "title": "feat: my PR",
-            "body": "",
-        },
+        "number": number,
+        "pull_request": {"head": {"sha": sha}, "title": "feat: my PR", "body": ""},
     }
 
-    mock_session_cls = _make_mock_session_cls(sqlite_db)
+
+async def _run(db, event, data, *, files, score, ai, during_review=None):
+    """파이프라인을 돌리고 (게이트, 알림, PR 파일 수집) mock 을 돌려준다.
+
+    `during_review` 는 AI 리뷰가 도는 사이에 끼어드는 일 — 두 이벤트의 경합을 만든다.
+    """
+    async def _review(*_args, **_kwargs):
+        if during_review:
+            during_review()
+        return ai
 
     with (
-        patch("src.worker.pipeline.SessionLocal", mock_session_cls),
-        patch("src.worker.pipeline.get_pr_files", return_value=mock_files),
-        patch("src.worker.pipeline.review_code", new_callable=AsyncMock, return_value=mock_ai_result),
-        patch("src.worker.pipeline.calculate_score", return_value=mock_score_result),
-        patch("src.worker.pipeline.run_gate_check", new_callable=AsyncMock) as mock_gate,
-        patch("src.worker.pipeline.build_notification_tasks", return_value=([], [])) as mock_notify,
+        patch("src.worker.pipeline.SessionLocal", _make_mock_session_cls(db)),
+        patch("src.worker.pipeline.get_pr_files", return_value=files) as pr_files,
+        patch("src.worker.pipeline.get_push_files", return_value=files),
+        patch("src.worker.pipeline.review_code", _review),
+        patch("src.worker.pipeline.calculate_score", return_value=score),
+        patch("src.worker.pipeline.run_gate_check", new_callable=AsyncMock) as gate,
+        patch("src.worker.pipeline.build_notification_tasks", return_value=([], [])) as notify,
         patch("src.worker.pipeline.settings") as mock_settings,
-        patch("src.worker.pipeline._run_static_analysis",
-              new_callable=AsyncMock, return_value=[]),
+        patch("src.worker.pipeline._run_static_analysis", new_callable=AsyncMock, return_value=[]),
     ):
         mock_settings.github_token = "ghp_test"
-        mock_settings.telegram_bot_token = "123:ABC"
         mock_settings.telegram_chat_id = "-100test"
         mock_settings.anthropic_api_key = "sk-test"
-
         from src.worker.pipeline import run_analysis_pipeline
-        await run_analysis_pipeline("pull_request", pr_data)
+        await run_analysis_pipeline(event, data)
+    return gate, notify, pr_files
 
-    # Then: Analysis.pr_number가 42로 업데이트되어야 한다
-    sqlite_db.refresh(existing_analysis)
-    assert existing_analysis.pr_number == 42, (
-        f"pr_number가 업데이트되지 않았습니다: {existing_analysis.pr_number}"
-    )
 
-    # Then: run_gate_check가 정확히 1회 호출되어야 한다
-    mock_gate.assert_called_once()
-    gate_kwargs = mock_gate.call_args.kwargs
-    assert gate_kwargs["pr_number"] == 42
-    assert gate_kwargs["analysis_id"] == existing_id
-    assert gate_kwargs["repo_name"] == "owner/testrepo"
+def _assert_gated_on_the_whole_pr(db, row_id, gate, notify):
+    """행은 그대로 하나, 내용은 PR 전체 분석, 게이트는 그 결과로 한 번, 알림은 더 가지 않는다."""
+    rows = db.query(Analysis).all()
+    assert [r.id for r in rows] == [row_id], "행을 새로 만들면 피드백 · 결정이 가리키는 행이 갈린다"
+    db.refresh(rows[0])
+    assert (rows[0].pr_number, rows[0].score, rows[0].result["source"]) == (42, 78, "pr")
+    gate.assert_awaited_once()
+    seen = gate.await_args.kwargs
+    assert (seen["pr_number"], seen["analysis_id"], seen["commit_sha"]) == (42, row_id, "abc123")
+    assert (seen["result"]["source"], seen["result"]["score"]) == ("pr", 78), "커밋 하나만 본 결과로 PR 을 판정했다"
+    notify.assert_not_called()
 
-    # Then: build_notification_tasks는 호출되지 않아야 한다 (중복 알림 방지)
-    mock_notify.assert_not_called()
+
+async def test_cli_row_is_superseded_gated_and_announced(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """대조군 — CLI 훅 행은 알린 적이 없으므로, 같은 교체라도 알림이 한 번 간다."""
+    row = _push_row(sqlite_db, base_repo, result={"source": "cli", "score": 95})
+    gate, notify, _ = await _run(
+        sqlite_db, "pull_request", _event(), files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    sqlite_db.refresh(row)
+    assert (row.pr_number, row.score, row.result["source"]) == (42, 78, "pr")
+    gate.assert_awaited_once()
+    notify.assert_called_once()
+
+
+async def test_pr_after_push_is_gated_on_the_whole_pr(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """push 분석이 끝난 SHA 로 PR 이 열리면 PR 전체를 분석해 그 결과로 게이트한다."""
+    row_id = _push_row(sqlite_db, base_repo).id
+    gate, notify, pr_files = await _run(
+        sqlite_db, "pull_request", _event(), files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    pr_files.assert_called_once()
+    _assert_gated_on_the_whole_pr(sqlite_db, row_id, gate, notify)
+
+
+async def test_push_saved_during_the_pr_analysis_does_not_win(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """두 이벤트가 겹쳐 push 가 먼저 저장돼도 — 운영에서 늘 나는 순서 — PR 전체 결과를 버리지 않는다."""
+    ids = []
+    gate, notify, _ = await _run(
+        sqlite_db, "pull_request", _event(), files=mock_files, score=mock_score_result, ai=mock_ai_result,
+        during_review=lambda: ids.append(_push_row(sqlite_db, base_repo).id))
+    _assert_gated_on_the_whole_pr(sqlite_db, ids[0], gate, notify)
+
+
+async def test_push_never_replaces_a_pr_row(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """반대 순서 — PR 결과가 먼저 저장됐으면 늦게 끝난 push 가 그것을 덮지도, 다시 게이트하지도 않는다."""
+    row = []
+    gate, notify, _ = await _run(
+        sqlite_db, "push",
+        {"repository": {"full_name": "owner/testrepo"}, "after": "abc123",
+         "head_commit": {"id": "abc123", "message": "m"}, "commits": [{"id": "abc123", "message": "m"}]},
+        files=mock_files, score=mock_score_result, ai=mock_ai_result,
+        during_review=lambda: row.append(_push_row(
+            sqlite_db, base_repo, pr_number=42, score=60, result={"source": "pr", "score": 60})))
+    assert row, "전제 붕괴 — push 분석이 리뷰까지 가지 않았다"
+    sqlite_db.refresh(row[0])
+    assert (row[0].score, row[0].result["source"], row[0].pr_number) == (60, "pr", 42)
+    gate.assert_not_awaited()
+    notify.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["pr", "push"])
+async def test_row_gated_for_another_pr_is_left_alone(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, source, caplog
+):
+    """이미 다른 PR 이 쓴 행은 뺏지 않는다(first-writer-wins) — 옛 방식으로 push 결과에 PR 번호가 붙은 행도 같다."""
+    row = _push_row(sqlite_db, base_repo, pr_number=10, result={"source": source, "score": 95})
+    with caplog.at_level("WARNING", logger="src.worker.pipeline"):
+        gate, notify, pr_files = await _run(
+            sqlite_db, "pull_request", _event(number=11), files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    sqlite_db.refresh(row)
+    assert (row.pr_number, row.score) == (10, 95)
+    pr_files.assert_not_called()
+    gate.assert_not_awaited()
+    notify.assert_not_called()
+    assert "already gated for PR #10" in caplog.text
+
+
+async def test_another_pr_claiming_the_row_first_wins(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
+):
+    """분석하는 사이 같은 SHA 의 다른 PR 이 행을 가져갔으면 진 쪽은 덮지도 게이트하지도 않는다."""
+    row = _push_row(sqlite_db, base_repo)
+
+    def _other_pr_wins():
+        row.pr_number, row.score, row.result = 10, 60, {"source": "pr", "score": 60}
+        sqlite_db.commit()
+
+    gate, notify, _ = await _run(
+        sqlite_db, "pull_request", _event(), files=mock_files, score=mock_score_result, ai=mock_ai_result,
+        during_review=_other_pr_wins)
+    sqlite_db.refresh(row)
+    assert (row.pr_number, row.score) == (10, 60)
+    gate.assert_not_awaited()
+    notify.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -282,85 +358,3 @@ async def test_scenario_c_same_sha_same_pr_number_skips_gate(
     # Then: Analysis.pr_number는 그대로 42여야 한다
     sqlite_db.refresh(existing_analysis)
     assert existing_analysis.pr_number == 42
-
-
-# ---------------------------------------------------------------------------
-# 시나리오 D: pr_number UPDATE 중 SQLAlchemyError 발생 → rollback 후 조용히 return
-# ---------------------------------------------------------------------------
-
-async def test_regate_pr_if_needed_rolls_back_on_commit_error(caplog):
-    """pr_number UPDATE 에서 SQLAlchemyError 발생 시 rollback 후 조용히 return."""
-    import logging
-    from sqlalchemy.exc import SQLAlchemyError
-    from src.worker import pipeline as pipeline_mod
-
-    db = MagicMock()
-    db.commit.side_effect = SQLAlchemyError("db down")
-
-    existing = MagicMock()
-    existing.pr_number = None
-    existing.id = 42
-    existing.result = {"score": 80}
-
-    repo = MagicMock()
-    repo.id = 1
-    repo.owner = None  # error path returns before owner_token branch
-
-    with patch.object(pipeline_mod.repository_repo, "find_by_full_name", return_value=repo), \
-         patch.object(pipeline_mod.analysis_repo, "find_by_sha", return_value=existing), \
-         patch.object(pipeline_mod, "run_gate_check", new=AsyncMock()) as run_gate, \
-         caplog.at_level(logging.ERROR, logger="src.worker.pipeline"):
-        await pipeline_mod._regate_pr_if_needed(
-            db=db, repo_name="o/r", commit_sha="deadbeef", pr_number=7,
-        )
-
-    db.rollback.assert_called_once()
-    db.commit.assert_called_once()
-    run_gate.assert_not_called()
-    assert any("pr_number update failed" in r.message for r in caplog.records)
-
-
-# ---------------------------------------------------------------------------
-# 시나리오 E: 동일 SHA가 이미 다른 non-None PR#로 gate됨 → first-writer-wins skip
-# Scenario E: same SHA already gated for a different non-None PR# → first-writer-wins skip
-# (area=gate 감사 P2 pipeline.py:288 — _regate_pr_if_needed last-writer-wins 비대칭 해소)
-# ---------------------------------------------------------------------------
-
-async def test_regate_does_not_overwrite_different_existing_pr_number(caplog):
-    """기존 Analysis가 이미 다른 PR#(=10)로 gate된 경우, 새 PR#(=11) 이벤트가 와도
-    pr_number를 덮어쓰지 않고 WARNING 후 조용히 return 해야 한다 (first-writer-wins).
-
-    _race_recover_existing(`existing.pr_number is not None → return`)과 대칭.
-    동일 head SHA를 두 PR이 공유할 때 댓글/승인/auto-merge가 잘못된 PR에
-    적용되는 것을 차단한다.
-    """
-    import logging
-    from src.worker import pipeline as pipeline_mod
-
-    db = MagicMock()
-
-    existing = MagicMock()
-    existing.pr_number = 10  # 이미 PR #10으로 gate됨 / already gated for PR #10
-    existing.id = 99
-    existing.result = {"score": 80}
-
-    repo = MagicMock()
-    repo.id = 1
-    repo.owner = None
-
-    with patch.object(pipeline_mod.repository_repo, "find_by_full_name", return_value=repo), \
-         patch.object(pipeline_mod.analysis_repo, "find_by_sha", return_value=existing), \
-         patch.object(pipeline_mod, "run_gate_check", new=AsyncMock()) as run_gate, \
-         caplog.at_level(logging.WARNING, logger="src.worker.pipeline"):
-        await pipeline_mod._regate_pr_if_needed(
-            db=db, repo_name="o/r", commit_sha="deadbeef", pr_number=11,
-        )
-
-    # Then: pr_number는 10 그대로 (덮어쓰기 안 됨) + commit 미호출 + gate 미실행
-    assert existing.pr_number == 10, f"pr_number가 덮어써졌습니다: {existing.pr_number}"
-    db.commit.assert_not_called()
-    run_gate.assert_not_called()
-    assert any(
-        "already gated for PR #10" in r.message and "first-writer-wins" in r.message
-        for r in caplog.records
-    ), "first-writer-wins skip WARNING 로그가 없습니다"
