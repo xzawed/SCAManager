@@ -203,7 +203,7 @@ async def handle_gate_callback(  # pylint: disable=too-many-locals
                 # 🔴 강제 주체 정정 (owed #1072, 2026-07-26): 이전 주석은 "GitHub 이 422 로 거부"
                 # 라고 적었으나 실측에서 **거짓**으로 확인됐다(구 SHA 도 GitHub 은 200 수락).
                 # 결속은 post_github_review 가 POST 전에 head 를 조회해 직접 강제한다.
-                commit_id=analysis.commit_sha,
+                commit_id=analysis.commit_sha, base_ref=(analysis.result or {}).get("pr_base_ref"),
             )
             # 🔴 여기를 지나면 리뷰는 GitHub 에 **붙어 있다**. 이 뒤의 어떤 실패도
             #    «게시되지 않았습니다» 로 알리면 거짓이다.

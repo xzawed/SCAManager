@@ -263,7 +263,7 @@ async def test_only_a_base_change_among_edits_is_analyzed():
         assert await gh._preprocess_pull_request(_edited({"base": {"ref": {"from": "main"}}}), tasks) is None
     # 예전 점수로 기다리던 머지를 재분석보다 먼저 취소한다 / the waiting merge is cancelled before reanalysis
     assert abandon.call_args.kwargs["current_sha"] is None
-    assert [t.func for t in tasks.tasks] == [gh._cancel_native_auto_merge]
+    assert [t.func for t in tasks.tasks] == [gh._cancel_native_auto_merge, gh._lift_stale_approvals]
 
 
 @pytest.mark.parametrize(("state", "cancelled"), [
