@@ -249,6 +249,10 @@ _BLOCKED = [
         id="local-p-inside-function",
     ),
     pytest.param("readonly -p", id="readonly-p"),
+    pytest.param("readonly", id="readonly-bare"),
+    pytest.param("readonly --", id="readonly-end-of-options"),
+    pytest.param("f(){ local TOKEN=x; local; }; f", id="local-bare-inside-function"),
+    pytest.param("f(){ local TOKEN=x; local --; }; f", id="local-end-of-options"),
     pytest.param("readonly -ap", id="readonly-ap"),
     pytest.param("readonly -p --", id="readonly-p-end-of-options"),
     pytest.param("railway run -- local -p DATABASE_URL", id="run-inner-local-p-named"),
@@ -487,6 +491,10 @@ _ALLOWED = [
     pytest.param("local -F", id="local-function-names-only"),
     pytest.param("local +F", id="local-plus-function-names-only"),
     pytest.param("readonly DATABASE_URL=value", id="readonly-assignment"),
+    pytest.param("local -r DATABASE_URL=value", id="local-r-assignment"),
+    pytest.param("readonly -a LIST=(1 2)", id="readonly-a-assignment"),
+    pytest.param("readonly DATABASE_URL", id="readonly-name-only"),
+    pytest.param("f(){ local a b; local x=1; }; f", id="local-names-only"),
     pytest.param("readonly -f", id="readonly-functions-only"),
 ]
 
