@@ -494,6 +494,10 @@ _ALLOWED = [
     pytest.param("local -r DATABASE_URL=value", id="local-r-assignment"),
     pytest.param("readonly -a LIST=(1 2)", id="readonly-a-assignment"),
     pytest.param("readonly DATABASE_URL", id="readonly-name-only"),
+    # 함수 안의 `local -` 는 셸 옵션을 지키는 관용구이고 값을 찍지 않는다(Grok ba698581 반례)
+    pytest.param("f() {\n  local -\n  set +e\n  local msg=\"$1\"\n}", id="local-dash-saves-options"),
+    pytest.param("local --help", id="local-help"),
+    pytest.param("readonly --help", id="readonly-help"),
     pytest.param("f(){ local a b; local x=1; }; f", id="local-names-only"),
     pytest.param("readonly -f", id="readonly-functions-only"),
 ]

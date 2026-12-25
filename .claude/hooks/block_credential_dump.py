@@ -350,9 +350,12 @@ def _lists_values(rest, names_only):
     Whether local/readonly prints values: flags-only or bare lists them (except `names_only`); with names, only
     -p/+p prints, unless every name is harmless; assignments print nothing. Words after `--` are names.
     """
+    if rest[:1] == ["--help"]:
+        return False  # 도움말이다 / help text
     letters, operands, options = set(), [], True
     for word in rest:
-        if options and word[:1] in "-+" and word != "--":
+        # 맨 `-` 는 플래그가 아니라 인자다 — `local -` 는 셸 옵션을 함수 안에 가둔다 / a lone `-` is an operand
+        if options and word[:1] in "-+" and word not in ("-", "--"):
             letters.update(word[1:])
             continue
         options = False
