@@ -1,5 +1,6 @@
 """GitHub API client for fetching changed files from PRs and push commits."""
 import logging
+from collections.abc import Callable
 
 from github import Auth, BadAttributeException, Github, GithubException, GithubRetry
 from requests.exceptions import RequestException
@@ -48,7 +49,9 @@ def get_pr_files(github_token: str, repo_name: str, pr_number: int) -> list[Chan
     g = _make_github_client(github_token)
     repo = g.get_repo(repo_name)
     pr = repo.get_pull(pr_number)
-    return _collect_changed_files(repo, pr.get_files(), pr.head.sha)
+    files = list(pr.get_files())
+    changed = _collect_changed_files(repo, files, pr.head.sha)
+    return _mark_omitted_patches(changed, files, lambda: pr.additions + pr.deletions)
 
 
 def get_pr_filenames(github_token: str, repo_name: str, pr_number: int) -> list[str]:
@@ -70,7 +73,29 @@ def get_push_files(github_token: str, repo_name: str, commit_sha: str) -> list[C
     g = _make_github_client(github_token)
     repo = g.get_repo(repo_name)
     commit = repo.get_commit(commit_sha)
-    return _collect_changed_files(repo, commit.files, commit_sha)
+    files = list(commit.files)
+    changed = _collect_changed_files(repo, files, commit_sha)
+    return _mark_omitted_patches(changed, files, lambda: commit.stats.total)
+
+
+def _mark_omitted_patches(changed: list[ChangedFile], files: list, total_lines: Callable[[], int]) -> list[ChangedFile]:
+    """GitHub 이 diff 를 빼고 준 파일에 표시한다 — `changed` 와 `files` 는 같은 순서다.
+
+    한 파일이 너무 크면 줄 수는 있고 `patch` 만 없다. 응답 전체가 커지면 뒤쪽 파일은 줄 수까지 0 으로 온다 — 파일만
+    봐서는 그림 · 이름만 바꾼 파일과 같으므로, 전체 줄 수가 파일별 합과 다르면 `patch` 없는 파일을 모두 빠진 것으로 본다.
+    Mark files whose diff GitHub left out. An oversized file keeps its line count and loses only `patch`; when the
+    whole response is too large, later files arrive with zero counts and look just like images or pure renames, so a
+    mismatch between the overall line count and the per-file sum marks every file without a patch.
+    """
+    without = [(c, f) for c, f in zip(changed, files, strict=True) if not f.patch]
+    if without:
+        short = total_lines() != sum(f.changes for f in files)
+        for item, f in without:
+            item.patch_omitted = short or f.changes > 0
+        omitted = sum(c.patch_omitted for c, _ in without)
+        if omitted:
+            logger.warning("GitHub 이 파일 %d/%d개의 diff 를 빼고 주었다 — AI 리뷰는 일부만 본다", omitted, len(files))
+    return changed
 
 
 # 응답은 왔는데 글을 얻지 못했을 때 나는 예외 — PyGithub 는 본문을 싣지 않은 응답(1 MB 초과 등)에 AssertionError,

@@ -1202,6 +1202,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                         effort=repo_review_effort,
                         enabled=_ai_review_enabled,
                         repo_id=_review_repo_id,
+                        patches_omitted=any(f.patch_omitted for f in files),
                     ),
                 )
                 # (결과 리스트, 타임아웃 여부) — 타임아웃 시 auto-merge 차단 신호로 전파

@@ -399,3 +399,32 @@ async def test_review_request_carries_the_response_schema():
     # 프롬프트가 선언하는 11 키가 모두 required — 하나라도 빠지면 모델이 안 채운다
     assert len(fmt["schema"]["required"]) == 11
     assert fmt["schema"]["additionalProperties"] is False
+
+
+# ── GitHub 이 patch 를 빼고 준 파일 / files whose patch GitHub left out ───────
+
+
+@pytest.mark.parametrize("omitted", [True, False])
+async def test_omitted_patches_mark_a_successful_review_as_partial(omitted):
+    """리뷰가 성공해도 못 본 파일이 있으면 일부만 본 것이다 / a successful review still saw only part."""
+    payload = json.dumps({"commit_message_score": 18, "direction_score": 18, "test_score": 8,
+                          "summary": "s", "suggestions": []})
+    response = MagicMock(content=[MagicMock(text=payload)])
+    with patch("src.analyzer.io.ai_review.anthropic.AsyncAnthropic") as mock_cls:
+        mock_cls.return_value = AsyncMock()
+        mock_cls.return_value.messages.create = AsyncMock(return_value=response)
+        result = await review_code("sk-test", "feat: x", [("a.py", "+x = 1")], patches_omitted=omitted)
+    assert (result.status, result.truncated) == ("success", omitted)
+
+
+@pytest.mark.parametrize("omitted", [True, False])
+async def test_a_diff_that_was_entirely_omitted_is_not_an_empty_diff(omitted):
+    """전부 빠졌으면 볼 것이 없던 게 아니라 못 본 것이다 — 진짜 빈 diff 는 전처럼 막지 않는다."""
+    result = await review_code("sk-test", "chore: lock", [], patches_omitted=omitted)
+    assert (result.status, result.truncated) == ("empty_diff", omitted)
+
+
+async def test_a_disabled_review_is_not_partial():
+    """AI 리뷰를 끈 리포는 못 본 것이 아니라 보지 않기로 한 것이다."""
+    result = await review_code("sk-test", "feat: x", [], enabled=False, patches_omitted=True)
+    assert (result.status, result.truncated) == ("disabled", False)

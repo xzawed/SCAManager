@@ -1712,3 +1712,18 @@ async def test_run_static_with_timeout_surfaces_an_unread_file_without_an_analyz
     results, incomplete = await _run_static_with_timeout(files)
     assert incomplete is False
     assert [r.uncovered_language for r in results] == [None, "lua"]
+
+
+@pytest.mark.parametrize("omitted", [True, False])
+async def test_omitted_patches_reach_the_ai_review(mock_deps, omitted):
+    """patch 가 빠진 파일은 프롬프트에 넣을 것이 없다 — 대신 빠졌다는 사실을 리뷰에 넘긴다."""
+    from src.github_client.diff import ChangedFile
+    from src.worker.pipeline import run_analysis_pipeline
+    mock_deps["pr"].return_value = [
+        ChangedFile("a.py", "x = 1\n", "@@ +1 @@\n+x = 1"),
+        ChangedFile("big.lock", "{}", "", patch_omitted=omitted),
+    ]
+    await run_analysis_pipeline("pull_request", PR_DATA)
+    call = mock_deps["ai"].await_args
+    assert [name for name, _ in call.args[2]] == ["a.py"]
+    assert call.kwargs["patches_omitted"] is omitted
