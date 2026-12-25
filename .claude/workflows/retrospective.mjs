@@ -148,8 +148,17 @@ const VERDICT_SCHEMA = {
     adjusted_severity: { type: 'string', enum: ['P0', 'P1', 'P2'] },
     reason: { type: 'string' },
     citation_verified: { type: 'boolean' },
+    not_same: { type: 'array', items: { type: 'integer' } },  // 묶인 보고 가운데 다른 결함의 번호 / grouped reports that differ
   },
   required: ['verdict', 'reason'],
+}
+
+// 한 라운드에서 같은 결함을 가리키는 보고의 번호 묶음.
+// Groups of report numbers that describe the same defect within one round.
+const GROUPS_SCHEMA = {
+  type: 'object',
+  properties: { groups: { type: 'array', items: { type: 'array', items: { type: 'integer' } } } },
+  required: ['groups'],
 }
 
 // completeness critic 가 식별한 미검증 영역(gap) 목록 스키마.
@@ -215,11 +224,62 @@ function finderPrompt(domain, context, round, prior, folder) {
   ].filter(Boolean).join('\n')
 }
 
+// 한 라운드의 관점들은 동시에 돌아 같은 결함을 다른 말로 낸다 — 글자 키(freshOf)로는 못 거른다(원장 #2027 P2-39).
+// Lenses run at once and word the same defect differently, which the literal key cannot catch.
+function groupPrompt(fresh, folder) {
+  return [
+    '아래는 서로 다른 관점이 같은 라운드에 낸 회고 보고입니다. **같은 결함** 을 가리키는 보고의 번호를 묶으세요.',
+    '같은 결함 = 한 번 고치면 둘 다 해소되고 근거가 되는 사실도 같다. 주제나 파일만 같으면 묶지 않는다. 확실하지 않으면 묶지 않는다.',
+    '사실인지 · 심각도가 맞는지는 판정하지 않는다. 둘 이상인 묶음만 `groups` 로 반환(없으면 빈 배열).',
+    ...fresh.map((f, i) => `${i + 1}. [${f.severity}] (${f.domain}) ${f.title}` + (f.file ? ` @ ${f.file}:${f.line ?? ''}` : '') +
+      ` — ${String(f.claim).slice(0, 500)}`),
+    ...runRules(folder),
+  ].join('\n')
+}
+
+// 묶음마다 심각도가 가장 높은 보고가 대표가 되고 나머지는 also_reported 에 실린다. 못 쓸 묶음(하나뿐 · 범위 밖 · 되풀이 ·
+// 이미 다른 묶음에 든 번호)은 통째로 버린다 — 버린 보고는 따로 검증받는다.
+// The most severe report represents its group; unusable groups are dropped whole, so their reports are verified alone.
+function applyGroups(fresh, groups) {
+  const used = new Set()
+  const others = new Map()
+  for (const g of Array.isArray(groups) ? groups : []) {
+    if (!Array.isArray(g) || g.length < 2 || new Set(g).size !== g.length) continue
+    if (!g.every((n) => Number.isInteger(n) && n >= 1 && n <= fresh.length && !used.has(n))) continue
+    g.forEach((n) => used.add(n))
+    const [rep, ...rest] = [...g].sort((a, b) => fresh[a - 1].severity.localeCompare(fresh[b - 1].severity) || a - b)
+    others.set(rep, rest.map((n) => fresh[n - 1]))
+  }
+  const absorbed = new Set([...others.values()].flat())
+  return fresh.flatMap((f, i) => absorbed.has(f) ? [] : [others.has(i + 1) ? { ...f, also_reported: others.get(i + 1) } : f])
+}
+
+// 묶기 에이전트 하나 — 실패하면 묶지 않고 전건을 검증한다 / one grouping agent; on failure nothing is grouped
+async function groupRound(found, name) {
+  // also_reported 는 여기서만 단다 — 관점이 달고 온 값은 버린다 / only this step sets also_reported
+  const fresh = found.map((f) => ({ ...f, also_reported: undefined }))
+  if (fresh.length < 2) return fresh
+  const label = `group:${name}`
+  try {
+    const r = await spawn(groupPrompt(fresh, nextFolder(label)), { label, phase: 'Verify', schema: GROUPS_SCHEMA, effort: 'low' })
+    const out = applyGroups(fresh, r?.groups)
+    if (out.length < fresh.length) log(`${label}: 같은 결함 ${fresh.length - out.length}건을 묶어 검증 ${out.length}건`)
+    return out
+  } catch (e) {
+    log(`${label} 실패 — 묶지 않고 ${fresh.length}건을 모두 검증한다: ${e?.message ?? e}`)
+    return fresh
+  }
+}
+
 function verifyPrompt(f, context, folder) {
   return [
     '당신은 회고 cross-verify 검증관입니다 (5+1 의 +1 역할). 기본 입장은 회의적입니다.',
     `주장된 항목: [${f.severity}] ${f.title} (관점 ${f.domain})` + (f.file ? ` @ ${f.file}:${f.line ?? ''}` : ''),
     `근거: ${f.claim}` + (f.evidence ? ` / 증거: ${f.evidence}` : ''),
+    f.also_reported?.length
+      ? '같은 결함으로 묶인 다른 보고 — 판정은 위 항목으로 하고, 다른 결함이면 그 번호를 `not_same` 에 넣으세요(따로 검증한다):\n' +
+        f.also_reported.map((o, i) => `  ${i + 1}. [${o.severity}] ${o.title}` + (o.file ? ` @ ${o.file}:${o.line ?? ''}` : '') + ` — ${o.claim}`).join('\n')
+      : '',
     context ? `세션 컨텍스트: ${context}` : '',
     '판정 의무: CONFIRMED(실제 결함/개선) / FALSE_POSITIVE(근거 부족·추측·이미 해소) / SEVERITY_ADJUST(실제이나 심각도 조정 — adjusted_severity 명시).',
     'FALSE_POSITIVE 는 주장 그 자체를 반증할 때만 낸다 — 인용과 결함이 실재하는데 인접한 다른 질문(누구 탓인가 · 창 안에서 생겼나)에 답해 기각하지 않는다. 그럴 땐 CONFIRMED 나 SEVERITY_ADJUST 다.',
@@ -291,7 +351,12 @@ async function crossVerify(f, context) {
         label: `${label}${attempt ? `:retry${attempt}` : ''}`,
         phase: 'Verify', schema: VERDICT_SCHEMA,
       })
-      if (v && v.verdict) return { ...f, ...v }
+      // 판정의 칸만 받는다 — 답에 섞인 다른 칸이 보고의 제목 · 묶음을 덮으면 그 보고가 결과에서 사라진다
+      // Take only the verdict's own fields, so a stray field cannot overwrite the finding and lose it.
+      if (v && v.verdict) {
+        const { verdict, reason, adjusted_severity, citation_verified, not_same } = v
+        return { ...f, verdict, reason, adjusted_severity, citation_verified, not_same }
+      }
     } catch {
       // StructuredOutput 누락/오류 — 재시도로 넘어감 / missed StructuredOutput — fall through to retry
     }
@@ -299,9 +364,25 @@ async function crossVerify(f, context) {
   return { ...f, verdict: 'UNVERIFIED', reason: 'verdict 미수신 (재시도 소진) / no verdict after retries' }
 }
 
+// 묶음의 대표가 확정이 아니면 묶였던 보고 전부를, 확정이면 «다른 결함» 이라는 번호만 떼어 낸다 — 떼어 낸 것은 따로 검증한다.
+// Split a group: all members unless the representative was confirmed, else only those the verifier called different.
+function splitGroup(v) {
+  if (!v.also_reported?.length) return [v, []]
+  const real = v.verdict === 'CONFIRMED' || v.verdict === 'SEVERITY_ADJUST'
+  const different = new Set(Array.isArray(v.not_same) ? v.not_same : [])
+  const loose = v.also_reported.filter((_, i) => !real || different.has(i + 1))
+  return [{ ...v, also_reported: v.also_reported.filter((o) => !loose.includes(o)) }, loose]
+}
+
 // fresh finding 전건을 소배치로 순차 cross-verify — 고동시성 StructuredOutput 누락 차단.
 // Cross-verify every fresh finding in small sequential batches — avoids high-concurrency misses.
 async function verifyAll(fresh, context) {
+  const split = (await verifyBatches(fresh, context)).map(splitGroup)
+  const loose = split.flatMap(([, l]) => l)
+  return [...split.map(([v]) => v), ...(loose.length ? await verifyBatches(loose, context) : [])]
+}
+
+async function verifyBatches(fresh, context) {
   const BATCH = 6
   const out = []
   for (let i = 0; i < fresh.length; i += BATCH) {
@@ -454,7 +535,7 @@ while (dry < DRY_THRESHOLD && round < MAX_ROUNDS && (!budget.total || budget.rem
   surfaced.push(...fresh)
   log(`라운드 ${round}: 신규 ${fresh.length}건 → cross-verify`)
 
-  verified.push(...(await verifyAll(fresh, scopedContext)))
+  verified.push(...(await verifyAll(await groupRound(fresh, `r${round}`), scopedContext)))
   if (AGENT_CAP != null && agentsUsed > AGENT_CAP) {
     log(`🔴 라운드 ${round} 이 상한을 넘겼다 — 띄운 에이전트 ${agentsUsed} / 상한 ${AGENT_CAP}(띄운 라운드의 검증은 끝까지 돈다)`)
   }
@@ -481,7 +562,7 @@ try {
       return spawn(gapFinderPrompt(g, scopedContext, nextFolder(label)), { label, phase: 'Discover', schema: FINDINGS_SCHEMA })
     }))).filter(Boolean).flatMap((r) => r.findings ?? []), seen)
     gapFound.forEach((f) => seen.add(key(f)))
-    if (gapFound.length) verified.push(...(await verifyAll(gapFound, scopedContext)))
+    if (gapFound.length) verified.push(...(await verifyAll(await groupRound(gapFound, 'gap'), scopedContext)))
   }
 } catch (e) {
   // 검증된 verified[] 는 그대로 Report 로 진행 — 부분 결과 보존 (조용한 전체 실패 방지).
@@ -574,6 +655,10 @@ return {
     // Surface evidence·citation_verified — retro report traceability (C10: previously dropped).
     evidence: f.evidence ?? null, citation_verified: f.citation_verified ?? null,
     recommendation: f.recommendation ?? null, verdict: f.verdict, reason: f.reason,
+    // 같은 결함으로 묶여 따로 검증하지 않은 보고 / reports grouped under this one, not verified separately
+    also_reported: (f.also_reported ?? []).map((o) => ({
+      domain: o.domain, severity: o.severity, title: o.title, file: o.file ?? null, line: o.line ?? null, claim: o.claim,
+    })),
   })),
   unverified_findings: unverified.map((f) => ({ domain: f.domain, severity: f.severity, title: f.title })),
   // 🔴 **FP 객체를 싣는다** (#1443 b) — 종전에는 `roi.fp_blocked` **개수만** 나갔다.
@@ -608,6 +693,7 @@ return {
   roi: {
     fp_blocked: falsePositives.length,
     confirmed: confirmed.length,
+    grouped: all.reduce((n, f) => n + (f.also_reported?.length ?? 0), 0),  // 묶여서 검증을 아낀 보고 수
     severity_adjusted: all.filter((v) => v.verdict === 'SEVERITY_ADJUST').length,
     p0: count(confirmed, 'P0'),
     p1: count(confirmed, 'P1'),

@@ -9,7 +9,7 @@
    `memory` 가 자리다. 거기에 **private** 메모리 리포를 `git clone` 한다(폴더 복사 금지 — 두 PC 의 메모리가
    갈라진다). 스크립트를 다시 돌려 찍히는 훅 설치 명령을 `!` 로 친다. 그 뒤로는 시작할 때 pull, 고치면
    바로 commit · push 다(자동 동기 없음). `%USERPROFILE%\.claude\CLAUDE.md` 는 private 경로로 옮긴다.
-   메모리는 없어도 실패로 안 드러난다.
+   메모리가 없어도 세션은 뜬다 — 없는 것은 이 스크립트만 알린다.
 3. **MCP** — 리포에 `.mcp.json` 없음. 서버는 사용자 스코프(`~/.claude.json`)에 재등록(토큰 §1).
 4. **`gh`** — `gh auth status` 에 `workflow` scope 없으면 `.github/workflows/**` PR 거부.
 
