@@ -122,14 +122,14 @@ async def _merge_into_analysed_base(
             return None
     outcome = await native_enable_with_path(github_token, repo_name, pr_number, expected_sha=expected_sha)
     if analysed_base and outcome.ok and outcome.path == PATH_NATIVE_ENABLE:
-        # 예약하는 사이 바뀌었거나 확인할 수 없으면 스스로 푼다 — 웹훅은 우리 기록이 생기기 전이라 풀지 못한다.
-        # 풀지 못하면 예약된 그대로 돌려준다: «머지 대기» 로 기록돼야 다음 대상 변경 때 웹훅이 풀 수 있다.
-        # Disarm it ourselves when the base moved or can't be confirmed: the webhook ran before our record existed.
-        # If that fails, return it as armed, so the record lets a later base change cancel it.
-        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback="")
+        # 예약하는 사이 바뀌었으면 스스로 푼다 — 웹훅은 우리 기록이 생기기 전이라 풀지 못한다. 확인할 수 없거나 풀지
+        # 못하면 예약된 그대로 돌려준다: «머지 대기» 로 기록돼야 다음 대상 변경 때 웹훅이 풀 수 있다.
+        # Disarm it ourselves if the base moved meanwhile: the webhook ran before our record existed. If the base
+        # can't be confirmed, or disarming fails, return it as armed so the record lets a later base change cancel it.
+        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback=analysed_base)
         if _base_moved(repo_name, pr_number, analysed_base, live):
             if await disable_native_auto_merge(github_token, repo_name, pr_number):
-                return None if live else _BASE_UNREADABLE
+                return None
             logger.error("could not cancel GitHub auto-merge after a base change (repo=%s, pr=%d)",
                          sanitize_for_log(repo_name), pr_number)
     return outcome
@@ -141,8 +141,7 @@ def _base_moved(repo_name: str, pr_number: int, analysed_base: str, live: str) -
         return False
     logger.warning(
         "PR base changed since analysis — auto-merge 차단 (repo=%s, pr=%d, analyzed=%s, live=%s)",
-        sanitize_for_log(repo_name), pr_number, sanitize_for_log(analysed_base),
-        sanitize_for_log(live) or "<unreadable>",
+        sanitize_for_log(repo_name), pr_number, sanitize_for_log(analysed_base), sanitize_for_log(live),
     )
     return True
 

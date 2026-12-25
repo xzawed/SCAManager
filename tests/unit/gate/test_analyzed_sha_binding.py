@@ -631,7 +631,9 @@ async def test_a_retry_is_not_queued_once_the_analysis_was_replaced(stored, queu
 
 @pytest.mark.parametrize("retry_enabled", [True, False], ids=["retry", "legacy"])
 @pytest.mark.parametrize("path, later, disabled", [
-    (PATH_NATIVE_ENABLE, "release", True), (PATH_NATIVE_ENABLE, "main", False), (PATH_REST_FALLBACK, None, False),
+    (PATH_NATIVE_ENABLE, "release", True), (PATH_NATIVE_ENABLE, "main", False),
+    # 이미 머지된 것은 풀 예약이 없다 — 머지 기록이 남아야 한다 / already merged: nothing to disarm, keep the record
+    (PATH_REST_FALLBACK, "release", False),
 ])
 async def test_an_armed_merge_is_disarmed_when_the_base_changed_meanwhile(retry_enabled, path, later, disabled):
     """GitHub 에 예약하는 사이 대상이 바뀌면 스스로 푼다 — 웹훅은 우리 기록이 아직 없어 풀지 못했다."""
@@ -642,13 +644,23 @@ async def test_an_armed_merge_is_disarmed_when_the_base_changed_meanwhile(retry_
     assert seen["log"].call_count == int(not disabled), "풀린 예약을 «머지 대기» 로 기록하면 안 된다"
 
 
-async def test_an_armed_merge_is_disarmed_and_queued_when_the_base_cannot_be_confirmed():
-    """예약한 뒤 대상을 확인하지 못하면 예약을 남겨 두지 않는다 — 풀고 재시도로 넘긴다."""
+async def test_an_armed_merge_survives_a_failed_confirmation():
+    """확인 조회가 한 번 실패했다고 예약을 풀지 않는다 — 대상이 그대로인 PR 의 머지가 사라진다."""
     outcome = MergeOutcome(ok=True, reason=None, head_sha=_ANALYZED_SHA, path=PATH_NATIVE_ENABLE)
-    seen = await _merge_with({"pr_base_ref": "main"}, live=_lookup("main", None, None), outcome=outcome, ci="passed")
-    seen["disable"].assert_awaited_once()
-    seen["enqueue"].assert_awaited_once()
-    seen["log"].assert_not_called()
+    seen = await _merge_with({"pr_base_ref": "main"}, live=_lookup("main", None), outcome=outcome, ci="failed")
+    seen["disable"].assert_not_awaited()
+    seen["terminal"].assert_not_awaited()
+    assert seen["log"].call_args.kwargs["state"] == "enabled_pending_merge"
+
+
+@pytest.mark.parametrize("body", [{"base": None}, {}, ValueError("not json")])
+async def test_an_unusable_pr_answer_counts_as_an_unreadable_base(body):
+    """200 이어도 대상을 못 읽으면 조회 실패와 같다 — 예외가 새면 예약이 기록 없이 남는다."""
+    from src.gate import github_review
+    json = MagicMock(side_effect=body) if isinstance(body, Exception) else MagicMock(return_value=body)
+    client = MagicMock(get=AsyncMock(return_value=MagicMock(json=json)))
+    with patch.object(github_review, "get_http_client", return_value=client):
+        assert await github_review.get_pr_base_ref("tok", "owner/repo", 42, fallback="") == ""
 
 
 async def test_an_armed_merge_that_cannot_be_disarmed_is_still_recorded():
