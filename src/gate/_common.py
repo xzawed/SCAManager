@@ -12,6 +12,16 @@ from src.scorer.calculator import ScoreResult
 AI_REVIEW_FAILED_STATUSES = frozenset({"api_error", "parse_error"})
 
 
+def saw_only_part(result: dict | None) -> bool:
+    """변경의 일부만 보고 매긴 점수인가 — 정적 분석 미완료 또는 AI 리뷰의 diff 절단.
+
+    못 본 코드는 감점되지 않으므로 이 점수로 승인 · 머지하지 않는다. 기준 아래 점수는 그대로 믿는다.
+    Was the score made from only part of the change (incomplete static analysis or a truncated AI review)?
+    Unseen code costs no points, so such a score never approves or merges; a low one still stands.
+    """
+    return bool(result and (result.get("static_analysis_incomplete") or result.get("ai_review_truncated")))
+
+
 def ai_review_failed(result: dict) -> bool:
     """result_dict 의 ai_review_status 가 genuine 실패면 True (auto 차단 판정).
 

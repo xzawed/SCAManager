@@ -450,12 +450,12 @@ not dropped.
 
 ```mermaid
 flowchart TD
-    pr(["Analysis of a pull request"]) --> hold{"Static analysis incomplete,<br/>AI review failed or cut short,<br/>or the PR moved on?"}
+    pr(["Analysis of a pull request"]) --> hold{"AI review failed,<br/>or the PR moved on?"}
     hold -- "yes" --> stop(["Hold back — report only"])
     hold -- "no" --> mode{"Approve mode"}
     mode -- "disabled" --> report(["Report only"])
     mode -- "auto" --> th{"Score vs thresholds"}
-    th -- "at or above approve" --> approve["Approve<br/>(not from a fork)"]
+    th -- "at or above approve" --> approve["Approve<br/>(not from a fork or<br/>a partial result)"]
     th -- "below reject" --> changes["Request changes"]
     th -- "in between" --> leave["Leave it"]
     mode -- "semi-auto" --> tg["Telegram buttons —<br/>you decide"]
@@ -464,7 +464,9 @@ flowchart TD
     merge -- "no" --> nomerge(["No merge"])
 ```
 
-Some results never act on GitHub, whatever the score:
+Some results hold the gate back, whatever the score. The first row, and a diff too large to review whole, are
+partial results: they are never approved or merged automatically, but a score below the reject threshold still
+requests changes and a `semi-auto` request still goes out — both say that only part of the change was seen.
 
 | The gate holds back when… | Why |
 |---|---|
@@ -637,7 +639,7 @@ commit message, 👍/👎 buttons for telling the app whether the score was righ
 five-part breakdown, Claude's summary and suggestions, feedback per category, notes per file, and
 every static finding. A finding can be turned into a GitHub issue in one click.
 
-A score marked **incomplete** did not see every file, and the gate holds back on it. A score
+A score marked **incomplete** did not see every file, and the gate never approves or merges on it by itself. A score
 marked **unverified** never saw an AI review — no key, the feature off, or an empty diff — and
 the gate **still acts on it** against your thresholds, so a clean static run can reach 89 and be
 approved or merged without any AI review. Leave `auto` and squash-merge off until the AI review

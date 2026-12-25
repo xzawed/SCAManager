@@ -895,6 +895,8 @@
       "tg_repo_line": "Repo: `{repo}` — PR #{pr}",
       "tg_score_line": "Score: *{score}* ({grade})",
       "tg_reliability_warning": "⚠️ *Unverified or incomplete score* — review carefully before Approve/Reject.",
+      "partial_view": "⚠️ This score comes from only part of the change — please check the rest yourself.",
+      "tg_partial_no_merge": "Even if you approve, SCAManager will not merge this pull request automatically.",
       "tg_choose": "Please choose approve or reject.",
       "tg_btn_approve": "✅ Approve",
       "tg_btn_reject": "❌ Reject",
