@@ -504,6 +504,7 @@ async def test_get_pr_node_id_does_not_swallow_unrelated_runtime_error():
     ({"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": 1}}}}, True),
     ({"errors": [{"message": "Pull request is not in the correct state"}]}, False),
     ({"data": {"disablePullRequestAutoMerge": None}}, False),
+    ({"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": 1}}}, "errors": [{"message": "x"}]}, False),
 ])
 async def test_disable_reports_whether_github_confirmed(body, ok):
     """해제는 GitHub 이 확인했을 때만 성공이다 / only a confirmed response counts as disabled."""

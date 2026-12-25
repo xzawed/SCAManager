@@ -434,3 +434,21 @@ async def test_a_new_base_does_not_take_another_prs_row(
     assert (row.pr_number, row.score) == (10, 95)
     pr_files.assert_not_called()
     gate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("event, base", [("pull_request", "release"), ("push", None)])
+async def test_the_analysis_records_the_base_it_was_made_against(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, event, base
+):
+    """머지는 이 값과 지금 대상을 견준다 — 게이트가 받는 결과와 저장된 행에 같은 값이 있어야 한다."""
+    data = _event()
+    data["pull_request"]["base"] = {"ref": "release"}
+    if event == "push":
+        data = {"repository": {"full_name": "owner/testrepo"}, "after": "abc123",
+                "head_commit": {"id": "abc123", "message": "feat: x"}, "commits": []}
+    gate, _, _ = await _run(
+        sqlite_db, event, data, files=mock_files, score=mock_score_result, ai=mock_ai_result)
+    row = sqlite_db.query(Analysis).filter_by(commit_sha="abc123").one()
+    assert row.result.get("pr_base_ref") == base
+    if base:
+        assert gate.await_args.kwargs["result"]["pr_base_ref"] == base

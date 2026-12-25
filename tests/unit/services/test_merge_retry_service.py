@@ -1111,3 +1111,31 @@ async def test_worker_get_ci_status_safe_converts_empty_set_to_none():
     # 핵심 검증 — required_contexts 가 None 으로 전달되어야 함
     call_kwargs = mock_ci.call_args.kwargs
     assert call_kwargs.get("required_contexts") is None
+
+
+@pytest.mark.parametrize("analysed, live, status", [
+    ("main", "main", "succeeded"),
+    ("main", "release", "abandoned"),
+    (None, "release", "succeeded"),
+], ids=["same", "changed", "unknown"])
+async def test_a_retry_merges_only_into_the_base_it_was_analysed_against(db_session, analysed, live, status):
+    """head 가 같아도 대상 브랜치가 바뀌었으면 재시도하지 않는다 — 웹훅의 취소를 지나쳐 이미 집어 든 행도 여기서 멈춘다."""
+    row = _seed_queue_row(db_session)
+    if analysed:
+        db_session.get(Analysis, row.analysis_id).result = {"pr_base_ref": analysed}
+        db_session.commit()
+    patches = _standard_patches(pr_data={
+        "merged": False, "head": {"sha": "abc123"}, "base": {"ref": live}, "state": "open"})
+    with (
+        patches["token"], patches["repo_config"], patches["pr_data"], patches["merge_pr"] as mock_merge,
+        patches["ci"], patches["notify_succeeded"], patches["notify_terminal"], patches["notify_config"],
+        patches["log_attempt"] as log,
+    ):
+        mock_merge.return_value = (True, None, "abc123")
+        await process_pending_retries(db_session, only_ids=[row.id])
+    db_session.refresh(row)
+    assert row.status == status
+    assert mock_merge.await_count == int(status == "succeeded")
+    if status == "abandoned":
+        assert row.last_failure_reason == "base_changed"
+        assert (log.call_args.kwargs["success"], log.call_args.kwargs["reason"]) == (False, "base_changed")

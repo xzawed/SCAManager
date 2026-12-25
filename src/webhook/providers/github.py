@@ -140,11 +140,12 @@ def _owner_token(repo_name: str) -> str:
 
 
 async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
-    """우리가 GitHub 에 예약해 둔 자동 머지를 푼다 — 사람이 직접 켠 것은 건드리지 않는다.
+    """우리가 GitHub 에 예약했다고 기록한 자동 머지를 푼다 — 기록이 없으면 사람이 켠 것이라 건드리지 않는다.
 
+    사람이 켠 뒤 우리도 예약을 시도한 PR 은 우리 것으로 기록돼 있어 함께 풀린다.
     상태 전이는 GitHub 이 보내는 `auto_merge_disabled` 이벤트가 한다.
-    Cancel the native auto-merge we armed, never one a person enabled; GitHub's `auto_merge_disabled` event
-    then transitions the attempt's state.
+    Cancel the native auto-merge recorded as ours; without a record it is a person's and stays. One a person enabled
+    before we also tried is recorded as ours and goes too. GitHub's `auto_merge_disabled` event moves the state.
     """
     try:
         with SessionLocal() as db:

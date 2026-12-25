@@ -27,7 +27,7 @@ POST `src/webhook/providers/github.py::/webhooks/github.` → HMAC 검증 → `s
 3. head 리포 ≠ base 리포(fork)거나 조회가 실패하면 중단 — `src/gate/pr_origin.py::async def origin_blocks_merge`. auto 승인도 같다(봇이 낸 변경 요청만 걷고 사람 몫이라고 남긴다 — `src/gate/github_review.py::async def find_auto_rejections`) · 사람이 누른 Telegram 승인은 지나지 않는다 · 해제 스위치 없음
 4. 민감 경로 검사 `src/gate/engine.py::sensitive_paths_block_merge  #` — auth/·token·jwt·`webhook/validator.py` 등. 해제 `SENSITIVE_PATH_GUARD_DISABLED=1`
 5. 2차 LLM 검증 `src/gate/engine.py::verifier_blocks_merge  #` — `OPENAI_API_KEY` 설정 시에만. 해제 `MERGE_VERIFIER_DISABLED=1`
-6. 분석 SHA ≠ 현재 head 면 머지도 큐 등록도 안 한다
+6. 분석 SHA ≠ 현재 head 거나 대상 브랜치가 분석 때와 다르면(`src/gate/engine.py::async def _base_moved`) 머지도 큐 등록도 안 한다
 7. 실패는 `src/gate/merge_reasons.py` 태그로 분류 후 재시도 큐. 워커 60초(`src/scheduler.py::retry-pending-merges":`), `MERGE_RETRY_ENABLED=false` 면 즉시 머지 legacy
 
 ### 페이지 Claude 호출 (`src/services`)

@@ -96,6 +96,26 @@ async def run_gate_check(  # pylint: disable=too-many-positional-arguments
             )
 
 
+async def _base_moved(github_token: str, repo_name: str, pr_number: int, analysed_base: str | None) -> bool:
+    """PR 의 대상 브랜치가 분석한 뒤 바뀌었는가 — 지금 대상을 알 수 없어도 True(fail-closed).
+
+    GitHub 의 머지 요청에는 head 의 `sha` 같은 대상 결속이 없어 직접 견준다. 확인과 머지 사이의 틈은 남는다.
+    잃는 것은 없다 — 대상이 바뀐 `edited` 이벤트가 다시 분석해 스스로 게이트한다.
+    Did the PR's base change since the analysis? Unknown counts as changed. GitHub offers no base binding on merge,
+    so compare here; a small gap before the merge call remains. The `edited` event re-analyses and gates the PR.
+    """
+    if not analysed_base:
+        return False
+    live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback="")
+    if live == analysed_base:
+        return False
+    logger.warning(
+        "PR base changed since analysis — auto-merge 차단 (repo=%s, pr=%d, analyzed=%s, live=%s)",
+        sanitize_for_log(repo_name), pr_number, sanitize_for_log(analysed_base), sanitize_for_log(live) or "<unknown>",
+    )
+    return True
+
+
 async def _run_auto_merge(  # pylint: disable=too-many-arguments,too-many-locals
     config: RepoConfigData,
     github_token: str,
@@ -141,6 +161,9 @@ async def _run_auto_merge(  # pylint: disable=too-many-arguments,too-many-locals
         github_token=github_token, repo_name=repo_name, pr_number=pr_number,
         result=result or {}, score=score, merge_threshold=config.merge_threshold,
     ):
+        return
+    # 느린 검증자 뒤, 머지 바로 앞에서 본다 / after the slow verifier, right before the merge
+    if await _base_moved(github_token, repo_name, pr_number, (result or {}).get("pr_base_ref")):
         return
     with SessionLocal() as db:
         if not settings.merge_retry_enabled:

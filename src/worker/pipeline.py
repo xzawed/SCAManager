@@ -62,6 +62,9 @@ class _AnalysisSaveParams:  # pylint: disable=too-many-instance-attributes
     static_incomplete: bool = False
     # PR 의 대상 브랜치가 바뀌어 다시 하는 분석인가 / reanalysis because the PR's base branch changed
     base_changed: bool = False
+    # 분석을 시작할 때 PR 의 대상 브랜치 — 머지는 이것과 지금 대상을 견준다
+    # The PR's base branch when the analysis started; merging compares it with the live one
+    pr_base_ref: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +776,8 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
     # auto-merge; also persisted on the Analysis row for observability.
     if params.static_incomplete:
         result_dict["static_analysis_incomplete"] = True
+    if params.pr_base_ref:
+        result_dict["pr_base_ref"] = params.pr_base_ref
     ai = params.ai_review
     # AI genuine 실패(#25/#814) 시에만 score/grade NULL 저장 → 집계 오염 차단(쿼리 변경 0).
     # 입력-diff 절단은 NULL 제외(점수 유지)·예외(no_api_key/empty_diff)는 _persisted_score_is_unreliable 도크스트링 참조.
@@ -1241,6 +1246,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     author_login=_extract_author_login(event, data),
                     static_incomplete=static_timed_out,
                     base_changed=base_changed,
+                    pr_base_ref=((data.get("pull_request") or {}).get("base") or {}).get("ref"),
                 )
                 with SessionLocal() as db:
                     repo_config, analysis_id, result_dict = await _save_and_gate(db, save_params)

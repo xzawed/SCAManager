@@ -30,6 +30,7 @@ os.environ.setdefault("TELEGRAM_CHAT_ID", "-100123")
 os.environ.setdefault("ANTHROPIC_API_KEY", "")
 
 import httpx
+import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.config_manager.manager import RepoConfigData
@@ -518,3 +519,36 @@ async def test_enqueue_binds_analyzed_sha_when_merge_observes_drifted_head():
         # 🔴 값 단언: 큐는 analyzed_sha(A) 로 결속 — observed drifted B 가 아님
         mock_repo.enqueue_or_bump.assert_called_once()
         assert mock_repo.enqueue_or_bump.call_args.kwargs["commit_sha"] == _ANALYZED_SHA
+
+
+# ---------------------------------------------------------------------------
+# 대상 브랜치 결속 — head 가 같아도 대상이 바뀌면 그 점수로 머지하지 않는다
+# Base binding: the same head must not merge into a branch it was not analysed against.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("retry_enabled", [True, False], ids=["retry", "legacy"])
+@pytest.mark.parametrize("result, live, merges", [
+    ({"pr_base_ref": "main"}, "main", True),
+    ({"pr_base_ref": "main"}, "release", False),
+    # 지금 대상을 알 수 없으면 머지하지 않는다 / unknown live base: do not merge
+    ({"pr_base_ref": "main"}, "", False),
+    # 대상을 남기지 않던 예전 분석은 종전대로다 / older analyses carry no base: unchanged
+    ({}, "release", True), (None, "release", True),
+])
+async def test_a_changed_base_blocks_the_merge(retry_enabled, result, live, merges):
+    with patch("src.gate.engine.settings") as mock_settings, \
+         patch("src.gate.engine.SessionLocal", _mock_session_local(MagicMock())), \
+         patch("src.gate.engine.native_enable_with_path", new_callable=AsyncMock) as mock_merge, \
+         patch("src.gate.engine.get_pr_mergeable_state", AsyncMock(return_value=("clean", _ANALYZED_SHA))), \
+         patch("src.gate.engine.get_pr_base_ref", AsyncMock(return_value=live)), \
+         patch("src.gate.engine.merge_retry_repo") as mock_queue, \
+         patch("src.gate.engine.log_merge_attempt"):
+        mock_settings.merge_retry_enabled = retry_enabled
+        mock_settings.telegram_chat_id = "-100123"
+        mock_merge.return_value = MergeOutcome(
+            ok=True, reason=None, head_sha=_ANALYZED_SHA, path=PATH_REST_FALLBACK)
+        await _run_auto_merge(
+            _config(), "tok", "owner/repo", 42, 95, analysis_id=1, result=result, analyzed_sha=_ANALYZED_SHA)
+    assert mock_merge.await_count == int(merges)
+    mock_queue.enqueue_or_bump.assert_not_called()
