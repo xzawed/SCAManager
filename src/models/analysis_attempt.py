@@ -57,8 +57,8 @@ class AnalysisAttempt(Base):
     )
     commit_sha = Column(String, nullable=False)
     pr_number = Column(Integer, nullable=True)
-    # "push" | "pull_request" — orphan 분류 시 어느 이벤트가 소실됐는지 식별.
-    # "push" | "pull_request" — identifies which event was lost when triaging orphans.
+    # "push" | "pull_request" | `analysis_attempt_repo.BASE_CHANGE_EVENT` — 어느 실행의 흔적인지. 그 실행을 대신할 수
+    # 있는 실행만 지운다(`_covered_by`). / Which run left it; only a run that covers it may clear it.
     event = Column(String(32), nullable=True)
     # server_default 의무 — raw-SQL INSERT 가 컬럼을 생략해도 NOT NULL 위반이 안 나게 (db.md).
     # index=True 는 orphan 조회(`started_at < cutoff`) 전용 — 이 테이블의 유일한 스캔 패턴

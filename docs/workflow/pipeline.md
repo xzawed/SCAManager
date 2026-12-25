@@ -4,7 +4,7 @@
 
 1. 메타 추출(`::def _extract_event_metadata`). sha 가 비었거나 all-zeros 면 슬롯 없이 반환(`::def _is_blank_sha`).
 2. repo 등록 + sha 중복 판정(`::def _ensure_repo`). 중복이면 흔적만 지운다(`::def _clear_trace_of_analyzed_commit`). 이벤트보다 좁게 본 행 — CLI 훅 행, PR 이벤트가 만난 push 행, 대상 브랜치가 바뀐(`::def is_base_change`) 그 PR 의 행 — 은 중복이 아니라 제자리 교체 대상(`::def _yields_to`).
-3. `_begin_attempt`(`::_begin_attempt(_review_repo_id`) 는 비싼 작업 **앞**, `_finish_attempt`(`::def _finish_attempt`) 는 정상 종료에서만.
+3. `_begin_attempt`(`::_begin_attempt(_review_repo_id`) 는 비싼 작업 **앞**, `_finish_attempt`(`::def _finish_attempt`) 는 정상 종료에서만 — 이 실행이 대신하는 흔적만 지운다(`src/repositories/analysis_attempt_repo.py::def _covered_by`).
 4. 파일 수집(`::def _collect_files`) — 동기 I/O 는 `asyncio.to_thread` offload.
 5. 병렬 실행(`::asyncio.gather(*`) — `_run_static_with_timeout` + `review_code`.
    - 정적: 파일별 순차, deadline(`::PIPELINE_ANALYSIS_TIMEOUT =`), 도구당(`src/constants.py::STATIC_ANALYSIS_TIMEOUT`). 초과 시 완료분 보존 + `incomplete`.

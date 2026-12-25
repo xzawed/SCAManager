@@ -7,11 +7,35 @@ Purpose: pipeline loss detection. See `src/models/analysis_attempt.py` for backg
 """
 from datetime import datetime, timedelta
 
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.models.analysis_attempt import AnalysisAttempt
 from src.shared.time_utils import now_naive_utc
+
+
+# 대상 브랜치가 바뀐 PR 의 재분석이 흔적에 적는 이벤트 이름 — 옛 대상의 분석과 가른다.
+# The event name a base-changed PR re-analysis writes, telling it apart from the run for the old base.
+BASE_CHANGE_EVENT = "pull_request:base"
+
+
+def _covered_by(repo_id: int, commit_sha: str, pr_number: int | None, event: str | None):
+    """이 실행의 분석이 대신하는 흔적의 조건 — 그런 흔적만 넘겨받고 지운다.
+
+    한 커밋의 실행들이 흔적 한 행을 나눠 쓴다. push 는 PR 전체를 보지 않고, 옛 대상 브랜치의 분석은 새 대상의 판정이
+    아니다. 그런 실행이 더 본 실행의 흔적을 지우면 그 실행이 사라져도 고아 정리가 못 찾는다.
+    push → push 흔적만 · PR → push 와 그 PR 의 흔적 · 대상이 바뀐 PR → 그 PR 의 어떤 흔적이든. 다른 PR 의 것은 아니다.
+    Rows this run's analysis stands in for; only those may be taken over or cleared. Runs of one commit share a
+    row: a push does not cover a PR, and a run for the old base is no verdict on the new one.
+    """
+    covered = AnalysisAttempt.pr_number.is_(None)
+    if pr_number is not None:
+        same_pr = AnalysisAttempt.pr_number == pr_number
+        if event != BASE_CHANGE_EVENT:
+            same_pr = and_(same_pr, AnalysisAttempt.event.is_distinct_from(BASE_CHANGE_EVENT))
+        covered = or_(covered, same_pr)
+    return and_(AnalysisAttempt.repo_id == repo_id, AnalysisAttempt.commit_sha == commit_sha, covered)
 
 
 def _now_naive() -> datetime:
@@ -64,10 +88,14 @@ def begin_attempt(
         return False
 
 
-def restart_attempt(db: Session, *, repo_id: int, commit_sha: str) -> int:
-    """이미 있는 흔적의 시작 시각을 지금으로 — 고친 행 수.
+def restart_attempt(
+    db: Session, *, repo_id: int, commit_sha: str, pr_number: int | None, event: str | None,
+) -> int:
+    """이미 있는 흔적을 이 실행의 것으로 넘겨받고 시작 시각을 지금으로 — 고친 행 수.
 
-    Restart an existing breadcrumb's clock; returns the number of rows updated.
+    더 본 실행의 흔적(`_covered_by` 밖)은 건드리지 않는다 — 그 실행의 이름도 시계도 그대로 둔다.
+    Take over an existing breadcrumb and restart its clock; returns the number of rows updated. A breadcrumb of
+    a run that sees more (outside `_covered_by`) keeps its owner and its clock.
 
     슬롯 대기 전에 남긴 흔적은 대기 시간까지 «시작 뒤 경과» 로 센다 — 본문이 시작할 때 다시 잡아야 긴 대기 뒤
     정상 분석이 고아 판정 기준(`find_orphaned`)을 넘지 않는다.
@@ -75,24 +103,26 @@ def restart_attempt(db: Session, *, repo_id: int, commit_sha: str) -> int:
     """
     updated = (
         db.query(AnalysisAttempt)
-        .filter(AnalysisAttempt.repo_id == repo_id, AnalysisAttempt.commit_sha == commit_sha)
-        .update({AnalysisAttempt.started_at: _now_naive()}, synchronize_session=False)
+        .filter(_covered_by(repo_id, commit_sha, pr_number, event))
+        .update({AnalysisAttempt.started_at: _now_naive(), AnalysisAttempt.pr_number: pr_number,
+                 AnalysisAttempt.event: event}, synchronize_session=False)
     )
     db.commit()
     return updated
 
 
-def finish_attempt(db: Session, *, repo_id: int, commit_sha: str) -> None:
-    """분석 흔적을 지운다 — 정상 종료 신호. 행이 없으면 no-op (멱등).
+def finish_attempt(
+    db: Session, *, repo_id: int, commit_sha: str, pr_number: int | None, event: str | None,
+) -> None:
+    """이 실행이 대신하는 흔적을 지운다(`_covered_by`) — 정상 종료 신호. 행이 없으면 no-op (멱등).
 
-    Delete the attempt breadcrumb — the normal-completion signal. No-op if absent (idempotent).
+    Delete the breadcrumb this run covers (`_covered_by`) — the normal-completion signal. No-op if absent.
 
     🔴 실패·크래시 경로에서는 **호출하지 말 것.** 남은 행이 곧 소실 증거다.
     🔴 Never call this on a failure/crash path — the surviving row is the evidence of loss.
     """
-    db.query(AnalysisAttempt).filter_by(
-        repo_id=repo_id, commit_sha=commit_sha,
-    ).delete(synchronize_session=False)
+    db.query(AnalysisAttempt).filter(
+        _covered_by(repo_id, commit_sha, pr_number, event)).delete(synchronize_session=False)
     db.commit()
 
 

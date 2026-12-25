@@ -375,7 +375,8 @@ async def test_duplicate_sha_never_begins_attempt(pipeline_deps):
     # Confirm the early return really happened — no file collection at all
     pipeline_deps["push"].assert_not_called()
     begin.assert_not_called()
-    finish.assert_called_once_with(pipeline_deps["db"], repo_id=1, commit_sha="abc123def456")
+    finish.assert_called_once_with(
+        pipeline_deps["db"], repo_id=1, commit_sha="abc123def456", pr_number=None, event="push")
 
 
 async def test_blank_sha_never_begins_attempt(pipeline_deps):
