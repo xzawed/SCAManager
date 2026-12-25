@@ -109,7 +109,9 @@ def _format_line(line: str, flavor: str) -> str:
         return line
     plain = line.lstrip("> ").strip().replace("**", "")
     if flavor == "html":
-        return f"⚠️ {escape(plain.lstrip('⚠️').strip())}"
+        # 안내(ℹ️)는 자기 아이콘을 그대로 둔다 — 경고 아이콘을 덧붙이면 둘이 겹친다.
+        # A notice keeps its own ℹ️; prefixing the warning sign would show both.
+        return escape(plain) if plain.startswith("ℹ️") else f"⚠️ {escape(plain.lstrip('⚠️').strip())}"
     # plain / slack
     return plain
 

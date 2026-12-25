@@ -32,7 +32,11 @@ DIRECTIVES: dict[str, tuple[frozenset[str], str]] = {
     "yamllint": (frozenset({"yaml"}), r"#\s*yamllint\s+disable"),
     "hadolint": (frozenset({"dockerfile"}), r"#\s*hadolint\s+(?:global\s+)?ignore\s*="),
     "tflint": (frozenset({"terraform"}), r"(?:#|//|/\*)\s*tflint-ignore"),
-    "ktlint": (frozenset({"kotlin"}), r"(?://|/\*)\s*ktlint-disable|@(?:file:)?Suppress\([^)]*\bktlint\b"),
+    "ktlint": (
+        frozenset({"kotlin"}),
+        # 주석이 인용한 어노테이션은 억제가 아니다 / an annotation quoted in a comment suppresses nothing
+        r"(?://|/\*)\s*ktlint-disable|^(?!\s*\*)(?:(?!//|/\*).)*?@(?:file:)?Suppress\([^)]*\bktlint\b",
+    ),
     "phpstan": (frozenset({"php"}), r"(?:#|//|/?\*).*?@phpstan-ignore"),
     "stylelint": (frozenset({"css"}), r"(?://|/\*)\s*stylelint-disable"),
     "swiftlint": (frozenset({"swift"}), r"//\s*swiftlint:disable"),
@@ -48,8 +52,19 @@ _BY_LANGUAGE: dict[str, re.Pattern[str]] = {
 }
 
 # 언어별 시험 파일 규칙이 없는 언어(C · Swift 등)도 있어, 경로의 낱말로도 거른다 — `Tests/a.swift` · `tests.py` · `X.Tests.ps1`.
-# Some languages have no test-file rule, so a test word in the path counts too.
-_TEST_PATH = re.compile(r"(?:^|[./_-])(?:tests?|specs?|e2e|cypress)(?:[./_-]|$)", re.IGNORECASE)
+# 붙여 쓴 이름(`FooTests.cs` · `MyAppTests/`)은 대문자로 가른다.
+# Some languages have no test-file rule, so a test word in the path counts too; joined names split at the capital.
+_TEST_PATH = re.compile(r"(?:^|[./_-])(?i:tests?|e2e|cypress)(?:[./_-]|$)|[a-z0-9]Tests?(?:[./]|$)")
+# `spec` 은 이 언어들에서만 시험이다 — YAML · protobuf 의 spec 은 API 명세다.
+# `spec` means a test only in these languages; in YAML or protobuf it is an API specification.
+_SPEC_PATH = re.compile(r"(?:^|[./_-])(?i:specs?)(?:[./_-]|$)|[a-z0-9]Specs?(?:[./]|$)")
+_SPEC_IS_TEST = frozenset({"ruby", "javascript", "typescript", "kotlin", "scala", "swift", "csharp", "php"})
+
+
+def _is_test_path(filename: str, language: str) -> bool:
+    if is_test_file(filename, language) or _TEST_PATH.search(filename):
+        return True
+    return language in _SPEC_IS_TEST and _SPEC_PATH.search(filename) is not None
 
 
 def count_added_suppressions(files: list) -> int:
@@ -61,7 +76,7 @@ def count_added_suppressions(files: list) -> int:
     for changed in files:
         language = detect_language(changed.filename, changed.content or "")
         pattern = _BY_LANGUAGE.get(language)
-        if pattern is None or is_test_file(changed.filename, language) or _TEST_PATH.search(changed.filename):
+        if pattern is None or _is_test_path(changed.filename, language):
             continue
         total += sum(
             1 for line in (changed.patch or "").splitlines()

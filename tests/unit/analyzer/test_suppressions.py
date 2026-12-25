@@ -150,3 +150,46 @@ def test_the_machine_payload_does_not_change():
     """🔴 억제 표시는 점수를 못 믿을 까닭이 아니다 — 웹훅 · n8n 의 신뢰도 값은 그대로다."""
     assert reliability_payload({"static_suppressions_added": 3}) == {
         "score_unreliable": False, "reliability_reasons": []}
+
+
+@pytest.mark.parametrize(("name", "line"), [
+    ("MyAppTests/Foo.swift", "// swiftlint:disable all"),
+    ("src/FooTests.cs", "// nosemgrep"),
+    ("app/src/FooTest.kt", "// ktlint-disable"),
+    ("core/FooSpec.scala", "// nosemgrep"),
+])
+def test_camel_case_test_files_are_not_counted(name, line):
+    """Swift · C# · Kotlin · Scala 의 시험 이름은 구분자 없이 붙는다."""
+    assert count_added_suppressions([_file(name, "+" + line)]) == 0
+
+
+@pytest.mark.parametrize(("name", "line"), [
+    ("spec/openapi.yaml", "# yamllint disable-line"),
+    ("api-spec.yml", "# yamllint disable-line"),
+    ("spec/api.proto", "// buf:lint:ignore RPC_NAME"),
+    ("src/Contests.cs", "// nosemgrep"),
+    ("src/Latest.swift", "// swiftlint:disable all"),
+])
+def test_a_specification_or_a_lookalike_name_is_not_a_test(name, line):
+    """`spec` 은 YAML · protobuf 에서 API 명세다. 낱말 속 test 도 시험이 아니다."""
+    assert count_added_suppressions([_file(name, "+" + line)]) == 1
+
+
+@pytest.mark.parametrize(("line", "count"), [
+    ('@Suppress("ktlint:standard:no-wildcard-imports")', 1),
+    ('@file:Suppress("ktlint")', 1),
+    ('    @Volatile @Suppress("ktlint:standard:x") var a = 1', 1),
+    ('// 예전에는 @Suppress("ktlint:standard:x") 를 붙였다', 0),
+    (' * 쓰는 법: @Suppress("ktlint:standard:x")', 0),
+    ('/* @Suppress("ktlint:standard:x") */', 0),
+])
+def test_a_kotlin_annotation_quoted_in_a_comment_is_not_a_directive(line, count):
+    assert count_added_suppressions([_file("a.kt", "+" + line)]) == count
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_the_html_notice_carries_one_icon(language):
+    """텔레그램 · 이메일에서 안내가 «⚠️ ℹ️» 로 겹쳐 경고처럼 보이지 않는다."""
+    result = {"static_suppressions_added": 3, "static_uncovered_languages": ["dart"]}
+    lines = unreliable_score_warning_lines(result, language, flavor="html")
+    assert [line[0] for line in lines] == ["ℹ", "ℹ"] and not any("⚠" in line for line in lines)
