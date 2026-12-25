@@ -155,8 +155,12 @@ def _semgrep_argv_lists() -> list[tuple[str, list]]:
 # no path-filter flags, the target is our own temp file, no `--trace` or `mcp`. Re-check every exception before changing it.
 _SEMGREP_CALL_SHAPE = [
     "semgrep", "scan", "f'--config={rules_config()}'", "--json", "--metrics=off", "--disable-version-check",
-    "--timeout", "str(STATIC_ANALYSIS_TIMEOUT)", "ctx.tmp_path",
+    "--timeout", "str(STATIC_ANALYSIS_TIMEOUT)", "*options", "*targets",
 ]
+
+# 위 꼴의 `*targets` · `*options` 에 실제로 넘기는 것 — 여기를 안 재면 `--include` 가 가려진 채 들어온다.
+# What the call sites actually pass for `*targets` and `*options`; unpinned, `--include` could slip in unseen.
+_SCAN_CALLS = [["[ctx.tmp_path]"], ["list(targets)", "'--jobs'", "'2'"]]
 
 
 def test_the_semgrep_exception_premises_still_hold():
@@ -178,6 +182,29 @@ def test_the_semgrep_exception_premises_still_hold():
             f"{where}: semgrep 호출 꼴이 바뀌었다 — scripts/semgrep_audit.py 의 예외 전제를 다시 보고 고정값을 고친다\n"
             f"  지금 {shape}\n  고정 {_SEMGREP_CALL_SHAPE}"
         )
+
+
+def _scan_call_args(source: str) -> list[list[str]]:
+    """`_scan` 을 이름으로 쓴 자리마다 넘긴 인자(식의 글자) — 부르지 않고 넘겨 쓴 자리는 빈 목록이라 고정값과 어긋난다."""
+    tree = ast.parse(source)
+    calls = {id(n.func): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return sorted(
+        [ast.unparse(a) for a in calls[id(n)].args] + [ast.unparse(k) for k in calls[id(n)].keywords]
+        if id(n) in calls else []
+        for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "_scan"
+    )
+
+
+def test_what_the_scan_helper_is_given_is_pinned_too():
+    """🔴 호출 꼴의 `*options` 는 인자를 가린다 — 경로 필터 인자나 원래 파일 이름이 들어오면 여기서 걸린다."""
+    source = (_ROOT / "src" / "analyzer" / "io" / "tools" / "semgrep.py").read_text(encoding="utf-8")
+    assert _scan_call_args(source) == _SCAN_CALLS, "scripts/semgrep_audit.py 의 예외 전제를 다시 보고 고정값을 고친다"
+
+
+def test_the_scan_call_reader_sees_an_added_flag_and_a_passed_around_helper():
+    """두 심음 — 인자가 늘면 드러나고, 부르지 않고 넘기면 빈 목록으로 드러난다."""
+    assert _scan_call_args("_scan(t, '--include', x)") == [["t", "'--include'", "x"]]
+    assert _scan_call_args("run = _scan") == [[]]
 
 
 # 룰 경로 패턴을 읽는 폴더 — 옮겨지면 아래 시험이 «하나도 못 읽었다» 로 red 다
