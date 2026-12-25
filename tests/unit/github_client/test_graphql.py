@@ -498,3 +498,24 @@ async def test_get_pr_node_id_does_not_swallow_unrelated_runtime_error():
     with patch("src.github_client.graphql.get_http_client", return_value=mock_client):
         with pytest.raises(RuntimeError, match="우리 코드 버그"):
             await get_pr_node_id(TOKEN, REPO, 7)
+
+
+@pytest.mark.parametrize(("body", "ok"), [
+    ({"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": 1}}}}, True),
+    ({"errors": [{"message": "Pull request is not in the correct state"}]}, False),
+    ({"data": {"disablePullRequestAutoMerge": None}}, False),
+])
+async def test_disable_reports_whether_github_confirmed(body, ok):
+    """해제는 GitHub 이 확인했을 때만 성공이다 / only a confirmed response counts as disabled."""
+    from src.github_client import graphql
+
+    with patch.object(graphql, "graphql_request", new=AsyncMock(return_value=body)) as request:
+        assert await graphql.disable_pull_request_auto_merge("t", "PR_x") is ok
+    assert request.await_args.args[2] == {"pullRequestId": "PR_x"}
+
+
+async def test_disable_survives_a_network_failure():
+    from src.github_client import graphql
+
+    with patch.object(graphql, "graphql_request", new=AsyncMock(side_effect=httpx.ConnectError("x"))):
+        assert await graphql.disable_pull_request_auto_merge("t", "PR_x") is False

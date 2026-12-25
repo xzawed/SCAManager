@@ -47,6 +47,7 @@ DEFERRED = "deferred"
 ALREADY_MERGED = "already_merged"
 # force-push 로 커밋 SHA 변경됨 / Commit SHA changed due to force-push
 SHA_DRIFT = "sha_drift"
+BASE_CHANGED = "base_changed"
 
 # 민감 경로(인증·마이그레이션·CI 워크플로) 포함 → 사람 검토 전까지 자동 머지 보류 (B6-a).
 # Sensitive paths present → hold auto-merge until a human reviews (B6-a).

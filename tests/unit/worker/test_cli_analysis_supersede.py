@@ -120,7 +120,7 @@ def test_claim_and_supersede_replaces_row_in_place(db_session):
     original_id = cli.id
 
     params = SimpleNamespace(
-        commit_sha="sha_x", commit_message="full analysis", pr_number=7,
+        commit_sha="sha_x", commit_message="full analysis", pr_number=7, base_changed=False,
         score_result=SimpleNamespace(total=42, grade="D"), author_login="dev",
         ai_review=SimpleNamespace(used_model="m", input_tokens=1, output_tokens=2),
     )
@@ -152,7 +152,7 @@ def test_claim_returns_none_when_row_already_superseded(db_session):
     db_session.commit()
 
     params = SimpleNamespace(
-        commit_sha="sha_y", commit_message="m", pr_number=7,
+        commit_sha="sha_y", commit_message="m", pr_number=7, base_changed=False,
         score_result=SimpleNamespace(total=1, grade="F"), author_login=None,
         ai_review=SimpleNamespace(used_model=None, input_tokens=None, output_tokens=None),
     )
@@ -214,7 +214,7 @@ def test_loser_gets_none_when_winner_committed_in_another_session(tmp_path):
     winner.close()
 
     params = SimpleNamespace(
-        commit_sha="sha_race", commit_message="m", pr_number=7,
+        commit_sha="sha_race", commit_message="m", pr_number=7, base_changed=False,
         score_result=SimpleNamespace(total=1, grade="F"), author_login=None,
         ai_review=SimpleNamespace(used_model=None, input_tokens=None, output_tokens=None),
     )
@@ -264,7 +264,7 @@ def test_claim_uses_row_lock_and_fresh_read(monkeypatch):
     db.query.return_value = chain
 
     params = SimpleNamespace(
-        commit_sha="sha_lock", commit_message="m", pr_number=1,
+        commit_sha="sha_lock", commit_message="m", pr_number=1, base_changed=False,
         score_result=SimpleNamespace(total=1, grade="F"), author_login=None,
         ai_review=SimpleNamespace(used_model=None, input_tokens=None, output_tokens=None),
     )

@@ -4,7 +4,7 @@ webhook → state 전이 (mark_actually_merged / mark_disabled_externally) 검�
 """
 # pylint: disable=redefined-outer-name,import-outside-toplevel
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import BackgroundTasks
@@ -237,3 +237,47 @@ async def test_handle_auto_merge_disabled_isolates_db_failure():
         result = await _handle_auto_merge_disabled_event(data)
 
     assert result["status"] == "ignored"
+
+
+# ── 대상 브랜치 변경 / base change ───────────────────────────────────────────
+
+
+def _edited(changes):
+    return {
+        "action": "edited", "changes": changes, "number": 42,
+        "repository": {"full_name": "owner/repo"},
+        "pull_request": {"number": 42, "title": "t", "head": {"sha": "a" * 40}, "base": {"ref": "release"}},
+    }
+
+
+async def test_only_a_base_change_among_edits_is_analyzed():
+    """제목 · 본문만 고친 `edited` 는 무시한다 — 고칠 때마다 AI 리뷰가 돌면 안 된다."""
+    from src.webhook.providers import github as gh
+
+    with patch.object(gh.merge_retry_repo, "abandon_stale_for_pr", return_value=0) as abandon, \
+            patch.object(gh, "SessionLocal"):
+        tasks = BackgroundTasks()
+        assert await gh._preprocess_pull_request(_edited({"title": {"from": "x"}}), tasks) == {"status": "ignored"}
+        assert (tasks.tasks, abandon.call_count) == ([], 0)
+
+        assert await gh._preprocess_pull_request(_edited({"base": {"ref": {"from": "main"}}}), tasks) is None
+    # 예전 점수로 기다리던 머지를 재분석보다 먼저 취소한다 / the waiting merge is cancelled before reanalysis
+    assert abandon.call_args.kwargs["current_sha"] is None
+    assert [t.func for t in tasks.tasks] == [gh._cancel_native_auto_merge]
+
+
+@pytest.mark.parametrize(("state", "cancelled"), [
+    ("enabled_pending_merge", True), ("disabled_externally", False), (None, False),
+], ids=["우리가 예약함", "이미 풀림", "예약한 적 없음"])
+async def test_native_auto_merge_is_cancelled_only_when_we_armed_it(state, cancelled):
+    """GitHub 에 걸어 둔 자동 머지는 우리가 건 것만 푼다 — 사람이 직접 켠 것은 건드리지 않는다."""
+    from src.webhook.providers import github as gh
+
+    attempt = MagicMock(state=state) if state else None
+    with patch.object(gh, "SessionLocal"), \
+            patch.object(gh.merge_attempt_repo, "find_latest_for_pr", return_value=attempt), \
+            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "get_pr_node_id", new=AsyncMock(return_value="PR_x")), \
+            patch.object(gh, "disable_pull_request_auto_merge", new=AsyncMock(return_value=True)) as disable:
+        await gh._cancel_native_auto_merge("owner/repo", 42)
+    assert disable.await_count == int(cancelled)

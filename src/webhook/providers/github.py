@@ -19,6 +19,9 @@ from src.config import settings
 from src.config_manager.manager import get_repo_config
 from src.constants import HANDLED_EVENTS, PR_HANDLED_ACTIONS
 from src.database import WorkerSessionLocal as SessionLocal
+from src.gate._merge_attempt_states import ENABLED_PENDING_MERGE
+from src.gate.merge_reasons import BASE_CHANGED, SHA_DRIFT
+from src.github_client.graphql import disable_pull_request_auto_merge, get_pr_node_id
 from src.github_client.issues import close_issue
 from src.notifier.n8n import notify_n8n_issue
 from src.repositories import merge_attempt_repo, merge_retry_repo, repository_repo
@@ -33,7 +36,7 @@ from src.webhook.loop_guard import (
     is_whitelisted_bot,
 )
 from src.webhook.validator import verify_github_signature
-from src.worker.pipeline import run_analysis_pipeline
+from src.worker.pipeline import is_base_change, run_analysis_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -121,13 +124,9 @@ async def _handle_merged_pr_event(data: dict, background_tasks: BackgroundTasks)
     return {"status": "accepted"}
 
 
-async def _close_referenced_issues(repo_name: str, numbers: list[int]) -> None:
-    """백그라운드 이슈 close — `Closes #N` 참조 이슈를 순차 close (webhook 응답 비차단).
-    Guarded background issue-close; runs the sequential GitHub close calls off the response path.
-
-    🔴 예외는 여기서 좁게 흡수해 ASGI 밖으로 전파시키지 않는다 — 무가드 BackgroundTask 예외는
-    응답 송신 후 uvicorn 이 트레이스백으로 로깅한다(`_notify_n8n_issue_guarded` 동일 원칙).
-    Guarded so a background failure never escapes to the ASGI layer.
+def _owner_token(repo_name: str) -> str:
+    """리포 소유자의 토큰 — 없거나 조회에 실패하면 전역 토큰.
+    The repo owner's token, or the global one when absent or the lookup fails.
     """
     token: str | None = None
     try:
@@ -136,12 +135,44 @@ async def _close_referenced_issues(repo_name: str, numbers: list[int]) -> None:
             if repo and repo.owner:
                 token = repo.owner.plaintext_token
     except (SQLAlchemyError, KeyError, AttributeError) as exc:
-        logger.warning(
-            "merged-pr issue close: repo lookup failed for %s: %s",
-            sanitize_for_log(repo_name), exc,
+        logger.warning("owner token lookup failed for %s: %s", sanitize_for_log(repo_name), exc)
+    return token or settings.github_token
+
+
+async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
+    """우리가 GitHub 에 예약해 둔 자동 머지를 푼다 — 사람이 직접 켠 것은 건드리지 않는다.
+
+    상태 전이는 GitHub 이 보내는 `auto_merge_disabled` 이벤트가 한다.
+    Cancel the native auto-merge we armed, never one a person enabled; GitHub's `auto_merge_disabled` event
+    then transitions the attempt's state.
+    """
+    try:
+        with SessionLocal() as db:
+            latest = merge_attempt_repo.find_latest_for_pr(db, repo_name, pr_number)
+            armed = latest is not None and latest.state == ENABLED_PENDING_MERGE
+    except SQLAlchemyError as exc:
+        logger.warning("base change: merge attempt lookup failed (pr=%d): %s", pr_number, type(exc).__name__)
+        return
+    if not armed:
+        return
+    token = _owner_token(repo_name)
+    node_id = await get_pr_node_id(token, repo_name, pr_number)
+    if node_id is None or not await disable_pull_request_auto_merge(token, node_id):
+        logger.error(
+            "base change: could not cancel GitHub auto-merge (repo=%s, pr=%d) — it may merge on the old score",
+            sanitize_for_log(repo_name), pr_number,
         )
 
-    token = token or settings.github_token
+
+async def _close_referenced_issues(repo_name: str, numbers: list[int]) -> None:
+    """백그라운드 이슈 close — `Closes #N` 참조 이슈를 순차 close (webhook 응답 비차단).
+    Guarded background issue-close; runs the sequential GitHub close calls off the response path.
+
+    🔴 예외는 여기서 좁게 흡수해 ASGI 밖으로 전파시키지 않는다 — 무가드 BackgroundTask 예외는
+    응답 송신 후 uvicorn 이 트레이스백으로 로깅한다(`_notify_n8n_issue_guarded` 동일 원칙).
+    Guarded so a background failure never escapes to the ASGI layer.
+    """
+    token = _owner_token(repo_name)
     if not token:
         logger.info(
             "merged-pr issue close: no token available for %s — skipped",
@@ -451,17 +482,31 @@ async def _preprocess_pull_request(
     # Force-push guard: abandon stale pending rows on synchronize
     if action == "synchronize":
         await _handle_pr_synchronize(data)
+    if action == "edited":
+        if not is_base_change(data):
+            return {"status": "ignored"}
+        # 대상이 바뀌면 예전 점수로 기다리던 머지는 모두 무효다 — 재분석보다 먼저 취소한다
+        # A new base voids every merge waiting on the old score; cancel before reanalysis
+        await _handle_pr_synchronize(data, base_changed=True)
+        pr_number = (data.get("pull_request") or {}).get("number")
+        if isinstance(pr_number, int):
+            background_tasks.add_task(
+                _cancel_native_auto_merge, (data.get("repository") or {}).get("full_name", ""), pr_number)
     # 이하 _loop_guard_check / _run_pipeline 으로 fall-through
     # Fall through to _loop_guard_check / _run_pipeline below
     return None
 
 
-async def _handle_pr_synchronize(data: dict) -> None:  # NOSONAR python:S7503 — caller awaits for uniform interface
+async def _handle_pr_synchronize(  # NOSONAR python:S7503 — caller awaits for uniform interface
+    data: dict, *, base_changed: bool = False,
+) -> None:
     """pull_request.synchronize 이벤트 시 이전 SHA의 pending 재시도 행을 포기 처리한다.
     On pull_request.synchronize, abandon pending retry rows with the old SHA.
 
     force-push 감지 — 새 SHA로 교체됐으므로 구 SHA의 재시도는 의미 없음.
     Force-push guard — old-SHA retries are no longer relevant after head changed.
+
+    base_changed=True 면 지금 SHA 의 재시도까지 모두 포기한다 / also drops the current SHA's rows.
     """
     repo_full_name = data.get("repository", {}).get("full_name", "")
     safe_repo_full_name = sanitize_for_log(repo_full_name)
@@ -482,11 +527,13 @@ async def _handle_pr_synchronize(data: dict) -> None:  # NOSONAR python:S7503 �
                 db,
                 repo_full_name=repo_full_name,
                 pr_number=safe_pr_number,
-                current_sha=new_sha,
+                current_sha=None if base_changed else new_sha,
+                reason=BASE_CHANGED if base_changed else SHA_DRIFT,
             )
             if count:
                 logger.info(
-                    "synchronize: abandoned %d stale retry rows for pr=%d repo=%s",
+                    "%s: abandoned %d stale retry rows for pr=%d repo=%s",
+                    "base change" if base_changed else "synchronize",
                     count, safe_pr_number, safe_repo_full_name,
                 )
     except (SQLAlchemyError, KeyError, AttributeError) as exc:

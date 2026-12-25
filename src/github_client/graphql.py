@@ -195,6 +195,27 @@ mutation EnableAutoMerge(
 """
 
 
+_DISABLE_AUTO_MERGE_MUTATION = """
+mutation DisableAutoMerge($pullRequestId: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId}) {
+    pullRequest { number }
+  }
+}
+"""
+
+
+async def disable_pull_request_auto_merge(token: str, pr_node_id: str) -> bool:
+    """GitHub 에 예약해 둔 자동 머지를 푼다 — GitHub 이 확인했을 때만 True.
+    Cancel GitHub's native auto-merge; True only when GitHub confirmed it.
+    """
+    try:
+        response = await graphql_request(token, _DISABLE_AUTO_MERGE_MUTATION, {"pullRequestId": pr_node_id})
+    except HTTPX_SEND_ERRORS as exc:
+        logger.warning("disablePullRequestAutoMerge failed: %s", type(exc).__name__)
+        return False
+    return not response.get("errors") and bool((response.get("data") or {}).get("disablePullRequestAutoMerge"))
+
+
 def _classify_graphql_errors(errors: list[dict]) -> EnableAutoMergeResult:
     """GraphQL errors 배열을 EnableAutoMergeResult 로 분류.
     Classify GraphQL errors array into an EnableAutoMergeResult.

@@ -168,6 +168,9 @@ HANDLED_EVENTS: frozenset[str] = frozenset({"push", "pull_request", "issues", "c
 # check_suite: Trigger for CI-aware Auto Merge retry (Phase 12)
 PR_HANDLED_ACTIONS: frozenset[str] = frozenset({
     "opened", "synchronize", "reopened", "closed",
+    # 대상 브랜치를 바꾼 것만 처리한다 — 제목 · 본문 수정은 웹훅이 거른다(`is_base_change`)
+    # Only base-branch changes are handled; title/body edits are filtered out by the webhook
+    "edited",
     # Phase 3 PR-B1 — Tier 3 native auto-merge lifecycle 추적용
     # GitHub 가 force-push, required check 실패, 사용자 수동 해제 시 발사
     # Phase 3 PR-B1 — for tracking Tier 3 native auto-merge lifecycle
