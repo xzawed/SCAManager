@@ -130,6 +130,19 @@ async def test_pr_event_calls_gate_engine(mock_deps):
     assert call_kwargs["repo_name"] == "owner/repo"
 
 
+async def test_the_result_carries_how_many_added_lines_silence_a_checker(mock_deps):
+    """더해진 억제 주석의 줄 수가 저장 결과로 간다 — 있던 줄은 세지 않는다."""
+    from src.github_client.diff import ChangedFile
+    from src.worker.pipeline import run_analysis_pipeline
+    mock_deps["pr"].return_value = [ChangedFile(
+        "app.py", "x = 1  # noqa\ny = 2  # noqa\n", "@@ -1 +1,2 @@\n x = 1  # noqa\n+y = 2  # noqa")]
+
+    with patch("src.worker.pipeline.run_gate_check", new_callable=AsyncMock) as mock_gate:
+        await run_analysis_pipeline("pull_request", PR_DATA)
+
+    assert mock_gate.call_args.kwargs["result"]["static_suppressions_added"] == 1
+
+
 async def test_push_event_does_not_call_gate_with_pr_number(mock_deps):
     """push 이벤트 시 gate engine은 pr_number=None으로 호출된다 (또는 미호출)."""
     from src.worker.pipeline import run_analysis_pipeline
