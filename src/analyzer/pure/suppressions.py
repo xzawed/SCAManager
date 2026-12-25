@@ -54,10 +54,10 @@ _BY_LANGUAGE: dict[str, re.Pattern[str]] = {
 # 언어별 시험 파일 규칙이 없는 언어(C · Swift 등)도 있어, 경로의 낱말로도 거른다 — `Tests/a.swift` · `tests.py` · `X.Tests.ps1`.
 # 붙여 쓴 이름(`FooTests.cs` · `MyAppTests/`)은 대문자로 가른다.
 # Some languages have no test-file rule, so a test word in the path counts too; joined names split at the capital.
-_TEST_PATH = re.compile(r"(?:^|[./_-])(?i:tests?|e2e|cypress)(?:[./_-]|$)|[a-z0-9]Tests?(?:[./]|$)")
+_TEST_PATH = re.compile(r"(?:^|[./_-])(?i:tests?|e2e|cypress)(?:[./_-]|$)|[A-Za-z0-9]Tests?(?:[./]|$)")
 # `spec` 은 이 언어들에서만 시험이다 — YAML · protobuf 의 spec 은 API 명세다.
 # `spec` means a test only in these languages; in YAML or protobuf it is an API specification.
-_SPEC_PATH = re.compile(r"(?:^|[./_-])(?i:specs?)(?:[./_-]|$)|[a-z0-9]Specs?(?:[./]|$)")
+_SPEC_PATH = re.compile(r"(?:^|[./_-])(?i:specs?)(?:[./_-]|$)|[A-Za-z0-9]Specs?(?:[./]|$)")
 _SPEC_IS_TEST = frozenset({"ruby", "javascript", "typescript", "kotlin", "scala", "swift", "csharp", "php"})
 
 

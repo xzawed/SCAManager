@@ -104,6 +104,7 @@ _KNOWN_MISSES = [
     ("a.rs", "#[cfg_attr(test, allow(clippy::unwrap_used))]"),
     ("a.sql", "-- sqlfluff:exclude_rules:LT01"),
     ("a.go", "// #nosec G404"),
+    ("a.kt", 'val u = "https://x.test"; @Suppress("ktlint:standard:x") val a = 1'),
 ]
 
 
@@ -157,6 +158,9 @@ def test_the_machine_payload_does_not_change():
     ("src/FooTests.cs", "// nosemgrep"),
     ("app/src/FooTest.kt", "// ktlint-disable"),
     ("core/FooSpec.scala", "// nosemgrep"),
+    ("MyAppUITests/Login.swift", "// swiftlint:disable all"),
+    ("src/E2ETests.cs", "// nosemgrep"),
+    ("core/HTTPSpec.scala", "// nosemgrep"),
 ])
 def test_camel_case_test_files_are_not_counted(name, line):
     """Swift · C# · Kotlin · Scala 의 시험 이름은 구분자 없이 붙는다."""
