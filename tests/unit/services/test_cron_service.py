@@ -514,9 +514,10 @@ class TestRetentionSweep:
         from src.repositories import insight_narrative_cache_repo  # noqa: PLC0415
         base = datetime.now(timezone.utc)
 
-        # 만료 캐시 행 1 (ttl 60s)
+        # 만료된 지 보존 기간이 지난 캐시 행 1 / one cache row expired past the retention
         insight_narrative_cache_repo.upsert(
-            db, user_id=1, days=7, response={"s": 1}, ttl_seconds=60, now=base,
+            db, user_id=1, days=7, response={"s": 1}, ttl_seconds=60,
+            now=base - timedelta(days=insight_narrative_cache_repo.EXPIRED_RETENTION_DAYS),
         )
         # 종결 큐 행 1 (10일 전 succeeded) — repo.id 참조
         an = Analysis(repo_id=repo.id, commit_sha="rq1", score=80, grade="B")
@@ -532,7 +533,7 @@ class TestRetentionSweep:
         row.updated_at = base.replace(tzinfo=None) - timedelta(days=10)
         db.commit()
 
-        # 캐시 만료 시점(120s 후)으로 sweep
+        # 만료(60s) + 보존 기간을 넘긴 시점으로 sweep / past the 60 s expiry plus the retention
         result = cs.run_retention_sweep(db, now=base + timedelta(seconds=120))
 
         assert result["expired_cache"] == 1

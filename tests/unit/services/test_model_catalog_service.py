@@ -596,6 +596,21 @@ async def test_restart_baseline_is_rebuilt_once_the_listing_arrives(world):
     assert (client.messages.calls, world.alerts) == ([], []), "이미 쓰던 판을 다시 시험하고 «새 판» 이라 알렸다"
 
 
+async def test_the_baseline_is_not_rebuilt_while_the_listing_stays_away(world, monkeypatch):
+    """목록이 계속 안 오면 처음 한 번만, 오면 한 번 더 — 갱신마다 되풀이하지 않는다."""
+    built = []
+    real = svc.bootstrap_from_history
+    monkeypatch.setattr(svc, "bootstrap_from_history", lambda db: (built.append(mc.snapshot_source()), real(db)))
+    _record(world, "claude-haiku-5-5")
+    _use(world, _FakeClient(list_error=anthropic.APIConnectionError(request=httpx.Request("GET", "https://x.test"))))
+    await _refresh(world)
+    await _refresh(world)
+    _use(world, _FakeClient(listing=_LISTING))
+    await _refresh(world)
+    await _refresh(world)
+    assert built == ["fallback", "api"]
+
+
 async def test_unrecognised_line_values_are_warned(world, caplog):
     _use(world, _FakeClient(listing=[_info("claude-haiku-5-5", "haiku", _d(2026, 10, 1)),
                                      _info("claude-x-1", "Haiku-Next", _d(2026, 11, 1)),
