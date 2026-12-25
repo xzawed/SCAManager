@@ -136,7 +136,6 @@ class TestTflintAnalyzer:
         # 모듈 임포트 시 REGISTRY에 tflint가 자동 등록된다
         # Module import must auto-register tflint in REGISTRY
         import importlib
-        import src.analyzer.io.tools.tflint  # noqa: F401
-        importlib.reload(src.analyzer.io.tools.tflint)
+        importlib.reload(importlib.import_module("src.analyzer.io.tools.tflint"))
         names = [a.name for a in REGISTRY]
         assert "tflint" in names
