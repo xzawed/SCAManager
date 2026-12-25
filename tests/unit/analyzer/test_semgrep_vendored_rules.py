@@ -30,7 +30,8 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "")
 import pytest  # noqa: E402
 import yaml  # noqa: E402
 
-from src.analyzer.io.tools import semgrep as sg  # noqa: E402
+from src.analyzer.io.tools import semgrep as sg
+from src.analyzer.pure.language import is_test_file  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[3]
 _SemgrepAnalyzer = sg._SemgrepAnalyzer  # pylint: disable=protected-access
@@ -341,6 +342,19 @@ def test_real_semgrep_catches_a_csharp_callback_that_accepts_every_certificate(t
     lines = [x["start"]["line"] for x in json.loads(r.stdout)["results"]
              if x["check_id"].endswith("csharp_crypto_rule-CertificateValidationDisabled")]
     assert lines == [4]
+
+
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep 바이너리 없음 — CI · 이미지에서 잰다")
+@pytest.mark.parametrize("name,want", [("tests/helper_case.py", [3]), ("src/app.py", [2, 3])])
+def test_real_semgrep_ignores_assert_only_in_test_files(tmp_path, monkeypatch, name, want):
+    """진짜 룰로 잰다 — 룰 이름이 바뀌면 여기서 드러난다. eval 은 시험 파일에서도 남는다.
+    Measured with the real rules: a renamed rule shows up here, and eval still counts in a test file."""
+    monkeypatch.setattr(sg, "STATIC_ANALYSIS_TIMEOUT", 300)  # 느린 PC 의 시간 초과를 «0건» 으로 읽지 않는다
+    target = tmp_path / "x.py"
+    target.write_text("def check(value):\n    assert value\n    eval(value)\n", encoding="utf-8")
+    ctx = sg.AnalyzeContext(filename=name, content="", language="python",
+                            is_test=is_test_file(name, "python"), tmp_path=str(target))
+    assert sorted({issue.line for issue in sg._SemgrepAnalyzer().run(ctx)}) == want
 
 
 # 지원 언어 → 그 언어로 읽히는 확장자. 지원 언어가 늘면 여기서 KeyError — 대응을 강제한다.

@@ -156,6 +156,18 @@ _RULE_DID_NOT_FINISH: frozenset[str] = frozenset({
 })
 
 
+# 시험 코드에서는 결함이 아닌 룰 — 룰 자신이 «시험이 아닌 코드의 assert» 를 말하지만 `import pytest` · `import unittest` 가
+# 있는 파일만 뺀다. import 가 없는 시험 파일도 `ctx.is_test`(bandit 이 보는 그 판정)로 뺀다.
+# The rule targets asserts in non-test code but only exempts files importing pytest/unittest; use ctx.is_test too.
+_ASSERT_RULE = "python_assert_rule-assert-used"
+
+
+def _expected_in_tests(ctx: AnalyzeContext, check_id) -> bool:
+    """시험 파일이라 세지 않는 결과인가 — 룰 이름은 설정 경로가 앞에 붙은 마지막 마디다.
+    A finding not counted because the file is a test; the rule id is the last dotted part of check_id."""
+    return ctx.is_test and str(check_id).rsplit(".", 1)[-1] == _ASSERT_RULE
+
+
 def _fail(ctx, r, data=None, reason: str = "") -> RuntimeError:
     """실패를 예외로 만든다 — `static.py` 는 `run()` 이 **올릴 때만** `incomplete` 로 승격한다.
 
@@ -274,6 +286,8 @@ class _SemgrepAnalyzer:
                 raise _fail(ctx, r, data)
             issues = []
             for item in data.get("results", []):
+                if _expected_in_tests(ctx, item.get("check_id")):
+                    continue
                 extra = item.get("extra", {})
                 metadata = extra.get("metadata", {})
                 raw_severity = extra.get("severity", "WARNING").upper()
