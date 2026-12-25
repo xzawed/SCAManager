@@ -665,3 +665,14 @@ class TestShapeGuardCatchesWhatJsonDecodeCannot:
         with patch("subprocess.run", return_value=proc):
             with pytest.raises(RuntimeError, match="bandit did not analyze"):
                 _BanditAnalyzer().run(py_ctx)
+
+
+def test_bandit_that_could_not_read_the_file_is_not_a_clean_run(py_ctx):
+    """bandit 은 못 읽은 파일에도 종료 0 · JSON 을 내고 `errors` 에만 적는다 (배포 이미지 실측)."""
+    skipped = json.dumps({"results": [], "errors": [
+        {"filename": "a.py", "reason": "syntax error while parsing AST from file"}]})
+    with patch("subprocess.run", return_value=_mock_proc(skipped, 0)):
+        with pytest.raises(RuntimeError, match="bandit did not analyze"):
+            _BanditAnalyzer().run(py_ctx)
+    with patch("subprocess.run", return_value=_mock_proc(json.dumps({"results": [], "errors": []}), 0)):
+        assert _BanditAnalyzer().run(py_ctx) == []

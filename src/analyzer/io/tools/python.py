@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 #   pylint  clean/dirty → JSON 배열 · exit 16/20(메시지 범주 비트, **실패 아님**)
 #           crash       → stdout 빈값 · exit 32        ⇒ 판별은 stdout 이 `[` 로 시작하는가
 #   bandit  clean/dirty → JSON 객체 · exit 0/1
+#           못 읽은 파일 → 같은 JSON 객체 · exit 0 · 사유는 `errors` 에만  ⇒ `errors` 를 본다
 #           crash       → stdout 빈값 · exit 2         ⇒ 판별은 stdout 이 `{` 로 시작하는가
 #   flake8  clean       → **stdout 빈값 · exit 0**  ← 빈 출력이 정당한 clean 이다
 #           crash       → stdout 빈값 · exit 2         ⇒ JSON 판별식을 쓰면 모든 clean 파일이
@@ -216,6 +217,8 @@ class _BanditAnalyzer:
                 data = json.loads(r.stdout)
             except json.JSONDecodeError as exc:
                 raise _fail("bandit", ctx, r) from exc
+            if data.get("errors"):
+                raise _fail("bandit", ctx, r)
             # C10: item.get() 방어 접근 (pylint 대칭) — 키 누락 JSON 의 KeyError fail-open 차단.
             # C10: defensive .get() (mirrors pylint) — block the KeyError fail-open on missing keys.
             return [

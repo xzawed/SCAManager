@@ -1361,7 +1361,8 @@ async def test_run_static_with_timeout_isolates_single_file_exception():
 
     이전 동작은 list comprehension 이라 한 파일 예외가 전체 배치를 중단시켰으나,
     파일 단위 격리로 실패 파일은 빈 StaticAnalysisResult 가 되고 나머지는 정상 분석된다.
-    일부 파일만 실패하면 incomplete=False (Q2=A — 나머지 정상 분석 보존).
+    못 본 파일이 하나라도 있으면 실행 전체는 미완료다 — 자동 머지를 막는다(사용자 결정 2026-12-25).
+    One unread file still marks the run incomplete, which blocks auto-merge.
     """
     from src.worker.pipeline import _run_static_with_timeout
     from src.analyzer.io.static import StaticAnalysisResult
@@ -1382,7 +1383,7 @@ async def test_run_static_with_timeout_isolates_single_file_exception():
     assert len(results) == 2
     assert results[0].filename == "bad.py" and results[0].issues == []  # 격리된 빈 결과
     assert results[1] is good                                            # 정상 파일 보존
-    assert incomplete is False                                           # 일부 실패는 incomplete 아님
+    assert incomplete is True                                            # 못 본 파일이 있다 → 차단 신호
 
 
 @pytest.mark.asyncio
@@ -1390,7 +1391,7 @@ async def test_run_static_with_timeout_marks_incomplete_when_all_files_fail():
     """비어있지 않은 배치의 모든 파일이 analyze_file 예외로 실패하면 incomplete=True (안전망).
 
     실 분석 0건이므로 빈 결과의 만점 인플레가 미분석 코드 auto-merge 로 이어지지 않도록
-    fail-closed 처리한다 (Q2=A 격리가 전량-실패 시 만들 수 있는 fail-open 회귀 방지).
+    fail-closed 처리한다.
     """
     from src.worker.pipeline import _run_static_with_timeout
     from src.github_client.diff import ChangedFile

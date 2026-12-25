@@ -61,10 +61,29 @@ class TestTflintAnalyzer:
         from src.analyzer.io.tools.tflint import _TflintAnalyzer
         from src.analyzer.pure.language import detect_language
         analyzer = _TflintAnalyzer()
-        for filename in ("vars.hcl", "main.tf"):
+        # tflint 은 `.tf` 만 읽는다 — `.hcl` 은 깨져 있어도 이슈 0건 · 오류 0건이다(배포 이미지 0.64.0 실측).
+        # tflint only reads `.tf`; even a broken `.hcl` yields no issues and no errors (measured on the image).
+        for filename, read in (("vars.hcl", False), ("main.tf", True)):
             language = detect_language(filename, "")
             assert language == "terraform", f"{filename} -> {language}"
-            assert analyzer.supports(_make_ctx(language, filename)), filename
+            assert analyzer.supports(_make_ctx(language, filename)) is read, filename
+
+    def test_a_file_tflint_could_not_parse_is_not_a_clean_run(self):
+        # 못 읽은 `.tf` 도 JSON 봉투와 빈 issues 를 낸다 — 사유는 `errors` 에만 있다
+        # An unparsable `.tf` still yields the JSON envelope with no issues; only `errors` tells
+        from src.analyzer.io.tools.tflint import _TflintAnalyzer
+        out = json.dumps({"issues": [], "errors": [{"message": "Expected the start of an expression"}]})
+        with patch("subprocess.run", return_value=_mock_proc(out, 1)):
+            with pytest.raises(RuntimeError, match="Expected the start of an expression"):
+                _TflintAnalyzer().run(_make_ctx("terraform", "main.tf"))
+
+    def test_local_modules_are_not_loaded(self):
+        # 파일 하나만 떼어 분석하므로 로컬 모듈 디렉터리는 늘 없다 — 읽으려 들면 평범한 파일이 통째로 실패한다
+        # A single file never has its local module directories; loading them would fail ordinary files
+        from src.analyzer.io.tools.tflint import _TflintAnalyzer
+        with patch("subprocess.run", return_value=_mock_proc('{"issues": [], "errors": []}')) as run:
+            assert _TflintAnalyzer().run(_make_ctx("terraform", "main.tf")) == []
+        assert "--call-module-type=none" in run.call_args.args[0]
 
     def test_does_not_support_python(self):
         # python 언어는 supports()가 False를 반환해야 한다
@@ -117,7 +136,6 @@ class TestTflintAnalyzer:
         # 모듈 임포트 시 REGISTRY에 tflint가 자동 등록된다
         # Module import must auto-register tflint in REGISTRY
         import importlib
-        import src.analyzer.io.tools.tflint  # noqa: F401
-        importlib.reload(src.analyzer.io.tools.tflint)
+        importlib.reload(importlib.import_module("src.analyzer.io.tools.tflint"))
         names = [a.name for a in REGISTRY]
         assert "tflint" in names

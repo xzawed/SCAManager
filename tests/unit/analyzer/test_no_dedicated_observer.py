@@ -103,6 +103,62 @@ def test_generic_only_run_sets_the_axis():
     )
 
 
+def test_a_dedicated_tool_that_cannot_read_the_file_sets_the_axis_without_blocking():
+    """전담 도구가 이 파일을 못 읽으면 «범용만 봤다» 로 드러내고 막지 않는다(사용자 결정 2026-12-25).
+
+    진짜 `_run_analyzers` 에 분석기 둘을 넣는다 — 못 읽음과 실패(미완료)가 갈리는지 함께 본다.
+    Unreadable surfaces the axis without blocking; an ordinary failure still marks the file incomplete.
+    """
+    from unittest.mock import patch  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    from src.analyzer.io import static  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from src.analyzer.pure.registry import FileNotReadable  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    class _Tool:
+        category = "code_quality"
+
+        def __init__(self, name, outcome, generic=False):
+            self.name, self.outcome, self.is_generic = name, outcome, generic
+
+        def supports(self, ctx):
+            return ctx.language == "go"
+
+        def is_enabled(self, _ctx):
+            return True
+
+        def run(self, _ctx):
+            if isinstance(self.outcome, Exception):
+                raise self.outcome
+            return self.outcome
+
+    class _GenericOff:
+        disabled_tools = ["generic"]
+
+    seen = {}
+    for case, outcome, config in (
+        ("unread", FileNotReadable("x"), None), ("failed", RuntimeError("x"), None), ("clean", [], None),
+        # 범용까지 끈 리포면 아무도 안 봤다 — «범용만 봤다» 가 아니라 «검사 안 함» 이다
+        # With the generic scanner switched off nobody saw the file: uncovered, not "generic only"
+        ("unread, generic off", FileNotReadable("x"), _GenericOff()), ("clean, generic off", [], _GenericOff()),
+    ):
+        with patch.object(static, "REGISTRY", [_Tool("go-tool", outcome), _Tool("generic", [], generic=True)]):
+            r = static.analyze_file("a.go", "package a\n", repo_config=config)
+        seen[case] = (r.no_dedicated_observer, r.uncovered_language, r.incomplete)
+    assert seen == {
+        "unread": ("go", None, False), "failed": ("go", None, True), "clean": (None, None, False),
+        "unread, generic off": (None, "go", False), "clean, generic off": (None, None, False),
+    }
+
+
+def test_a_file_type_the_terraform_tool_does_not_read_is_uncovered():
+    """`.hcl` 은 terraform 으로 접히지만 읽는 분석기가 없다 — «검사 안 함» 으로 드러낸다, 막지 않는다."""
+    from src.analyzer.io.static import analyze_file, has_analyzer  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    result = analyze_file("terragrunt.hcl", "a = 1\n")
+    assert (result.uncovered_language, result.incomplete) == ("terraform", False)
+    assert (has_analyzer("terragrunt.hcl", "terraform"), has_analyzer("main.tf", "terraform")) == (False, True)
+
+
 def test_dedicated_run_does_not_set_the_axis():
     """🔴 부정 통제 — 전담이 하나라도 돌면 축은 서지 않는다. 과차단이 이 작업의 위험이다."""
     from src.analyzer.io.static import _run_analyzers, StaticAnalysisResult  # noqa: PLC0415

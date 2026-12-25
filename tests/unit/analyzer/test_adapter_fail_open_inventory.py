@@ -13,7 +13,7 @@
 
 그래서 `KNOWN_FAIL_OPEN` 에 적혀 있던 14개는 **실제 집합이 아니라 눈먼 탐지기의 출력**이었다.
 재집계 20 → W1 5개(관측면 0)·W3 3개(스폰 축)·W2 5개(실측 판별식)를 fail-closed 로 돌려
-현재 **5개**다. 형태들은 `tests/unit/analyzer/fixtures/` 에 픽스처로 박혀 있고,
+현재 **4개**다. 형태들은 `tests/unit/analyzer/fixtures/` 에 픽스처로 박혀 있고,
 각 파일 docstring 이 그 형태를 쓰는 실물 어댑터 좌표를 든다.
 
 ## 판정을 관용구에서 파생값으로 바꿨다
@@ -72,13 +72,13 @@ _NARROW_AXES = ("TimeoutExpired", "FileNotFoundError")
 # 고친 어댑터는 이 목록에서 빼면 된다.
 KNOWN_FAIL_OPEN: frozenset[str] = frozenset({
     # 분석 축이 통째로 fail-open — 크래시가 «이슈 0건 · 완전» 이 된다.
-    # 남은 5개는 #1557 W2 잔여다: semgrep 이 같은 언어를 덮지만 **전담 축은 사라진다**.
+    # 남은 4개는 #1557 W2 잔여다: semgrep 이 같은 언어를 덮지만 **전담 축은 사라진다**.
     # (dotnet_format 은 어댑터째 지웠다 — 단일 .cs 를 분석할 수 없었다, #1565)
-    # 그중 배포본에서 실제로 도는 것은 **2개**(golangci_lint · ktlint) —
+    # 그중 배포본에서 실제로 도는 것은 **1개**(ktlint) —
     # `_REACHABLE_CEILING` 이 그 수를 파생값으로 래칫한다.
     # 🔴 판별식은 도구마다 다르다 — 실측으로 정한 것만 전환한다. rubocop 은 크래시해도
     #    유효한 JSON 을 내므로 「비-JSON 이면 raise」 관용구가 통하지 않았다.
-    "golangci_lint", "htmlhint", "ktlint",
+    "htmlhint", "ktlint",
     "phpstan", "swiftlint",
 })
 
@@ -415,20 +415,17 @@ def test_delete_this_file_when_the_list_empties():
 
 # ── 잔여 부채 중 **배포본에서 실제로 도는 것** (회고 2026-08-29 P1) ─────────────
 #
-# 🔴 사고: 이 사이클이 닫은 11개 중 **5개는 배포 이미지에서 실행조차 되지 않았다**
-#    (buf_lint · clippy · dart_analyze · psscriptanalyzer · stylelint). 반대로 잔여 5개 중
-#    2개는 **돈다**(cppcheck·hadolint·shellcheck 는 #1557 W2 로 전환됐다). 투입의 약 45%가 도달 불가능한 위험에 갔고, 그동안 C/C++·Go·
-#    Dockerfile·Kotlin·shell 파일이 크래시를 «이슈 0건 · 완전» 으로 기록하는 경로는 그대로였다.
-#    우선순위를 조달과 대조한 적이 한 번도 없었기 때문이다.
+# 🔴 부채는 **배포본에서 실제로 도는 것**부터 닫는다 — 조달하지 않은 도구를 먼저 고치면 도달할 수 없는
+#    위험에 품이 들고, 도는 도구의 크래시는 그동안 «이슈 0건 · 완전» 으로 남는다.
 #
 # 이 가드는 그 대조를 **파생값**으로 만든다. 손으로 적은 두 번째 목록을 두지 않는다 —
 # 그러면 세 번째 SSOT 가 되고, 그 목록이 늙는 순간 이 가드가 거짓을 보증한다.
 #
 # 🔴 조인을 **등록명**(`name = "..."`)으로 한다. 파일 stem 으로 교집합을 내면
-#    `golangci_lint.py` 가 등록하는 `"golangci-lint"` 를 **조용히 떨어뜨려** 5를 4로 만든다
-#    (실측). 그것이 바로 이 리포가 반복해 온 거짓 집행자다. 두 조인이 어긋나면 red 다.
+#    이름에 하이픈이 든 도구(`golangci_lint.py` → `"golangci-lint"`)를 **조용히 떨어뜨린다**.
+#    두 조인이 어긋나면 red 다.
 
-_REACHABLE_CEILING = 2
+_REACHABLE_CEILING = 1
 """잔여 fail-open ∩ 조달의 상한 — **파생 개수**의 래칫이지 손으로 적은 목록이 아니다.
 
 부채를 닫아 줄면 같은 PR 에서 이 수를 내린다. 늘어나면 red — 새로 조달한 도구가
@@ -490,27 +487,4 @@ def test_reachable_fail_open_does_not_grow():
         f"   (상한 {_REACHABLE_CEILING}) — 새로 조달한 도구가 이미 fail-open 이다.\n"
         "   이 목록이 다음 W 패키지의 선별 입력이다. `LIVE_FAIL_OPEN` 같은 두 번째 목록을\n"
         "   만들지 마라 — 세 번째 SSOT 가 되고 그것이 늙으면 이 가드가 거짓을 보증한다."
-    )
-
-
-def test_the_naive_stem_join_would_undercount():
-    """🔴 계기 자기검사 — stem 교집합이 실제로 떨어뜨리는지 확인한다.
-
-    이 단언이 없으면 위 `by_hyphen == live` 가 「둘 다 같은 방식으로 틀린」 경우를 못 가른다.
-    실측: stem 조인은 `golangci-lint` 를 놓쳐 5 대신 4를 낸다.
-    """
-    from src.analyzer.io.static import PROVISIONED_ANALYZERS  # noqa: PLC0415
-
-    stems = set(_fail_open_adapters())
-    naive = stems & PROVISIONED_ANALYZERS
-    by_name = {n for s in stems for n in _registered_names(s)} & PROVISIONED_ANALYZERS
-    dropped = sorted(by_name - naive)
-    # 🔴 무엇이 떨어지는지를 **이름으로** 단언한다. `naive < by_name` 만 두면 그 줄을
-    #    `True or ...` 로 바꿔도 아무도 모른다(뮤테이션 실측: 초록이었다).
-    #    자기검사가 스스로를 지키지 못하면 그것도 거짓 집행자다.
-    # Assert *which* member the stem join drops, not merely that it drops something.
-    assert dropped == ["golangci-lint"], (
-        f"stem 조인이 떨어뜨리는 것: {dropped} (기대: ['golangci-lint'])\n"
-        "   달라졌다면 (a) golangci-lint 부채가 닫혔거나 (b) 이름이 갈리는 어댑터가 새로 생겼다.\n"
-        "   (a) 면 이 자기검사를 지우고, (b) 면 위 조인이 그것도 잡는지 확인하라."
     )
