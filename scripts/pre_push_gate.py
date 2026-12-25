@@ -136,8 +136,9 @@ _NOT_COVERED_JOBS = {
     # 🔴 required check 인데 여기선 수집 건수(check_e2e_scope)만 본다 — 템플릿 변경이 4테마
     #    AA 대비 e2e 를 깨뜨린 채 이 게이트가 전건 초록이었다.
     # A required CI check; only its collection count is compared here, never a run.
-    "e2e": "E2E (Playwright) — 브라우저 필요, 여기선 수집 건수만 대조. "
+    "e2e-shard": "E2E 샤드 — 브라우저 필요, 여기선 수집 건수만 대조. "
            "로컬: `py -3 -m pytest e2e/ -p no:asyncio` (한 파일·`-k` 로 좁힐 수 있다)",
+    "e2e": "E2E (Playwright) — 샤드 결과를 모으는 잡(CI 아티팩트가 있어야 잰다)",
 }
 # 여기서 초록이어도 CI 가 red 일 수 있는 축 — 항상 인쇄한다.
 # Axes this runner cannot see; printed every run so green here is never read as green in CI.

@@ -13,7 +13,7 @@ _WALL = 40  # 분 / minutes
 
 def _ci(tmp_path, steps_yaml: str):
     path = tmp_path / "ci.yml"
-    path.write_text("jobs:\n  e2e:\n    steps:\n" + steps_yaml, encoding="utf-8")
+    path.write_text("jobs:\n  e2e-shard:\n    steps:\n" + steps_yaml, encoding="utf-8")
     return path
 
 
@@ -93,7 +93,7 @@ def test_unreadable_wall_is_none(tmp_path, steps_yaml):
 def test_missing_file_or_job_is_none(tmp_path):
     assert eb.suite_wall_minutes(tmp_path / "absent.yml") is None
     garbled = tmp_path / "garbled.yml"
-    garbled.write_bytes(b"jobs:\n  e2e: \xff\xfe\n")  # UTF-8 이 아니다 — 읽다 터지지 않고 None
+    garbled.write_bytes(b"jobs:\n  e2e-shard: \xff\xfe\n")  # UTF-8 이 아니다 — 읽다 터지지 않고 None
     assert eb.suite_wall_minutes(garbled) is None
     empty = tmp_path / "empty.yml"
     empty.write_text("", encoding="utf-8")
