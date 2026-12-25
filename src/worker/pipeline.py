@@ -710,8 +710,7 @@ def _claim_and_supersede(
     # A new base means a new verdict worth announcing; the earlier notice was about the old base.
     rejudged = params.base_changed and locked.pr_number == params.pr_number
     already_notified = not _is_cli_only(locked) and not rejudged
-    if rejudged:
-        gate_decision_repo.discard(db, locked.id)
+    discarded = gate_decision_repo.discard(db, locked.id) if rejudged else None
     ai = params.ai_review
     locked.commit_message = params.commit_message
     if params.pr_number is not None:
@@ -739,6 +738,16 @@ def _claim_and_supersede(
         merge_retry_repo.abandon_stale_for_pr(
             db, repo_full_name=params.repo_name, pr_number=params.pr_number, current_sha=None, reason=BASE_CHANGED)
     db.commit()
+    if discarded is not None:
+        # 지운 결정은 로그에만 남는다 — 커밋 뒤에 적어 되돌려진 삭제를 적지 않는다.
+        # The log is the only trace of the deleted decision; written after the commit, so never for a rollback.
+        logger.info(
+            "Discarded the gate decision made for the old base (repo=%s, pr=#%s, analysis=%d): "
+            "%s by %s (%s) at %s",
+            sanitize_for_log(params.repo_name), params.pr_number, locked.id, discarded.decision,
+            sanitize_for_log(discarded.decided_by or "-"), discarded.mode,
+            discarded.decided_at.isoformat() if discarded.decided_at else "-",
+        )
     logger.info(
         "Superseded a stored analysis (sha=%s, id=%d)",
         params.commit_sha, locked.id,

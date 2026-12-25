@@ -403,6 +403,42 @@ async def test_a_new_base_reanalyzes_and_replaces_the_old_verdict(
     notify.assert_called_once()
 
 
+def _discard_logs(caplog):
+    return [r.getMessage() for r in caplog.records if "Discarded the gate decision" in r.getMessage()]
+
+
+async def test_the_discarded_decision_is_logged_with_who_and_when(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, caplog
+):
+    """🔴 새 대상 때문에 지운 결정은 무엇을 · 누가 · 언제 정했는지 로그에 남는다(사용자 결정 2026-12-25)."""
+    from datetime import datetime
+
+    from src.models.gate_decision import GateDecision
+    row = _push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95})
+    sqlite_db.add(GateDecision(analysis_id=row.id, decision="approve", mode="manual", state="posted",
+                               decided_by="alice\nFAKE", decided_at=datetime(2026, 12, 24, 3, 4, 5)))
+    sqlite_db.commit()
+    with caplog.at_level("INFO", logger="src.worker.pipeline"):
+        await _run(sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result,
+                   ai=mock_ai_result)
+    (line,) = _discard_logs(caplog)
+    for part in ("approve", "manual", "alice", "2026-12-24T03:04:05", "#42", "owner/testrepo"):
+        assert part in line, f"{part} 이 로그에 없다: {line}"
+    assert "\n" not in line, "이름에 든 줄바꿈이 로그 줄을 가른다"
+    assert sqlite_db.query(GateDecision).count() == 0
+
+
+async def test_nothing_is_logged_when_there_was_no_decision(
+    sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files, caplog
+):
+    """대조군 — 지운 결정이 없으면 적지 않는다."""
+    _push_row(sqlite_db, base_repo, pr_number=42, result={"source": "pr", "score": 95})
+    with caplog.at_level("INFO", logger="src.worker.pipeline"):
+        await _run(sqlite_db, "pull_request", _base_change(), files=mock_files, score=mock_score_result,
+                   ai=mock_ai_result)
+    assert not _discard_logs(caplog)
+
+
 async def test_a_new_base_wins_over_an_analysis_still_running_for_the_old_one(
     sqlite_db, base_repo, mock_score_result, mock_ai_result, mock_files
 ):
