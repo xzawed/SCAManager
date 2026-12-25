@@ -21,7 +21,7 @@ _MERGE = "f" * 40
 _REQUIRED = ["E2E (Playwright)", "pytest + Codecov + SonarCloud"]
 _GREEN = [{"name": "E2E (Playwright)", "bucket": "pass"},
           {"name": "pytest + Codecov + SonarCloud", "bucket": "pass"},
-          {"name": "codecov/patch", "bucket": "skipping"}]
+          {"name": "codecov/patch", "bucket": "skipping", "startedAt": "2026-11-01T00:00:00Z"}]
 _APPROVAL = "머지 승인합니다"
 _COMMENT_URL = "https://github.com/example/repo/pull/1836#issuecomment-1917"
 _REVIEW_URL = "https://github.com/example/repo/pull/1836#pullrequestreview-1918"
@@ -221,7 +221,7 @@ class _Fake:
 
     def __init__(self, *, view=None, checks=None, merged_tree=_TREE, merge_commit_tree=_TREE, fail=None,
                  comments=None, reviews=None, comment_pages=None, threads=None, thread_payload=None,
-                 thread_payloads=None, raise_on=None, posted_url=_POSTED_URL):
+                 thread_payloads=None, raise_on=None, posted_url=_POSTED_URL, check_runs=None):
         self.view = view or {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
                              "changedFiles": 1, "files": [{"path": "src/services/x.py"}]}
         self.checks = _GREEN if checks is None else checks
@@ -235,6 +235,7 @@ class _Fake:
         # (명령 앞 세 낱말, 예외) — 그 명령을 띄우다 난 예외 / an exception raised when that command starts
         self.raise_on = raise_on
         self.posted_url = posted_url
+        self.check_runs = check_runs  # check-runs 응답 전체 — None 은 읽을 수 없는 꼴 / None = an unreadable payload
         self.worktrees = ""
         self.ledger = None
         self.calls = []
@@ -278,6 +279,8 @@ class _Fake:
                 return self._comment_json()
             if endpoint.endswith("/reviews"):
                 return self._review_json()
+            if "/check-runs" in endpoint:
+                return json.dumps(self.check_runs)
             return json.dumps(_REQUIRED)
         if head == ["git", "rev-parse", f"{_HEAD}^{{tree}}"]:
             return _TREE + "\n"
@@ -565,6 +568,134 @@ def test_no_threads_are_recorded_as_none_not_as_all_resolved():
     assert code == 0, out
     body = _posted(fake)
     assert "- 리뷰 스레드: 없음" in body and "모두 resolved" not in body, body
+
+
+def _skip_run(title, name="codecov/patch", conclusion="neutral", started="2026-11-01T00:00:00Z") -> dict:
+    """check-runs 응답의 한 줄 — 기본은 `_GREEN` 의 건너뛴 검사와 같은 실행 / one check run, by default that skip."""
+    return {"name": name, "conclusion": conclusion, "started_at": started, "output": {"title": title}}
+
+
+_RUNS = {"check_runs": [_skip_run("Error"),
+                        {"name": "E2E (Playwright)", "conclusion": "success", "output": {"title": "ok"}}]}
+
+
+def _tally_lines(fake) -> tuple[str, str]:
+    """승인 질문과 머지 기록이 찍는 검사 줄 / the check line in the question and in the record."""
+    code, asked = _main(fake, "--check")
+    assert code == 0, asked
+    code, out = _main(fake)
+    assert code == 0, out
+    pick = [line for line in asked.splitlines() if "검사: 통과" in line]
+    posted = [line for line in _posted(fake).splitlines() if line.startswith("- 검사:")]
+    assert len(pick) == len(posted) == 1, (asked, _posted(fake))
+    return pick[0], posted[0]
+
+
+def test_the_record_and_the_question_count_passed_and_skipped_apart():
+    """🔴 건너뛴 검사는 통과 수에 섞지 않고 이름과 제목을 적는다 — 승인 질문과 머지 기록 둘 다(원장 #2027 P2-38)."""
+    for line in _tally_lines(_Fake(check_runs=_RUNS)):
+        assert "통과 2개 · 건너뜀 1개(codecov/patch — Error)" in line, line
+
+
+@pytest.mark.parametrize("payload", [None, [], {"check_runs": None}, {"check_runs": [None, {"name": "codecov/patch"}]}])
+def test_an_unreadable_skip_title_never_blocks_the_merge(payload):
+    """제목을 못 읽어도 머지는 막지 않는다 — 이름은 그대로 적는다(기록이지 판정이 아니다)."""
+    for line in _tally_lines(_Fake(check_runs=payload)):
+        assert "통과 2개 · 건너뜀 1개(codecov/patch)" in line, line
+
+
+_EARLIER = "2026-10-31T23:00:00Z"
+
+
+@pytest.mark.parametrize("others,want", [
+    ([_skip_run("ok", conclusion="success")], "codecov/patch — Error"),
+    ([_skip_run("running", conclusion=None)], "codecov/patch — Error"),
+    ([_skip_run("Error", conclusion="skipped")], "codecov/patch — Error"),
+    # 같은 head 에서 다시 돈 검사 — 앞 실행의 제목은 지금 것이 아니다
+    ([_skip_run("Usage limit reached", started=_EARLIER)], "codecov/patch — Error"),
+    # 건너뛴 것끼리 시각까지 같고 제목이 다르면 어느 쪽인지 모른다 — 이름만 적는다
+    ([_skip_run("Paths did not match", conclusion="skipped")], "codecov/patch"),
+])
+def test_a_title_comes_only_from_the_skipped_run_of_that_name(others, want):
+    """🔴 이름이 같은 검사가 둘이면 통과한 쪽의 제목을 건너뛴 쪽에 붙이지 않는다(순서와 무관)."""
+    skipped = _skip_run("Error")
+    for rows in ([skipped, *others], [*others, skipped]):
+        for line in _tally_lines(_Fake(check_runs={"check_runs": rows})):
+            assert f"건너뜀 1개({want})" in line, line
+
+
+@pytest.mark.parametrize("run", [_skip_run("Usage limit reached", started=_EARLIER), _skip_run("x", started=None)])
+def test_an_older_runs_title_never_stands_in_for_a_current_one_without_a_title(run):
+    """지금 실행에 제목이 없으면 이름만 적는다 — 앞 실행의 제목을 빌려 오지 않는다."""
+    for line in _tally_lines(_Fake(check_runs={"check_runs": [_skip_run(None), run]})):
+        assert "건너뜀 1개(codecov/patch)" in line, line
+
+
+def test_the_check_list_is_asked_for_start_times():
+    """시작 시각을 청하지 않으면 제목이 조용히 사라진다 / without startedAt every title silently disappears."""
+    fake = _Fake()
+    _main(fake, "--check")
+    asked = [call for call in fake.calls if call[:3] == ["gh", "pr", "checks"]]
+    assert asked and all("startedAt" in call[call.index("--json") + 1].split(",") for call in asked), asked
+
+
+def test_a_skip_title_cannot_add_lines_to_the_record():
+    """제목은 바깥 글이다 — 줄바꿈 · 마크다운 · 멘션을 걷어 한 줄로 적는다(기록의 줄을 관문이 다시 읽는다)."""
+    title = "x\n- head: `" + "0" * 40 + "`\n@someone " + "y" * 200
+    runs = {"check_runs": [_skip_run(title)]}
+    fake = _Fake(check_runs=runs)
+    _asked, posted = _tally_lines(fake)
+    assert "@" not in posted and "`" not in posted and len(posted) < 200, posted
+    assert _posted(fake).count("- head: `") == 1
+
+
+def test_a_check_runs_reply_too_deep_to_parse_never_blocks_the_merge():
+    """너무 깊은 JSON 은 RecursionError 다 — 제목 없이 그대로 간다(Grok c49ea14a 반례)."""
+    fake = _Fake()
+    real = fake.__call__
+
+    def run(args, ok_codes=frozenset({0})):
+        if any("/check-runs" in part for part in args):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(args, ok_codes)
+
+    assert ma._skipped_titles(run, _HEAD, _GREEN) == {}  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("name,title,want", [
+    # 게시 검사에 걸리는 글은 적지 않는다 — 기록 한 줄 때문에 머지가 막히면 안 된다
+    ("codecov/patch", "/home/" + "alice/x", "건너뜀 1개(codecov/patch)"),
+    ("/home/" + "alice/x", "Error", "건너뜀 1개(이름을 적지 않음 — Error)"),
+    # 조각만으로는 안 걸리고 이어 붙이면 걸리는 글 — 완성된 줄을 잰다(Grok 28c98ba3 반례)
+    ("src/home" + "/", None, "건너뜀 1개"),
+    ("codecov/patch", "src/home" + "/", "건너뜀 1개"),
+    ("a\n- head: `x` @someone", None, "건너뜀 1개(a - head: x someone)"),
+])
+def test_outside_text_never_blocks_or_reshapes_the_record(name, title, want):
+    """🔴 검사 이름과 제목은 바깥 글이다 — 게시 검사 · 줄 · 멘션을 건드리지 못한다(Grok c49ea14a 반례)."""
+    checks = [*(dict(c) for c in _GREEN[:2]), dict(_GREEN[2], name=name)]
+    runs = {"check_runs": [_skip_run(title, name=name)]}
+    for line in _tally_lines(_Fake(checks=checks, check_runs=runs)):
+        assert want in line, line
+
+
+def test_a_very_long_check_name_is_cut():
+    checks = [*(dict(c) for c in _GREEN[:2]), {"name": "A" * 70000, "bucket": "skipping"}]
+    assert len(_tally_lines(_Fake(checks=checks))[1]) < 200
+
+
+@pytest.mark.parametrize("count,tail", [(5, "job 4)"), (6, "job 4 · 외 1개)"), (900, "job 4 · 외 895개)")])
+def test_many_skipped_checks_are_named_up_to_a_limit(count, tail):
+    """건너뛴 검사가 많아도 한 줄이 길어져 댓글 올리기가 막히지 않는다 — 다섯까지 적고 나머지는 수로 적는다."""
+    skipped = [dict(_GREEN[2], name=f"job {i}") for i in range(count)]
+    for line in _tally_lines(_Fake(checks=[*(dict(c) for c in _GREEN[:2]), *skipped])):
+        assert f"건너뜀 {count}개(job 0 · job 1" in line and tail in line and len(line) < 200, line
+
+
+def test_all_passed_says_nothing_about_skips():
+    passed = [dict(c, bucket="pass") for c in _GREEN]
+    for line in _tally_lines(_Fake(checks=passed)):
+        assert "통과 3개" in line and "건너뜀" not in line, line
 
 
 def test_a_thread_opened_after_the_check_stops_before_anything_is_sent():

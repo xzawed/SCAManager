@@ -204,7 +204,7 @@ def gather(pr: int, run=_run) -> dict:
     view = _json(run, ["gh", "pr", "view", str(pr), "--json",
                        "state,isDraft,baseRefName,headRefOid,changedFiles,files,createdAt,title,body"])
     head = view.get("headRefOid") or ""
-    checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket"], _CHECKS_EXIT_OK)
+    checks = _json(run, ["gh", "pr", "checks", str(pr), "--json", "name,bucket,startedAt"], _CHECKS_EXIT_OK)
     required = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/branches/{_BASE}/protection/required_status_checks",
                            "--jq", ".contexts"])
     notes = f"repos/{{owner}}/{{repo}}"
@@ -222,10 +222,70 @@ def gather(pr: int, run=_run) -> dict:
         "state": view.get("state"), "draft": view.get("isDraft"), "base": view.get("baseRefName"),
         "head": head, "files": [f.get("path", "") for f in view.get("files") or []],
         "changed_files": view.get("changedFiles"), "checks": checks, "required": required,
+        "skipped_titles": _skipped_titles(run, head, checks),
         "head_tree": head_tree, "merged_tree": merged_tree,
         "comments": comments, "reviews": reviews, "threads": threads,
         "created_at": view.get("createdAt"), "number": pr, "title": view.get("title"), "body": view.get("body"),
     }
+
+
+def _outside_text(text) -> str:
+    """바깥에서 온 이름 · 제목을 기록에 적을 한 토막으로 — 글자 · 숫자와 몇 기호만 남기고 자른다.
+
+    게시 검사에 걸리는 글이면 빈 글자다 — 기록 한 줄 때문에 머지가 막히지 않는다.
+    One safe fragment of outside text; empty when the publish scan would refuse it.
+    """
+    cleaned = " ".join(re.sub(r"[^\w .,:/()-]+", " ", str(text)).split())[:60].strip()
+    return "" if count_kinds(cleaned) else cleaned
+
+
+def _skipped_titles(run, head: str, checks) -> dict[tuple[str, str], str]:
+    """건너뛴 검사의 제목 — 돌지 못한 외부 리뷰가 까닭을 거기에 적는다. 못 읽으면 빈 사전이고 막지 않는다(판정이 아니라 기록).
+
+    Titles of skipped checks (an external review says there why it did not run). Best effort, never blocks.
+    """
+    if not isinstance(checks, list) or not any(isinstance(c, dict) and c.get("bucket") == "skipping" for c in checks):
+        return {}
+    try:
+        payload = _json(run, ["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"])
+        rows = [row for row in payload["check_runs"] if isinstance(row, dict)]
+    except (*_SEND_ERRORS, RecursionError):
+        return {}
+    # 이름이 같은 검사나 앞서 돈 실행이 함께 온다 — 이름과 시작 시각이 맞는 건너뛴 실행만 보고, 그래도 다르면 적지 않는다.
+    # Same-named checks and earlier runs come along: match name and start time, and write nothing if still ambiguous.
+    titles: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        output = row.get("output")
+        title = output.get("title") if isinstance(output, dict) else None
+        if row.get("conclusion") in ("neutral", "skipped") and isinstance(title, str):
+            titles.setdefault((str(row.get("name")), str(row.get("started_at"))), set()).add(_outside_text(title))
+    return {key: found.pop() for key, found in titles.items() if len(found) == 1}
+
+
+# 이름을 적는 건너뛴 검사의 수 — 많으면 나머지는 개수만 / how many skipped checks are named; the rest are counted
+_NAMED_SKIPS = 5
+
+
+def _check_tally(state: dict) -> str:
+    """검사 수 — 통과와 건너뜀을 나누고, 건너뛴 것은 이름(과 제목)을 적는다. 건너뜀은 «검토해서 문제없음» 이 아니다.
+    Passed and skipped counted apart; skipped ones are named, since a skip is not a clean review."""
+    checks = state["checks"] if isinstance(state.get("checks"), list) else []
+    checks = [c for c in checks if isinstance(c, dict)]
+    skipped = [(str(c.get("name")), str(c.get("startedAt"))) for c in checks if c.get("bucket") == "skipping"]
+    line = f"통과 {sum(1 for c in checks if c.get('bucket') == 'pass')}개"
+    if not skipped:
+        return line
+    titles = state.get("skipped_titles") or {}
+    named = []
+    for key in skipped[:_NAMED_SKIPS]:
+        label = _outside_text(key[0]) or "이름을 적지 않음"
+        named.append(f"{label} — {titles[key]}" if titles.get(key) else label)
+    if len(skipped) > _NAMED_SKIPS:
+        named.append(f"외 {len(skipped) - _NAMED_SKIPS}개")
+    counted = f"{line} · 건너뜀 {len(skipped)}개"
+    detailed = f"{counted}({' · '.join(named)})"
+    # 조각마다 깨끗해도 이어 붙이면 걸릴 수 있다 — 완성된 줄로 다시 잰다 / clean fragments can still trip once joined
+    return counted if count_kinds(detailed) else detailed
 
 
 def _check_problems(state: dict) -> list[str]:
@@ -738,7 +798,6 @@ def merged_status(merge_commit: str, merged_tree: str, expected_tree: str) -> st
 
 def comment_body(state: dict, *, approval: str, visual: str | None, evidence=None, status: str = _PENDING) -> str:
     """승인 기록 댓글 — GitHub 에서 승인 주체 · 범위를 되짚을 수 있게 / an approval record on the PR."""
-    checks = state["checks"]
     lines = [
         f"{_MARKER} (`scripts/merge_approved.py`)",
         "",
@@ -753,7 +812,7 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
     lines += [
         f"- head: `{state['head']}` — 승인한 head 로만 머지한다(`--match-head-commit`)",
         f"- 화면 확인: «{visual.strip()}»" if (visual or "").strip() else _SCREEN_FILES_UNCHANGED,
-        f"- 검사: {len(checks)}개 통과(required {len(state['required'])}개 포함)",
+        f"- 검사: {_check_tally(state)} · required {len(state['required'])}개 포함",
         (f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved(기록 직전에 다시 읽음)" if state["threads"]
          else "- 리뷰 스레드: 없음 — 외부 리뷰가 스레드를 달지 않았거나 돌지 않았다"),
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
@@ -767,7 +826,7 @@ def review_summary(state: dict, now: datetime) -> list[str]:
     #1941 은 이미 달린 외부 리뷰 지적을 빼고 물었고, #1944 는 PR 을 연 지 16초 만에 물었다.
     The external review state to carry into the approval question: facts for the asker, not a verdict.
     """
-    lines = ["승인 질문에 싣는 리뷰 상태:"]
+    lines = ["승인 질문에 싣는 리뷰 상태:", f"  - 검사: {_check_tally(state)}"]
     threads = state.get("threads")
     if isinstance(threads, list) and all(isinstance(t, dict) for t in threads):
         still_open = sum(1 for t in threads if t.get("resolved") is not True)
