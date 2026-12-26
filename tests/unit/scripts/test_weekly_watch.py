@@ -62,6 +62,14 @@ def test_a_dropped_requirement_is_a_change():
     assert len(items) == len(watch.HOLDS)
 
 
+@pytest.mark.parametrize("answer", [{"mcp==1.29.0": None}, "mcp==1.29.0", [{"mcp": 1}], 3],
+                         ids=["dict", "str", "list-of-dicts", "number"])
+def test_a_requirement_list_of_another_shape_is_not_measured(answer):
+    """🔴 꼴이 다른 답에서 우연히 같은 글자를 읽고 «그대로다» 라고 하지 않는다."""
+    items = {i.key: i.text for i in watch.hold_items(lambda url: {"info": {"requires_dist": answer}})}
+    assert "못 쟀다" in items["hold:semgrep-mcp"], items
+
+
 # ── 엔진 / engines ────────────────────────────────────────────────────────
 
 
@@ -207,6 +215,13 @@ def test_a_secret_shape_is_never_posted():
     assert watch.publish([watch.Item("app-audit", "key " + secret), _A], gh) == 0
     assert secret not in gh.bodies[-1] and "key:app-audit" in gh.bodies[-1], "지우되 항목은 남긴다 — 조용히 빠지지 않게"
     assert _A.text in gh.bodies[-1]
+
+
+def test_a_shape_that_appears_only_after_folding_lines_withholds_only_that_item():
+    """🔴 줄을 눌러 담은 뒤에야 걸리는 글도 그 항목만 뺀다 — 나머지 알림은 나간다."""
+    gh = _Gh([])
+    assert watch.publish([watch.Item("pr:7", "-----BEGIN\n" + "PRIVATE KEY-----"), _A], gh) == 0
+    assert "key:pr:7" in gh.bodies[-1] and "BEGIN" not in gh.bodies[-1] and _A.text in gh.bodies[-1]
 
 
 def test_items_survive_the_round_trip_through_a_file(tmp_path):

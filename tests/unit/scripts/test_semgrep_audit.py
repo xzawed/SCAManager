@@ -498,10 +498,12 @@ def _venv(tmp_path, source):
     ("from mcp import ClientSession\n", 1), ("from mcp import client\n", 1),
     ("def f():\n    from mcp import ClientSession, types\n", 1), (None, 1),
     ("from mcp import *\n", 1), ("from mcp import Client\n", 1),
+    ("from mcp.client import *\n", 1), ("from mcp.client.stdio import *\n", 1), ("from mcp.server import *\n", 0),
     ("import mcp\nmcp.ClientSession\n", 1), ("import mcp as m\nm.stdio_client()\n", 1),
     ("import mcp.types\nmcp.client.stdio\n", 1), ("import importlib\nimportlib.import_module('mcp.client.stdio')\n", 1),
     ("import mcp\nmcp.types\nother.ClientSession\n'the mcp.client docs'\n", 0),
 ], ids=["서버만", "클라이언트 인증", "클라이언트 전송", "최상위 이름", "하위 모듈", "함수 안", "소스 없음", "별표", "Client",
+        "하위 모듈 별표", "더 깊은 별표", "서버 별표",
         "속성", "별칭 속성", "하위 모듈 속성", "글자로 부르기", "무관한 속성"])
 def test_the_client_premise_is_measured_on_the_installed_semgrep(tmp_path, source, code):
     """🔴 «semgrep 은 MCP 클라이언트를 안 쓴다» 는 예외 넷의 근거인데, 핀을 올려도 아무도 다시 재지 않았다."""

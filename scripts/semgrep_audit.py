@@ -115,7 +115,7 @@ def _make_stdout_safe() -> None:
 
 
 # mcp 의 클라이언트 쪽 이름 — `mcp.client…` 모듈과 최상위로 다시 내보내는 이름 / client modules and re-exported names
-_MCP_CLIENT = re.compile(r"mcp\.(?:client(?:\.\w+)*|Client\w*|\w+_client|\*)")
+_MCP_CLIENT = re.compile(r"mcp\.(?:client(?:\.\w+)*(?:\.\*)?|Client\w*|\w+_client|\*)")
 
 
 def _mcp_names(tree: ast.AST) -> list[tuple[int, str]]:

@@ -82,8 +82,11 @@ def fetch_json(url: str):
 def _requirement(hold: Hold, doc) -> str:
     """상류 문서에서 그 요구를 꺼낸다 — 사라졌으면 «없음». / The requirement as published, or «없음»."""
     if hold.field == "requires_dist":
+        listed = doc["info"]["requires_dist"] or []
+        if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
+            raise TypeError("요구 목록의 꼴이 다르다")
         name = re.compile(rf"{re.escape(hold.package)}(?![A-Za-z0-9._-])", re.IGNORECASE)
-        found = [r.split(";")[0].strip() for r in doc["info"]["requires_dist"] or [] if name.match(r) and "extra ==" not in r]
+        found = [r.split(";")[0].strip() for r in listed if name.match(r) and "extra ==" not in r]
         return " · ".join(sorted(set(found))) or "없음"
     return (doc.get(hold.field) or {}).get(hold.package, "없음")
 
@@ -208,14 +211,18 @@ def load(path: Path) -> list[Item]:
         return [Item("collect", "주간 점검의 재는 단계가 끝나지 못해 못 쟀다 — 실행 로그를 본다")]
 
 
+def _line(item: Item) -> str:
+    """바깥에서 온 글(PR 제목 등)은 한 줄로 눌러 담고 주석 · 멘션 꼴을 푼다. / Outside text: one line, no comments or mentions."""
+    text = " ".join(item.text.split()).replace("<!--", "&lt;!--").replace("@", "@​")
+    return f"- [ ] {text} <!-- key:{item.key} -->"
+
+
 def render(items: list[Item]) -> str:
     """이슈 본문 — 줄마다 숨은 key 가 붙어 다음 주에 «새로 생긴 것» 을 가른다. / Hidden keys tell what is new."""
     head = "매주 월요일 `scripts/weekly_watch.py` 가 이 본문을 고친다. 막는 검사가 아니다. 새 항목이 생기면 댓글로 알린다.\n\n"
     if not items:
         return head + "지금은 할 일이 없다.\n"
-    # 바깥에서 온 글(PR 제목 등)은 한 줄로 눌러 담고 주석 · 멘션 꼴을 푼다 / outside text: one line, no comments or mentions
-    lines = [f"- [ ] {' '.join(i.text.split()).replace('<!--', '&lt;!--').replace('@', '@​')} <!-- key:{i.key} -->" for i in items]
-    return head + "\n".join(lines) + "\n"
+    return head + "\n".join(_line(i) for i in items) + "\n"
 
 
 def _write(gh: Callable, args: list[str], body: str) -> bool:
@@ -238,8 +245,10 @@ def publish(items: list[Item], gh: Callable = _gh) -> int:
         print("🔴 열린 이슈를 읽지 못했다 — 알리지 못했다", file=sys.stderr)
         return 1
     same = next((i for i in issues if i.get("title") == TITLE), None)
-    # 걸리는 글만 뺀다 — 한 줄 때문에 나머지 알림이 사라지지 않게 / withhold only the offending text, keep the rest
-    items = [Item(i.key, "글에 비밀값 · 개인정보 꼴이 있어 적지 않았다 — 실행 로그를 본다") if count_kinds(i.text) else i
+    # 걸리는 글만 뺀다 — 한 줄 때문에 나머지 알림이 사라지지 않게. 적힐 꼴로도 잰다(줄을 눌러 담으면 걸리는 글이 있다)
+    # Withhold only the offending text, measured both raw and as it will be written.
+    items = [Item(i.key, "글에 비밀값 · 개인정보 꼴이 있어 적지 않았다 — 실행 로그를 본다")
+             if count_kinds(i.text) or count_kinds(_line(i)) else i
              for i in items]
     if same is None and not items:
         print("✅ 할 일이 없다")
