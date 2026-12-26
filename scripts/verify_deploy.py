@@ -153,7 +153,8 @@ def _is_docs_only(run, sha: str) -> bool:
     """머지가 문서만 바꿨는가 — `docs/` 아래와 맨 위 `.md`(Railway Watch Paths 가 빼는 것과 같다). 못 읽거나 목록이 꽉 찼으면 아니다.
     Did the merge change documents only, the same paths Watch Paths excludes? Unreadable or full lists count as no."""
     try:
-        text = run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}?per_page=100", "--jq", ".files[].filename"])
+        text = run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}?per_page=100", "--jq",
+                    ".files[] | .filename, (.previous_filename // empty)"])  # 옮긴 파일은 옛 이름도 / old names too
     except (CommandFailed, OSError):
         return False
     files = text.split("\n")[:-1]
@@ -254,7 +255,8 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
         return _not_yet_or_late(run, sha, now, wait, out, f"배포 {dep_id[:8]} 가 {status}")
     if status == "SKIPPED":
         reason = (found.get("meta") or {}).get("skippedReason") or "사유 없음"
-        if _is_docs_only(run, sha):
+        # CI 실패로 건너뛴 것은 문서만 바뀌었어도 문제다 / a CI failure stays a problem
+        if not re.search(r"\bCI\b", str(reason)) and _is_docs_only(run, sha):
             out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 문서만 바뀐 머지라 배포할 것이 없다")
             return 0
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")

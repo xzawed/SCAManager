@@ -317,6 +317,20 @@ def test_a_skipped_docs_only_merge_is_not_a_problem(files, code):
     assert got == code and "No changes to watched files" in out, out
 
 
+def test_a_docs_only_merge_skipped_for_a_ci_failure_is_still_a_problem():
+    """CI 가 실패해 건너뛴 것은 문서만 바뀌었어도 문제다 — main 이 빨갛다."""
+    code, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="CI check suite failed")], files=["docs/a.md"]))
+    assert code == 1, out
+
+
+def test_the_file_list_includes_the_old_name_of_a_moved_file():
+    """코드를 문서 폴더로 옮긴 머지는 문서만 바뀐 것이 아니다 — 옛 이름도 함께 묻는다."""
+    fake = _Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=["docs/a.md", "src/a.py"])
+    assert _main(fake)[0] == 1
+    asked = [call[-1] for call in fake.calls if call[:2] == ["gh", "api"] and ".files" in call[-1]]
+    assert len(asked) == 1 and ".filename" in asked[0] and ".previous_filename // empty" in asked[0]
+
+
 def test_a_long_or_unreadable_file_list_is_not_docs_only():
     """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다."""
     skipped = [_deployment("SKIPPED", skipped="x")]
