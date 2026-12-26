@@ -1787,3 +1787,9 @@ def test_the_record_names_the_tree_the_gate_ran_from(answer, want, warned):
     assert code == 0, out
     line = next(ln for ln in _posted(fake).splitlines() if ln.startswith("- 관문:"))
     assert want in line, line
+
+
+def test_the_plain_merge_command_is_denied_to_the_agent():
+    """관문을 거치지 않는 `gh pr merge` 를 두 셸 모두에서 막는다(#2053 «정할 것» 19) — 관문은 제 안에서 부르므로 걸리지 않는다."""
+    settings = json.loads((Path(__file__).resolve().parents[3] / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert {"Bash(gh pr merge:*)", "PowerShell(gh pr merge:*)"} <= set(settings["permissions"]["deny"])

@@ -23,7 +23,7 @@
 
 덮는다 — CI 가 강제하고 로컬에서 네트워크 없이 재현 가능한 것:
   · repo-integrity stdlib 가드 (whole-repo 상태) — 목록 정본은 `_INTEGRITY`
-  · PR-diff 한정 — 목록 정본은 `_DIFF_SCOPED` + flake8 F401/F841
+  · PR-diff 한정 — 목록 정본은 `_DIFF_SCOPED` + flake8 F401/F841 + 바뀐 줄의 pylint
   · `--full` 시 pylint(임계는 README 배지에서 파생) + bandit + `pytest tests/unit`
 
   개수를 여기 적지 않는다 — 2026-08-16 실측에서 이 docstring 의 «7종» 이 실제 13 과
@@ -42,6 +42,7 @@
 exit 0 = 덮는 범위 전건 통과 / exit 1 = 하나 이상 실패(어느 것인지 인쇄).
 """
 import argparse
+import json
 import os
 import re
 import subprocess  # nosec B404 — 리포 자신의 가드 스크립트만 실행한다
@@ -259,6 +260,63 @@ def commit_text_failures(base: str) -> list[str]:
     return [] if found == {} else ["커밋문의 대화 주소"]
 
 
+# CodeQL 이 push 뒤에 note 로 잡던 것과 겹치는 pylint 규칙 — `src/` 밖의 파일은 이것만 본다(점수는 `src/` 만 잰다).
+# Pylint rules overlapping the CodeQL notes that used to appear only after a push; the only rules applied outside src/.
+_PYLINT_CODEQL_RULES = (
+    "unused-import,unused-variable,reimported,pointless-statement,expression-not-assigned,unreachable,"
+    "inconsistent-return-statements,function-redefined,comparison-with-itself,unnecessary-lambda,duplicate-except"
+)
+_HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
+
+
+def _added_lines(base: str) -> dict[str, set[int]]:
+    """이 PR 이 쓴 Python 줄 — {경로: 줄번호들} / the Python lines this branch wrote, by path."""
+    proc = subprocess.run(  # nosec B603
+        ["git", "-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR",
+         "--dst-prefix=b/", base, "HEAD", "--", "*.py"],
+        cwd=str(_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    )
+    added: dict[str, set[int]] = {}
+    path = ""
+    for line in proc.stdout.split("\n"):
+        hunk = _HUNK.match(line)
+        if line.startswith("+++ b/"):
+            path = line.removeprefix("+++ b/").rstrip("\t")
+            added[path] = set()
+        elif hunk:
+            start = int(hunk[1])
+            added[path].update(range(start, start + int(hunk[2] or 1)))
+    return {name: lines for name, lines in added.items() if lines}
+
+
+def changed_pylint_failures(py: str, base: str) -> list[str]:
+    """바뀐 줄에 pylint 지적이 있는가 — `src/` 는 CI 가 재는 규칙 전부, 나머지는 `_PYLINT_CODEQL_RULES` 만. 못 재면 실패다.
+    Pylint findings on the lines this branch wrote: every rule for src/, the CodeQL-like ones elsewhere. Unmeasured fails."""
+    label = "pylint (바뀐 줄)"
+    try:
+        added = _added_lines(base)
+        found = []
+        src = [name for name in added if name.startswith("src/")]
+        rest = [name for name in added if not name.startswith("src/")]
+        for files, rules in ((src, []), (rest, ["--disable=all", f"--enable={_PYLINT_CODEQL_RULES}"])):
+            if files:
+                proc = subprocess.run(  # nosec B603
+                    [py, "-m", "pylint", "--output-format=json", *rules, *files], cwd=str(_ROOT), capture_output=True,
+                    text=True, encoding="utf-8", errors="replace", check=False, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                )
+                found += [m for m in json.loads(proc.stdout) if m["line"] in added.get(m["path"].replace("\\", "/"), ())]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        print(f"  FAIL {label} — 못 쟀다({type(exc).__name__}) · `pip install -r requirements-dev.txt` 뒤 다시 돌린다")
+        return [label]
+    if not added:
+        print(f"  --   {label} (변경된 Python 파일 없음)")
+        return []
+    print(f"  {'FAIL' if found else 'OK  '} {label} ({len(added)} 파일)")
+    for m in found[:12]:
+        print(f"       {m['path']}:{m['line']} {m['symbol']} — {m['message'].splitlines()[0]}")
+    return [label] if found else []
+
+
 _PYLINT_BADGE = re.compile(r"badge/pylint-(\d+\.\d+)%2F10")
 # 배지는 소수 2자리 반올림 표기 — 실점수가 그만큼 낮을 수 있다(ci.yml 과 동일 폭).
 _BADGE_ROUNDING = 0.005
@@ -325,7 +383,7 @@ def print_blind_spots(full: bool) -> None:
     for item in _NOT_COVERED:
         print(f"  · {item}")
     if not full:
-        print("  · pylint · bandit · pytest — `--full` 을 붙여야 실행된다")
+        print("  · `src/` 전체의 pylint 점수 · bandit · pytest — `--full` 을 붙여야 실행된다")
     # 여기 초록이 덮는 CI 잡은 이것뿐이다 / the only CI jobs a green run here covers
     print(f"  · 여기서 도는 ci.yml 잡: {' · '.join(sorted(_COVERED_JOBS))}")
     # 🔴 인터프리터 이원은 --full 여부와 무관하게 항상 보인다 (backlog R30).
@@ -350,6 +408,7 @@ def main() -> int:
     env = pr_env(args.pr_body, args.pr_title, base)
 
     failures = run_integrity(py, env) + run_diff_scoped(py, base, env) + commit_text_failures(base)
+    failures += changed_pylint_failures(py, base)
     if args.full:
         failures += run_slow(py)
 
