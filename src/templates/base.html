@@ -23,7 +23,9 @@
       document.documentElement.setAttribute('data-theme', t);
       document.documentElement.classList.add('fx-pending');
     })();
-  </script>
+
+function codeqlProbe1() { var unusedProbe = 1; }
+</script>
   <!-- Cycle 81 PR-A — PWA manifest + theme-color + apple-touch-icon (홈 화면 추가 + iOS PWA standalone 호환) -->
   <!-- Cycle 81 PR-A — PWA manifest + theme-color + apple-touch-icon (Add to Home Screen + iOS PWA standalone) -->
   <link rel="manifest" href="/static/manifest.json">
@@ -710,7 +712,9 @@
      같은 값을 붙인다 — hx-boost 교체 때도 다시 돌지만 같은 값을 다시 쓸 뿐이다.
      The server writes no theme on body: tokens inherit from html, so body has the stored theme from the
      first frame. The no-JS default lives on html; this line mirrors the value for body[data-theme] users. #}
-  <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');</script>
+  <script>document.body.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || 'dark');
+function codeqlProbe2() { var unusedProbe = 2; }
+</script>
   {# 이동 기록(htmx history)의 화면 사본은 그것을 남긴 계정만 쓴다. ① 화면이 뜰 때 저장소의 주인이 이 화면의 계정과
      다르면 지운다. 주인은 새로 연 문서만 적는다 — 탭 안의 이동(hx-boost)은 늦게 도착한 응답일 수 있다.
      ② htmx 가 «지금 화면» 을 저장하기 직전에도 견줘, 다르면 크기를 0 으로 둔다 — 그러면 htmx 는 저장하지 않고
@@ -756,7 +760,9 @@
         e.detail.xhr.addEventListener('error', function () { openMissedPage(e); });
       });
     })();
-  </script>
+
+function codeqlProbe3() { var unusedProbe = 3; }
+</script>
   <!-- Atmosphere background — animated aurora orbs + noise grain (pointer-events:none, z-index:0) -->
   <div class="atmosphere" aria-hidden="true">
     <span class="atmosphere__orb atmosphere__orb--1"></span>
@@ -811,7 +817,9 @@
           document.getElementById('themeIcon').textContent = SCA_THEME_ICONS[t] || SCA_THEME_ICONS.dark;
           if (nm) document.getElementById('themeName').textContent = nm;
         })();
-      </script>
+
+function codeqlProbe4() { var unusedProbe = 4; }
+</script>
       {# 항목은 tabindex -1 — 메뉴 안의 이동은 화살표가 맡고, Tab 은 메뉴를 떠난다(APG 메뉴 버튼).
          Items are tabindex -1: arrows move within the menu, Tab leaves it. #}
       <div class="theme-dropdown" id="themeDropdown" role="menu" aria-labelledby="themeToggle">
@@ -1423,6 +1431,8 @@
     if (typeof Chart !== 'undefined') {
       Chart.defaults.animation = { duration: 900, easing: 'easeOutQuart' };
     }
-  </script>
+
+function codeqlProbe5() { var unusedProbe = 5; }
+</script>
 </body>
 </html>

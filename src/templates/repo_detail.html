@@ -892,6 +892,8 @@
   /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — <script onload> 가 호출 (no-anim)
      Repaint the instant Chart.js finishes loading (faster display) — invoked by <script onload> (no-anim) */
   document._repoChartReady = function() { buildChart(undefined, false); };
+
+function codeqlProbe1() { var unusedProbe = 1; }
 </script>
 <script>
 (function() {
@@ -1272,5 +1274,7 @@ updateSliderFill();
 updateSortHeaders();
 applyFilters();
 })();
+
+function codeqlProbe2() { var unusedProbe = 2; }
 </script>
 {% endblock %}

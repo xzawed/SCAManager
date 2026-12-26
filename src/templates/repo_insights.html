@@ -143,7 +143,9 @@
       box.addEventListener('htmx:responseError', fail);
       box.addEventListener('htmx:sendError', fail);
     })();
-  </script>
+
+function codeqlProbe1() { var unusedProbe = 1; }
+</script>
   {% else %}
   {% include '_repo_insight_narrative.html' %}
   {% endif %}
@@ -394,6 +396,8 @@
   document.addEventListener('htmx:afterSettle', document._riHtmxHandler);
   document.addEventListener('htmx:historyRestore', document._riHtmxHandler);
 })();
+
+function codeqlProbe2() { var unusedProbe = 2; }
 </script>
 {% endif %}
 {% endblock %}

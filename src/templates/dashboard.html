@@ -507,7 +507,9 @@
     document._dashRevealSeg = _dashRevealActiveSegment;
     document.addEventListener('htmx:afterSettle', document._dashRevealSeg);
     document.addEventListener('htmx:historyRestore', document._dashRevealSeg);
-  </script>
+
+function codeqlProbe1() { var unusedProbe = 1; }
+</script>
 
   {# repos 모드: 포트폴리오 요약 + 개별 Repo 레포트 #}
   {# repos mode: portfolio summary + individual repo report #}
@@ -762,7 +764,9 @@
       document.addEventListener('htmx:afterSettle', document._reposHtmxHandler);
       document.addEventListener('htmx:historyRestore', document._reposHtmxHandler);
     })();
-    </script>
+
+function codeqlProbe2() { var unusedProbe = 2; }
+</script>
     {% endif %}
 
     {# ② 이슈 카테고리 분석 #}
@@ -967,7 +971,9 @@
         box.addEventListener('htmx:responseError', fail);
         box.addEventListener('htmx:sendError', fail);
       })();
-    </script>
+
+function codeqlProbe3() { var unusedProbe = 3; }
+</script>
     {% else %}
     {% include '_dashboard_insight.html' %}
     {% endif %}
@@ -1425,6 +1431,8 @@
   document._dashHtmxHandler = function() { buildDashChart(false); };
   document.addEventListener('htmx:afterSettle', document._dashHtmxHandler);
   document.addEventListener('htmx:historyRestore', document._dashHtmxHandler);
+
+function codeqlProbe4() { var unusedProbe = 4; }
 </script>
 {% endif %}
 

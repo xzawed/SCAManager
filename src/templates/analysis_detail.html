@@ -215,7 +215,9 @@
   document._adFeedbackHandler = _initFeedback;
   document.addEventListener('htmx:afterSettle', document._adFeedbackHandler);
   document.addEventListener('htmx:historyRestore', document._adFeedbackHandler);
-  </script>
+
+function codeqlProbe1() { var unusedProbe = 1; }
+</script>
 
   {% set r = analysis.result %}
 
@@ -676,6 +678,8 @@
   document.addEventListener('htmx:afterSettle', document._adHtmxHandler);
   document.addEventListener('htmx:historyRestore', document._adHtmxHandler);
 })();
+
+function codeqlProbe2() { var unusedProbe = 2; }
 </script>
 {% endif %}
 <script>
@@ -918,5 +922,7 @@
   /* ── 초기화 / Initialize ── */
   loadStatus().then(renderAll);
 })();
+
+function codeqlProbe3() { var unusedProbe = 3; }
 </script>
 {% endblock %}
