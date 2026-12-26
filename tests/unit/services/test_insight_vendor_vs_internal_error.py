@@ -108,7 +108,7 @@ def repo(db, user):
 
 
 def _text_response(text: str) -> MagicMock:
-    """Anthropic 응답 더블 — `first_text_block` 이 읽는 모양만 갖춘다."""
+    """Anthropic 응답 더블 — `last_text_block` 이 읽는 모양만 갖춘다."""
     block = MagicMock()
     block.type = "text"
     block.text = text

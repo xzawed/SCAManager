@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from src import constants
 from src.services import insight_cost_guard
-from src.shared.anthropic_caching import first_text_block
+from src.shared.anthropic_caching import last_text_block
 from src.config import settings
 from src.models.analysis import Analysis
 from src.scorer.calculator import calculate_grade
@@ -36,17 +36,17 @@ from src.shared.claude_metrics import (
     extract_anthropic_usage, log_claude_api_call, new_async_anthropic, release_session_before_claude,
 )
 from src.shared.feature_kill_switch import is_disabled
-from src.shared.claude_call import CallOutcome, Unfinished, create_json_message, record_response
+from src.shared.claude_call import (
+    CallOutcome, SchemaEnforcementError, Unfinished, create_json_message, record_response,
+)
 from src.shared.lang_names import LANG_NAMES
 from src.shared.time_utils import to_naive_utc
 
 logger = logging.getLogger(__name__)
 
-# 서술 출력 상한 — 600 은 운영 6건 중 5건이 정확히 닿았다(#1700). 대시보드 서술과 같은 1500:
-#   잘리지 않은 유일한 실측이 589 토큰이라 약 2.5배 여유, Haiku p10 처리율 ~54 tok/s 로도 ~28s 라 45s 기한 안이다.
-# Narrative output cap: 600 was hit by 5 of 6 production calls. 1500 as on the dashboard narrative,
-#   ~2.5x the only uncut sample (589) and ~28s at Haiku's p10 rate, inside the 45s page deadline.
-_NARRATIVE_MAX_TOKENS = 1500
+# 서술 출력 상한 — 상한 경고 · 기록이 이 값을 싣는다 (#1702)
+# Narrative output cap; the cap warning and record carry this value.
+_NARRATIVE_MAX_TOKENS = constants.INSIGHT_MAX_TOKENS
 
 
 class _NarrativeTruncated(Exception):
@@ -454,11 +454,11 @@ def _extract_narrative_json(text: str) -> str:
 
 def _text_at_cap(response: object) -> str:
     """상한에서 멈춘 응답의 text — text 블록이 없으면 `ValueError` 가 아니라 잘림이다 (#1702).
-    상한이 아니면 이 함수를 쓰지 않는다 — `first_text_block` 의 ValueError 가 그대로 기록된다.
+    상한이 아니면 이 함수를 쓰지 않는다 — `last_text_block` 의 ValueError 가 그대로 기록된다.
     Text of a response stopped at the cap; no text block is truncation, not a ValueError.
     """
     try:
-        return first_text_block(response)
+        return last_text_block(response)
     except ValueError as exc:
         raise _NarrativeTruncated from exc
 
@@ -513,7 +513,7 @@ def _status_for_recorded_error(error_type: str) -> str:
     Approximation: only the class name was recorded, so a recorded TimeoutError is assumed to be the
     page deadline (a TimeoutError raised by our own code also maps to api_error here).
     """
-    if error_type in ("TimeoutError", _REFUSED):
+    if error_type in ("TimeoutError", _REFUSED, SchemaEnforcementError.__name__):
         return "api_error"
     cls = getattr(anthropic, error_type, None) if error_type else None
     if isinstance(cls, type) and issubclass(cls, anthropic.APIError):
@@ -666,7 +666,7 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
                     "additionalProperties": False,
                 },
                 messages=[{"role": "user", "content": user_prompt}],
-                record=record, unfinished=unfinished, effort=settings.claude_call_effort,
+                record=record, unfinished=unfinished, effort=constants.INSIGHT_EFFORT,
             )
         response = outcome.response
         duration_ms = (time.perf_counter() - outcome.started) * 1000
@@ -692,7 +692,7 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
         #   `stop_sequence` · `refusal` 등 다른 값은 상한이 아니다 — 파싱 결과가 그대로 판정한다.
         # Cap detection reads stop_reason only; a closed body at the cap is kept with a warning.
         at_cap = getattr(response, "stop_reason", None) == "max_tokens"
-        raw = _text_at_cap(response) if at_cap else first_text_block(response)
+        raw = _text_at_cap(response) if at_cap else last_text_block(response)
         result: dict[str, Any] = {"text": _narrative_text(raw, at_cap=at_cap), "status": "success"}
         if at_cap:
             logger.warning(
@@ -720,7 +720,8 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
         #   기한 초과도 벤더 지연이다 — 단 `TimeoutError` 이고 «우리» 기한이 끝났을 때만 (#1697).
         #   클래스만 보면 우리 코드의 TimeoutError 가, expired() 만 보면 기한 뒤 파싱 실패가 벤더로 샌다.
         # A deadline miss is vendor too, but only a TimeoutError raised when OUR deadline expired.
-        vendor = isinstance(exc, anthropic.APIError) or (
+        # 스키마에 맞지 않은 답이 거듭된 것도 벤더 쪽이다 / repeated schema misses are the vendor's too.
+        vendor = isinstance(exc, (anthropic.APIError, SchemaEnforcementError)) or (
             isinstance(exc, TimeoutError) and deadline.expired()
         )
         #   잘림은 새 status 없이 기존 `internal_error`(수정 전 JSONDecodeError 경로와 같은 값)로 두고
@@ -747,6 +748,9 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
         )
         return {"text": "", "status": status}
     finally:
+        # 바깥 취소는 위 except 를 거치지 않는다 — 나가 있던 호출의 행을 여기서 적는다(다른 길에선 이미 비어 있다).
+        # An outside cancel skips the except above; the call that was out is written here (empty on other paths).
+        await unfinished.flush(record, error_type="CancelledError")
         # 호출당 생성한 AsyncAnthropic httpx 커넥션 풀 해제 — 미종료 시 FD 누수 (WBS P1).
         # Close the per-call AsyncAnthropic httpx pool — leaks FDs/connections if left open.
         await aclose_anthropic_client(client)

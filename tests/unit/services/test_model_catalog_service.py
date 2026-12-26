@@ -329,6 +329,8 @@ async def test_probe_fail_keeps_previous_and_notifies(world):
 @pytest.mark.parametrize("first", [
     _status_error(anthropic.RateLimitError, 429),
     _message(None, stop_reason="max_tokens"),
+    # 형식이 어긋난 답은 드물게 나는 일이라 판의 탓으로 굳히지 않는다 / a rare schema miss never settles the model
+    _message('{"ok":', stop_reason="schema_enforcement_failed"),
 ])
 async def test_unfinished_probe_is_retried_next_cycle(world, first):
     _record(world, "claude-haiku-4-5")

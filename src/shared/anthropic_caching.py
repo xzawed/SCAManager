@@ -56,8 +56,12 @@ def build_cached_system_param(
     return [block]
 
 
-def first_text_block(response: object) -> str:
-    """Anthropic 응답에서 **첫 번째 text 블록**의 내용을 꺼낸다.
+def last_text_block(response: object) -> str:
+    """Anthropic 응답에서 **마지막 text 블록**의 내용을 꺼낸다(빈 블록은 다른 것이 없을 때만).
+
+    앞의 text 블록은 닫히지 않은 JSON 일 수 있어 마지막 것을 읽는다(Anthropic 의 Sonnet 5.6 이전 안내).
+    Reads the last text block (a blank one only when nothing else is there): an earlier block can hold
+    unfinished JSON, per Anthropic's Sonnet 5.6 migration guide.
 
     🔴 왜 `response.content[0].text` 를 직접 쓰면 안 되는가 (2026-08-06 회고 P1 · R61):
     그 관용구는 **첫 블록이 항상 text 라고 가정**한다. 그러나 Messages API 의 `content` 는
@@ -77,7 +81,7 @@ def first_text_block(response: object) -> str:
         response: Anthropic `Message` (또는 `.content` 를 갖는 동등 객체).
 
     Returns:
-        첫 text 블록의 문자열.
+        마지막 text 블록의 문자열.
 
     Raises:
         ValueError: text 블록이 하나도 없을 때. 🔴 조용히 `""` 를 반환하지 **않는다** —
@@ -85,7 +89,8 @@ def first_text_block(response: object) -> str:
             *무엇이 잘못됐는지 모르는* 실패가 된다. 원인을 말하는 예외가 낫다.
     """
     blocks = getattr(response, "content", None) or []
-    for block in blocks:
+    blank: str | None = None
+    for block in reversed(blocks):
         # `type` 이 있으면 그것으로 판별(공식 계약), 없으면 `.text` 존재로 폴백(구 SDK·목).
         # Prefer the documented `type` discriminator; fall back to duck-typing for mocks.
         btype = getattr(block, "type", None)
@@ -99,7 +104,11 @@ def first_text_block(response: object) -> str:
         if isinstance(btype, str) and btype != "text":
             continue
         if isinstance(text, str):
-            return text
+            if text.strip():
+                return text
+            blank = text
+    if blank is not None:
+        return blank
     kinds = [getattr(b, "type", type(b).__name__) for b in blocks]
     raise ValueError(
         f"Anthropic 응답에 text 블록이 없다 — 블록 구성: {kinds or '(빈 content)'}"

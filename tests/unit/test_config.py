@@ -706,8 +706,9 @@ def test_blank_model_env_falls_back_to_default(monkeypatch):
     monkeypatch.setenv("CLAUDE_REVIEW_MODEL", "")
     monkeypatch.setenv("CLAUDE_INSIGHT_MODEL", "   ")
     s = cfg.Settings()
-    assert s.claude_review_model == "claude-sonnet-5"
-    assert s.claude_insight_model == "claude-haiku-4-5"
+    # 기본값은 «최신 자동» — 사용자 12-26 결정 / the defaults follow the latest model (user decision 12-26)
+    assert s.claude_review_model == "auto:sonnet"
+    assert s.claude_insight_model == "auto:haiku"
 
 
 def test_model_setting_rejects_unknown_auto_line(monkeypatch):

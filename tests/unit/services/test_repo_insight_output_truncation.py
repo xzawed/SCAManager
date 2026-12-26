@@ -112,13 +112,13 @@ def _cached_error_type(db, owned_repo):
     return row.last_error_type
 
 
-async def test_request_sends_output_limit_1500(db, owned_repo, sdk):
+async def test_request_sends_output_limit_4096(db, owned_repo, sdk):
     """🔴 나간 요청의 `max_tokens` — 상수에서 뽑지 않은 리터럴 (수정 전 실측 600).
     The limit actually sent; a literal, not read from the constant.
     """
     await _run(db, owned_repo)
 
-    assert [body["max_tokens"] for body in sdk.sent] == [1500]
+    assert [body["max_tokens"] for body in sdk.sent] == [4096]
 
 
 async def test_max_tokens_stop_is_recorded_as_truncation(db, owned_repo, sdk, caplog):
@@ -127,7 +127,7 @@ async def test_max_tokens_stop_is_recorded_as_truncation(db, owned_repo, sdk, ca
     수정 전: error_type `JSONDecodeError`(운영 4건과 같은 기록). status 는 그대로 `internal_error` 다.
     A max_tokens stop is recorded as truncation, not as our parser failing; status is unchanged.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BODY, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BODY, 4096
 
     with caplog.at_level(logging.WARNING, logger=repo_insight_service.__name__):
         out, logged = await _run(db, owned_repo)
@@ -135,10 +135,10 @@ async def test_max_tokens_stop_is_recorded_as_truncation(db, owned_repo, sdk, ca
     assert out == {"text": "", "status": "internal_error"}
     assert (logged["status"], logged["error_type"]) == ("error", "max_tokens")
     # 잘려도 과금된 토큰은 그대로 보고한다 / billed tokens are still reported
-    assert logged["output_tokens"] == 1500
+    assert logged["output_tokens"] == 4096
     assert _cached_error_type(db, owned_repo) == "max_tokens"
     warned = [r for r in caplog.records
-              if r.levelno == logging.WARNING and "max_tokens=1500" in r.getMessage()]
+              if r.levelno == logging.WARNING and "max_tokens=4096" in r.getMessage()]
     assert len(warned) == 1, [r.getMessage() for r in caplog.records]
     assert "truncated" in warned[0].getMessage()
 
@@ -154,7 +154,7 @@ async def test_max_tokens_stop_with_closed_body_is_kept_with_warning(db, owned_r
     스키마가 문자열 하나라 닫혔다는 것은 모델이 문자열을 끝냈다는 뜻이다. 캐시에도 오류가 남지 않는다.
     A closed body at the cap is kept as success with exactly one cap warning, and is cached.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BUT_CLOSED, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BUT_CLOSED, 4096
 
     with caplog.at_level(logging.WARNING, logger=repo_insight_service.__name__):
         out, logged = await _run(db, owned_repo)
@@ -164,7 +164,7 @@ async def test_max_tokens_stop_with_closed_body_is_kept_with_warning(db, owned_r
     assert _cached_error_type(db, owned_repo) is None
     warned = _cap_warnings(caplog)
     assert len(warned) == 1, warned
-    assert "max_tokens=1500" in warned[0] and "output_tokens=1500" in warned[0], warned
+    assert "max_tokens=4096" in warned[0] and "output_tokens=4096" in warned[0], warned
 
 
 _THINKING_ONLY = [{"type": "thinking", "thinking": "서술을 고르는 중", "signature": "sig"}]
@@ -174,7 +174,7 @@ async def test_max_tokens_stop_without_text_block_is_truncation(db, owned_repo, 
     """🔴 상한에서 멈췄는데 text 블록이 아예 없으면 `ValueError` 가 아니라 `max_tokens` 다 (#1702).
     At the cap with no text block at all, the error type is max_tokens, not ValueError.
     """
-    sdk.stop_reason, sdk.content, sdk.output_tokens = "max_tokens", _THINKING_ONLY, 1500
+    sdk.stop_reason, sdk.content, sdk.output_tokens = "max_tokens", _THINKING_ONLY, 4096
 
     out, logged = await _run(db, owned_repo)
 
@@ -198,7 +198,7 @@ async def test_max_tokens_stop_with_non_text_json_is_truncation(db, owned_repo, 
     """상한에서 멈췄는데 기대한 `{"text": 문자열}` 모양이 아니면 폴백(raw)으로 받지 않고 `max_tokens` 다.
     At the cap, a parsable body without a string `text` is not kept via the raw fallback.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", '{"summary": "x"}', 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", '{"summary": "x"}', 4096
 
     out, logged = await _run(db, owned_repo)
 
@@ -208,9 +208,9 @@ async def test_max_tokens_stop_with_non_text_json_is_truncation(db, owned_repo, 
 
 async def test_end_turn_at_high_output_tokens_is_not_the_cap(db, owned_repo, sdk, caplog):
     """🔴 심은 것(무시돼야) — 출력 토큰이 상한과 같아도 `end_turn` 이면 상한 경고도 오류도 없다.
-    stop_reason decides, not output_tokens: end_turn at 1500 tokens is a plain success with no cap warning.
+    stop_reason decides, not output_tokens: end_turn at 4096 tokens is a plain success with no cap warning.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "end_turn", _FULL_BODY, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "end_turn", _FULL_BODY, 4096
 
     with caplog.at_level(logging.WARNING, logger=repo_insight_service.__name__):
         out, logged = await _run(db, owned_repo)

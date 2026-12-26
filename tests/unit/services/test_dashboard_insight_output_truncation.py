@@ -134,13 +134,13 @@ def _cap_warnings(caplog):
             if r.levelno == logging.WARNING and "max_tokens=" in r.getMessage()]
 
 
-async def test_request_sends_output_limit_1500(db, owner, sdk):
+async def test_request_sends_output_limit_4096(db, owner, sdk):
     """나간 요청의 `max_tokens` — 상수에서 뽑지 않은 리터럴이다.
     The limit actually sent; a literal, not read from the constant.
     """
     await _run(db, owner)
 
-    assert [body["max_tokens"] for body in sdk.sent] == [1500]
+    assert [body["max_tokens"] for body in sdk.sent] == [4096]
 
 
 async def test_max_tokens_stop_is_recorded_as_truncation(db, owner, sdk, caplog):
@@ -149,7 +149,7 @@ async def test_max_tokens_stop_is_recorded_as_truncation(db, owner, sdk, caplog)
     수정 전: 비용 행 `success` · 경고 0건 · 카드만 `parse_error`. 카드 status 는 그대로 `parse_error`.
     The cost row says max_tokens (it said success); the card keeps the existing parse_error.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BODY, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _CUT_BODY, 4096
 
     with caplog.at_level(logging.WARNING, logger=dashboard_service.__name__):
         out, logged = await _run(db, owner)
@@ -157,18 +157,18 @@ async def test_max_tokens_stop_is_recorded_as_truncation(db, owner, sdk, caplog)
     assert out["status"] == "parse_error"
     assert (logged["status"], logged["error_type"]) == ("error", "max_tokens")
     # 잘려도 과금된 토큰은 그대로 보고한다 / billed tokens are still reported
-    assert logged["output_tokens"] == 1500
+    assert logged["output_tokens"] == 4096
     assert _cached_error_type(db, owner) == "parse_error"
     warned = _cap_warnings(caplog)
     assert len(warned) == 1, warned
-    assert "truncated" in warned[0] and "output_tokens=1500" in warned[0], warned
+    assert "truncated" in warned[0] and "output_tokens=4096" in warned[0], warned
 
 
 async def test_max_tokens_stop_without_text_block_is_truncation(db, owner, sdk):
     """🔴 상한에서 멈췄는데 text 블록이 아예 없으면 `ValueError`(→ api_error 카드)가 아니라 잘림이다.
     At the cap with no text block at all, it is truncation, not a ValueError mapped to api_error.
     """
-    sdk.stop_reason, sdk.content, sdk.output_tokens = "max_tokens", _THINKING_ONLY, 1500
+    sdk.stop_reason, sdk.content, sdk.output_tokens = "max_tokens", _THINKING_ONLY, 4096
 
     out, logged = await _run(db, owner)
 
@@ -192,7 +192,7 @@ async def test_max_tokens_stop_with_closed_body_is_kept_with_warning(db, owner, 
     """🔴 상한에서 멈췄어도 4 카드로 닫힌 본문은 success 로 받고 경고 1건을 남긴다.
     A closed 4-card body at the cap is a success with exactly one cap warning, and is cached.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _FULL_BODY, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "max_tokens", _FULL_BODY, 4096
 
     with caplog.at_level(logging.WARNING, logger=dashboard_service.__name__):
         out, logged = await _run(db, owner)
@@ -203,14 +203,14 @@ async def test_max_tokens_stop_with_closed_body_is_kept_with_warning(db, owner, 
     assert _cached_error_type(db, owner) is None
     warned = _cap_warnings(caplog)
     assert len(warned) == 1, warned
-    assert "max_tokens=1500" in warned[0] and "output_tokens=1500" in warned[0], warned
+    assert "max_tokens=4096" in warned[0] and "output_tokens=4096" in warned[0], warned
 
 
 async def test_end_turn_at_high_output_tokens_is_not_the_cap(db, owner, sdk, caplog):
     """🔴 심은 것(무시돼야) — 출력 토큰이 상한과 같아도 `end_turn` 이면 상한 경고가 없다.
-    stop_reason decides, not output_tokens: end_turn at 1500 tokens has no cap warning.
+    stop_reason decides, not output_tokens: end_turn at 4096 tokens has no cap warning.
     """
-    sdk.stop_reason, sdk.text, sdk.output_tokens = "end_turn", _FULL_BODY, 1500
+    sdk.stop_reason, sdk.text, sdk.output_tokens = "end_turn", _FULL_BODY, 4096
 
     with caplog.at_level(logging.WARNING, logger=dashboard_service.__name__):
         out, logged = await _run(db, owner)
@@ -255,7 +255,7 @@ async def test_max_tokens_stop_with_non_list_card_value_is_not_api_error(db, own
     """🔴 상한에서 닫힌 본문의 카드 값이 목록이 아니어도 api_error(TypeError)로 새지 않는다 (Grok `caa22077`).
     A closed body at the cap with a non-list card value must not leak into api_error via TypeError.
     """
-    sdk.stop_reason, sdk.output_tokens = "max_tokens", 1500
+    sdk.stop_reason, sdk.output_tokens = "max_tokens", 4096
     sdk.text = json.dumps({**_CARDS, "positive_highlights": True}, ensure_ascii=False)
 
     out, logged = await _run(db, owner)

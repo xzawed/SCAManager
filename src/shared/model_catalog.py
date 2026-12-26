@@ -105,8 +105,10 @@ FALLBACK_CATALOG: tuple[ModelEntry, ...] = (
     _fallback("claude-haiku-5-5", "haiku", "Claude Haiku 5.5", (2026, 10, 1), effort=True),
     _fallback("claude-sonnet-5", "sonnet", "Claude Sonnet 5", (2026, 4, 1), effort=True),
     _fallback("claude-sonnet-5-5", "sonnet", "Claude Sonnet 5.5", (2026, 10, 1), effort=True),
+    _fallback("claude-sonnet-5-6", "sonnet", "Claude Sonnet 5.6", (2026, 12, 1), effort=True),
     _fallback("claude-opus-5", "opus", "Claude Opus 5", (2026, 6, 1), effort=True),
     _fallback("claude-opus-5-5", "opus", "Claude Opus 5.5", (2026, 10, 1), effort=True),
+    _fallback("claude-opus-5-6", "opus", "Claude Opus 5.6", (2026, 12, 1), effort=True),
     _fallback("claude-fable-5-1", "fable", "Claude Fable 5.1", (2026, 7, 1), effort=True),
     _fallback("claude-fable-5-2", "fable", "Claude Fable 5.2", (2026, 10, 1), effort=True),
 )

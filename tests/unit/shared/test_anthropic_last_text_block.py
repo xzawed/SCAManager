@@ -1,4 +1,4 @@
-"""`first_text_block` 회귀 가드 — `content[0].text` 가정이 만든 조용한 전량 사망을 막는다.
+"""`last_text_block` 회귀 가드 — `content[0].text` 가정이 만든 조용한 전량 사망을 막는다.
 
 ## 왜 필요한가 (2026-08-06 5+1 회고 P1 · backlog R61)
 
@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.shared.anthropic_caching import first_text_block
+from src.shared.anthropic_caching import last_text_block
 
 _ROOT = Path(__file__).resolve().parents[3]
 
@@ -37,7 +37,7 @@ def _block(btype: str, **kw) -> SimpleNamespace:
 
 def test_returns_text_when_it_is_the_only_block():
     msg = SimpleNamespace(content=[_block("text", text="hello")])
-    assert first_text_block(msg) == "hello"
+    assert last_text_block(msg) == "hello"
 
 
 def test_skips_thinking_block_that_precedes_the_text():
@@ -46,7 +46,20 @@ def test_skips_thinking_block_that_precedes_the_text():
         _block("thinking", thinking="…내부 추론…"),
         _block("text", text='{"score": 1}'),
     ])
-    assert first_text_block(msg) == '{"score": 1}'
+    assert last_text_block(msg) == '{"score": 1}'
+
+
+def test_the_last_text_block_wins_and_a_trailing_blank_does_not():
+    """🔴 앞 text 블록은 닫히지 않은 JSON 일 수 있다(Sonnet 5.6 이전 안내) — 마지막 것을 읽는다. 빈 블록은 답이 아니다."""
+    msg = SimpleNamespace(content=[
+        _block("text", text='{"score":'), _block("thinking", thinking="…"),
+        _block("text", text='{"score": 1}'), _block("text", text=" "),
+    ])
+    assert last_text_block(msg) == '{"score": 1}'
+
+
+def test_only_blank_text_is_returned_as_is():
+    assert last_text_block(SimpleNamespace(content=[_block("text", text="")])) == ""
 
 
 def test_skips_tool_use_block_that_precedes_the_text():
@@ -54,7 +67,7 @@ def test_skips_tool_use_block_that_precedes_the_text():
         _block("tool_use", id="t1", name="x", input={}),
         _block("text", text="ok"),
     ])
-    assert first_text_block(msg) == "ok"
+    assert last_text_block(msg) == "ok"
 
 
 def test_old_indexing_would_have_failed_on_the_same_input():
@@ -69,19 +82,19 @@ def test_old_indexing_would_have_failed_on_the_same_input():
     ])
     with pytest.raises(AttributeError):
         _ = msg.content[0].text          # 구 관용구
-    assert first_text_block(msg) == "ok"  # 신 헬퍼
+    assert last_text_block(msg) == "ok"  # 신 헬퍼
 
 
 def test_raises_rather_than_returning_empty_when_no_text_block():
     """조용한 `""` 는 '빈 응답' 과 구별되지 않는다 — 원인을 말하는 예외가 낫다."""
     msg = SimpleNamespace(content=[_block("tool_use", id="t1", name="x", input={})])
     with pytest.raises(ValueError, match="text 블록이 없다"):
-        first_text_block(msg)
+        last_text_block(msg)
 
 
 def test_raises_on_empty_content():
     with pytest.raises(ValueError):
-        first_text_block(SimpleNamespace(content=[]))
+        last_text_block(SimpleNamespace(content=[]))
 
 
 def test_tolerates_magicmock_blocks_whose_type_is_auto_generated():
@@ -94,7 +107,7 @@ def test_tolerates_magicmock_blocks_whose_type_is_auto_generated():
     from unittest.mock import MagicMock
 
     msg = SimpleNamespace(content=[MagicMock(text='{"text": "ok"}')])
-    assert first_text_block(msg) == '{"text": "ok"}'
+    assert last_text_block(msg) == '{"text": "ok"}'
 
 
 def test_still_skips_a_block_that_explicitly_declares_a_non_text_type():
@@ -103,13 +116,13 @@ def test_still_skips_a_block_that_explicitly_declares_a_non_text_type():
         _block("thinking", thinking="…", text="이건 읽으면 안 된다"),
         _block("text", text="정답"),
     ])
-    assert first_text_block(msg) == "정답"
+    assert last_text_block(msg) == "정답"
 
 
 def test_tolerates_blocks_without_a_type_field():
     """구 SDK·테스트 목처럼 `type` 이 없는 객체도 `.text` 가 있으면 받는다."""
     msg = SimpleNamespace(content=[SimpleNamespace(text="legacy")])
-    assert first_text_block(msg) == "legacy"
+    assert last_text_block(msg) == "legacy"
 
 
 # ── 배선 (정의 ≠ 사용 — 3-불변식 ③) ──────────────────────────────────────
@@ -167,15 +180,16 @@ def test_call_site_does_not_index_content_zero(rel: str):
     hits = [m.group(0) for m in re.finditer(r"\.content\[0\]", src)]
     assert not hits, (
         f"{rel} 이 `content[0]` 을 직접 인덱싱한다 — 첫 블록이 text 가 아니면 조용히 죽는다.\n"
-        "→ `first_text_block(...)`(src) 또는 `_first_text_block(...)`(훅)을 쓸 것."
+        "→ `last_text_block(...)`(src) 또는 `_last_text_block(...)`(훅)을 쓸 것."
     )
 
 
 @pytest.mark.parametrize("rel", _CALL_SITES)
 def test_call_site_actually_uses_the_helper(rel: str):
     """부재만 확인하면 '아무 데서도 응답을 안 읽는' 상태도 통과한다 — 사용을 함께 단언."""
-    src = (_ROOT / rel).read_text(encoding="utf-8")
-    assert "first_text_block(" in src, f"{rel} 이 헬퍼를 쓰지 않는다"
+    tree = ast.parse((_ROOT / rel).read_text(encoding="utf-8"))
+    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert called & {"last_text_block", "_last_text_block"}, f"{rel} 이 헬퍼를 부르지 않는다"
 
 
 def test_script_duplicate_matches_the_src_helper_behaviour():
@@ -195,10 +209,12 @@ def test_script_duplicate_matches_the_src_helper_behaviour():
         [_block("text", text="a")],
         [_block("thinking", thinking="…"), _block("text", text="b")],
         [SimpleNamespace(text="c")],
+        [_block("text", text="{"), _block("text", text="d"), _block("text", text="")],
+        [_block("text", text="")],
     ]
     for content in cases:
         msg = SimpleNamespace(content=content)
-        assert mod._first_text_block(msg) == first_text_block(msg)
+        assert mod._last_text_block(msg) == last_text_block(msg)
 
     with pytest.raises(ValueError):
-        mod._first_text_block(SimpleNamespace(content=[_block("tool_use", id="t", name="x", input={})]))
+        mod._last_text_block(SimpleNamespace(content=[_block("tool_use", id="t", name="x", input={})]))

@@ -198,6 +198,13 @@ BREAKDOWN_KEY_COMMIT_MESSAGE = "commit_message"
 BREAKDOWN_KEY_AI_REVIEW = "ai_review"
 BREAKDOWN_KEY_TEST_COVERAGE = "test_coverage"
 
+# 인사이트 서술(대시보드 · 저장소) 호출의 effort 와 출력 상한 — 짧은 요약이라 낮은 단계로 충분하다. 🔴 새 판의 생각
+# 토큰도 상한에 들어간다: 리뷰용 effort(high)로 부르면 글이 나오기 전에 상한에서 멈춘다(#1940 P2-73).
+# Effort and output cap for the insight narratives. Thinking counts against the cap, so the review effort (high)
+# could hit it before any text.
+INSIGHT_EFFORT = "low"
+INSIGHT_MAX_TOKENS = 4096
+
 # ── Claude AI 모델 목록 + 요금 (Anthropic 공식 기준, USD/1M 토큰) ─────────
 # ── Claude AI model catalog + pricing (Anthropic official, USD per 1M tokens) ─
 # 출처: platform.claude.com 모델 개요표 (2026-09 재확인 — 실제 청구와 다를 수 있음)
@@ -225,7 +232,7 @@ CLAUDE_MODELS: list[dict] = [
     },
     {
         "id": "claude-sonnet-5",
-        "label": "Claude Sonnet 5 (균형 · Balanced) ★기본 · Default",
+        "label": "Claude Sonnet 5 (균형 · Balanced)",
         "input_price": 2.00,
         "output_price": 10.00,
     },

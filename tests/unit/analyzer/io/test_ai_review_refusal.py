@@ -106,3 +106,14 @@ async def test_the_repo_effort_wins_over_the_global_setting(monkeypatch):
     _, _, global_calls = await _review([_message(model="claude-sonnet-5")], model="claude-sonnet-5")
     assert repo_calls[0]["output_config"]["effort"] == "low"
     assert global_calls[0]["output_config"]["effort"] == "high"
+
+
+async def test_a_review_that_keeps_missing_the_schema_is_a_failed_review():
+    """🔴 형식이 어긋난 답에는 키가 빠질 수 있고 파서는 빠진 키를 기본 점수로 메운다 — 그래서 본문을 읽지 않는다."""
+    partial = json.dumps({"commit_message_score": 20})
+    missed = [Message.construct(**{**_message(model="claude-sonnet-5", text=partial).__dict__,
+                                   "stop_reason": "schema_enforcement_failed"}) for _ in range(2)]
+    result, rows, calls = await _review(missed, model="claude-sonnet-5")
+    assert (result.status, result.error_type, len(calls)) == ("api_error", "SchemaEnforcementError", 2)
+    assert score_is_unreliable({"ai_review_status": result.status})
+    assert rows == [("claude-sonnet-5", "error", "schema_enforcement_failed", 7)] * 2
