@@ -44,6 +44,14 @@ _PAYLOAD = "gh pr comment 1 --body-file dirty.md"
     pytest.param('git commit -m "docs: gh pr comment 는 본문 파일로" | tail -1', id="commit-piped-into-tail"),
     pytest.param('git commit -qm "docs: gh pr list 를 쓴다" && git log --oneline -1', id="commit-then-log"),
     pytest.param('git commit -m "docs: gh pr list 를 쓴다"; git status --short', id="commit-then-status"),
+    # 원장 #2053 P1-2 — 검색할 글자 곁에 거르개나 읽기만 하는 gh 가 있어도 글자다
+    # P1-2: the pattern stays text next to plain filters or a gh call that only reads
+    pytest.param('grep -n "gh pr list" docs/x.md | cut -c1-200 | sort | uniq -c | tr a b', id="grep-into-filters"),
+    pytest.param("grep -n 'gh pr comment 1' docs/x.md; sed -n 10,20p docs/x.md; sed -n '3p' docs/x.md",
+                 id="grep-then-sed-lines"),
+    pytest.param('gh pr view 7 --json title; grep -n "gh pr comment" docs/x.md', id="read-only-gh-then-grep"),
+    pytest.param('gh api repos/o/r/pulls/7/comments --jq \'.[].id\'; grep -n "gh pr comment" docs/x.md',
+                 id="read-only-api-then-grep"),
 ])
 def test_a_gh_word_in_quoted_text_is_not_a_call(command, work, monkeypatch, capsys):
     """글자만 받는 명령의 따옴표 인자 속 `gh …` 글자는 게시가 아니다 — 막지 않는다."""
@@ -71,6 +79,15 @@ def test_a_gh_word_in_quoted_text_is_not_a_call(command, work, monkeypatch, caps
     # 실측(Cursor #1955) — 재지정 뒤의 -v 도 산다 / measured: -v after a redirection still assigns
     pytest.param(f"printf > /dev/null -v 'a[$({_PAYLOAD})]' x", id="printf-v-after-a-redirection"),
     pytest.param(f"printf 2>/dev/null -v 'a[$({_PAYLOAD})]' x", id="printf-v-after-a-glued-redirection"),
+    # 거르개가 글자를 돌리거나 파일에 쓰는 옵션 · 게시하는 gh / filter options that run or write text, and a gh that publishes
+    pytest.param(f"echo '{_PAYLOAD}' | sed -n 1e", id="sed-runs-its-input"),
+    pytest.param(f"echo '{_PAYLOAD}' | sed -n 'w run.sh'; bash run.sh", id="sed-writes-a-script"),
+    pytest.param(f"echo '{_PAYLOAD}' | sed -i 1p x", id="sed-in-place"),
+    pytest.param(f"echo '{_PAYLOAD}' | sort -o run.sh; . run.sh", id="sort-writes-a-script"),
+    pytest.param(f"echo '{_PAYLOAD}' | sort --compress-program=sh", id="sort-runs-a-program"),
+    pytest.param(f"echo '{_PAYLOAD}' | uniq - run.sh", id="uniq-writes-a-file"),
+    pytest.param(f"echo x; {_PAYLOAD}; grep 'gh pr list' x", id="publishing-gh-beside-a-grep"),
+    pytest.param(f"echo '{_PAYLOAD}' | gh api --input - repos/o/r/issues/1/comments", id="text-piped-into-gh"),
     # 실측 — 편집기가 메시지 파일을 돌린다(-e · -c core.editor · GIT_EDITOR) / measured: the editor runs the message
     pytest.param(f"git -c core.editor=bash commit --allow-empty -e -m '{_PAYLOAD}'", id="editor-runs-the-message"),
     pytest.param(f"git commit -e -m '{_PAYLOAD}'", id="edit-flag-with-the-configured-editor"),
