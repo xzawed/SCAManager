@@ -109,6 +109,40 @@ def test_main_waits_for_the_category_it_was_given(monkeypatch):
     assert mod.main([*args, "/language:javascript-typescript"]) == 2
 
 
+def _paged_api(pr_alerts, base_alerts):
+    """GitHub 처럼 한 쪽에 100건씩 준다 / serve alerts 100 per page, as GitHub does."""
+    def api(path):
+        if "analyses" in path:
+            return [{"commit_sha": "c", "category": "/language:python"}]
+        alerts = pr_alerts if "ref=refs/pull/" in path else base_alerts
+        page = int(path.rpartition("&page=")[2]) if "&page=" in path else 1
+        return alerts[(page - 1) * 100:page * 100]
+    return api
+
+
+def test_an_alert_beyond_the_first_page_still_fails(monkeypatch):
+    """🔴 열린 알림이 100건을 넘으면 오래된 새 알림이 뒤 쪽으로 밀린다 — 한 쪽만 읽으면 없다고 한다."""
+    from scripts import check_codeql_alerts as mod
+
+    known = [_alert(n) for n in range(1000, 800, -1)]
+    args = ["x", "o/r", "1", "c", "refs/heads/main", "/language:python"]
+    monkeypatch.setattr(mod, "_gh_api", _paged_api([*known, _alert(5)], known))
+    assert mod.main(args) == 1
+    # 대조군 — base 쪽도 끝까지 읽는다: 이미 있던 알림을 새것으로 세지 않는다 / the base is read to the end too
+    monkeypatch.setattr(mod, "_gh_api", _paged_api(known, known))
+    assert mod.main(args) == 0
+
+
+def test_endless_pages_are_undecidable(monkeypatch):
+    """쪽이 끝나지 않으면 멈추고 판정 불가(2)다 / pages that never end are undecidable, not clean."""
+    from scripts import check_codeql_alerts as mod
+
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
+    full = [_alert(n) for n in range(100)]
+    monkeypatch.setattr(mod, "_gh_api", lambda path: [{"commit_sha": "c"}] if "analyses" in path else full)
+    assert mod.main(["x", "o/r", "1", "c"]) == 2
+
+
 # ── format_violations ────────────────────────────────────────────────────
 
 

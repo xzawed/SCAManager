@@ -32,6 +32,7 @@ import time
 # Analysis-indexing wait — total budget (seconds) and poll interval.
 _WAIT_SECONDS = 180
 _POLL_INTERVAL = 10
+_MAX_PAGES = 50
 
 
 def select_new_alerts(pr_alerts, base_numbers):
@@ -146,6 +147,19 @@ def _gh_api(path):
         raise Undecidable(f"응답 파싱 실패: {path}") from exc
 
 
+def _open_alerts(repo, ref):
+    """그 ref 의 열린 알림 전부 — 한 쪽이 100건이라 끝까지 넘긴다. 끝이 안 나오면 판정 불가다.
+    Every open alert on the ref, following the 100-per-page pages; pages that never end are undecidable."""
+    alerts = []
+    for page in range(1, _MAX_PAGES + 1):
+        batch = _gh_api(f"repos/{repo}/code-scanning/alerts?ref={ref}&state=open&per_page=100&page={page}")
+        alerts += batch
+        if len(batch) < 100:
+            return alerts
+    print(f"🔴 열린 알림이 {_MAX_PAGES} 쪽을 넘는다 — 게이트 판정 불가: {ref}")
+    raise Undecidable("알림 쪽수 초과")
+
+
 def _wait_for_analysis(repo, pr_ref, head_sha, category=None):
     """head SHA 분석이 인덱싱될 때까지 폴링 — 미확인 시 exit 2.
     Poll until the analysis for head_sha is indexed; exit 2 if never confirmed."""
@@ -174,12 +188,8 @@ def main(argv):
 
     try:
         _wait_for_analysis(repo, pr_ref, head_sha, category)
-        pr_alerts = _gh_api(
-            f"repos/{repo}/code-scanning/alerts?ref={pr_ref}&state=open&per_page=100"
-        )
-        base_alerts = _gh_api(
-            f"repos/{repo}/code-scanning/alerts?ref={base_ref}&state=open&per_page=100"
-        )
+        pr_alerts = _open_alerts(repo, pr_ref)
+        base_alerts = _open_alerts(repo, base_ref)
     except Undecidable as exc:
         # 🔴 판정 불가 — 위반(exit 1)이 **아니다**. 기본은 여전히 차단(fail-closed).
         actor = os.environ.get("GITHUB_ACTOR", "")
