@@ -49,6 +49,20 @@ def _died(r) -> bool:
     return r.returncode < 0 or r.returncode > _SHELL_SIGNAL_BASE or bool(_GO_RUNTIME_DEATH.search(r.stderr or ""))
 
 
+# 같은 패키지의 다른 파일(`go:embed` 대상 포함)이나 다른 패키지에 있는 이름을 못 찾았다는 typecheck 의 글(1.55.2 실측) — 파일 하나만 떼어
+# 분석해서 생긴 것이라 이 파일의 결함이 아니다. 문법 오류 · 안 쓴 변수처럼 파일 안에서 정해지는 오류는 여기 들지 않는다.
+# typecheck messages about a name defined in another file or package (measured on 1.55.2): isolation causes them, not
+# the file. Errors decided within the file (syntax, unused variables) do not match.
+_NAME_ELSEWHERE = re.compile(
+    r"^undefined: |^undefined array length |^could not import |^pattern .+: no matching files found"
+    r"| undefined \(type .+ has no field or method |\(missing method ")
+
+
+def _is_isolation_error(item: dict) -> bool:
+    """떼어 놓아서 생긴 오류인가 / whether analyzing the file alone caused this report."""
+    return item.get("FromLinter") == "typecheck" and bool(_NAME_ELSEWHERE.search(item.get("Text") or ""))
+
+
 class _GolangciLintAnalyzer:
     name = "golangci-lint"
     category = Category.CODE_QUALITY  # 기본, gosec 만 override
@@ -67,7 +81,8 @@ class _GolangciLintAnalyzer:
         """golangci-lint JSON 출력을 파싱해 이슈 목록 반환.
 
         tmp_path 디렉토리에 go.mod 가 없으면 최소 모듈 정의를 자동 생성한다.
-        다른 패키지를 import 하는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다. 도구가 죽었으면 실패다.
+        다른 패키지를 import 하거나 다른 파일의 이름을 쓰는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다.
+        (이름을 못 찾으면 도구가 나머지 린터를 모두 건너뛴다.) 도구가 죽었으면 실패다.
         """
         work_dir = os.path.dirname(ctx.tmp_path) or "."
         _ensure_go_mod(work_dir)
@@ -85,9 +100,9 @@ class _GolangciLintAnalyzer:
             has_output = bool(r.stdout.strip())
             issues = _parse_golangci_json(r.stdout, ctx.language) if has_output else []
             if not has_output or empty_output_is_a_crash(issues, r):
-                # 파일 하나만 떼어 놓아 import 한 다른 패키지를 적재하지 못했다 — Go 에서는 평범한 파일이다.
-                # The lone file's imports could not be loaded; that is an ordinary Go file here, not a crash.
-                raise FileNotReadable(str(r.stderr or "").strip()[-ERR_EXCERPT:])
+                # 파일 하나만 떼어 놓아 다른 패키지나 다른 파일의 이름을 찾지 못했다 — Go 에서는 평범한 파일이다.
+                # The lone file's imports or names could not be resolved; an ordinary Go file here, not a crash.
+                raise FileNotReadable(str(r.stderr or "").strip()[-ERR_EXCERPT:] or "names defined in other files")
             return issues
         except subprocess.TimeoutExpired:
             ctx.timed_out = True
@@ -127,12 +142,14 @@ def _map_category(from_linter: str) -> Category:
 def _parse_golangci_json(json_text: str, language: str) -> list[AnalysisIssue]:
     """golangci-lint JSON 결과를 AnalysisIssue 목록으로 변환한다.
 
-    subprocess mock 없이 JSON 픽스처만으로 검증 가능하도록 분리된 모듈 레벨 함수.
+    subprocess mock 없이 JSON 픽스처만으로 검증 가능하도록 분리된 모듈 레벨 함수. 떼어 놓아서 생긴 오류는 뺀다.
     """
     data = json.loads(json_text)
     raw_issues = data.get("Issues", []) or []
     issues: list[AnalysisIssue] = []
     for item in raw_issues:
+        if _is_isolation_error(item):
+            continue
         from_linter = item.get("FromLinter", "")
         pos = item.get("Pos", {}) or {}
         issues.append(AnalysisIssue(
