@@ -46,8 +46,8 @@ def _now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _call(db, cost, tokens, *, repo_id=1, user_id=None, at=None, status="success"):
-    db.add(ClaudeApiCall(model="claude-sonnet-5", status=status, input_tokens=tokens - 1, output_tokens=1,
+def _call(db, cost, tokens, *, repo_id=1, user_id=None, at=None, status="success", model="claude-sonnet-5"):
+    db.add(ClaudeApiCall(model=model, status=status, input_tokens=tokens - 1, output_tokens=1,
                          cost_usd=cost, repo_id=repo_id, user_id=user_id, created_at=at or _now()))
 
 
@@ -107,3 +107,40 @@ def test_an_ownerless_repo_still_shows_its_cost(sessions):
         _call(db, 0.06, 6_000, repo_id=3)
         db.commit()
     assert "$0.0600" in _page(sessions, "ownerless")
+
+
+_UNKNOWN = "claude-sonnet-99"
+_NOTE = "not in the rate table yet"
+
+
+def test_the_card_names_models_whose_rate_is_estimated(sessions):
+    """요율표에 없는 모델이 이번 달 금액에 들었으면 카드가 그 모델을 «추정» 으로 적는다 (#1905 ③c).
+
+    같은 모델을 여러 번 불러도 이름은 한 번이고, 요율표에 있는 모델은 적지 않는다.
+    """
+    with sessions() as db:
+        _call(db, 0.01, 1_000)
+        _call(db, 0.02, 2_000, model=_UNKNOWN)
+        _call(db, 0.03, 3_000, model=_UNKNOWN)
+        db.commit()
+    html = _page(sessions, "owned")
+    assert "$0.0600" in html
+    note = html[html.index(_NOTE):].split("</p>", 1)[0]
+    assert note.count(_UNKNOWN) == 1
+    assert "claude-sonnet-5" not in note
+
+
+def test_the_card_has_no_estimate_note_when_no_cost_was_estimated(sessions):
+    """이 카드의 금액에 들지 않은 호출(다른 리포 · 인사이트 · 지난달)이나 토큰 0 인 실패는 표시를 켜지 않는다."""
+    month_start = _now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    with sessions() as db:
+        _call(db, 0.01, 1_000)
+        _call(db, 0.02, 2_000, model=_UNKNOWN, repo_id=2)
+        _call(db, 0.02, 2_000, model=_UNKNOWN, user_id=OWNER_ID)
+        _call(db, 0.02, 2_000, model=_UNKNOWN, at=month_start - timedelta(seconds=1))
+        db.add(ClaudeApiCall(model=_UNKNOWN, status="error", input_tokens=0, output_tokens=0, cost_usd=0.0,
+                             repo_id=1, created_at=_now()))
+        db.commit()
+    html = _page(sessions, "owned")
+    assert "$0.0100" in html
+    assert _NOTE not in html

@@ -645,10 +645,10 @@
         var ctx = document.getElementById('repoTrendChart');
         if (!ctx) return;
         // Chart.js 비동기 로드 race 가드 (#921 패턴) — 이 인라인 스크립트는 vendor
-        // <script src=chart.umd.min.js>(문서 하단) 보다 앞서 실행되므로 Chart 미로드 시
+        // chart.umd.min.js 의 script 태그(문서 하단)보다 앞서 실행되므로 Chart 미로드 시
         // graceful return (throw 방지). 로드 완료 시 vendor onload→_reposChartReady 재빌드.
         // Async-load race guard (#921) — this inline script runs before the vendored Chart.js
-        // <script> at the bottom of the document, so return gracefully if Chart isn't loaded yet
+        // script tag at the bottom of the document, so return gracefully if Chart isn't loaded yet
         // (no throw); the vendor onload→_reposChartReady rebuilds once it loads.
         if (typeof Chart === 'undefined') return;
         var cs = getComputedStyle(document.body);
@@ -738,10 +738,10 @@
 
       buildRepoTrendChart();
 
-      // Chart.js async 로드 완료 시 vendor <script> onload 가 호출 (#921 패턴) — 이 인라인
-      // 스크립트가 vendor <script> 보다 앞서 실행돼 초기 빌드가 가드로 skip 된 경우 복구.
-      // Invoked by the vendor <script> onload once Chart.js finishes loading (#921), recovering
-      // the initial guard-skipped build because this inline script runs before the vendor <script>.
+      // Chart.js async 로드 완료 시 vendor script 태그 onload 가 호출 (#921 패턴) — 이 인라인
+      // 스크립트가 vendor script 태그보다 앞서 실행돼 초기 빌드가 가드로 skip 된 경우 복구.
+      // Invoked by the vendor script tag onload once Chart.js finishes loading (#921), recovering
+      // the initial guard-skipped build because this inline script runs before the vendor script tag.
       document._reposChartReady = function() { buildRepoTrendChart(false); };
 
       // themechange remove-before-add 패턴
@@ -1403,8 +1403,8 @@
   }
 
   buildDashChart();
-  // Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — <script onload> 가 호출 (no-anim, 멱등 destroy)
-  // Repaint the instant Chart.js finishes loading (faster display) — invoked by <script onload> (no-anim, idempotent destroy)
+  // Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — 스크립트 태그의 onload 가 호출 (no-anim, 멱등 destroy)
+  // Repaint the instant Chart.js finishes loading (faster display) — invoked by the script tag's onload (no-anim, idempotent destroy)
   document._dashChartReady = function() { buildDashChart(false); };
   // base.html dispatchEvent('themechange') ↔ dashboard 차트 재빌드 (UI 감사 Step C 패턴 통일)
   // base.html dispatchEvent('themechange') ↔ dashboard chart rebuild (UI audit Step C pattern unified)

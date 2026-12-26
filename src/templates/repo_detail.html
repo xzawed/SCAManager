@@ -603,6 +603,7 @@
     {% endif %}
   </div>
   <p style="font-size:11px;color:var(--text-2);margin:.4rem 0 0;">
+    {% if monthly_estimated_models %}<span style="display:block;">{{ 'repo_detail.cost.rate_estimated' | i18n_args(locale | default('ko'), models=monthly_estimated_models | join(', ')) }}</span>{% endif %}
     {{ 'repo_detail.cost.disclaimer' | i18n_args(locale | default('ko')) }}
     {{ 'repo_detail.cost.model_change' | i18n_args(locale | default('ko')) }} <a href="/repos/{{ repo_name }}/settings" style="color:var(--accent-text);">{{ 'repo_detail.cost.settings_link' | i18n_args(locale | default('ko')) }}</a>
   </p>
@@ -889,8 +890,8 @@
   document.addEventListener('htmx:afterSettle', document._repoHtmxHandler);
   document.addEventListener('htmx:historyRestore', document._repoHtmxHandler);
 
-  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — <script onload> 가 호출 (no-anim)
-     Repaint the instant Chart.js finishes loading (faster display) — invoked by <script onload> (no-anim) */
+  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — 스크립트 태그의 onload 가 호출 (no-anim)
+     Repaint the instant Chart.js finishes loading (faster display) — invoked by the script tag's onload (no-anim) */
   document._repoChartReady = function() { buildChart(undefined, false); };
 </script>
 <script>
@@ -903,7 +904,7 @@ const PAGE_SIZE = 20;
 // Phase 2 PR-7 — 다국어 동적 텍스트 (data-i18n-* 속성 — 서버 Jinja injection 페어, XSS 차단)
 // Phase 2 PR-7 — i18n dynamic text (data-i18n-* attributes — server-side Jinja, XSS-safe)
 const _i18nCard = document.querySelector('.history-card');
-// 🔴 repo 고유 전역(window._repoChartI18N) 노출 — buildChart(별도 <script> block)가 참조하므로
+// 🔴 repo 고유 전역(window._repoChartI18N) 노출 — buildChart(별도 script 태그 block)가 참조하므로
 // IIFE-격리 const 면 `ReferenceError: I18N is not defined` 로 차트 throw(운영 scoreChart 미표시
 // 사고, 2026-06-18 F12). 🔴 범용 window.I18N 은 다른 페이지(add_repo 의 var I18N 등)와 전역
 // 네임스페이스 충돌 → hx-boost 왕복(repo_detail→/repos/add→Back) 시 덮어써져 차트 재빌드가

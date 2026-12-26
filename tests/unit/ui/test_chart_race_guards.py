@@ -17,12 +17,14 @@ before `new Chart` (graceful return, not throw) and an onload-driven repaint plu
 스캔이 1차 회귀 가드다. 런타임(hx-boost 재방문) 검증은 E2E + pageerror trap (testing.md).
 """
 import pathlib
+import re
 
 import pytest
 
 from ._code_view import template_code
 
 _ROOT = pathlib.Path(__file__).resolve().parents[3]
+_TEMPLATES_DIR = _ROOT / "src" / "templates"
 
 # 템플릿 → vendor <script onload> 가 호출하는 ready 핸들러명 (document.<name>)
 # template → ready handler (document.<name>) invoked by the vendor <script onload>
@@ -153,3 +155,13 @@ def test_repo_detail_i18n_accessible_to_buildchart():
         "repo_detail.html: buildChart 가 고유 전역(window._repoChartI18N) 지역 참조 누락 → 스코프/충돌 "
         "회귀. onload race(I18N block 정의 전 호출) 시 graceful return 동반 필요"
     )
+
+
+@pytest.mark.parametrize("path", sorted(_TEMPLATES_DIR.rglob("*.html")), ids=lambda p: p.name)
+def test_script_bodies_never_spell_a_script_tag(path):
+    """스크립트 안의 주석이 여는 태그를 글자로 적으면 CodeQL 이 그 스크립트를 읽지 못한다.
+
+    A comment inside a script that spells an opening tag makes CodeQL skip that script.
+    """
+    bodies = re.findall(r"<script\b[^>]*>(.*?)</script\s*>", path.read_text(encoding="utf-8"), flags=re.DOTALL | re.I)
+    assert [line.strip() for body in bodies for line in body.splitlines() if "<script" in line.lower()] == []

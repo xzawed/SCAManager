@@ -300,6 +300,18 @@ async def test_probe_pass_promotes_and_notifies(world):
     assert "following this line: 2)" in text
 
 
+@pytest.mark.parametrize("newest, estimated", [("claude-haiku-5-5", False), ("claude-haiku-99", True)])
+async def test_promotion_alert_says_when_the_rate_is_estimated(world, newest, estimated):
+    """새 판이 요율표에 없으면 전환 알림이 «비용은 추정» 이라고 적고, 있으면 적지 않는다 (#1905 ③c)."""
+    _record(world, "claude-haiku-4-5")
+    listing = [_info("claude-haiku-4-5", "haiku", _d(2025, 10, 1)), _info(newest, "haiku", _d(2026, 11, 1))]
+    _use(world, _FakeClient(listing=listing, plain=[_message(model=newest)]))
+    await _refresh(world)
+    ((_chat, _mode, text),) = world.alerts
+    assert newest in text
+    assert ("not in the rate table" in text) is estimated
+
+
 async def test_probe_fail_keeps_previous_and_notifies(world):
     _record(world, "claude-haiku-4-5")
     _use(world, _FakeClient(listing=_LISTING, plain=[_message('{"ok": false}')]))

@@ -34,6 +34,7 @@ from src.shared import model_catalog as mc
 from src.shared.anthropic_caching import first_text_block
 from src.shared.claude_metrics import (
     ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS,
+    is_estimated_rate,
     log_claude_api_call,
     new_async_anthropic,
 )
@@ -505,8 +506,11 @@ async def _advance_line(line: str, *, api_key: str, followers: int) -> tuple[str
     language = settings.default_locale
     if result.ok:
         mc.set_verified(line, candidate.id)
-        await notify_operator(get_text("notifier.models.promoted", language, line=line, old=escape(current),
-                                       new=escape(candidate.id), count=followers))
+        text = get_text("notifier.models.promoted", language, line=line, old=escape(current),
+                        new=escape(candidate.id), count=followers)
+        if is_estimated_rate(candidate.id):
+            text += get_text("notifier.models.rate_estimated", language)
+        await notify_operator(text)
         return "promoted", candidate.id
     if result.reason not in _SETTLED_FAILURES:
         logger.warning("claude model probe for %s did not settle (%s) — trying again next cycle",
