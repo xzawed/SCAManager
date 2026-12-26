@@ -748,6 +748,9 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
         )
         return {"text": "", "status": status}
     finally:
+        # 바깥 취소는 위 except 를 거치지 않는다 — 나가 있던 호출의 행을 여기서 적는다(다른 길에선 이미 비어 있다).
+        # An outside cancel skips the except above; the call that was out is written here (empty on other paths).
+        await unfinished.flush(record, error_type="CancelledError")
         # 호출당 생성한 AsyncAnthropic httpx 커넥션 풀 해제 — 미종료 시 FD 누수 (WBS P1).
         # Close the per-call AsyncAnthropic httpx pool — leaks FDs/connections if left open.
         await aclose_anthropic_client(client)

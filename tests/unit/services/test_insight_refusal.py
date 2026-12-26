@@ -189,3 +189,35 @@ async def test_repeated_schema_misses_are_a_vendor_failure_on_both_insights(db, 
             _client(missed, missed), "claude-haiku-4-5", "prompt", user_id=3)
     assert text is None
     assert _rows(cost_row) == [("claude-haiku-4-5", "error", "schema_enforcement_failed")] * 2
+
+
+@pytest.mark.parametrize("which", ["dashboard", "repo"])
+async def test_a_cancelled_insight_call_still_leaves_its_cost_row(db, owner, monkeypatch, which):
+    """🔴 바깥에서 취소돼도 나가 있던 호출의 비용 행이 남는다 — `except Exception` 은 취소를 받지 않는다."""
+    monkeypatch.setattr(repo_insight_service.settings, "anthropic_api_key", "sk-ant-test")
+    monkeypatch.setattr(repo_insight_service.settings, "claude_insight_model", "claude-haiku-4-5")
+    called = asyncio.Event()
+
+    async def _hang(**_kwargs):
+        called.set()
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.messages.create = _hang
+    service = dashboard_service if which == "dashboard" else repo_insight_service
+    with patch.object(service, "log_claude_api_call", MagicMock()) as cost_row, \
+         patch.object(repo_insight_service, "new_async_anthropic", MagicMock(return_value=client)), \
+         patch.object(repo_insight_service, "aclose_anthropic_client", AsyncMock()) as closed:
+        if which == "dashboard":
+            call = dashboard_service._call_insight_claude_api(  # pylint: disable=protected-access
+                client, "claude-haiku-4-5", "prompt", user_id=3)
+        else:
+            call = repo_insight_service.repo_insight_narrative(
+                db, owner[1], 30, repo_full_name="refusal/r", kpi=_KPI, recurring=[], user_id=owner[0], language="en")
+        task = asyncio.ensure_future(call)
+        await asyncio.wait_for(called.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _rows(cost_row) == [("claude-haiku-4-5", "error", "CancelledError")]
+    assert closed.await_count == (1 if which == "repo" else 0)

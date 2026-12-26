@@ -1000,6 +1000,10 @@ async def _call_insight_claude_api(
         await unfinished.flush(record, error_type=type(exc).__name__)
         logger.exception("insight_narrative API call failed, returning api_error")
         return None
+    finally:
+        # 바깥 취소는 위 except 를 거치지 않는다 — 나가 있던 호출의 행을 여기서 적는다(다른 길에선 이미 비어 있다).
+        # An outside cancel skips the except above; the call that was out is written here (empty on other paths).
+        await unfinished.flush(record, error_type="CancelledError")
 
 
 # 🔴 insight 4 카드 응답 스키마 (구조화 출력, backlog R51) — 위 `_INSIGHT_SYSTEM_PROMPT` 가
