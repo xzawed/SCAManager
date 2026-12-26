@@ -15,6 +15,7 @@ import pytest
 
 from src.analyzer.io import static
 from src.analyzer.pure import registry
+from src.constants import STATIC_ANALYSIS_TIMEOUT
 from src.github_client.models import ChangedFile
 from src.worker.pipeline import _run_static_with_timeout
 
@@ -113,18 +114,59 @@ async def test_a_file_the_batch_skipped_runs_alone(only_semgrep):
     assert [i.message for i in results["a.py"].issues] == ["A = 1\n"]
 
 
-@pytest.mark.parametrize(("path_of", "unfinished"), [
-    (lambda targets: targets[1], {"b.js"}), (lambda targets: None, {"a.py", "b.js", "c.py"}),
-], ids=["한 파일의 규칙", "어느 파일인지 안 적힘"])
-async def test_an_unfinished_rule_marks_the_right_files(only_semgrep, path_of, unfinished):
-    """🔴 끝까지 못 돈 규칙은 그 파일만 미완료로 만든다. 어느 파일인지 모르면 전부다."""
-    def time_out(body, targets):
+def _rule_timeout(path_of):
+    def tamper(body, targets):
         error = {"type": "Timeout", "message": "t"}
         if path_of(targets):
             error["path"] = path_of(targets)
         body["errors"].append(error)
-    results, incomplete = await _analyze(_Semgrep(time_out))
-    assert {n for n, r in results.items() if r.incomplete} == unfinished and incomplete is True
+    return tamper
+
+
+_WHERE = pytest.mark.parametrize(("path_of", "alone"), [
+    (lambda targets: targets[1], ["b.js"]), (lambda targets: None, ["a.py", "b.js", "c.py"]),
+], ids=["한 파일의 규칙", "어느 파일인지 안 적힘"])
+
+
+@_WHERE
+async def test_a_file_with_an_unfinished_rule_runs_alone(only_semgrep, path_of, alone):
+    """🔴 묶음의 규칙 제한은 짧다 — 거기서 못 끝낸 파일만 제 시간을 받아 따로 돈다. 어느 파일인지 모르면 전부다."""
+    fake = _Semgrep(_rule_timeout(path_of))
+    results, incomplete = await _analyze(fake)
+    assert [len(c) for c in fake.calls] == [3] + [1] * len(alone)
+    assert all(len(r.issues) == 1 for r in results.values()) and incomplete is False
+
+
+@_WHERE
+async def test_a_rule_unfinished_even_alone_marks_the_right_files(only_semgrep, path_of, alone):
+    """🔴 따로 돌려도 못 끝내면 그 파일이 미완료다 — 이슈 0건 · 완전으로 넘어가지 않는다."""
+    class _Never(_Semgrep):
+        def __call__(self, cmd, **kwargs):
+            done = super().__call__(cmd, **kwargs)
+            if len(self.calls[-1]) == 1:
+                body = json.loads(done.stdout)
+                body["errors"].append({"type": "Timeout", "message": "t", "path": self.calls[-1][0]})
+                done.stdout = json.dumps(body)
+            return done
+    results, incomplete = await _analyze(_Never(_rule_timeout(path_of)))
+    assert sorted(n for n, r in results.items() if r.incomplete) == alone and incomplete is True
+
+
+async def test_one_heavy_file_cannot_hold_the_batch(only_semgrep):
+    """🔴 772KB 파일 하나가 묶음을 30초 붙잡아 버려지게 했다 — 묶음은 규칙마다 짧게 주고 한 번 넘긴 파일을 놓는다.
+    따로 도는 실행은 전처럼 도구 제한을 그대로 받는다."""
+    commands = []
+
+    class _Seen(_Semgrep):
+        def __call__(self, cmd, **kwargs):
+            commands.append(cmd)
+            return super().__call__(cmd, **kwargs)
+    await _analyze(_Seen(_rule_timeout(lambda targets: targets[1])))
+    batch, alone = commands
+    limit = [float(c[c.index("--timeout") + 1]) for c in (batch, alone)]
+    assert batch.count("--timeout") == alone.count("--timeout") == 1
+    assert 0 < limit[0] * 5 <= limit[1] == STATIC_ANALYSIS_TIMEOUT
+    assert batch[batch.index("--timeout-threshold") + 1] == "1" and "--timeout-threshold" not in alone
 
 
 async def test_files_semgrep_does_not_read_are_left_out(only_semgrep):
