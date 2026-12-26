@@ -32,7 +32,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -41,8 +40,9 @@ from pathlib import Path
 # Scoped-run timeout and how long to wait for an earlier smoke; their sum stays below the settings.json timeout.
 _RUN_TIMEOUT = 480
 _WAIT_SECONDS = 540
-# 차례를 적는 폴더 — 잠금 파일 하나와 대상마다 «가장 최근 편집» 표시 / the lock file and one latest-edit mark per target
-_STATE_DIR = Path(tempfile.gettempdir()) / "scamanager-smoke"
+# 차례를 적는 폴더(사용자 자신의 폴더 아래) — 잠금 파일 하나와 대상마다 «가장 최근 편집» 표시
+# The lock file and one latest-edit mark per target, under the user's own folder rather than a shared temp folder.
+_STATE_DIR = Path(os.path.expanduser("~")) / ".scamanager" / "smoke"
 
 # 에이전트에게 넘기는 출력 끝 줄 수 · 줄 길이 상한 — `-q -x` 출력은 FAILED(ERROR) 줄 · 멈춤 줄 · 건수 줄로 끝난다.
 # 맥락은 비용이라 배너 + 이 세 줄만 넘긴다.
@@ -457,9 +457,9 @@ def main():
         target = derive_test_target(path, repo)
         targets = [target] if target and (repo / target).exists() else []
         label = target
-        if targets and _root_and_rest(path)[0] == ".claude/hooks":
+        if _root_and_rest(path)[0] == ".claude/hooks":
             name = Path(_norm(path)).name
-            targets = sorted({target, *tests_mentioning(Path(name).stem, repo)})
+            targets = sorted({*targets, *tests_mentioning(Path(name).stem, repo)})
             label = f"{len(targets)} files mentioning {name}"
     asserted = bool(targets)
     if asserted:
