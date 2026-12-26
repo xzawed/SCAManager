@@ -2570,11 +2570,14 @@ def _without_text_heredocs(command):
 # 본문에 이 글자가 하나라도 있으면 걷지 않는다 — 자격 파일을 가리키거나, 폴더를 훑거나, 다른 명령 · 앱 설정을 부를 수 있다.
 # Any of these keeps the body: it could name a credential file, walk a folder, or run something else.
 _PYTHON_BODY_SUSPECT = re.compile(
-    r"(?<![a-z])env(?![a-z])|dotenv|environ\b|(?:get|put)env|secret|credential|settings|\.claude|\.railway|\.ssh|\.asc|\.pem"
+    r"(?<![a-z])env(?![a-z])|dotenv|environb?\b|(?:get|put|print)env|secret|credential|settings|\.claude|\.railway|\.ssh|\.asc|\.pem"
     r"|\.npmrc|\.netrc|keyring|glob\b|\bf?walk\b|listdir|iterdir|scandir|subprocess|\bsystem\b|popen|spawn|shutil"
     r"|\bexec(?:[lv]p?e?)?\b|\beval\b|__import__|importlib|\bpty\b", re.IGNORECASE)
-# 확장자를 못 박은 목록(`rglob("*.html")`)은 자격 파일을 고르지 못한다 / a listing by a fixed extension
-_PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.[A-Za-z]\w*\1""")
+# 자격 파일이 쓰지 않는 확장자를 못 박은 목록(`rglob("*.html")`)만 훑기로 치지 않는다 — `.env` · `.json` · `.yaml` 은 뺀다
+# A listing by a named extension that credential files do not use.
+_PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.(?:py|md|html|css|m?js|ts|txt|jsonl|log|out)\1""")
+# 셸이 파일을 돌리는 꼴 — 방금 쓴 `.py` 를 셸로 읽을 수 있다 / a shell running a file may read the .py just written as shell
+_SHELL_RUNS_A_FILE = re.compile(r"(?:^|[\s;&|(/])(?:(?:ba|da|z|k)?sh|source|\.)\s", re.M)
 _PYTHON_HEAD = re.compile(r"py|python[\d.]*")
 
 
@@ -2613,7 +2616,7 @@ def _without_python_heredocs(command):
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
     lines = command.split("\n")
-    kept, i, dropped = [], 0, False
+    kept, i, dropped, wrote = [], 0, False, False
     while i < len(lines):
         line = lines[i]
         i += 1
@@ -2626,6 +2629,8 @@ def _without_python_heredocs(command):
         match, inner = found
         if inner is not None or not match.group(1) or len(_AUDIT_HEREDOC.findall(line)) != 1 or "${" in line:
             return command
+        if not re.fullmatch(r"[\w.-]+", match.group(2)):
+            return command  # 구분자에 이스케이프 · 공백이 있으면 bash 와 끝 줄이 다를 수 있다 / bash may end it elsewhere
         end = next((j for j in range(i, len(lines)) if lines[j].strip() == match.group(2)), None)
         after = line[match.end():]
         if end is None or (after and not after[0].isspace() and after[0] not in ";&|<>"):
@@ -2638,11 +2643,13 @@ def _without_python_heredocs(command):
         if ("|" not in tail and _receives_python(f"{stage} {tail}", "\n".join(kept))
                 and not _PYTHON_BODY_SUSPECT.search(_PYTHON_FIXED_LISTING.sub("", body))):
             dropped = True
+            wrote = wrote or _command_words(stage)[0] == "cat"
         else:
             kept.extend(lines[i:end])
         kept.append(lines[end])
         i = end + 1
-    return "\n".join(kept) if dropped else command
+    text = "\n".join(kept)
+    return text if dropped and not (wrote and _SHELL_RUNS_A_FILE.search(text)) else command
 
 
 def _heredoc_rest_is_inert(text):

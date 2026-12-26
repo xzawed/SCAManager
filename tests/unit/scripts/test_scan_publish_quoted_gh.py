@@ -83,6 +83,9 @@ def test_a_gh_word_in_quoted_text_is_not_a_call(command, work, monkeypatch, caps
     pytest.param(f"echo '{_PAYLOAD}' | sed -n 1e", id="sed-runs-its-input"),
     pytest.param(f"echo '{_PAYLOAD}' | sed -n 'w run.sh'; bash run.sh", id="sed-writes-a-script"),
     pytest.param(f"echo '{_PAYLOAD}' | sed -i 1p x", id="sed-in-place"),
+    # 셸이 펼친 뒤에야 옵션이 되는 피연산자(중괄호 · 와일드카드) / operands that turn into options once expanded
+    pytest.param(f"echo '{_PAYLOAD}' | sed -n 1p {{-e,e,-}}", id="sed-operand-brace-expansion"),
+    pytest.param(f"echo '{_PAYLOAD}' | sed -n 1p *", id="sed-operand-glob"),
     pytest.param(f"echo '{_PAYLOAD}' | sort -o run.sh; . run.sh", id="sort-writes-a-script"),
     pytest.param(f"echo '{_PAYLOAD}' | sort --compress-program=sh", id="sort-runs-a-program"),
     pytest.param(f"echo '{_PAYLOAD}' | uniq - run.sh", id="uniq-writes-a-file"),

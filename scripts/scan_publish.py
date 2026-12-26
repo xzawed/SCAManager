@@ -1232,6 +1232,8 @@ _FILTER_WORDS = {
     "sort": re.compile(r"-[bdfghinruV]+|-k[\d.,bdfginrV]+"),
 }
 _SED_LINES = re.compile(r"\d+(?:,(?:\d+|\$))?p")
+# 셸이 펼치지 않는 파일 이름만 — 중괄호 · 와일드카드는 펼친 뒤 옵션이 될 수 있다 / only names the shell leaves alone
+_PLAIN_FILE = re.compile(r"[\w./:][\w./:+-]*")
 
 
 def _is_plain_filter(words: list[str]) -> bool:
@@ -1239,7 +1241,7 @@ def _is_plain_filter(words: list[str]) -> bool:
     argv = [word for word in words[1:] if not _REDIRECT_WORD.fullmatch(word)]
     if words[0] == "sed":
         return (len(argv) >= 2 and argv[0] == "-n" and _SED_LINES.fullmatch(argv[1]) is not None
-                and not any(word.startswith("-") for word in argv[2:]))
+                and all(_PLAIN_FILE.fullmatch(word) for word in argv[2:]))
     allowed = _FILTER_WORDS.get(words[0])
     return allowed is not None and all(allowed.fullmatch(word) for word in argv)
 

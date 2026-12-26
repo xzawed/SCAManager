@@ -72,6 +72,9 @@ _SUSPECT_LINES = [
     "for r, d, f in os.walk('.'): pass", "os.listdir('.')", "pathlib.Path('.').iterdir()", "os.scandir('.')",
     "import subprocess", 'os.system("ls")', "os.popen('ls')", "exec(x)", "eval(x)", "from src.config import settings",
     'os.getenv("K")', 'from dotenv import load_dotenv', 'open("my_env")', 'open("prod.env2")', "import pty",
+    # 확장자를 못 박았어도 자격 파일일 수 있는 목록 / a named extension that credential files use
+    'pathlib.Path(".").rglob("*.env")', 'pathlib.Path(".").rglob(\n    "*.env"\n)', 'pathlib.Path(".").glob("*.json")',
+    'pathlib.Path(".").glob("*.yaml")', "os.environb", "printenv",
     "import shutil", 'open("/home/u/.claude.json")', 'open("secrets.yaml")',
 ]
 
@@ -102,9 +105,15 @@ def test_listing_by_a_named_extension_is_not_a_walk(line):
     _heredoc("cat > Makefile @@"), _heredoc("tee fix.py @@"), _heredoc("ssh host python - @@"),
     _heredoc("python - @@ | bash"), _heredoc("cat > fix.py > run.sh @@"), _heredoc("python -c 'x' @@"),
     _heredoc("$P_unknown - @@"), "P_x=python; P_x=bash; " + _heredoc("$P_x - @@"),
+    # 써 둔 파일을 셸이 돌린다 · 구분자에 이스케이프가 있어 bash 의 끝 줄이 다르다
+    # a shell runs the file afterwards; an escape in the delimiter makes bash end the body elsewhere
+    _heredoc("cat > fix.py @@") + "\nsh fix.py", _heredoc("cat > fix.py @@") + "\n. fix.py",
+    "bash fix.py; " + _heredoc("cat > fix.py @@"),
+    _heredoc("python - @@").replace("'EOF'", '"E\\$F"').replace("\nEOF", "\nE\\$F"),
     "python - <<'EOF'\n" + _EDIT, 'x="$(' + _heredoc("python - @@") + '\n)"',
 ], ids=["unquoted", "bash", "sh", "script.sh", "no-extension", "tee", "ssh", "piped-to-bash", "two-targets", "dash-c",
-        "unknown-variable", "reassigned-variable", "never-closed", "in-a-substitution"])
+        "unknown-variable", "reassigned-variable", "sh-runs-the-file", "dot-runs-the-file", "bash-elsewhere", "escaped-delimiter",
+        "never-closed", "in-a-substitution"])
 def test_any_other_receiver_keeps_the_body(command):
     """받는 쪽을 모르거나 셸이면 본문 줄까지 명령으로 판정한다 / an unknown or shell receiver keeps the body."""
     assert hook._without_python_heredocs(command) == command
