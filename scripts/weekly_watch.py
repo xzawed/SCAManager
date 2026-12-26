@@ -140,6 +140,8 @@ def engine_items(pins: list[Pin], latest: Callable[[Pin], str], now: dt.datetime
         key = f"engine:{pin.name}"
         try:
             newest = latest(pin)
+            if not _numbers(newest):
+                raise ValueError("판 번호가 없는 답")
             if pin.source == "node":
                 left = (dt.date.fromisoformat(newest) - now.date()).days
                 if left <= _EOL_NOTICE_DAYS:
@@ -231,11 +233,14 @@ def publish(items: list[Item], gh: Callable = _gh) -> int:
     Rewrite the open issue's body and comment only on new keys; stay silent when there is nothing and no issue.
     """
     try:
-        issues = _listing(gh, ["issue", "list", "--state", "open", "--limit", "200", "--json", "number,title,body"])
+        issues = _listing(gh, ["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title,body"])
     except ValueError:
         print("🔴 열린 이슈를 읽지 못했다 — 알리지 못했다", file=sys.stderr)
         return 1
     same = next((i for i in issues if i.get("title") == TITLE), None)
+    # 걸리는 글만 뺀다 — 한 줄 때문에 나머지 알림이 사라지지 않게 / withhold only the offending text, keep the rest
+    items = [Item(i.key, "글에 비밀값 · 개인정보 꼴이 있어 적지 않았다 — 실행 로그를 본다") if count_kinds(i.text) else i
+             for i in items]
     if same is None and not items:
         print("✅ 할 일이 없다")
         return 0

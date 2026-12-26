@@ -86,6 +86,13 @@ def test_an_engine_that_cannot_be_measured_is_reported():
     assert "못 쟀다" in item.text
 
 
+@pytest.mark.parametrize("tag", ["null", "stable", ""])
+def test_a_release_tag_without_a_number_is_not_read_as_up_to_date(tag):
+    """🔴 숫자가 없는 태그는 «뒤처지지 않았다» 가 아니라 «못 쟀다» 다."""
+    (item,) = watch.engine_items([watch.Pin("a", "1.0", "github:o/a")], lambda pin: tag, _NOW)
+    assert "못 쟀다" in item.text
+
+
 @pytest.mark.parametrize(("end", "count"), [("2027-01-30", 1), ("2026-04-30", 1), ("2028-04-30", 0)])
 def test_node_is_judged_by_its_end_of_life(end, count):
     """Node 는 최신판이 아니라 지원이 끝나는 날로 잰다 — 반년 안이면 알린다."""
@@ -196,8 +203,10 @@ def test_a_failed_write_is_a_failure(step):
 def test_a_secret_shape_is_never_posted():
     """🔴 이슈는 공개다 — 비밀값 꼴이 든 본문은 올리지 않는다."""
     gh = _Gh([])
-    assert watch.publish([watch.Item("app-audit", "key " + "ghp_" + "a1B2" * 9)], gh) == 1
-    assert gh.calls == [["issue", "list"]]
+    secret = "ghp_" + "a1B2" * 9
+    assert watch.publish([watch.Item("app-audit", "key " + secret), _A], gh) == 0
+    assert secret not in gh.bodies[-1] and "key:app-audit" in gh.bodies[-1], "지우되 항목은 남긴다 — 조용히 빠지지 않게"
+    assert _A.text in gh.bodies[-1]
 
 
 def test_items_survive_the_round_trip_through_a_file(tmp_path):

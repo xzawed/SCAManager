@@ -114,28 +114,49 @@ def _make_stdout_safe() -> None:
         pass  # 재구성 불가한 스트림(파이프·구버전) — 출력 인코딩은 최선 노력 / best-effort only
 
 
-def client_imports(site: Path) -> tuple[int, list[str]]:
-    """semgrep 소스가 `mcp` 의 클라이언트를 import 하는 자리 — (읽은 파일 수, 자리). 예외 셋의 «클라이언트를 안 쓴다» 전제다.
+# mcp 의 클라이언트 쪽 이름 — `mcp.client…` 모듈과 최상위로 다시 내보내는 이름 / client modules and re-exported names
+_MCP_CLIENT = re.compile(r"mcp\.(?:client(?:\.\w+)*|Client\w*|\w+_client|\*)")
 
-    Where semgrep's own source imports the mcp client, the premise behind three exceptions; also returns files read.
+
+def _mcp_names(tree: ast.AST) -> list[tuple[int, str]]:
+    """(줄, 이름) — import 한 이름, `mcp` 를 거친 속성, 모듈 이름으로만 된 글자(`import_module` 의 인자).
+    Imported names, attributes reached through `mcp`, and strings that are exactly a module name."""
+    nodes = list(ast.walk(tree))
+    names, bound = [], set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names += [(node.lineno, a.name) for a in node.names]
+            bound |= {a.asname or "mcp" for a in node.names
+                      if a.name == "mcp" or (a.name.startswith("mcp.") and not a.asname)}
+        elif isinstance(node, ast.ImportFrom):
+            names += [(node.lineno, f"{node.module or ''}.{a.name}") for a in node.names]
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in bound:
+            names.append((node.lineno, f"mcp.{node.attr}"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.append((node.lineno, node.value))
+    return names
+
+
+def client_imports(site: Path) -> tuple[int, list[str]]:
+    """semgrep 소스가 `mcp` 의 클라이언트를 쓰는 자리 — (읽은 파일 수, 자리). 예외 셋의 «클라이언트를 안 쓴다» 전제다.
+
+    Where semgrep's own source uses the mcp client, the premise behind three exceptions; also returns files read.
     """
     seen, hits = 0, []
     for path in sorted(site.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
         seen += 1
-        for node in ast.walk(tree):
-            names = [a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else []
-            if isinstance(node, ast.ImportFrom):
-                names = [f"{node.module or ''}.{name}" for name in names]
-            hits += [f"{path.relative_to(site).as_posix()}:{node.lineno} {name}" for name in names
-                     if name.startswith("mcp.client") or re.fullmatch(r"mcp\.(?:Client\w+|\w*_client)", name)]
+        hits += [f"{path.relative_to(site).as_posix()}:{line} {name}" for line, name in _mcp_names(tree)
+                 if _MCP_CLIENT.fullmatch(name)]
     return seen, hits
 
 
 def check_premises(venv: Path) -> int:
     """깔린 semgrep 에서 전제를 잰다 — 깨졌거나 소스를 못 찾으면 1. / Fails when broken or when nothing was read."""
     sites = [p for p in (*venv.glob("lib/python*/site-packages/semgrep"), venv / "Lib/site-packages/semgrep") if p.is_dir()]
-    seen, hits = client_imports(sites[0]) if sites else (0, [])
+    measured = [client_imports(site) for site in sites]
+    seen, hits = sum(count for count, _ in measured), [hit for _, found in measured for hit in found]
     if not seen:
         print(f"🔴 {venv} 에서 semgrep 소스를 못 찾았다 — 전제를 못 쟀다", file=sys.stderr)
         return 1
@@ -278,7 +299,7 @@ def notify(report: Path | None) -> int:
     🔴 열린 이슈를 못 읽으면 새로 만들지 않고 1 — 중복 이슈를 쌓거나 조용히 넘어가지 않는다.
     Comment on the open issue with this exact title, or open one; failing to list issues is a failure.
     """
-    listed = _gh(["issue", "list", "--state", "open", "--limit", "200", "--json", "number,title"])
+    listed = _gh(["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"])
     if listed.returncode != 0:
         print(f"🔴 열린 이슈를 읽지 못했다 — 알리지 못했다:\n{(listed.stderr or '')[-500:]}", file=sys.stderr)
         return 1
