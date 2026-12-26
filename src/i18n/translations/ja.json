@@ -306,7 +306,7 @@
       "tokens": "(入力+出力 {count} トークン)",
       "no_data": "データなし — 今月はトークン追跡分析がまだありません。",
       "disclaimer": "※ Anthropic公式料金に基づく推定値です。実際の請求額と異なる場合があり、pre-pushフックのコスト（ユーザーAPIキー）は含まれません。",
-      "rate_estimated": "(推定) 料金表にまだないモデルが含まれるため、同じ系列の料金で計算しました: {models}",
+      "rate_estimated": "(推定) 料金表にまだないモデルが含まれるため、別のモデルの料金で計算しました: {models}",
       "model_change": "モデル変更:",
       "settings_link": "設定ページ"
     },
@@ -736,7 +736,7 @@
     },
     "models": {
       "promoted": "🧭 <b>Claude モデルを切り替えました</b> — {line}: <code>{old}</code> → <code>{new}</code> (この系列に従うリポジトリ: {count}件)",
-      "rate_estimated": " このモデルは料金表にまだないため、料金を追加するまでコストは同じ系列の料金で推定します。",
+      "rate_estimated": " このモデルは料金表にまだないため、料金を追加するまでコストは別のモデルの料金で推定します。",
       "probe_failed": "⚠️ <b>新しい Claude モデルのテスト呼び出しに失敗</b> — {line}: <code>{model}</code> ({reason})。引き続き使用: <code>{current}</code>",
       "pinned_retiring": "⚠️ <b>固定した Claude モデルが提供終了予定</b> — <code>{model}</code>・終了日 {date}。設定で変更できます: 別のモデル・«最新の {line}»",
       "pinned_missing": "⚠️ <b>固定した Claude モデルが一覧にありません</b> — <code>{model}</code>。そのまま呼び出します。呼び出しに失敗する場合は設定で別のモデルを選んでください。",

@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from src.auth.session import CurrentUser, require_login
 from src.database import Base
+from src.i18n.loader import get_text
 from src.main import app
 from src.models.analysis import Analysis
 from src.models.claude_api_call import ClaudeApiCall
@@ -144,3 +145,23 @@ def test_the_card_has_no_estimate_note_when_no_cost_was_estimated(sessions):
     html = _page(sessions, "owned")
     assert "$0.0100" in html
     assert _NOTE not in html
+
+
+def test_no_estimate_note_when_the_card_shows_no_amount(sessions):
+    """카드가 «데이터 없음» 이면(입력 · 출력 토큰 합 0) 추정 표시도 없다 — 가리킬 금액이 없다."""
+    with sessions() as db:
+        db.add(ClaudeApiCall(model=_UNKNOWN, status="success", input_tokens=0, output_tokens=0,
+                             cache_read_tokens=1_000_000, cost_usd=0.10, repo_id=1, created_at=_now()))
+        db.commit()
+    html = _page(sessions, "owned")
+    assert "no token-tracked analyses this month" in html
+    assert _NOTE not in html
+
+
+@pytest.mark.parametrize("locale, same_line", [("ko", "같은 계열"), ("en", "same line"), ("ja", "同じ系列")])
+@pytest.mark.parametrize("key", ["repo_detail.cost.rate_estimated", "notifier.models.rate_estimated"])
+def test_estimate_wording_holds_for_a_model_of_no_known_line(key, locale, same_line):
+    """계열을 모르는 모델은 Sonnet 요율로 매긴다 — 문구가 «같은 계열» 이라고 단정하면 그때 틀린다."""
+    text = get_text(key, locale, models=_UNKNOWN)
+    assert text != key
+    assert same_line not in text

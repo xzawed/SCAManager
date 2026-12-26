@@ -243,8 +243,8 @@ def repo_detail(  # pylint: disable=too-many-positional-arguments
         # 호출마다 남는 비용 기록을 더한다 — 분석 행은 같은 커밋을 다시 분석하면 교체돼 앞 리뷰의 토큰을 잃는다.
         # Sum the per-call cost rows; a replaced analysis row loses the earlier review's tokens.
         monthly = claude_api_cost_repo.repo_review_totals(db, repo_id=repo.id, since=month_start)
-        # 요율표에 없는 모델의 비용은 같은 계열의 요율로 매긴 추정이다 — 카드가 그 모델을 적는다(#1905).
-        # A model missing from the rate table is priced at its line's rate; the card names those models.
+        # 요율표에 없는 모델의 비용은 다른 모델의 요율로 매긴 추정이다 — 카드가 그 모델을 적는다(#1905).
+        # A model missing from the rate table is priced at another model's rate; the card names those.
         estimated_models = [model for model in claude_api_cost_repo.repo_review_models(
             db, repo_id=repo.id, since=month_start) if is_estimated_rate(model)]
 

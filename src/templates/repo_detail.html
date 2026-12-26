@@ -603,7 +603,7 @@
     {% endif %}
   </div>
   <p style="font-size:11px;color:var(--text-2);margin:.4rem 0 0;">
-    {% if monthly_estimated_models %}<span style="display:block;">{{ 'repo_detail.cost.rate_estimated' | i18n_args(locale | default('ko'), models=monthly_estimated_models | join(', ')) }}</span>{% endif %}
+    {% if monthly_token_count > 0 and monthly_estimated_models %}<span style="display:block;">{{ 'repo_detail.cost.rate_estimated' | i18n_args(locale | default('ko'), models=monthly_estimated_models | join(', ')) }}</span>{% endif %}
     {{ 'repo_detail.cost.disclaimer' | i18n_args(locale | default('ko')) }}
     {{ 'repo_detail.cost.model_change' | i18n_args(locale | default('ko')) }} <a href="/repos/{{ repo_name }}/settings" style="color:var(--accent-text);">{{ 'repo_detail.cost.settings_link' | i18n_args(locale | default('ko')) }}</a>
   </p>
