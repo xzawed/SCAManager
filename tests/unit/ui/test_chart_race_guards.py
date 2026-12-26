@@ -17,7 +17,7 @@ before `new Chart` (graceful return, not throw) and an onload-driven repaint plu
 스캔이 1차 회귀 가드다. 런타임(hx-boost 재방문) 검증은 E2E + pageerror trap (testing.md).
 """
 import pathlib
-import re
+from html.parser import HTMLParser
 
 import pytest
 
@@ -157,11 +157,31 @@ def test_repo_detail_i18n_accessible_to_buildchart():
     )
 
 
+class _ScriptText(HTMLParser):
+    """스크립트 안의 글자만 모은다 / collects the text inside scripts."""
+
+    def __init__(self):
+        super().__init__()
+        self.text, self._inside = "", False
+
+    def handle_starttag(self, tag, attrs):
+        self._inside = tag == "script"
+
+    def handle_endtag(self, tag):
+        self._inside = False
+
+    def handle_data(self, data):
+        if self._inside:
+            self.text += data
+
+
 @pytest.mark.parametrize("path", sorted(_TEMPLATES_DIR.rglob("*.html")), ids=lambda p: p.name)
 def test_script_bodies_never_spell_a_script_tag(path):
     """스크립트 안의 주석이 여는 태그를 글자로 적으면 CodeQL 이 그 스크립트를 읽지 못한다.
 
     A comment inside a script that spells an opening tag makes CodeQL skip that script.
     """
-    bodies = re.findall(r"<script\b[^>]*>(.*?)</script\s*>", path.read_text(encoding="utf-8"), flags=re.DOTALL | re.I)
-    assert [line.strip() for body in bodies for line in body.splitlines() if "<script" in line.lower()] == []
+    parser = _ScriptText()
+    parser.feed(path.read_text(encoding="utf-8"))
+    parser.close()
+    assert [line.strip() for line in parser.text.splitlines() if "<script" in line.lower()] == []
