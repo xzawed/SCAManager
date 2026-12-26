@@ -58,6 +58,7 @@
       "insight": "インサイト",
       "security": "セキュリティ",
       "usage": "使用量",
+      "repos": "リポジトリ",
       "security_tooltip": "GitHub Code Scanning + Secret Scanning alert audit (サイクル 73 F2 — read-only)",
       "usage_tooltip": "本人の使用量 (SaaS Phase 1 read-only — サイクル 79 PR 3b)"
     },
@@ -68,7 +69,7 @@
       "active_repos": "アクティブなリポ",
       "auto_merge_success": "自動マージ成功率 (PR基準)",
       "auto_merge_tooltip": "PR基準の最終 success rate (リトライ後の結果)。単純試行 success rate は sub-text 参照。",
-      "monthly_cost": "今月のAIコスト",
+      "monthly_cost": "直近30日のAIコスト",
       "monthly_cost_tooltip": "常に直近30日固定(ページの期間選択とは無関係)"
     },
     "delta": {
@@ -103,7 +104,7 @@
       "empty_hint_link": "GitHub Security タブで直接確認",
       "empty_hint_part2": " も可能です。",
       "load_failed": "⚠️ Security データ読み込み失敗 — しばらくしてから再試行してください。",
-      "card_aria": "Security audit 4 カード",
+      "card_aria": "セキュリティアラートの概要",
       "closed_title": "✅ GitHub でクローズ",
       "closed_label": "修正・却下でクローズされた alert",
       "total_label": "全 alert 累計",
@@ -153,8 +154,8 @@
       "loading": "✨ AI インサイトを生成中です — 新しく生成するときは少し時間がかかります。",
       "load_failed": "⚠️ AI Insight 生成失敗 ({status}) — しばらくしてから再試行してください。",
       "disabled": "AIインサイトは設定で無効化されています (INSIGHT_DISABLED)。",
-      "daily_limit": "⏳ 本日の AI インサイト生成上限（{cap} 回）に達しました — 明日（UTC）以降に再び生成できます。",
-      "daily_limit_stale": "本日の生成上限（{cap} 回）に達したため、最後に生成したインサイトを表示しています"
+      "daily_limit": "⏳ 本日の AI 呼び出し上限（{cap} 回・インサイトとリポジトリ診断の合計）に達しました — 明日（UTC）以降に再び生成できます。",
+      "daily_limit_stale": "本日の AI 呼び出し上限（{cap} 回）に達したため、最後に生成したインサイトを表示しています"
     },
     "select_repo_placeholder": "— Repoを選択 —",
     "score_trend": "スコアトレンド",
@@ -670,7 +671,7 @@
       "api_cost_input_tokens": "input トークン",
       "api_cost_hint": "記録された {count} 件の呼び出しの合計 (claude_api_calls) — 再デプロイ後も保持",
       "cache_dist_title": "📊 Cache トークン分布",
-      "cache_dist_hint": "read = 0.1× / creation = 1.25× input rate",
+      "cache_dist_hint": "キャッシュの読み取りは入力より安く、書き込みは高くなります。料率はモデルごとに異なります。",
       "merge_title": "🔀 Merge Success",
       "merge_period_label": "最近 {days} 日成功率",
       "merge_attempts_label": "試行 / 成功",
@@ -968,8 +969,8 @@
     "chart_qual_warn": "コード品質警告",
     "count_items": "{count}件",
     "total_items": "全体 {count}件",
-    "narrative_daily_limit": "本日の AI 総合診断の生成上限（{cap} 回）に達しました — 明日（UTC）以降に再び生成できます。",
-    "narrative_daily_limit_stale": "本日の生成上限（{cap} 回）に達したため、最後に生成した診断を表示しています"
+    "narrative_daily_limit": "本日の AI 呼び出し上限（{cap} 回・インサイトとリポジトリ診断の合計）に達しました — 明日（UTC）以降に再び生成できます。",
+    "narrative_daily_limit_stale": "本日の AI 呼び出し上限（{cap} 回）に達したため、最後に生成した診断を表示しています"
   },
   "landing": {
     "page_title": "SCAManager — AIコードレビュー自動化",

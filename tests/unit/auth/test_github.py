@@ -9,6 +9,9 @@ os.environ.setdefault("GITHUB_CLIENT_SECRET", "test-github-client-secret")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-32-chars-long!")
 
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from src.main import app
@@ -692,6 +695,21 @@ def test_require_login_redirects_to_auth_github():
         assert location == "/auth/github", (
             f"Location '/auth/github' 기대, 실제: {location!r}"
         )
+
+
+@pytest.mark.parametrize(("headers", "status", "header"), [
+    ({"HX-Request": "true"}, 401, "HX-Redirect"),
+    ({}, 302, "Location"),
+])
+def test_an_expired_session_sends_htmx_to_the_login_as_a_full_page(headers, status, header):
+    """🔴 htmx 요청에 302 를 주면 다른 출처(GitHub)로 이어져 막히고 화면이 그대로다 — 전체 이동을 시킨다."""
+    from src.auth.session import require_login
+    from starlette.requests import Request
+    request = Request({"type": "http", "session": {}, "headers": [
+        (k.lower().encode(), v.encode()) for k, v in headers.items()]})
+    with pytest.raises(HTTPException) as caught:
+        require_login(request)
+    assert (caught.value.status_code, caught.value.headers) == (status, {header: "/auth/github"})
 
 
 def test_login_route_redirects_301_to_auth_github():

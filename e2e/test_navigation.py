@@ -1,4 +1,7 @@
 """E2E — 네비게이션 테스트."""
+import re
+
+from playwright.sync_api import expect
 
 
 def test_overview_page_loads(page, base_url):
@@ -303,3 +306,61 @@ def test_magnetic_hover_registers_on_overlapping_cards(seeded_page, base_url):
         "magnetic mousemove 핸들러 미등록 — setupMagnetic 이 effect 간 공유 seen 충돌로 "
         ".repo-card 를 전부 skip (entry/magnetic 독립 추적 누락 회귀)"
     )
+
+
+def test_an_expired_session_goes_to_the_login_page(seeded_page, base_url):
+    """🔴 세션이 끝난 뒤 링크를 누르면 로그인으로 간다 — 전에는 진행 막대만 돌고 화면이 그대로였다."""
+    seeded_page.route("**/auth/github", lambda r: r.fulfill(status=200, content_type="text/html", body="login"))
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo")
+    seeded_page.route(re.compile(r"/settings$"), lambda r: r.fulfill(
+        status=401, headers={"HX-Redirect": "/auth/github"}, body="") if r.request.headers.get("hx-request")
+        else r.continue_())
+    seeded_page.click("a[href$='/settings']")
+    seeded_page.wait_for_url(f"{base_url}/auth/github", timeout=5000)
+
+
+def test_a_second_issue_can_be_registered_on_the_same_page(seeded_page, base_url, seeded_analysis):
+    """🔴 한 건을 등록한 뒤 연 창의 «등록» 버튼이 살아 있다 — 전에는 «생성 중…» 인 채 눌리지 않았다."""
+    sent = []
+
+    def register(route):
+        sent.append(route.request.post_data_json["title"])
+        route.fulfill(status=200, json={"github_issue_number": len(sent), "github_issue_url": "https://example.test/1"})
+
+    seeded_page.route("**/api/issues/register", register)
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo/analyses/{seeded_analysis}")
+    seeded_page.click(".issue-tab[data-tab='static']")
+    rows = seeded_page.locator("#staticIssueList .btn-register")
+    before = rows.count()
+    assert before >= 2, "전제 — 등록할 항목이 둘 이상이어야 한다"
+    for done in (1, 2):
+        rows.first.click()
+        submit = seeded_page.locator("#issueModalSubmit")
+        assert submit.is_enabled(), f"{done}번째 등록 버튼이 비활성이다"
+        submit.click()
+        seeded_page.wait_for_selector("#issueModalOverlay", state="hidden")
+        assert rows.count() == before - done
+    assert len(sent) == 2
+
+
+def test_an_issue_being_registered_cannot_be_sent_again(seeded_page, base_url, seeded_analysis):
+    """🔴 보내는 중인 항목은 창을 닫았다 다시 열어도, 다른 항목의 응답이 목록을 다시 그린 뒤에도 또 보내지지 않는다."""
+    held = []
+    seeded_page.route("**/api/issues/register", lambda route: held.append(route))
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo/analyses/{seeded_analysis}")
+    seeded_page.click(".issue-tab[data-tab='static']")
+    rows = seeded_page.locator("#staticIssueList .btn-register")
+    submit = seeded_page.locator("#issueModalSubmit")
+    for index in (0, 1):
+        rows.nth(index).click()
+        submit.click()
+        seeded_page.click("#issueModalCancel")
+    expect(rows).to_have_count(2)
+    assert len(held) == 2, "전제 — 두 건이 응답을 기다린다"
+    held[0].fulfill(status=200, json={"github_issue_number": 1, "github_issue_url": "https://example.test/1"})
+    expect(rows).to_have_count(1)
+    rows.first.click()
+    assert submit.is_disabled(), "아직 응답을 기다리는 항목의 등록 버튼이 눌린다"
+    held[1].fulfill(status=500, json={"detail": "nope"})
+    seeded_page.wait_for_selector("#issueModalError", state="visible")
+    assert submit.is_enabled(), "실패한 뒤에는 다시 보낼 수 있어야 한다"

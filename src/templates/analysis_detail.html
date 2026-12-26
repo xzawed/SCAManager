@@ -757,9 +757,14 @@
   }
 
   /* ── 렌더링 / Rendering ── */
+  /* 항목은 한 번만 만든다 — 다시 그릴 때 새로 만들면 «보내는 중»(`item.sending`)을 잃어 같은 건이 두 번 나간다.
+     Build the items once: rebuilding them on re-render would lose `item.sending` and let one be sent twice. */
+  var aiItems = aiSuggestions.map(buildAiItem);
+  var staticItems = staticIssues.map(buildStaticItem);
+
   function renderAll() {
-    renderList('aiIssueList', 'aiCount', aiSuggestions.map(buildAiItem));
-    renderList('staticIssueList', 'staticCount', staticIssues.map(buildStaticItem));
+    renderList('aiIssueList', 'aiCount', aiItems);
+    renderList('staticIssueList', 'staticCount', staticItems);
   }
 
   function renderList(listId, countId, items) {
@@ -814,8 +819,27 @@
   /* ── 모달 / Modal ── */
   var _currentItem = null;
 
+  /* 등록 중인 항목(`item.sending`)의 창이면 버튼을 잠그고, 아니면 연다 — 한 건을 등록한 뒤 다음 창에서도 눌리게.
+     Lock the button only while this item is being sent, so the next item can be registered after one succeeds. */
+  function syncSubmit() {
+    var btn = document.getElementById('issueModalSubmit');
+    var busy = !!(_currentItem && _currentItem.sending);
+    btn.disabled = busy;
+    btn.textContent = busy ? I18N_JS.btnCreating : I18N_JS.btnSubmit;
+  }
+
+  function showModalError(item, text) {
+    item.sending = false;
+    if (_currentItem !== item) { showToast(text); return; }  /* 창을 닫았거나 다른 항목을 열었다 / closed or moved on */
+    var errEl = document.getElementById('issueModalError');
+    errEl.textContent = text;
+    errEl.classList.remove('hidden');
+    syncSubmit();
+  }
+
   function openModal(item) {
     _currentItem = item;
+    syncSubmit();
     document.getElementById('issueTitle').value = item.title;
     document.getElementById('issueBody').value = _defaultBody(item);
     document.getElementById('issueLabels').value =
@@ -849,20 +873,22 @@
   });
 
   document.getElementById('issueModalSubmit').addEventListener('click', function() {
-    if (!_currentItem) return;
-    var btn = document.getElementById('issueModalSubmit');
-    btn.disabled = true;
-    btn.textContent = I18N_JS.btnCreating;
+    /* 응답이 올 때는 창이 닫혔거나 다른 항목이 열려 있을 수 있다 — 보낸 항목을 잡아 둔다.
+       Keep the item that was sent: by the time the answer arrives the modal may be closed or show another one. */
+    var item = _currentItem;
+    if (!item || item.sending) return;
+    item.sending = true;
+    syncSubmit();
 
     var payload = {
       analysis_id: analysisId,
-      issue_type: _currentItem.type,
-      suggestion_text: _currentItem.suggestionText || null,
-      tool: _currentItem.tool || null,
-      category: _currentItem.category || null,
-      message: _currentItem.message || null,
+      issue_type: item.type,
+      suggestion_text: item.suggestionText || null,
+      tool: item.tool || null,
+      category: item.category || null,
+      message: item.message || null,
       /* 🔴 서버 dedup 키의 재료 (#1499). 안 보내면 서버는 언제나 null 을 본다. */
-      file: _currentItem.file || null,
+      file: item.file || null,
       title: document.getElementById('issueTitle').value.trim(),
       body: document.getElementById('issueBody').value,
       labels: document.getElementById('issueLabels').value
@@ -877,11 +903,7 @@
     .then(function(r) { return r.json().then(function(d) { return {ok: r.ok, data: d}; }); })
     .then(function(res) {
       if (!res.ok) {
-        var errEl = document.getElementById('issueModalError');
-        errEl.textContent = res.data.detail || I18N_JS.errGeneric;
-        errEl.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = I18N_JS.btnSubmit;
+        showModalError(item, res.data.detail || I18N_JS.errGeneric);
         return;
       }
       /* 성공 — 상태 맵 갱신 후 목록 다시 렌더링 / Success — update state map and re-render list */
@@ -889,22 +911,17 @@
          되어 **모든 AI 행이 배지 하나를 공유한다** — 나란한 배열 길이 가드가 발동한
          뒤가 정확히 그 상황이다(Grok 01a042e5 Q3).
          Never index stateMap with an undefined key: it becomes the shared "undefined" slot. */
-      if (_currentItem.key) stateMap[_currentItem.key] = {
+      if (item.key) stateMap[item.key] = {
         github_issue_number: res.data.github_issue_number,
         github_issue_state: 'open',
         github_issue_url: res.data.github_issue_url,
       };
-      closeModal();
+      item.sending = false;
+      if (_currentItem === item) closeModal();
       renderAll();
       showToast(I18N_JS.toastCreated.replace('__N__', res.data.github_issue_number));
     })
-    .catch(function() {
-      var errEl = document.getElementById('issueModalError');
-      errEl.textContent = I18N_JS.errNetwork;
-      errEl.classList.remove('hidden');
-      btn.disabled = false;
-      btn.textContent = I18N_JS.btnSubmit;
-    });
+    .catch(function() { showModalError(item, I18N_JS.errNetwork); });
   });
 
   /* ── 토스트 / Toast ── */

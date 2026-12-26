@@ -464,7 +464,7 @@
            {% if mode == 'usage' %}class="active"{% endif %}>📈 {{ 'dashboard.modes.usage' | i18n_args(locale | default('ko')) }}</a>
         <a href="/dashboard?mode=repos&days={{ days }}"
            data-mode="repos"
-           {% if mode == 'repos' %}class="active"{% endif %}>📋 Repos</a>
+           {% if mode == 'repos' %}class="active"{% endif %}>📋 {{ 'dashboard.modes.repos' | i18n_args(locale | default('ko')) }}</a>
       </nav>
       <nav class="dash-range-toggle" aria-label="{{ 'dashboard.range_aria' | i18n_args(locale | default('ko')) }}">
         <a href="/dashboard?mode={{ mode }}&days=1" {% if days == 1 %}class="active"{% endif %}>1d</a>
