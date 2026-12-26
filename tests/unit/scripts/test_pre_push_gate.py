@@ -94,6 +94,7 @@ def test_failed_guard_is_reported_and_propagates(monkeypatch, capsys):
     monkeypatch.setattr(gate, "_changed_test_files", lambda base: [])
     monkeypatch.setattr(gate, "_base_sha", lambda explicit: "deadbeefdeadbeef")
     monkeypatch.setattr(gate, "commit_text_failures", lambda base: [])
+    monkeypatch.setattr(gate, "changed_pylint_failures", lambda py, base: [])
     monkeypatch.setattr(sys, "argv", ["pre_push_gate.py"])
 
     assert gate.main() == 1
@@ -107,6 +108,7 @@ def test_all_pass_returns_zero(monkeypatch, capsys):
     monkeypatch.setattr(gate, "_changed_test_files", lambda base: [])
     monkeypatch.setattr(gate, "_base_sha", lambda explicit: "deadbeefdeadbeef")
     monkeypatch.setattr(gate, "commit_text_failures", lambda base: [])
+    monkeypatch.setattr(gate, "changed_pylint_failures", lambda py, base: [])
     monkeypatch.setattr(sys, "argv", ["pre_push_gate.py"])
     assert gate.main() == 0
 
@@ -371,3 +373,74 @@ def test_a_session_url_in_a_commit_message_stops_the_push(tmp_path, monkeypatch,
 def test_unreadable_commit_messages_are_a_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "_ROOT", tmp_path)
     assert gate.commit_text_failures("0" * 40)
+
+
+# ── 바뀐 줄의 pylint — CodeQL 이 push 뒤에야 말하던 것을 먼저 본다([WBS] #2053 «정할 것» 22) ──
+
+
+def _pylint_repo(tmp_path, monkeypatch, before, after):
+    """`before` 를 커밋하고 `after` 를 얹은 리포 — (기준 커밋) / a repo with `after` committed on top of `before`."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path,
+                              capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
+
+    git("init", "-q")
+    for files in (before, after):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+    monkeypatch.setattr(gate, "_ROOT", tmp_path)
+    return git("rev-parse", "HEAD~1")
+
+
+_CLEAN = '"""doc"""\n\n\ndef first():\n    """doc"""\n    return 1\n'
+# witness-corpus: CodeQL 이 push 뒤에 note 로 잡던 부류 — 안 쓰는 지역 변수 · 두 번째 import · 값 없는 문장 · 갈래마다 다른 반환
+_CODEQL_NOTES = {
+    "unused-variable": "\n\ndef two():\n    spare = 1\n",
+    "reimported": "\n\ndef two():\n    import os\n    import os\n    return os\n",
+    "pointless-statement": "\n\ndef two(a):\n    a == 1\n",
+    "inconsistent-return-statements": "\n\ndef two(a):\n    if a:\n        return 1\n",
+}
+
+
+@pytest.mark.parametrize("rule", sorted(_CODEQL_NOTES))
+@pytest.mark.parametrize("name", ["scripts/x.py", "tests/unit/test_x.py", "src/x.py"])
+def test_what_codeql_would_note_stops_the_push(rule, name, tmp_path, monkeypatch, capsys):
+    base = _pylint_repo(tmp_path, monkeypatch, {name: _CLEAN}, {name: _CLEAN + _CODEQL_NOTES[rule]})
+    assert gate.changed_pylint_failures(sys.executable, base) != []
+    assert rule in capsys.readouterr().out
+
+
+def test_old_findings_in_a_touched_file_do_not_stop_the_push(tmp_path, monkeypatch):
+    """대조군 — 이 PR 이 쓰지 않은 줄의 지적은 막지 않는다. 바뀐 줄이 깨끗하면 지나간다."""
+    old = _CLEAN + _CODEQL_NOTES["unused-variable"]
+    base = _pylint_repo(tmp_path, monkeypatch, {"src/x.py": old}, {"src/x.py": old + "\n\nTHIRD = 3\n"})
+    assert gate.changed_pylint_failures(sys.executable, base) == []
+
+
+def test_style_rules_apply_only_to_src(tmp_path, monkeypatch):
+    """점수는 `src/` 만 잰다 — 시험 · 스크립트에는 CodeQL 과 겹치는 규칙만 본다."""
+    bare = "def no_doc():\n    return 1\n"
+    base = _pylint_repo(tmp_path, monkeypatch, {"README": "x"}, {"tests/unit/test_x.py": bare})
+    assert gate.changed_pylint_failures(sys.executable, base) == []
+    base = _pylint_repo(tmp_path / "b", monkeypatch, {"README": "x"}, {"src/x.py": bare}) if (tmp_path / "b").mkdir() is None else ""
+    assert gate.changed_pylint_failures(sys.executable, base) != []
+
+
+def test_no_python_change_runs_nothing(tmp_path, monkeypatch, capsys):
+    base = _pylint_repo(tmp_path, monkeypatch, {"a.md": "x"}, {"a.md": "y"})
+    assert gate.changed_pylint_failures("없는-파이썬", base) == []
+    assert "변경된 Python 파일 없음" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("py", ["없는-파이썬", None], ids=["못 띄움", "못 읽음"])
+def test_an_unmeasured_pylint_is_a_failure(py, tmp_path, monkeypatch):
+    """🔴 못 쟀으면 통과가 아니다 — pylint 이 없거나 출력이 JSON 이 아니다."""
+    base = _pylint_repo(tmp_path, monkeypatch, {"a.md": "x"}, {"src/x.py": _CLEAN})
+    if py is None:
+        py = sys.executable
+        monkeypatch.setattr(gate, "_PYLINT_CODEQL_RULES", "no-such-option --bad")
+        (tmp_path / "pylint.py").write_text("print('boom')\n", encoding="utf-8")
+    assert gate.changed_pylint_failures(py, base) != []

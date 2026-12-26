@@ -8,6 +8,7 @@ Merge only at the head the user approved (retro ledger L06).
 decide() is table-tested; main() is wired against a fake runner (no real gh/git calls).
 """
 import json
+from pathlib import Path
 import sys
 from datetime import datetime, timezone
 
@@ -32,10 +33,10 @@ _POSTED_URL = "https://github.com/example/repo/pull/1836#issuecomment-5555"
 _NOW = datetime(2026, 11, 27, 1, 30, tzinfo=timezone.utc)
 
 
-def _approval_body(head=_HEAD, approval=_APPROVAL, responded=_RESPONDED):
-    """사용자 승인 기록 — 첫 줄 · head 줄 · 발화 줄 · 옮겨 적음 · 응답 시각 줄."""
+def _approval_body(head=_HEAD, approval=_APPROVAL, responded=_RESPONDED, visual=None):
+    """사용자 승인 기록 — 첫 줄 · head 줄 · 발화 줄 · 옮겨 적음 · 응답 시각 줄 · (화면이 바뀌면) 화면을 본 발화 줄."""
     return "\n".join(["**사용자 승인**", f"- head: `{head}`", f"- 발화: «{approval}»",
-                      f"- 옮겨 적음 · 응답 시각: {responded}"])
+                      f"- 옮겨 적음 · 응답 시각: {responded}", *([f"- 화면을 본 발화: «{visual}»"] if visual else [])])
 
 
 def _record(body, *, kind="comment", ident=1917, author="owner",
@@ -182,10 +183,35 @@ _INCIDENT_VISUAL_PATHS = [
 
 @pytest.mark.parametrize("path", _INCIDENT_VISUAL_PATHS)
 def test_visual_change_needs_the_users_visual_confirmation(path):
-    state = _state(files=["src/services/x.py", path], changed_files=2)
+    state = _state(files=["src/services/x.py", path], changed_files=2,
+                   comments=[_record(_approval_body(visual="화면 확인했습니다"))])
     assert any("시각 변경" in p for p in _decide(state)), "화면 확인 발화 없이 시각 변경 PR 이 통과했다"
     assert _decide(state, visual="화면 확인했습니다") == []
     assert any("시각 변경" in p for p in _decide(state, visual="  ")), "빈 발화가 화면 확인으로 읽혔다"
+
+
+@pytest.mark.parametrize("recorded", [None, "다른 화면을 봤습니다", "화면 확인했습니다 "])
+def test_the_visual_utterance_must_be_on_the_approval_record(recorded):
+    """🔴 `--visual` 은 명령을 치는 쪽이 적는다 — 승인 기록에 같은 발화가 없으면 PR 에서 되짚을 수 없다."""
+    state = _state(files=["src/templates/base.html"], changed_files=1,
+                   comments=[_record(_approval_body(visual=recorded))])
+    problems = _decide(state, visual="화면 확인했습니다")
+    assert len(problems) == 1 and "- 화면을 본 발화: «화면 확인했습니다»" in problems[0], problems
+
+
+def test_a_corrected_record_with_the_visual_line_is_enough():
+    """줄을 빠뜨린 기록 뒤에 고친 기록을 올리면 된다 — 앞의 것을 지우지 않아도 막히지 않는다."""
+    state = _state(files=["src/templates/base.html"], changed_files=1, comments=[
+        _record(_approval_body()), _record(_approval_body(visual="봤습니다"), ident=1918, when="2026-11-27T01:05:03Z")])
+    assert _decide(state, visual="봤습니다") == []
+
+
+def test_the_offered_record_carries_the_visual_line_only_for_a_visual_change():
+    """승인 기록 양식 — 화면이 바뀌는 PR 이면 그 줄까지 내민다."""
+    screen = _decide(_state(files=["src/templates/base.html"], changed_files=1, comments=[]), visual="봤습니다")
+    plain = _decide(_state(comments=[]))
+    assert any("- 화면을 본 발화: «봤습니다»" in p for p in screen)
+    assert not any("화면을 본 발화" in p for p in plain)
 
 
 # witness-corpus: 화면 데이터를 바꾸지만 시각 변경으로 치지 않는 경계 — 라우트 로직(#1755 · #1840 이 실제로 바꿨다)
@@ -208,7 +234,8 @@ def test_visual_prefix_is_anchored_to_the_src_directories():
 def test_unreadable_file_list_counts_as_a_visual_change(changed):
     """바꾼 파일 수와 읽은 목록이 다르거나 수를 못 읽으면 — 못 잰 것은 시각 변경으로 본다.
     목록이 한 개라 `True == 1` 이 «다 읽음» 으로 새는지도 함께 본다(bool 은 int 가 아니다)."""
-    state = _state(changed_files=changed, files=["src/services/x.py"])
+    state = _state(changed_files=changed, files=["src/services/x.py"],
+                   comments=[_record(_approval_body(visual="화면 확인했습니다"))])
     assert any("다 못 읽었다" in p for p in _decide(state)), changed
     assert _decide(state, visual="화면 확인했습니다") == []
 
@@ -1001,7 +1028,7 @@ def test_gather_flattens_paginated_comment_pages():
 def test_visual_confirmation_is_recorded_in_the_comment():
     view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD,
             "changedFiles": 1, "files": [{"path": "src/templates/base.html"}]}
-    fake = _Fake(view=view)
+    fake = _Fake(view=view, comments=[_raw_comment(_approval_body(visual="스크린샷 확인했습니다"))])
     code, out = _main(fake, "--visual", "스크린샷 확인했습니다")
     assert code == 0, out
     body = fake.sent("comment")[0][fake.sent("comment")[0].index("--body") + 1]
@@ -1761,3 +1788,9 @@ def test_the_record_names_the_tree_the_gate_ran_from(answer, want, warned):
     assert code == 0, out
     line = next(ln for ln in _posted(fake).splitlines() if ln.startswith("- 관문:"))
     assert want in line, line
+
+
+def test_the_plain_merge_command_is_denied_to_the_agent():
+    """관문을 거치지 않는 `gh pr merge` 를 두 셸 모두에서 막는다(#2053 «정할 것» 19) — 관문은 제 안에서 부르므로 걸리지 않는다."""
+    settings = json.loads((Path(__file__).resolve().parents[3] / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert {"Bash(gh pr merge:*)", "PowerShell(gh pr merge:*)"} <= set(settings["permissions"]["deny"])

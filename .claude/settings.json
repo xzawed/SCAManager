@@ -35,6 +35,8 @@
       "Read(//**/*[._-]env[._-]copy*)",
       "Read(//**/.claude.json)",
       "Read(//**/.claude.json.backup*)",
+      "Bash(gh pr merge:*)",
+      "PowerShell(gh pr merge:*)",
       "mcp__plugin_grok_grok-build__grok_build_delegate",
       "mcp__plugin_grok_grok-build__grok_build_verify",
       "mcp__plugin_grok_grok-build__grok_cli",
@@ -139,7 +141,8 @@
           {
             "type": "command",
             "command": "PY=$(command -v py >/dev/null 2>&1 && echo 'py -3' || echo python3); $PY ${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/posttool_pytest_smoke.py",
-            "timeout": 90
+            "timeout": 1200,
+            "asyncRewake": true
           },
           {
             "type": "command",

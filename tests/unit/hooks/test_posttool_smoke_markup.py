@@ -74,12 +74,12 @@ def test_tests_naming_picks_literal_paths_only(tmp_path):
     assert got == sorted(f"tests/unit/{n}" for n in _NAMING), got
 
 
-def _run_main(path, monkeypatch, repo):
+def _run_main(path, monkeypatch, repo, code=0):
     captured = []
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"file_path": path}})))
     monkeypatch.setattr(hook, "checkout_of", lambda _p, _f: repo)
     monkeypatch.setattr(hook, "_run", lambda cmd, cwd: captured.append(cmd) or (0, ""))
-    assert hook.main() == 0
+    assert hook.main() == code
     return captured
 
 
@@ -115,12 +115,11 @@ def test_a_workflow_edit_parses_yaml_and_runs_no_tests(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "YAML" in out and "단언 0건" in out and "❌" not in out, out
 
-    assert _run_main(str(bad), monkeypatch, tmp_path) == []
-    out = capsys.readouterr().out
-    # ❌ 는 에이전트 맥락 채널(JSON)로 나간다 — 채널 계약 자체는 test_posttool_smoke_channel.py.
-    # A broken workflow goes out on the agent-context channel (JSON); the channel contract lives in the channel test.
-    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("❌") and "YAML" in context, out
+    assert _run_main(str(bad), monkeypatch, tmp_path, code=2) == []
+    # ❌ 는 종료 코드 2 와 stderr 로 나간다 — 채널 계약 자체는 test_posttool_smoke_channel.py.
+    # A broken workflow exits 2 with stderr; the channel contract lives in the channel test.
+    err = capsys.readouterr().err
+    assert err.startswith("❌") and "YAML" in err, err
 
 
 def test_docs_edits_still_do_not_fire(tmp_path, monkeypatch, capsys):

@@ -3,7 +3,7 @@
 PostToolUse pytest smoke hook — after an edit, quickly run only the matching tests/unit.
 
 파이썬(src · alembic · scripts · 훅)은 경로 규칙으로 대응 시험을 정하고(고친 시험 파일은 그 파일 자신), 템플릿 · CSS 는 그 파일을 경로 문자열로 적은
-시험들을 돌린다. 워크플로는 YAML 파싱만 본다(읽는 시험이 75 초 벽을 넘는다).
+시험들을 돌린다. 훅은 그 훅을 적은 시험을 모두 돌린다. 워크플로는 YAML 파싱만 본다(읽는 시험이 오래 걸린다).
 Python files map by path rule; templates and stylesheets run the tests naming them; workflows are parse-checked only.
 
 회고 2026-07-18 P1 테마 C: 기존 훅은 `pytest tests/`(전체 5566)를 60s 타임아웃에 돌려 완주 불가 →
@@ -13,28 +13,36 @@ Retro 2026-07-18 P1 theme C: the old hook ran the full suite in a 60s timeout �
 swallow → false-green. Scoping to the affected subarea makes the signal actually finish.
 
 🔴 이 훅은 **best-effort 조기 실패 탐지** — 전체 게이트가 아니다. 전체 게이트는 push-time(6-step ②)로
-위임된다. 비차단(advisory·항상 exit 0) — edit 을 막지 않는다.
+위임된다. 비차단 — 편집은 이미 끝났고 종료 코드 2 는 알림일 뿐이다.
 This hook is best-effort early-failure detection, NOT the full gate (that stays at push-time 6-step ②).
-Non-blocking (always exit 0).
+Non-blocking: the edit has already happened; exit 2 only reports.
 
-🔴 출력 채널 — PostToolUse 의 plain stdout 은 에이전트에게 가지 않는다(디버그 로그 · 세션 기록에만 남는다).
-   ❌(실패) · ⚠️(미완)는 JSON 한 개로 낸다 — `hookSpecificOutput.additionalContext`(에이전트) · `systemMessage`(사람).
+🔴 뒤에서 돈다(`asyncRewake`) — 편집은 기다리지 않는다. ❌(실패) · ⚠️(미완)만 종료 코드 2 와 stderr 로 내어 에이전트를 깨운다.
    ✅ · ℹ️ 는 plain stdout 에만 둔다 — 편집마다 맥락에 더하면 경고가 죽는다. 시험 = `test_posttool_smoke_channel.py`.
-Output channel: plain PostToolUse stdout never reaches the agent, so ❌/⚠️ go out as one JSON object
-(additionalContext for the agent, systemMessage for the person); ✅/ℹ️ stay in plain stdout.
+   한 PC 에서 한 번에 하나만 돌고, 도는 사이 같은 대상을 또 고치면 앞의 결과는 버린다(`_Turn`).
+Runs in the background: only ❌/⚠️ exit 2 with stderr, which wakes the agent; ✅/ℹ️ stay in plain stdout. One run at a
+time per machine, and a run superseded by a newer edit of the same target stays silent.
 
 사용법 / Usage: PostToolUse 훅 (stdin 으로 tool_input JSON 수신).
 """
+import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
-# 스코프 실행 타임아웃(초) — 서브영역 단위라 대개 <30s. 훅 자체는 settings.json timeout 이 상한.
-# Scoped-run timeout (s) — a subarea usually runs in <30s; settings.json timeout bounds the hook.
-_RUN_TIMEOUT = 75
+# 스코프 실행 타임아웃(초) · 앞선 스모크를 기다리는 시간(초). 둘의 합이 settings.json timeout 보다 작아야 한다.
+# Scoped-run timeout and how long to wait for an earlier smoke; their sum stays below the settings.json timeout.
+_RUN_TIMEOUT = 480
+_WAIT_SECONDS = 540
+# 차례를 적는 폴더(사용자 자신의 폴더 아래) — 잠금 파일 하나와 대상마다 «가장 최근 편집» 표시
+# The lock file and one latest-edit mark per target, under the user's own folder rather than a shared temp folder.
+_STATE_DIR = Path(os.path.expanduser("~")) / ".scamanager" / "smoke"
 
 # 에이전트에게 넘기는 출력 끝 줄 수 · 줄 길이 상한 — `-q -x` 출력은 FAILED(ERROR) 줄 · 멈춤 줄 · 건수 줄로 끝난다.
 # 맥락은 비용이라 배너 + 이 세 줄만 넘긴다.
@@ -70,8 +78,8 @@ _WATCHED_ROOTS = ("src", "alembic", "scripts", ".claude/hooks", _TESTS_ROOT)
 # (원장 이관 K22 P2-31 — 주 편집면에 조기탐지 0). 실측: base.html 14개 5.9 s · settings.html 22개 11.6 s.
 # Templates and stylesheets: run the test files that name the edited file in a string literal.
 _NAMED_ROOTS = (("src/templates", ".html"), ("src/static/css", ".css"))
-# 워크플로 — 그 파일을 읽는 시험이 75 초 벽을 넘는다(ci.yml 35개 · 110 s 실측) → YAML 파싱만 보고 그렇게 말한다.
-# Workflows: the tests that read them exceed the 75 s wall, so only the YAML parse is checked — and said so.
+# 워크플로 — 읽는 시험이 많고 오래 걸린다(ci.yml 35개 · 110 s 실측) → YAML 파싱만 보고 그렇게 말한다.
+# Workflows: many slow tests read them, so only the YAML parse is checked — and said so.
 _WORKFLOW_ROOT = ".github/workflows"
 
 
@@ -103,14 +111,24 @@ def tests_naming(path, repo):
     name = Path(_norm(path)).name
     # 경로 앞부분은 «여는 따옴표와 같은 문자» 와 줄바꿈만 피한다 — 다른 따옴표는 글자다(`"o'reilly/x.html"` · Grok 반례).
     # The path prefix only avoids the opening quote and newlines; the other quote is an ordinary character.
-    literal = re.compile(r"""(["'])(?:(?:(?!\1).)*/)?""" + re.escape(name) + r"\1")
+    return _tests_matching(re.compile(r"""(["'])(?:(?:(?!\1).)*/)?""" + re.escape(name) + r"\1"), repo)
+
+
+def tests_mentioning(stem, repo):
+    """그 훅의 이름을 적은 시험 파일 — 훅 하나를 여러 파일이 잰다. 더 돌리는 쪽으로 넓게 잡는다.
+    Test files that mention the hook's name; one hook is measured by many files."""
+    return _tests_matching(re.compile(rf"\b{re.escape(stem)}\b"), repo)
+
+
+def _tests_matching(pattern, repo):
+    """본문이 꼴에 맞는 `tests/unit` 의 시험 파일 — 정렬된 상대 경로 / matching test files, sorted."""
     out = []
     for test in sorted((Path(repo) / "tests" / "unit").rglob("test_*.py")):
         try:
             text = test.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if literal.search(text):
+        if pattern.search(text):
             out.append(test.relative_to(repo).as_posix())
     return out
 
@@ -131,7 +149,7 @@ def _workflow_check(path):
     except (OSError, UnicodeDecodeError, YAMLError) as exc:
         first = (str(exc).splitlines() or [type(exc).__name__])[0]
         return True, f"❌ 워크플로 YAML 파싱 실패 — {first[:160]}"
-    return False, "ℹ️ YAML 파싱만 확인 (단언 0건 — 이 워크플로를 읽는 시험은 75 초 벽을 넘어 push 게이트가 돈다)"
+    return False, "ℹ️ YAML 파싱만 확인 (단언 0건 — 이 워크플로를 읽는 시험은 push 게이트가 돈다)"
 
 
 def agent_message(banner_line, tail):
@@ -141,12 +159,70 @@ def agent_message(banner_line, tail):
     return "\n".join([banner_line, *lines[-_AGENT_LINES:]])
 
 
-def _emit(message):
-    """에이전트 맥락(additionalContext)과 사람(systemMessage)에게 — stdout 전체가 이 JSON 한 개여야 읽힌다.
-    Send to the agent's context and the person; Claude Code reads the fields only when stdout is exactly this JSON."""
-    print(json.dumps({"systemMessage": message,
-                      "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}},
-                     ensure_ascii=True))
+def _wake(message):
+    """종료 코드 2 와 stderr — 뒤에서 도는 훅은 이때만 에이전트를 깨운다. / Exit code 2 with stderr wakes the agent."""
+    print(message, file=sys.stderr)
+    return 2
+
+
+class _Turn:
+    """한 번에 하나만 돌고, 같은 대상을 더 늦게 고친 편집이 있으면 물러난다.
+
+    잠금은 OS 가 잡는 파일 잠금이라 프로세스가 죽으면 풀린다. 폴더를 못 쓰면 차례 없이 그냥 돈다.
+    One smoke at a time, yielding to a newer edit of the same target. The OS lock goes with the process; when the
+    folder is unusable the smoke simply runs.
+    """
+
+    def __init__(self, key, started):
+        # 표시 = 훅이 시작한 시각 — 시험을 고르는 시간이 저마다 달라, 표시한 순서로는 나중 편집을 가리지 못한다
+        # The mark is when the hook started; picking the tests takes varying time, so marking order says nothing.
+        self._mine = f"{started:020d}-{uuid.uuid4().hex}"
+        self._latest = _STATE_DIR / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}.latest"
+        try:
+            _STATE_DIR.mkdir(parents=True, exist_ok=True)
+            if not self.superseded():
+                self._latest.write_text(self._mine, encoding="utf-8")
+        except OSError:
+            self._latest = None
+
+    def superseded(self):
+        """같은 대상의 더 늦은 편집이 있는가 — 못 읽으면 아니라고 본다(결과를 버리지 않는다).
+        Whether a newer edit of this target exists; unreadable counts as no, so a result is never dropped."""
+        if self._latest is None:
+            return False
+        try:
+            mark = self._latest.read_text(encoding="ascii")
+            return re.fullmatch(r"\d{20}-[0-9a-f]{32}", mark) is not None and mark > self._mine
+        except (OSError, ValueError):
+            return False
+
+    @contextlib.contextmanager
+    def slot(self):
+        """잠금을 잡고 True 를 낸다 — `_WAIT_SECONDS` 안에 못 잡거나 그사이 밀려나면 False.
+        Yields True while holding the lock; False when it was not obtained in time or this run was superseded."""
+        if self._latest is None:
+            yield True
+            return
+        with open(_STATE_DIR / "running.lock", "a+b") as handle:
+            deadline = time.monotonic() + _WAIT_SECONDS
+            while not (got := _try_lock(handle)) and not self.superseded() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            yield got
+
+
+def _try_lock(handle):
+    """파일 잠금을 한 번 시도한다 — 파일을 닫거나 프로세스가 끝나면 풀린다. / Try the lock once; closing releases it."""
+    try:
+        if os.name == "nt":
+            import msvcrt  # pylint: disable=import-outside-toplevel,import-error
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl  # pylint: disable=import-outside-toplevel,import-error
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 def is_watched_file(path):
@@ -345,6 +421,7 @@ def _run(cmd, cwd):
 
 
 def main():
+    started = time.time_ns()
     try:
         # 바이트로 읽어 UTF-8 로 — 로캘(cp949)로 읽으면 한글 경로가 바뀐다(원장 #1940 M06 P2-32) / bytes, decoded as UTF-8
         raw = getattr(sys.stdin, "buffer", sys.stdin).read()
@@ -364,9 +441,8 @@ def main():
         notify, banner = _workflow_check(path)
         line = f"{banner} — {_SCOPE_NOTE}"
         if notify:
-            _emit(line)
-        else:
-            print(line)
+            return _wake(line)
+        print(line)
         return 0
     named = is_named_file(path)
     if not (is_watched_file(path) or named):
@@ -381,6 +457,10 @@ def main():
         target = derive_test_target(path, repo)
         targets = [target] if target and (repo / target).exists() else []
         label = target
+        if _root_and_rest(path)[0] == ".claude/hooks":
+            name = Path(_norm(path)).name
+            targets = sorted({*targets, *tests_mentioning(Path(name).stem, repo)})
+            label = f"{len(targets)} files mentioning {name}"
     asserted = bool(targets)
     if asserted:
         scope, cmd = label, [*base, *targets, "-x", "--timeout=15"]
@@ -389,21 +469,34 @@ def main():
         # No matching test → collection smoke (catches import/parametrize breakage).
         scope, cmd = "tests/unit (collect)", [*base, "tests/unit", "--co"]
 
-    rc, tail = _run(cmd, cwd=str(repo))
+    turn = _Turn(f"{repo}|{scope}", started)
+    with turn.slot() as got:
+        rc, tail = _run(cmd, cwd=str(repo)) if got else (None, f"앞선 스모크가 {_WAIT_SECONDS}초 안에 끝나지 않아 못 돌렸다")
+    if turn.superseded():
+        return 0  # 옛 코드의 결과다 — 더 늦은 편집의 스모크가 말한다 / stale: the newer edit's smoke will report
     line = f"{_banner(rc, asserted)} [{scope}] — {_SCOPE_NOTE}"
     if rc != 0:
         # ❌(rc ≠ 0) · ⚠️(rc None — 타임아웃 · 실행 오류) — 에이전트가 알아야 할 결과다.
         # A failure or an unfinished run: the agent has to see it.
-        _emit(agent_message(line, tail))
-    else:
-        # ✅ · ℹ️ — 세션 기록(plain stdout)에만 남긴다. / Pass or collect-only: keep it out of the context.
-        print(line)
-    return 0  # 비차단 advisory / non-blocking advisory
+        return _wake(agent_message(line, tail))
+    # ✅ · ℹ️ — 세션 기록(plain stdout)에만 남긴다. / Pass or collect-only: keep it out of the context.
+    print(line)
+    return 0
+
+
+def run():
+    """`main()` 을 부르고, 예외로 죽으면 못 쟀다고 알린다 — 종료 코드 1 은 뒤에서 아무에게도 안 보인다.
+    Call main(); a crash is reported as unmeasured, since exit 1 from a background hook is seen by nobody."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        return _wake(f"⚠️ 스모크 훅이 멈췄다({type(exc).__name__}) — 이 편집은 재지 않았다 / the smoke hook crashed; unmeasured")
 
 
 if __name__ == "__main__":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass  # 캡처된 stream 등 reconfigure 미지원 — 무시 / stream without reconfigure
-    sys.exit(main())
+    sys.exit(run())
