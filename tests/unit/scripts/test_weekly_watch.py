@@ -30,7 +30,7 @@ def _answers(**changed):
     def fetch(url):
         hold = next(h for h in watch.HOLDS if h.url == url)
         same = [h for h in watch.HOLDS if h.url == url]
-        if "pypi.org" in url:
+        if hold.field == "requires_dist":
             return {"info": {"requires_dist": [changed.get(h.key, h.recorded) for h in same]}}
         return {hold.field: {h.package: changed.get(h.key, h.recorded) for h in same}}
     return fetch
@@ -44,7 +44,7 @@ def test_an_unchanged_hold_is_silent():
 @pytest.mark.parametrize("hold", watch.HOLDS, ids=lambda h: h.key)
 def test_a_changed_hold_is_reported(hold):
     """🔴 풀린 보류를 아무도 알려 주지 않아 두 달 묻힌 적이 있다 — 적어 둔 값에서 달라지면 알린다."""
-    new = f"{hold.package}>=99" if "pypi.org" in hold.url else ">=99"
+    new = f"{hold.package}>=99" if hold.field == "requires_dist" else ">=99"
     (item,) = watch.hold_items(_answers(**{hold.key: new}))
     assert item.key == f"hold:{hold.key}" and new in item.text and hold.recorded in item.text
 
