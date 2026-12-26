@@ -34,7 +34,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python]
+        # 언어마다 작업이 따로다 — actions = 워크플로, javascript-typescript = `src/static` · 템플릿 안의 스크립트 · `.mjs`
+        # One job per language: workflows, and the scripts under src/static, inside templates and in .mjs files.
+        language: [python, actions, javascript-typescript]
 
     steps:
       - name: Checkout
@@ -58,6 +60,8 @@ jobs:
         # 룰별 stdlib 가드 증축(3회)은 이미 잡힌 것을 다시 잡는 대응이었다.
         # 🔴 Measured: the self-inflicted alerts had PR-ref instances — PR-time CodeQL detected
         # them; only the `note` severity threshold let the check pass. This gates them.
+        # 작업마다 세 언어를 모두 기다린다 — 필수 검사는 python 작업 하나라, 제 언어만 보면 나머지의 새 알림이 머지를 막지 못한다.
+        # Every job waits for all three languages: only the python job is a required check.
         # base(main) 에 이미 열린 alert 는 제외 → legacy alert 로 무관한 PR 이 막히지 않는다.
         if: github.event_name == 'pull_request'
         env:
@@ -70,4 +74,6 @@ jobs:
           python scripts/check_codeql_alerts.py \
             "${{ github.repository }}" \
             "${{ github.event.pull_request.number }}" \
-            "${{ github.sha }}"
+            "${{ github.sha }}" \
+            "refs/heads/main" \
+            "/language:python" "/language:actions" "/language:javascript-typescript"

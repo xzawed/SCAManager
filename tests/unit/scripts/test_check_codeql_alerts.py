@@ -12,6 +12,7 @@ detect them; the check passed only because `note` severity is below the check-fa
 Never treat "not indexed yet" as clean — verify the analysis exists for the head SHA first.
 """
 import os
+import re
 from pathlib import Path
 
 from tests.unit.scripts._wiring_shape import any_invokes
@@ -88,6 +89,64 @@ def test_analysis_not_ready_when_empty():
     assert analysis_ready([], "abc123") is False
 
 
+def test_analysis_of_another_language_is_not_ours():
+    """🔴 언어마다 작업이 따로 돈다 — 다른 언어의 분석만 올라왔는데 «0건» 을 믿으면 제 알림을 놓친다."""
+    python = [{"commit_sha": "abc123", "category": "/language:python"}]
+    assert analysis_ready(python, "abc123", "/language:actions") is False
+    assert analysis_ready(python, "abc123", "/language:python") is True
+    assert analysis_ready([{"commit_sha": "abc123"}], "abc123", "/language:python") is False
+
+
+def test_main_waits_for_the_category_it_was_given(monkeypatch):
+    """분석을 못 찾으면 판정 불가(2)다 — 넘긴 언어가 실제로 기다림에 쓰인다."""
+    from scripts import check_codeql_alerts as mod
+
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
+    monkeypatch.setattr(mod, "_WAIT_SECONDS", 0)
+    monkeypatch.setattr(mod, "_gh_api", lambda path: [{"commit_sha": "c", "category": "/language:python"}]
+                        if "analyses" in path else [])
+    args = ["x", "o/r", "1", "c", "refs/heads/main"]
+    assert mod.main([*args, "/language:python"]) == 0
+    assert mod.main([*args, "/language:javascript-typescript"]) == 2
+    # 🔴 여럿을 주면 모두 기다린다 — 하나라도 안 올라왔으면 그 언어의 알림은 아직 없는 것처럼 보인다.
+    # Several are all awaited: a language not uploaded yet would look free of alerts.
+    assert mod.main([*args, "/language:python", "/language:actions"]) == 2
+
+
+def _paged_api(pr_alerts, base_alerts):
+    """GitHub 처럼 한 쪽에 100건씩 준다 / serve alerts 100 per page, as GitHub does."""
+    def api(path):
+        if "analyses" in path:
+            return [{"commit_sha": "c", "category": "/language:python"}]
+        alerts = pr_alerts if "ref=refs/pull/" in path else base_alerts
+        page = int(path.rpartition("&page=")[2]) if "&page=" in path else 1
+        return alerts[(page - 1) * 100:page * 100]
+    return api
+
+
+def test_an_alert_beyond_the_first_page_still_fails(monkeypatch):
+    """🔴 열린 알림이 100건을 넘으면 오래된 새 알림이 뒤 쪽으로 밀린다 — 한 쪽만 읽으면 없다고 한다."""
+    from scripts import check_codeql_alerts as mod
+
+    known = [_alert(n) for n in range(1000, 800, -1)]
+    args = ["x", "o/r", "1", "c", "refs/heads/main", "/language:python"]
+    monkeypatch.setattr(mod, "_gh_api", _paged_api([*known, _alert(5)], known))
+    assert mod.main(args) == 1
+    # 대조군 — base 쪽도 끝까지 읽는다: 이미 있던 알림을 새것으로 세지 않는다 / the base is read to the end too
+    monkeypatch.setattr(mod, "_gh_api", _paged_api(known, known))
+    assert mod.main(args) == 0
+
+
+def test_endless_pages_are_undecidable(monkeypatch):
+    """쪽이 끝나지 않으면 멈추고 판정 불가(2)다 / pages that never end are undecidable, not clean."""
+    from scripts import check_codeql_alerts as mod
+
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
+    full = [_alert(n) for n in range(100)]
+    monkeypatch.setattr(mod, "_gh_api", lambda path: [{"commit_sha": "c"}] if "analyses" in path else full)
+    assert mod.main(["x", "o/r", "1", "c"]) == 2
+
+
 # ── format_violations ────────────────────────────────────────────────────
 
 
@@ -114,6 +173,21 @@ def test_codeql_workflow_wires_the_gate():
     steps = _codeql_workflow()["jobs"]["analyze"]["steps"]
     runs = [s.get("run", "") for s in steps if "run" in s]
     assert any_invokes(runs, "scripts/check_codeql_alerts.py"), "codeql.yml 에 게이트 배선 누락"
+
+
+def test_every_job_waits_for_every_language():
+    """🔴 필수 검사는 python 작업뿐이다 — 그 작업이 제 언어만 기다리면 다른 언어의 새 알림이 머지를 막지 못한다.
+
+    올리는 이름과 기다리는 이름도 같아야 한다 — 다르면 매번 판정 불가로 막힌다.
+    """
+    job = _codeql_workflow()["jobs"]["analyze"]
+    assert set(job["strategy"]["matrix"]["language"]) == {"python", "actions", "javascript-typescript"}
+    category = "/language:${{ matrix.language }}"
+    upload = next(s for s in job["steps"] if "codeql-action/analyze" in s.get("uses", ""))
+    gate = next(s["run"] for s in job["steps"] if "check_codeql_alerts.py" in s.get("run", ""))
+    assert upload["with"]["category"] == category
+    waited = re.findall(r'"/language:([^"]+)"', gate)
+    assert sorted(waited) == sorted(job["strategy"]["matrix"]["language"])
 
 
 def test_gate_uses_merge_commit_sha_not_head_sha():

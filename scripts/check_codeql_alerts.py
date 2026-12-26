@@ -20,7 +20,7 @@ guards, which give faster turn-0 feedback for the rules they cover.
 Never treat "not indexed yet" as clean — verify the analysis for the head SHA exists first.
 
 사용법 / Usage:
-  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref]
+  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category ...]
 """
 import json
 import os
@@ -30,8 +30,9 @@ import time
 
 # 분석 인덱싱 대기 — 총 대기 상한(초)과 폴링 간격.
 # Analysis-indexing wait — total budget (seconds) and poll interval.
-_WAIT_SECONDS = 180
+_WAIT_SECONDS = 420
 _POLL_INTERVAL = 10
+_MAX_PAGES = 50
 
 
 def select_new_alerts(pr_alerts, base_numbers):
@@ -43,10 +44,13 @@ def select_new_alerts(pr_alerts, base_numbers):
     ]
 
 
-def analysis_ready(analyses, head_sha):
-    """head SHA 에 대한 CodeQL 분석이 업로드됐으면 True.
-    True when a CodeQL analysis for the head SHA has been uploaded."""
-    return any(a.get("commit_sha") == head_sha for a in analyses)
+def analysis_ready(analyses, head_sha, category=None):
+    """head SHA 에 대한 CodeQL 분석이 업로드됐으면 True. category 를 주면 그 언어의 분석만 센다.
+    True when an analysis for the head SHA (and category, when given) has been uploaded."""
+    return any(
+        a.get("commit_sha") == head_sha and (category is None or a.get("category") == category)
+        for a in analyses
+    )
 
 
 def format_violations(alerts):
@@ -143,17 +147,31 @@ def _gh_api(path):
         raise Undecidable(f"응답 파싱 실패: {path}") from exc
 
 
-def _wait_for_analysis(repo, pr_ref, head_sha):
+def _open_alerts(repo, ref):
+    """그 ref 의 열린 알림 전부 — 한 쪽이 100건이라 끝까지 넘긴다. 끝이 안 나오면 판정 불가다.
+    Every open alert on the ref, following the 100-per-page pages; pages that never end are undecidable."""
+    alerts = []
+    for page in range(1, _MAX_PAGES + 1):
+        batch = _gh_api(f"repos/{repo}/code-scanning/alerts?ref={ref}&state=open&per_page=100&page={page}")
+        alerts += batch
+        if len(batch) < 100:
+            return alerts
+    print(f"🔴 열린 알림이 {_MAX_PAGES} 쪽을 넘는다 — 게이트 판정 불가: {ref}")
+    raise Undecidable("알림 쪽수 초과")
+
+
+def _wait_for_analysis(repo, pr_ref, head_sha, categories=(None,)):
     """head SHA 분석이 인덱싱될 때까지 폴링 — 미확인 시 exit 2.
     Poll until the analysis for head_sha is indexed; exit 2 if never confirmed."""
     deadline = time.monotonic() + _WAIT_SECONDS
     while True:
         analyses = _gh_api(f"repos/{repo}/code-scanning/analyses?ref={pr_ref}&per_page=20")
-        if analysis_ready(analyses, head_sha):
+        missing = [c for c in categories if not analysis_ready(analyses, head_sha, c)]
+        if not missing:
             return
         if time.monotonic() >= deadline:
             print(f"🔴 CodeQL 분석 미인덱싱 ({_WAIT_SECONDS}s 초과) — 게이트 판정 불가 (fail-closed).")
-            print(f"   ref={pr_ref} head={head_sha[:8]}")
+            print(f"   ref={pr_ref} head={head_sha[:8]} category={missing}")
             print("   🔴 '분석 없음'을 '위반 없음'으로 처리하지 않는다 (fail-OPEN 재발 차단).")
             raise Undecidable("분석 미인덱싱")
         time.sleep(_POLL_INTERVAL)
@@ -162,20 +180,17 @@ def _wait_for_analysis(repo, pr_ref, head_sha):
 def main(argv):
     """게이트 진입점 — 0 정상 · 1 신규 alert · 2 판정 불가(완화 불가 시)."""
     if len(argv) < 4:
-        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref]")
+        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category ...]")
         return 2
     repo, pr_number, head_sha = argv[1], argv[2], argv[3]
     base_ref = argv[4] if len(argv) > 4 else "refs/heads/main"
+    categories = argv[5:] or [None]
     pr_ref = f"refs/pull/{pr_number}/merge"
 
     try:
-        _wait_for_analysis(repo, pr_ref, head_sha)
-        pr_alerts = _gh_api(
-            f"repos/{repo}/code-scanning/alerts?ref={pr_ref}&state=open&per_page=100"
-        )
-        base_alerts = _gh_api(
-            f"repos/{repo}/code-scanning/alerts?ref={base_ref}&state=open&per_page=100"
-        )
+        _wait_for_analysis(repo, pr_ref, head_sha, categories)
+        pr_alerts = _open_alerts(repo, pr_ref)
+        base_alerts = _open_alerts(repo, base_ref)
     except Undecidable as exc:
         # 🔴 판정 불가 — 위반(exit 1)이 **아니다**. 기본은 여전히 차단(fail-closed).
         actor = os.environ.get("GITHUB_ACTOR", "")
