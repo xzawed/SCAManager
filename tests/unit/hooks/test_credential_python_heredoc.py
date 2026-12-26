@@ -74,7 +74,7 @@ _SUSPECT_LINES = [
     'os.getenv("K")', 'from dotenv import load_dotenv', 'open("my_env")', 'open("prod.env2")', "import pty",
     # 확장자를 못 박았어도 자격 파일일 수 있는 목록 / a named extension that credential files use
     'pathlib.Path(".").rglob("*.env")', 'pathlib.Path(".").rglob(\n    "*.env"\n)', 'pathlib.Path(".").glob("*.json")',
-    'pathlib.Path(".").glob("*.yaml")', "os.environb", "printenv",
+    'pathlib.Path(".").glob("*.yaml")', 'pathlib.Path(".").rglob("*.txt")', "os.environb", "printenv",
     "import shutil", 'open("/home/u/.claude.json")', 'open("secrets.yaml")',
 ]
 

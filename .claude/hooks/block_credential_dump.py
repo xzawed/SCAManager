@@ -2575,7 +2575,7 @@ _PYTHON_BODY_SUSPECT = re.compile(
     r"|\bexec(?:[lv]p?e?)?\b|\beval\b|__import__|importlib|\bpty\b", re.IGNORECASE)
 # 자격 파일이 쓰지 않는 확장자를 못 박은 목록(`rglob("*.html")`)만 훑기로 치지 않는다 — `.env` · `.json` · `.yaml` 은 뺀다
 # A listing by a named extension that credential files do not use.
-_PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.(?:py|md|html|css|m?js|ts|txt|jsonl|log|out)\1""")
+_PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.(?:py|md|html|css|m?js|ts)\1""")
 # 셸이 파일을 돌리는 꼴 — 방금 쓴 `.py` 를 셸로 읽을 수 있다 / a shell running a file may read the .py just written as shell
 _SHELL_RUNS_A_FILE = re.compile(r"(?:^|[\s;&|(/])(?:(?:ba|da|z|k)?sh|source|\.)\s", re.M)
 _PYTHON_HEAD = re.compile(r"py|python[\d.]*")
