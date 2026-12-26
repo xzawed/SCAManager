@@ -420,3 +420,25 @@ def test_only_a_full_commit_sha_is_accepted(sha):
 def test_an_unreadable_deployment_list_cannot_be_judged():
     code, out = _main(_Fake(fail="list"))
     assert code == 2, out
+
+
+_REPLACED = "2026-12-03 12:00:01 INFO    [src.worker.pipeline] Superseded a stored analysis (sha=abc, id=5)"
+
+
+def test_a_replaced_analysis_also_shows_that_analysis_ran():
+    """🔴 push 결과를 교체한 PR 분석은 알림 단계를 건너뛴다 — 따로 세지 않으면 «기동만 확인» 으로 남는다."""
+    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + [_REPLACED])))
+    assert code == 0 and "저장된 결과를 교체한 분석 1건" in out and "기동만 확인" not in out.splitlines()[-1], out
+
+
+@pytest.mark.parametrize("line", [_REPLACED.replace("src.worker.pipeline", "src.other"),
+                                  _REPLACED.replace("Superseded", "Not Superseded")])
+def test_only_the_pipelines_own_line_counts_as_a_replacement(line):
+    code, out = _main(_Fake(logs=_jsonl(_HEALTHY + [line])))
+    assert code == 0 and "기동만 확인" in out.splitlines()[-1], out
+
+
+def test_the_pipeline_still_writes_the_line_that_counts_replacements():
+    import inspect  # pylint: disable=import-outside-toplevel
+    from src.worker import pipeline  # pylint: disable=import-outside-toplevel
+    assert inspect.getsource(pipeline).count(f'"{vd.REPLACED_LINE}') == 1
