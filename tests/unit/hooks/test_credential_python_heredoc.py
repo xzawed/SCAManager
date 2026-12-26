@@ -124,12 +124,18 @@ def test_listing_by_a_named_extension_is_not_a_walk(line):
     "if false; then P_x=python; fi\n" + _heredoc("$P_x - @@"), "if false\nthen\nP_x=python\nfi\n" + _heredoc("$P_x - @@"),
     "P_x=python; P_x+=x; " + _heredoc("$P_x - @@"), "P_x=python; read P_x; " + _heredoc("$P_x - @@"),
     "P_x=python; printf -v P_x bash; " + _heredoc("$P_x - @@"), "false && P_x=python; " + _heredoc("$P_x - @@"),
+    "( P_x=python; ); " + _heredoc("$P_x - @@"), "true || { :; P_x=python; }; " + _heredoc("$P_x - @@"),
+    # 이름을 다시 정의했다 · 쓴 파일을 부르는 단계에 heredoc 이 붙었다 / a redefined name; a heredoc on the running stage
+    "python() { cat; }; " + _heredoc("python - @@"), "alias python=cat\n" + _heredoc("python - @@"),
+    "function python { cat; }\n" + _heredoc("python - @@"),
+    _heredoc("cat > fix.py @@") + "\n" + _heredoc("node fix.py @@", "x\n"),
     "python - <<'EOF'\n" + _EDIT, 'x="$(' + _heredoc("python - @@") + '\n)"',
 ], ids=["unquoted", "bash", "sh", "script.sh", "no-extension", "tee", "ssh", "piped-to-bash", "two-targets", "dash-c",
         "unknown-variable", "reassigned-variable", "sh-runs-the-file", "dot-runs-the-file", "bash-elsewhere", "escaped-delimiter",
         "piped-into-bash", "bash.exe", "eval", "run-directly", "run-by-path", "run-by-variable", "run-by-glob", "output-run", "output-to-a-file",
         "assigned-in-quotes", "assigned-in-a-comment", "assigned-in-a-branch", "assigned-in-a-branch-on-its-own-line",
-        "appended", "read-into", "printf-into", "assigned-after-and",
+        "appended", "read-into", "printf-into", "assigned-after-and", "assigned-in-a-subshell", "assigned-in-a-group",
+        "function", "alias", "function-keyword", "heredoc-on-the-running-stage",
         "never-closed", "in-a-substitution"])
 def test_any_other_receiver_keeps_the_body(command):
     """받는 쪽을 모르거나 셸이면 본문 줄까지 명령으로 판정한다 / an unknown or shell receiver keeps the body."""

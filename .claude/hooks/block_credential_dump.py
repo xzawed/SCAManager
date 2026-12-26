@@ -2579,7 +2579,9 @@ _PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-
 # 글자를 셸로 읽는 명령 — 방금 쓴 `.py` 나 Python 의 출력을 셸로 읽을 수 있다 / may read the written .py as shell
 _READS_SHELL = re.compile(r"(?:^|[\s;&|(/\"'])(?:(?:(?:ba|da|z|k)?sh|source|eval|exec|xargs)(?:\.exe)?(?=[\s;&|)\"']|$)|\.[ \t])", re.M)
 # 앞 글자가 조건 · 반복 · 함수 안이면 그 대입이 돌았는지 모른다 / inside a branch or function an assignment may not run
-_COMPOUND = re.compile(r"\b(?:if|then|else|elif|case|for|while|until|do|select|function)\b|\(\)")
+_COMPOUND = re.compile(r"\b(?:if|then|else|elif|case|for|while|until|do|select|function)\b|[()]|(?:^|\s)[{}]")
+# 이름이 가리키는 것을 바꾸는 정의 / definitions that change what a name runs
+_REDEFINES = re.compile(r"\b(?:alias|function)\b|\(\s*\)")
 
 
 def _is_python_command(head, word, before):
@@ -2622,13 +2624,16 @@ def _receives_python(stage, before):
 def _may_run_as_shell(text, wrote):
     """본문을 걷은 명령이 방금 쓴 `.py`(이름 = wrote)를 Python 아닌 것으로 돌릴 수 있는가 — 셸로 읽는 명령이 있거나, 그 이름을
     Python · `rm` 이 아닌 단계가 부른다. Could the rest run a written .py as anything but Python source?"""
-    if _READS_SHELL.search(text):
+    if _READS_SHELL.search(text) or _REDEFINES.search(text):
         return True
     for stage in _heredoc_stages(text):
         head, _rest = _command_words(stage)
         if wrote and re.match(r"\s*[^\s\[]\S*[*?\[]", stage):
             return True  # 와일드카드로 부른 명령 — 무엇이 도는지 모른다 / a command named by a glob
-        if (any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", stage) for name in wrote) and "<<" not in stage
+        targets = (_heredoc_write_targets(stage) or [""]) if head == "cat" and "<<" in stage else [""]
+        if targets[0].rsplit("/", 1)[-1] in wrote:
+            continue  # 그 파일을 쓴 단계다 / the stage that wrote it
+        if (any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", stage) for name in wrote)
                 and head != "rm" and not _is_python_command(head, stage.split()[0], text[:text.find(stage)])):
             return True
     return False
