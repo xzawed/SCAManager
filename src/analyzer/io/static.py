@@ -30,7 +30,7 @@ import src.analyzer.io.tools.yamllint  # noqa: F401 — 모듈 로드 시 자동
 from src.analyzer.io.tools.semgrep import SemgrepBatch  # import 가 분석기도 등록한다 / registers the analyzer too
 from src.analyzer.pure.language import detect_language, is_test_file
 from src.analyzer.pure.registry import REGISTRY, AnalysisIssue, AnalyzeContext, FileNotReadable
-from src.analyzer.io.tools.python import _BanditAnalyzer, _Flake8Analyzer, _PylintAnalyzer
+from src.analyzer.io.tools.python import PylintBatch, _BanditAnalyzer, _Flake8Analyzer, _PylintAnalyzer
 
 logger = logging.getLogger(__name__)
 
@@ -283,9 +283,9 @@ def has_analyzer(filename: str, language: str) -> bool:
     return any(analyzer.supports(ctx) for analyzer in REGISTRY)
 
 
-def semgrep_batch(files: list) -> SemgrepBatch:
-    """한 분석의 파일들을 semgrep 한 번으로 훑을 묶음 — 실제로 도는 것은 semgrep 이 처음 불릴 때다.
-    A batch that lets semgrep scan all files of one analysis at once; it runs when semgrep is first called.
+def tool_batches(files: list) -> dict[str, SemgrepBatch | PylintBatch]:
+    """시작 비용이 큰 도구가 한 분석의 파일들을 한 번에 볼 묶음 — 실제로 도는 것은 그 도구가 처음 불릴 때다.
+    Batches for the tools with a high start-up cost; each runs when its tool is first called.
     """
     def contexts() -> list[AnalyzeContext]:
         found = []
@@ -297,16 +297,16 @@ def semgrep_batch(files: list) -> SemgrepBatch:
                     is_test=is_test_file(f.filename, language),
                     tmp_path=f"analyze{temp_suffix(f.filename, language)}"))
         return found
-    return SemgrepBatch(contexts)
+    return {"semgrep": SemgrepBatch(contexts), "pylint": PylintBatch(contexts)}
 
 
 def analyze_file(  # pylint: disable=too-many-locals
-    filename: str, content: str, repo_config: object | None = None, batch: object | None = None
+    filename: str, content: str, repo_config: object | None = None, batches: dict | None = None
 ) -> StaticAnalysisResult:
     """Run all applicable registered analyzers on a single file.
 
-    batch: 같은 분석의 파일들이 함께 쓰는 묶음(`semgrep_batch`) — 없으면 이 파일만 돌린다.
-    batch: shared by the files of one analysis (`semgrep_batch`); without it every tool runs on this file alone.
+    batches: 같은 분석의 파일들이 함께 쓰는 묶음(`tool_batches`) — 없으면 이 파일만 돌린다.
+    batches: shared by the files of one analysis (`tool_batches`); without it every tool runs on this file alone.
 
     repo_config: RepoConfig ORM 인스턴스 또는 disabled_tools 속성을 가진 객체 (선택).
     repo_config: RepoConfig ORM instance or any object with disabled_tools attribute (optional).
@@ -338,7 +338,7 @@ def analyze_file(  # pylint: disable=too-many-locals
             is_test=is_test,
             tmp_path=tmp_path,
             repo_config=repo_config,
-            batch=batch,
+            batches=batches or {},
         )
         ran, opted_out, supported = _run_analyzers(ctx, result)
 
