@@ -8,6 +8,7 @@ Merge only at the head the user approved (retro ledger L06).
 decide() is table-tested; main() is wired against a fake runner (no real gh/git calls).
 """
 import json
+from pathlib import Path
 import sys
 from datetime import datetime, timezone
 
