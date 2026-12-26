@@ -39,8 +39,8 @@ from pathlib import Path
 
 # 스코프 실행 타임아웃(초) · 앞선 스모크를 기다리는 시간(초). 둘의 합이 settings.json timeout 보다 작아야 한다.
 # Scoped-run timeout and how long to wait for an earlier smoke; their sum stays below the settings.json timeout.
-_RUN_TIMEOUT = 300
-_WAIT_SECONDS = 240
+_RUN_TIMEOUT = 480
+_WAIT_SECONDS = 540
 # 차례를 적는 폴더 — 잠금 파일 하나와 대상마다 «가장 최근 편집» 표시 / the lock file and one latest-edit mark per target
 _STATE_DIR = Path(tempfile.gettempdir()) / "scamanager-smoke"
 
@@ -189,7 +189,7 @@ class _Turn:
             return False
         try:
             return self._latest.read_text(encoding="utf-8") != self._mine
-        except OSError:
+        except (OSError, ValueError):
             return False
 
     @contextlib.contextmanager
@@ -479,10 +479,19 @@ def main():
     return 0
 
 
+def run():
+    """`main()` 을 부르고, 예외로 죽으면 못 쟀다고 알린다 — 종료 코드 1 은 뒤에서 아무에게도 안 보인다.
+    Call main(); a crash is reported as unmeasured, since exit 1 from a background hook is seen by nobody."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        return _wake(f"⚠️ 스모크 훅이 멈췄다({type(exc).__name__}) — 이 편집은 재지 않았다 / the smoke hook crashed; unmeasured")
+
+
 if __name__ == "__main__":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass  # 캡처된 stream 등 reconfigure 미지원 — 무시 / stream without reconfigure
-    sys.exit(main())
+    sys.exit(run())

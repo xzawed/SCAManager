@@ -2,6 +2,7 @@
 The smoke hook runs in the background: edits never wait, and only a failure wakes the agent."""
 import io
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +33,46 @@ def test_the_hook_is_wired_to_run_in_the_background():
     """`asyncRewake` — 뒤에서 돌고 종료 코드 2 일 때만 깨운다. 시간 제한은 차례 기다림 + 시험보다 길어야 한다."""
     entry = _entry()
     assert entry.get("asyncRewake") is True
-    assert entry["timeout"] > hook._WAIT_SECONDS + hook._RUN_TIMEOUT
+    assert entry["timeout"] > hook._WAIT_SECONDS + hook._RUN_TIMEOUT + 60
+    # 앞의 실행이 제한까지 돌아도 다음 편집은 제 차례를 얻는다 / one full run ahead never starves the next edit
+    assert hook._WAIT_SECONDS > hook._RUN_TIMEOUT
+
+
+@pytest.mark.parametrize("name", ["_Turn", "checkout_of"])
+def test_a_crash_wakes_the_agent_instead_of_passing_silently(name, monkeypatch, capsys):
+    """🔴 뒤에서 도는 훅이 예외로 죽으면(종료 코드 1) 아무에게도 안 보인다 — 못 쟀다고 알린다."""
+    def boom(*_args):
+        raise ValueError("/secret/path")
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"file_path": "scripts/check_main_red.py"}})))
+    monkeypatch.setattr(hook, name, boom)
+    assert hook.run() == 2
+    err = capsys.readouterr().err
+    assert err.startswith("⚠️") and "ValueError" in err and "/secret/path" not in err
+
+
+def test_the_script_itself_reports_a_crash(monkeypatch, capsys):
+    """배선 — 훅으로 불릴 때(`__main__`)도 예외가 종료 코드 2 로 나간다."""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"file_path": "scripts/check_main_red.py"}})))
+    monkeypatch.setattr("uuid.uuid4", boom)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(str(_ROOT / ".claude" / "hooks" / "posttool_pytest_smoke.py"), run_name="__main__")
+    assert stop.value.code == 2 and "RuntimeError" in capsys.readouterr().err
+
+
+def test_an_unreadable_mark_does_not_drop_the_result(monkeypatch, capsys):
+    """차례 표시가 깨져 있으면 밀려난 것으로 보지 않는다 — 실패를 버리지 않는다."""
+    def run(_cmd, cwd):
+        assert cwd
+        for mark in hook._STATE_DIR.glob("*.latest"):
+            mark.write_bytes(b"\xff\xfe\xff")
+        return 1, "1 failed"
+
+    assert _main(monkeypatch, "scripts/check_main_red.py", run) == 2
+    assert capsys.readouterr().err.startswith("❌")
 
 
 def test_a_newer_edit_silences_the_older_run(monkeypatch, capsys):
