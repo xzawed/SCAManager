@@ -88,6 +88,27 @@ def test_analysis_not_ready_when_empty():
     assert analysis_ready([], "abc123") is False
 
 
+def test_analysis_of_another_language_is_not_ours():
+    """🔴 언어마다 작업이 따로 돈다 — 다른 언어의 분석만 올라왔는데 «0건» 을 믿으면 제 알림을 놓친다."""
+    python = [{"commit_sha": "abc123", "category": "/language:python"}]
+    assert analysis_ready(python, "abc123", "/language:actions") is False
+    assert analysis_ready(python, "abc123", "/language:python") is True
+    assert analysis_ready([{"commit_sha": "abc123"}], "abc123", "/language:python") is False
+
+
+def test_main_waits_for_the_category_it_was_given(monkeypatch):
+    """분석을 못 찾으면 판정 불가(2)다 — 넘긴 언어가 실제로 기다림에 쓰인다."""
+    from scripts import check_codeql_alerts as mod
+
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
+    monkeypatch.setattr(mod, "_WAIT_SECONDS", 0)
+    monkeypatch.setattr(mod, "_gh_api", lambda path: [{"commit_sha": "c", "category": "/language:python"}]
+                        if "analyses" in path else [])
+    args = ["x", "o/r", "1", "c", "refs/heads/main"]
+    assert mod.main([*args, "/language:python"]) == 0
+    assert mod.main([*args, "/language:javascript-typescript"]) == 2
+
+
 # ── format_violations ────────────────────────────────────────────────────
 
 
@@ -114,6 +135,17 @@ def test_codeql_workflow_wires_the_gate():
     steps = _codeql_workflow()["jobs"]["analyze"]["steps"]
     runs = [s.get("run", "") for s in steps if "run" in s]
     assert any_invokes(runs, "scripts/check_codeql_alerts.py"), "codeql.yml 에 게이트 배선 누락"
+
+
+def test_every_language_uploads_and_waits_under_one_category():
+    """올리는 이름과 기다리는 이름이 같아야 한다 — 다르면 매번 판정 불가로 막힌다."""
+    job = _codeql_workflow()["jobs"]["analyze"]
+    assert set(job["strategy"]["matrix"]["language"]) == {"python", "actions", "javascript-typescript"}
+    category = "/language:${{ matrix.language }}"
+    upload = next(s for s in job["steps"] if "codeql-action/analyze" in s.get("uses", ""))
+    gate = next(s["run"] for s in job["steps"] if "check_codeql_alerts.py" in s.get("run", ""))
+    assert upload["with"]["category"] == category
+    assert f'"{category}"' in gate
 
 
 def test_gate_uses_merge_commit_sha_not_head_sha():

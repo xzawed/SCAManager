@@ -20,7 +20,7 @@ guards, which give faster turn-0 feedback for the rules they cover.
 Never treat "not indexed yet" as clean — verify the analysis for the head SHA exists first.
 
 사용법 / Usage:
-  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref]
+  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category]
 """
 import json
 import os
@@ -43,10 +43,13 @@ def select_new_alerts(pr_alerts, base_numbers):
     ]
 
 
-def analysis_ready(analyses, head_sha):
-    """head SHA 에 대한 CodeQL 분석이 업로드됐으면 True.
-    True when a CodeQL analysis for the head SHA has been uploaded."""
-    return any(a.get("commit_sha") == head_sha for a in analyses)
+def analysis_ready(analyses, head_sha, category=None):
+    """head SHA 에 대한 CodeQL 분석이 업로드됐으면 True. category 를 주면 그 언어의 분석만 센다.
+    True when an analysis for the head SHA (and category, when given) has been uploaded."""
+    return any(
+        a.get("commit_sha") == head_sha and (category is None or a.get("category") == category)
+        for a in analyses
+    )
 
 
 def format_violations(alerts):
@@ -143,17 +146,17 @@ def _gh_api(path):
         raise Undecidable(f"응답 파싱 실패: {path}") from exc
 
 
-def _wait_for_analysis(repo, pr_ref, head_sha):
+def _wait_for_analysis(repo, pr_ref, head_sha, category=None):
     """head SHA 분석이 인덱싱될 때까지 폴링 — 미확인 시 exit 2.
     Poll until the analysis for head_sha is indexed; exit 2 if never confirmed."""
     deadline = time.monotonic() + _WAIT_SECONDS
     while True:
         analyses = _gh_api(f"repos/{repo}/code-scanning/analyses?ref={pr_ref}&per_page=20")
-        if analysis_ready(analyses, head_sha):
+        if analysis_ready(analyses, head_sha, category):
             return
         if time.monotonic() >= deadline:
             print(f"🔴 CodeQL 분석 미인덱싱 ({_WAIT_SECONDS}s 초과) — 게이트 판정 불가 (fail-closed).")
-            print(f"   ref={pr_ref} head={head_sha[:8]}")
+            print(f"   ref={pr_ref} head={head_sha[:8]} category={category or '(모두)'}")
             print("   🔴 '분석 없음'을 '위반 없음'으로 처리하지 않는다 (fail-OPEN 재발 차단).")
             raise Undecidable("분석 미인덱싱")
         time.sleep(_POLL_INTERVAL)
@@ -162,14 +165,15 @@ def _wait_for_analysis(repo, pr_ref, head_sha):
 def main(argv):
     """게이트 진입점 — 0 정상 · 1 신규 alert · 2 판정 불가(완화 불가 시)."""
     if len(argv) < 4:
-        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref]")
+        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category]")
         return 2
     repo, pr_number, head_sha = argv[1], argv[2], argv[3]
     base_ref = argv[4] if len(argv) > 4 else "refs/heads/main"
+    category = argv[5] if len(argv) > 5 else None
     pr_ref = f"refs/pull/{pr_number}/merge"
 
     try:
-        _wait_for_analysis(repo, pr_ref, head_sha)
+        _wait_for_analysis(repo, pr_ref, head_sha, category)
         pr_alerts = _gh_api(
             f"repos/{repo}/code-scanning/alerts?ref={pr_ref}&state=open&per_page=100"
         )
