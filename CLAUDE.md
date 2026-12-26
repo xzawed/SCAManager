@@ -7,7 +7,7 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 ## 작업 절차
 
 1. **브랜치** — 워크트리에서: `git fetch origin && git worktree add ../<폴더> -b <type>/<scope> origin/main`.
-   주 체크아웃은 main 에 두고 머지 뒤 `git pull --ff-only` — 리포 훅 · 설정은 주 체크아웃의 파일로 돈다(적용 시점 = verify.md 훅 절 6).
+   주 체크아웃은 main 에 두고 머지 뒤 `git pull --ff-only` — 리포 훅 · 설정은 주 체크아웃의 파일로 돈다(적용 시점 = hooks.md 6).
    접두사: `feat/` `fix/` `chore/` `docs/`. **`main` 에 직접 커밋·push 하지 않는다.**
 2. **영역 문서를 연다** — 아래 표에서 건드릴 영역 하나. 세부 절차가 거기 있다.
 3. **테스트 먼저** — 행동 변경은 구현 전에 실패하는 테스트를 쓴다(측정-only 는 기록 테스트 초록 허용).
@@ -18,9 +18,9 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 5. **검증** — [verify.md](docs/workflow/verify.md) 의 절차를 그대로 따른다.
 6. **PR** — `gh pr create --body-file <임시파일>`(URL 안내 금지).
 7. **머지** — 승인 발화 · 응답 시각 · head 40자리를 PR 댓글로 남기고 `py -3 scripts/merge_approved.py <PR> --head <SHA> --approval "<발화>"`. 승인(위임 포함)은
-   그 head 에 묶인다 — 뒤에 push 했으면 다시 받는다. 위임이면 그 댓글에 `- 위임: 원장 #N …` · `- 원장 항목: <id>` 를 적고
-   PR 의 사용자 확인 항목을 원장 «사용자 몫» 에 먼저 옮긴다 · 마지막 외부 판정이 BROKEN 이면 사용자 수락 없이 막힌다(관문이 잰다). 시각 변경(`templates/`·`static/`·`i18n/`)은 화면을 본
-   발화(`--visual`)까지 받는다 — 위임으로 덮지 않고, 정적 테스트 통과는 근거가 아니다. 머지는 곧 운영 배포다 — 확인한다([deploy.md](docs/workflow/deploy.md)).
+   그 head 에 묶인다 — 뒤에 push 했으면 다시 받는다. 위임이면 그 댓글에 `- 위임: 원장 #N …` · `- 원장 항목: <id>` 를 적는다(verify.md «승인 질문») ·
+   마지막 외부 판정이 BROKEN 이면 사용자 수락 없이 막힌다(관문이 잰다). 시각 변경(`templates/`·`static/`·`i18n/`)은 화면을 본
+   발화(`--visual`)까지 받는다 — 위임 · 정적 테스트로 대신하지 않는다. 머지는 곧 운영 배포다 — 확인한다([deploy.md](docs/workflow/deploy.md)).
 
 ## 영역 문서
 
@@ -30,7 +30,8 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 | `src/gate/**` · `src/notifier/**` · `src/webhook/**` | [gate-notify.md](docs/workflow/gate-notify.md) |
 | `src/models/**` · `src/repositories/**` · `alembic/**` | [db.md](docs/workflow/db.md) |
 | `Dockerfile` · Railway 대시보드 설정 · `src/config.py` · `.env.example` · `requirements*.txt` | [deploy.md](docs/workflow/deploy.md) |
-| `tests/**` · `e2e/**` · `scripts/**` · `.github/workflows/**` · `.claude/**` | [verify.md](docs/workflow/verify.md) |
+| `tests/**` · `e2e/**` · `scripts/**` · `.github/workflows/**` | [verify.md](docs/workflow/verify.md) |
+| `.claude/**` | [hooks.md](docs/workflow/hooks.md) |
 | `src/templates/**` · `src/static/**` · `src/ui/**` · `src/i18n/**` | [ui-i18n.md](docs/workflow/ui-i18n.md) |
 | `src/auth/**` · `src/crypto.py` · `.pre-commit-config.yaml` | [security.md](docs/workflow/security.md) |
 | `src/shared/**` | [security.md](docs/workflow/security.md) + [deploy.md](docs/workflow/deploy.md) |
@@ -55,7 +56,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 - 옵션 제시는 장단점 표 + 권장안 1개. 사실 확인 질문에는 권장안을 달지 않는다.
 - PR 본문에 사람이 눈으로 확인할 항목 1~3개 — "테스트 통과" 만 적지 않는다.
 - 위임 작업 중 스스로 판단한 것은 PR 본문이나 응답 끝에 명시한다.
-- 스키마·API·권한·데이터모델 변경은 착수 전 확인받고, 나머지는 진행하고 보고한다.
+- 스키마·API·권한·데이터모델 · 게이트 기준 · 저장 필드 · 기록 삭제는 착수 전 확인받고, 나머지는 진행하고 보고한다.
 - 사용자 결정은 `[WBS]` 원장의 결정 줄(날짜 · 결정 이름)과, 그 결정을 이행하는 PR 본문의 원문 인용 한 줄로 남긴다 —
   민감한 결정은 두 곳 모두 «내용은 작성자 메모» 로만 적는다. 문서 · 런북에 «결정» 으로 적는 것은 그 뒤다.
 - 운영은 행위로 가른다: 배포·로그·상태 읽기 · DB 읽기(`scripts/observe_db.py` — 관측 역할) · 멈춘 배포 복구(`scripts/railway_redeploy.py`)만 자율,
@@ -83,7 +84,6 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 - `CLAUDE.md` 는 상한(`scripts/check_doc_growth.py::CLAUDE_MD_CAP =`) — 늘리려면 같은 PR 에서 빼거나 영역 문서로 내린다(사유 줄 면제 없음).
 - 새 문서 전에 기존 문서에 자리가 없는지 본다.
 - 문서 개수·문장 존재를 강제하는 테스트를 만들지 않는다(`len(docs) >= N`, 「이 문장이 살아 있을 것」).
-  공허화 방어는 「집합이 비었는가」로 충분하다.
 - 테스트 수는 문서에 적지 않는다 — PR 본문 첫 줄이 유일한 자리다. E2E 기준은 `e2e/EXPECTED_COUNT`.
 - `src/` 에 파일을 추가·삭제하면 `docs/architecture.md` 트리를 갱신한다.
 

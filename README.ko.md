@@ -72,7 +72,7 @@ Railway 프로젝트든 원하는 곳에서 돌아가며, GitHub 과 Anthropic �
 | **분석·채점** | 모든 푸시와 PR 을 분석해 점수를 매깁니다. 결과는 저장되고 웹 UI 에 표시됩니다. | **켜짐** |
 | **AI 리뷰** | Claude 가 diff 를 리뷰합니다. 리뷰 한 번이 Claude API 호출 한 번이고 요금은 본인 Anthropic 계정에 청구됩니다. API 키가 없거나 기능을 껐거나 diff 가 비었으면 호출하지 않습니다. 대시보드와 저장소 인사이트도 Claude 호출이라 같은 방식으로 청구됩니다. | **켜짐** |
 | **PR 리뷰 코멘트** | 리뷰 내용을 PR 코멘트로 게시합니다. | **켜짐** |
-| **Telegram** | 봇 토큰과 chat ID(전역 또는 저장소별)가 있으면 분석마다 요약을 보냅니다. 변수는 있어야 서버가 뜨지만, `TELEGRAM_BOT_TOKEN` 을 빈 값으로 두면 Telegram 은 꺼집니다. | **켜짐** |
+| **Telegram** | 봇 토큰과 chat ID(전역 또는 저장소별)가 있으면 분석마다 요약을 보냅니다. 푸시로 이미 알린 커밋을 PR 이 다시 분석하면 요약은 또 보내지 않습니다. 변수는 있어야 서버가 뜨지만, `TELEGRAM_BOT_TOKEN` 을 빈 값으로 두면 Telegram 은 꺼집니다. | **켜짐** |
 | **그 밖의 알림** | Discord · Slack · Email · webhook · n8n · GitHub 커밋 코멘트 · GitHub 이슈. | 꺼짐 |
 | **승인 / 변경 요청** | 점수에 따라 GitHub 에서 대신 행동합니다. | **꺼짐** |
 | **Squash 머지** | 점수가 기준을 넘으면 PR 을 머지합니다. | **꺼짐** |
@@ -411,6 +411,8 @@ Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는
 Docker 이미지가 분석하는 언어:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
+Go 는 파일 하나씩 떼어 분석합니다. 같은 저장소의 다른 패키지나 외부 모듈을 import 하는 파일은 전담 분석기가 읽지 못해 Semgrep 규칙만 보고, 결과에 그렇게 표시됩니다.
+
 Docker 이미지가 컴파일러가 맞는 파일만 분석하는 언어:
 `solidity`
 
@@ -463,9 +465,9 @@ flowchart TD
 
 | 게이트가 멈추는 경우 | 이유 |
 |---|---|
-| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다. Solidity 계약이 이미지에 없는 컴파일러를 요구했거나, GitHub 이 바뀐 파일을 돌려주지 않았거나, 분석하는 소스 파일이 1 MB 를 넘거나 UTF-8 이 아니거나, 서브모듈이 바뀌었을 수도 있습니다 — 점수가 전부를 보지 못했습니다. 이미지와 자료 파일은 커도 세지 않습니다 |
+| 정적 분석이 **미완료** | 필수 분석기가 없었거나 시간을 넘겼거나 도중에 실패했습니다. Solidity 계약이 이미지에 없는 컴파일러를 요구했거나, GitHub 이 바뀐 파일을 돌려주지 않았거나, 분석하는 소스 파일이 1 MB 를 넘거나 UTF-8 이 아니거나, Python · Terraform 파일의 문법이 깨졌거나, 서브모듈이 바뀌었을 수도 있습니다 — 점수가 전부를 보지 못했습니다. 이미지와 자료 파일은 커도 세지 않습니다 |
 | AI 리뷰가 **실패**했거나 diff 가 **너무 커서** 통째로 리뷰하지 못함 | 점수의 일부가 진짜 리뷰가 아닙니다 |
-| 분석 뒤에 PR 이 **움직임** | 점수가 예전 head 의 것입니다 |
+| 분석 뒤에 PR 이 **움직이거나** **대상 브랜치가 바뀜** | 점수가 예전 head 나 예전 대상의 것입니다. 대상이 바뀌면 기다리던 머지를 취소하고 새 대상 기준으로 다시 분석합니다 |
 | PR 이 **fork** 에서 왔거나, 어디서 왔는지 GitHub 에서 알아내지 못함 (자동 승인 · 자동 머지) | 저장소 안에 브랜치를 만들 수 있는 것은 쓰기 권한이 있는 사람뿐이라, SCAManager 가 스스로 승인하고 머지하는 것은 그런 PR 뿐입니다. 변경 요청은 그대로 하고, `semi-auto` 요청도 그대로 사람에게 보냅니다 |
 | 변경이 **민감한 경로**에 닿음 (머지만) | SCAManager 자신만이 아니라 모든 저장소에서. 이름은 어느 깊이에 있어도 걸리고 맨 앞 슬래시는 저장소 루트만 뜻하며, 대소문자는 가리지 않습니다. *ext* 는 글자로만 된 확장자 하나, 별표는 영문자 · 숫자 · 점 · 하이픈 · 밑줄이 이어진 것(없어도 됨)입니다. 보류하는 것: `auth*.ext` · `oauth*.ext` · `oidc*.ext` · `saml*.ext` · `session*.ext` · `login*.ext` · `logout*.ext` · `token*.ext` · `jwt*.ext` · `secret*.ext` · `credential*.ext` · `password*.ext` · `passwd*.ext` · `permission*.ext` · `rbac*.ext` · `acl*.ext`, `crypto.ext`, `auth/` · `alembic/` · `migration/` · `migrations/` · `/.github/workflows/` 아래 전부, `main.py` · `logging_config.py` · `alembic.ini`, 뒤에 붙는 것 없는 `Dockerfile`, `.dockerignore` · `requirements*.txt` · `pyproject.toml` · `package.json` · `package-lock.json` · `railway.toml` · `nixpacks.toml`, 그리고 SCAManager 자체 보안 파일과 같은 모양의 경로 — `models/user.py` · `api/users.py` · `api/repos.py` · `api/hook.py` · `api/internal_cron.py` · `ui/routes/settings.py` · `ui/routes/add_repo.py` · `webhook/validator.py` · `webhook/providers/*.py` · `gate/telegram_gate.py` · `notifier/n8n.py` · `notifier/_http.py` · `shared/log_safety.py` · `shared/ssrf.py` · `shared/secure_compare.py`. 보류하지 않는 것: `crypto.service.ts` · `auth.py3` · 확장자 없는 `credentials` · `pkg/.github/workflows/ci.yml` · `go.mod` · `Cargo.toml` · `pom.xml` · `build.gradle` · `Gemfile` · `composer.json` · `yarn.lock` · `poetry.lock` · `Dockerfile.prod` · `my_secrets.py` |
 | 선택 기능인 **2차 검증기**가 반대 (머지만) | `OPENAI_API_KEY` 를 설정하면 머지 전에 다른 모델이 변경과 리뷰를 한 번 더 봅니다 — 그 검사가 실패하거나 diff 가 보내기에 너무 크면 그때도 머지를 멈춥니다 |
@@ -718,7 +720,7 @@ SCAManager 가 아는 모든 것 — 설정, 분석, 점수, 대시보드 뒤의
 | 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. GitHub 이 `APP_BASE_URL` 의 주소에 닿을 수 있어야 합니다 |
 | 로그인이 실패하거나 `http://` 주소로 돌아옴 | `APP_BASE_URL` 이 없거나 `https://` 가 아님 | `APP_BASE_URL` 을 공개 `https://` 주소로 두고 OAuth 앱의 콜백도 고치세요 |
 | 모든 점수가 B 에서 멈추고 «검증되지 않음» | AI 리뷰 없음 — 키가 없거나 기능이 꺼짐 | `ANTHROPIC_API_KEY` 를 설정하고, 설정 페이지의 AI 리뷰 스위치를 확인하세요 |
-| 분석이 미완료로 표시되고 PR 이 승인도 머지도 되지 않음 | 필수 분석기가 설치되지 않았거나 시간을 넘겼거나 실패함, Solidity 계약이 이미지에 없는 컴파일러를 요구함, 또는 파일을 읽지 못함 — GitHub 이 돌려주지 못했거나(rate limit · 서버 오류), 소스 파일이 1 MB 를 넘거나 UTF-8 이 아님 — 또는 서브모듈이 바뀜 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요. 계약이면 이미지의 컴파일러 중 하나가 받는 pragma 로 고정하세요. 어느 쪽인지는 서버 로그가 알려 줍니다 — 실패했거나 파일을 돌지 못한 분석기 이름, 또는 읽지 못한 파일 수. GitHub 쪽이면 회복된 뒤 다시 push 하세요. 1 MB 를 넘는 파일은 나누고, 인코딩은 UTF-8 로 바꾸고, 서브모듈 변경은 직접 머지하세요 |
+| 분석이 미완료로 표시되고 PR 이 승인도 머지도 되지 않음 | 필수 분석기가 설치되지 않았거나 시간을 넘겼거나 실패함, Solidity 계약이 이미지에 없는 컴파일러를 요구함, 또는 파일을 읽지 못함 — GitHub 이 돌려주지 못했거나(rate limit · 서버 오류), 소스 파일이 1 MB 를 넘거나 UTF-8 이 아니거나, Python · Terraform 파일의 문법이 깨짐 — 또는 서브모듈이 바뀜 | 필수 분석기를 모두 설치하는 Docker 이미지로 돌리세요. 계약이면 이미지의 컴파일러 중 하나가 받는 pragma 로 고정하세요. 어느 쪽인지는 서버 로그가 알려 줍니다 — 실패했거나 파일을 돌지 못한 분석기 이름, 또는 읽지 못한 파일 수. GitHub 쪽이면 회복된 뒤 다시 push 하세요. 1 MB 를 넘는 파일은 나누고, 인코딩은 UTF-8 로 바꾸고, 깨진 문법은 고치고, 서브모듈 변경은 직접 머지하세요 |
 | 주간 리포트도, 머지 재시도도 없음 | 프로덕션 모드가 아니거나 `SCHEDULER_DISABLED` | `ENVIRONMENT=production` 이나 `https://` `APP_BASE_URL` 을 설정하세요 |
 | 로그에 `DB migration timed out` 이나 `DB migration failed` | 기동 때 DB 에 닿지 못하거나 느림 | `DATABASE_URL` 과 DB 를 확인하세요. 서비스 대신 멈추게 하려면 `STRICT_MIGRATION=true` |
 
@@ -770,7 +772,7 @@ flowchart LR
 
 | 받는 곳 | 받는 것 |
 |---|---|
-| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 변경 요청 리뷰 · 머지. 게이트가 머지를 보류하면 그 이유(fork 에서 옴 · 닿은 민감 경로 · 검증기 판정)를 담은 PR 코멘트. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 재시도(기본으로 켜짐)를 다 쓰고도 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
+| **GitHub** | 리뷰 코멘트, 비공개 저장소의 `.scamanager/` 커밋, 켜 두신 경우 승인 · 변경 요청 리뷰 · 머지. 게이트가 머지나 fork PR 의 승인을 보류하면 그 이유(fork 에서 옴 · 닿은 민감 경로 · 검증기 판정)를 담은 PR 코멘트. fork PR 의 점수가 승인 기준에 닿으면 SCAManager 가 냈던 변경 요청은 걷습니다. Railway 배포 알림을 켜면 실패한 빌드마다 이슈 — Railway API 토큰을 저장해 두면 빌드 로그 끝부분까지. «Auto-merge 실패 시 Issue 자동 생성» 을 켜면 자동 머지가 재시도(기본으로 켜짐)를 다 쓰고도 실패할 때 이슈 — 점수 · 기준 · 사유 · 권장 조치 |
 | **본인의 데이터베이스** | 점수, diff 에서 뽑아낸 지적사항, AI 리뷰 본문 |
 | **Anthropic** | 리뷰용 diff 와 커밋 메시지, 대시보드 · 저장소 인사이트용 최근 분석 요약, 모델 목록을 새로 받을 때 새로 나온 Claude 모델마다 짧은 고정 시험 호출 |
 | **켜 두신 알림 채널** | [결과가 도착하는 곳](#결과가-도착하는-곳) 표에서 그 채널 줄에 적힌 것 |
