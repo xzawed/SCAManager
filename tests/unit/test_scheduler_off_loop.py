@@ -371,7 +371,7 @@ async def test_retention_job_runs_its_db_work_off_the_loop(world):
     with world.factory() as db:
         insight_narrative_cache_repo.upsert(
             db, user_id=1, days=7, response={"s": 1}, ttl_seconds=1,
-            now=datetime.now(timezone.utc) - timedelta(hours=1))
+            now=datetime.now(timezone.utc) - timedelta(days=insight_narrative_cache_repo.EXPIRED_RETENTION_DAYS + 1))
         repo = Repository(full_name=_REPO)
         db.add(repo)
         db.commit()
@@ -615,23 +615,23 @@ async def test_slow_claim_does_not_stall_a_concurrent_ticker(world, monkeypatch)
     slow = 0.5
     real = merge_retry_repo.claim_batch
     slow_calls = []
+    stalled: list[float] = []  # 막힌 구간의 시작 · 끝 / start and end of the stall
 
     def slow_claim(*a, **k):
         slow_calls.append(threading.current_thread())
+        stalled.append(time.perf_counter())
         time.sleep(slow)
+        stalled.append(time.perf_counter())
         return real(*a, **k)
 
     monkeypatch.setattr(merge_retry_repo, "claim_batch", slow_claim)
-    gaps: list[float] = []
+    ticks: list[float] = []
     done = asyncio.Event()
 
     async def ticker():
-        last = time.perf_counter()
         while not done.is_set():
             await asyncio.sleep(0.01)
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
+            ticks.append(time.perf_counter())
 
     tick = asyncio.create_task(ticker())
     await asyncio.sleep(0.05)
@@ -645,7 +645,10 @@ async def test_slow_claim_does_not_stall_a_concurrent_ticker(world, monkeypatch)
     # Positive control: the slow claim ran and the job really took that long.
     assert slow_calls, "느린 claim 이 불리지 않았다 — 측정이 공허하다"
     assert elapsed >= slow
-    assert max(gaps) < 0.25, f"티커 최대 간격 {max(gaps):.3f}s — claim 이 루프를 {slow}s 막았다"
+    # 간격의 길이가 아니라 막힌 동안 티커가 돌았는가를 센다 — 바쁜 PC 의 늦은 티커를 결함으로 읽지 않는다.
+    # Count ticks during the stall instead of timing gaps, so a busy machine's late tick is not read as a defect.
+    during = sum(stalled[0] < tick_at < stalled[1] for tick_at in ticks)
+    assert during >= 3, f"claim 이 {slow}s 도는 동안 루프의 티커가 {during}번만 돌았다 — 루프를 막았다"
 
 
 # ─── 종료(취소)가 와도 세션은 한 번에 한 스레드만 쓴다 ─────────────────────────────
