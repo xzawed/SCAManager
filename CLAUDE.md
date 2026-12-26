@@ -20,7 +20,7 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 7. **머지** — 승인 발화 · 응답 시각 · head 40자리를 PR 댓글로 남기고 `py -3 scripts/merge_approved.py <PR> --head <SHA> --approval "<발화>"`. 승인(위임 포함)은
    그 head 에 묶인다 — 뒤에 push 했으면 다시 받는다. 위임이면 그 댓글에 `- 위임: 원장 #N …` · `- 원장 항목: <id>` 를 적고
    PR 의 사용자 확인 항목을 원장 «사용자 몫» 에 먼저 옮긴다 · 마지막 외부 판정이 BROKEN 이면 사용자 수락 없이 막힌다(관문이 잰다). 시각 변경(`templates/`·`static/`·`i18n/`)은 화면을 본
-   발화(`--visual`)까지 받는다 — 위임으로 덮지 않고, 정적 테스트 통과는 근거가 아니다. 머지 뒤 배포를 확인한다([deploy.md](docs/workflow/deploy.md)).
+   발화(`--visual`)까지 받는다 — 위임으로 덮지 않고, 정적 테스트 통과는 근거가 아니다. 머지는 곧 운영 배포다 — 확인한다([deploy.md](docs/workflow/deploy.md)).
 
 ## 영역 문서
 
@@ -42,7 +42,7 @@ GitHub Push/PR → 정적 분석 + AI 리뷰 → 점수·등급 → 알림(Teleg
 
 ```bash
 py -3 -m pytest tests/unit -q       # 단위 전체 (push 전 필수)
-py -3 scripts/pre_push_gate.py      # CI 가드를 로컬에서 (--full: pylint·bandit 추가)
+py -3 scripts/pre_push_gate.py      # CI 가드를 로컬에서 (--full: pylint·bandit·단위 추가)
 py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다)
 ```
 
@@ -52,13 +52,13 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 ## 협업 규칙
 
 - 사용자에게 쓰는 말은 한국어다(코드 · 명령 · 고유명사는 원문 그대로).
-- 옵션 제시는 장단점 표 + 권장안 1개.
+- 옵션 제시는 장단점 표 + 권장안 1개. 사실 확인 질문에는 권장안을 달지 않는다.
 - PR 본문에 사람이 눈으로 확인할 항목 1~3개 — "테스트 통과" 만 적지 않는다.
 - 위임 작업 중 스스로 판단한 것은 PR 본문이나 응답 끝에 명시한다.
 - 스키마·API·권한·데이터모델 변경은 착수 전 확인받고, 나머지는 진행하고 보고한다.
 - 사용자 결정은 `[WBS]` 원장의 결정 줄(날짜 · 결정 이름)과, 그 결정을 이행하는 PR 본문의 원문 인용 한 줄로 남긴다 —
   민감한 결정은 두 곳 모두 «내용은 작성자 메모» 로만 적는다. 문서 · 런북에 «결정» 으로 적는 것은 그 뒤다.
-- 운영은 행위로 가른다: 배포·로그·상태 읽기와 DB 읽기(`scripts/observe_db.py` — 관측 역할)만 자율,
+- 운영은 행위로 가른다: 배포·로그·상태 읽기 · DB 읽기(`scripts/observe_db.py` — 관측 역할) · 실패한 배포의 재시도(`scripts/railway_redeploy.py`)만 자율,
   `railway ssh`·`run`·배포·변수 변경 · MCP 서버 등록(`claude mcp add`·`remove`)과 `~/.claude.json` 읽기 · 쓰기 · 실행을 정의하는 설정(git 설정의 실행 값 · git 훅 · pre-commit · Claude 설정)의 셸 쓰기(훅이 막는다)와 그 밖의 DB SQL · 운영 DB 직접 접속은 사용자가 `!` 로. `SET SESSION …` 은 풀러가 앱 연결에 남긴다.
 - 문서 수치는 실행 결과를 옮긴다. 코드 좌표는 **줄번호가 아니라 앵커**다 — `path::파일에 실재하는 문자열`(`scripts/check_doc_anchors.py` 가 강제).
 
@@ -71,7 +71,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 ## 코드 주석
 
 한국어를 먼저 쓰고 다음 줄에 영어를 붙인다. `# TODO`·`# type: ignore` 같은 표준 태그는 영어 단독.
-관행이지 게이트는 아니다(비율 = `scripts/i18n_comments/check_bilingual.py src/ --report`).
+관행이지 게이트는 아니다.
 
 ## 문서 규칙
 
@@ -84,7 +84,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 - 새 문서 전에 기존 문서에 자리가 없는지 본다.
 - 문서 개수·문장 존재를 강제하는 테스트를 만들지 않는다(`len(docs) >= N`, 「이 문장이 살아 있을 것」).
   공허화 방어는 「집합이 비었는가」로 충분하다.
-- 테스트 수는 문서에 적지 않는다 — PR 본문 첫 줄이 유일한 자리다(CI 가 junit 과 대조). E2E 기준은 `e2e/EXPECTED_COUNT`.
+- 테스트 수는 문서에 적지 않는다 — PR 본문 첫 줄이 유일한 자리다. E2E 기준은 `e2e/EXPECTED_COUNT`.
 - `src/` 에 파일을 추가·삭제하면 `docs/architecture.md` 트리를 갱신한다.
 
 ## 진행 중인 일

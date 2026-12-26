@@ -59,7 +59,8 @@ py -3 -m pytest tests/unit/migrations tests/unit/test_migration_completeness.py 
 
 풀러는 `SET SESSION …` 을 서버 연결에 남겨 다음 앱 연결에 넘긴다 — 읽기 전용은 `SET TRANSACTION READ ONLY` 로만 건다.
 앱 쓰기가 `read-only transaction` 으로 실패하면 새 연결에서 `pg_settings` 의 `default_transaction_read_only` `source` 를 본다 —
-`session` 이면 남은 세션 설정이다. 사용자가 같은 URL 로 autocommit `RESET default_transaction_read_only` 를 돌린 뒤 새 연결 여러 번이 `off` 인지 본다.
+`session` 이면 남은 세션 설정이고, 하트비트(`src/services/db_heartbeat_service.py::_RESET =`)가 1분 안에 되돌리고 알린다. 그래도 «막힘» 경보가
+이어지면 출처가 DB · 역할 · 설정 파일이거나 읽기 전용 서버다 — 하트비트가 건드리지 않으니 Supabase 상태(디스크 보호)와 역할 설정을 사용자가 본다.
 
 ## 롤백
 

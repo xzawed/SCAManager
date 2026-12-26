@@ -19,7 +19,7 @@ secrets-in-diff)이 정의돼 있는데, **설치돼 있지 않으면 하나도 
 - 대신 **loud** 하게 알린다. SessionStart 훅 stdout 은 Claude 컨텍스트에 주입되므로,
   "설치돼 있지 않다" 가 매 세션 관측된다 — 관측면 0 이던 것을 관측 가능하게 만드는 것이 전부다.
 - 🔴 **이것이 "보호" 가 아니라 "관측" 임을 명시한다.** advisory 를 보호로 읽으면 그 자체가
-  observer-lie 다(AGENTS.md 불변식 1).
+  observer-lie 다.
 
 Observability only: reports whether the local pre-commit layer is actually installed. Always
 exits 0 — the repo cannot enforce local machine state, and blocking would break fresh clones/CI.

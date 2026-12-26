@@ -8,7 +8,7 @@ CLAUDE.md 는 `docs/architecture.md` 를 src/ 트리 **단일 출처**로 선언
 순전히 인지(사람이 기억)에 의존했다 — 전례 3건(Phase 11 #73 · 2026-05-01 UI cleanup · 사이클
 78~82 환경변수 4건). `check_env_vars_sync.py`(config.py↔env-vars.md)와 동형의 가드가 필요하다.
 
-## 판정 = 실제 파일시스템 ↔ 문서 대조 (산문 아님, AGENTS.md 불변식 1)
+## 판정 = 실제 파일시스템 ↔ 문서 대조 (산문 아님)
 
 `src/` 의 패키지(디렉토리)와 최상위 모듈이 architecture.md 트리에 **트리 엔트리로 등장**하는지 본다.
 의도적 축약(트리에 개별 나열 안 하는 것)은 `_ALLOWLIST` 에 사유와 함께. 그래야 "빠뜨림" 과

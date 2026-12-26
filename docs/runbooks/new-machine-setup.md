@@ -12,6 +12,8 @@
    메모리가 없어도 세션은 뜬다 — 없는 것은 이 스크립트만 알린다.
 3. **MCP** — 리포에 `.mcp.json` 없음. 서버는 사용자 스코프(`~/.claude.json`)에 재등록(토큰 §1).
 4. **`gh`** — `gh auth status` 에 `workflow` scope 없으면 `.github/workflows/**` PR 거부.
+5. **`railway`** — `npm i -g @railway/cli` → 사용자가 `!` 로 `railway login` · 주 체크아웃에서 `railway link`. 없으면 머지 뒤 배포를 확인할 수 없다
+   (확인 = `railway status`).
 
 ## 검증 — 빠지면 실패 아니라 침묵
 
