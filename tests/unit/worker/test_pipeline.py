@@ -800,7 +800,7 @@ async def test_one_incomplete_file_in_a_mixed_batch_marks_the_run_incomplete(cap
     from src.github_client.diff import ChangedFile
     from src.worker.pipeline import _run_static_with_timeout
 
-    async def _fake(files, repo_config=None):  # pylint: disable=unused-argument
+    async def _fake(files, repo_config=None, **_kwargs):  # pylint: disable=unused-argument
         return [StaticAnalysisResult(filename=f.filename, incomplete=f.filename.endswith(".sol"))
                 for f in files]
 
@@ -1294,7 +1294,7 @@ async def test_run_static_with_timeout_returns_empty_on_timeout():
     from src.worker.pipeline import _run_static_with_timeout
     from src.github_client.diff import ChangedFile
 
-    async def _slow(files, repo_config=None):          # 타임아웃보다 오래 걸리는 가짜 분석
+    async def _slow(files, repo_config=None, **_kwargs):          # 타임아웃보다 오래 걸리는 가짜 분석
         await asyncio.sleep(10)
         return []
 
@@ -1314,7 +1314,7 @@ async def test_run_static_with_timeout_returns_results_when_fast():
 
     fake_result = [StaticAnalysisResult(filename="app.py", issues=[])]
 
-    async def _fast(files, repo_config=None):
+    async def _fast(files, repo_config=None, **_kwargs):
         return fake_result
 
     with patch("src.worker.pipeline._run_static_analysis", side_effect=_fast):
@@ -1339,7 +1339,7 @@ async def test_run_static_with_timeout_preserves_partial_results_on_deadline():
     f2 = ChangedFile("b.py", "y=2\n", "@@")
     r1 = StaticAnalysisResult(filename="a.py", issues=[])
 
-    async def _per_file(files, repo_config=None):
+    async def _per_file(files, repo_config=None, **_kwargs):
         # _run_static_with_timeout 는 파일별로 [f] 단일 리스트로 호출한다
         f = files[0]
         if f.filename == "a.py":
@@ -1370,7 +1370,7 @@ async def test_run_static_with_timeout_isolates_single_file_exception():
 
     good = StaticAnalysisResult(filename="good.py", issues=[])
 
-    async def _per_file(files, repo_config=None):
+    async def _per_file(files, repo_config=None, **_kwargs):
         f = files[0]
         if f.filename == "bad.py":
             raise OSError("disk full")
@@ -1396,7 +1396,7 @@ async def test_run_static_with_timeout_marks_incomplete_when_all_files_fail():
     from src.worker.pipeline import _run_static_with_timeout
     from src.github_client.diff import ChangedFile
 
-    async def _all_fail(files, repo_config=None):
+    async def _all_fail(files, repo_config=None, **_kwargs):
         raise OSError("disk full")
 
     files = [ChangedFile("a.py", "x\n", "@@"), ChangedFile("b.py", "y\n", "@@")]
