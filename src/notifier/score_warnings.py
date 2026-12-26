@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from html import escape
 
-from src.gate._common import ai_review_failed
+from src.gate._common import ai_review_failed, saw_only_part
 from src.i18n.loader import get_text
 
 # i18n 키 접두 — github_pr_comment 에 기존 키가 있어 그 네임스페이스를 공유한다 (복제 drift 방지).
@@ -18,6 +18,8 @@ _KEY_PREFIX = "notifier.github_pr_comment"
 # 안내일 뿐 신뢰도 사유가 아닌 코드 — 기계 채널의 신뢰도 값에 넣지 않는다.
 # A notice, not a reliability reason; kept out of the machine channels' reliability fields.
 _SUPPRESSIONS_CODE = "suppressions_added"
+_HELD_CODE = "partly_analyzed_not_automatic"
+_NOTICE_CODES = frozenset({_SUPPRESSIONS_CODE, _HELD_CODE})
 
 
 def unreliable_score_warning_lines(
@@ -25,6 +27,7 @@ def unreliable_score_warning_lines(
     language: str = "en",
     *,
     flavor: str = "md",
+    tell_held: bool = True,
 ) -> list[str]:
     """점수 신뢰 불가 경고 줄 목록. 비어 있으면 고지 불필요.
     Warning lines when the rendered score is inflated/unreliable; empty when none apply.
@@ -34,6 +37,9 @@ def unreliable_score_warning_lines(
       - "html": Telegram/email HTML-safe plain emphasis
       - "plain": Discord/Slack plain text
       - "codes": machine channels — reason code strings only
+
+    tell_held: 일부만 분석한 PR 은 자동 승인 · 머지하지 않는다고 적는가 — 승인 요청처럼 따로 말하는 곳은 끈다.
+    Whether to say that a partly analyzed PR is not approved or merged automatically; off where the caller says it.
     """
     if not result:
         return []
@@ -48,6 +54,11 @@ def unreliable_score_warning_lines(
         )
         raw.append(get_text(f"{_KEY_PREFIX}.{key}", language))
         codes.append("static_incomplete" if key == "static_incomplete_warning" else "static_skipped_cli")
+
+    # push 에는 승인 · 머지할 것이 없다. / A push has nothing to approve or merge.
+    if tell_held and result.get("source") == "pr" and saw_only_part(result):
+        raw.append(get_text(f"{_KEY_PREFIX}.partly_analyzed_not_automatic_warning", language))
+        codes.append(_HELD_CODE)
 
     if ai_review_failed(result):
         raw.append(get_text(f"{_KEY_PREFIX}.ai_failed_warning", language))
@@ -120,7 +131,7 @@ def reliability_payload(result: dict | None) -> dict:
     """기계 채널(n8n/webhook)용 구조화 신뢰도 필드.
     Structured reliability fields for machine channels (n8n/webhook).
     """
-    codes = [c for c in unreliable_score_warning_lines(result, "en", flavor="codes") if c != _SUPPRESSIONS_CODE]
+    codes = [c for c in unreliable_score_warning_lines(result, "en", flavor="codes") if c not in _NOTICE_CODES]
     return {
         "score_unreliable": bool(codes),
         "reliability_reasons": codes,

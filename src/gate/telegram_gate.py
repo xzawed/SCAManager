@@ -84,7 +84,7 @@ async def send_gate_request(
     # 안내할 것이 있으면 적는다 — 못 읽은 언어가 일부면 집계에는 들어가지만 승인할 사람은 알아야 한다.
     # Disclose whenever there is something to say: a partly unread analysis counts in aggregates, yet the approver
     # still needs to know.
-    parts.extend(unreliable_score_warning_lines(result, language, flavor="plain"))
+    parts.extend(unreliable_score_warning_lines(result, language, flavor="plain", tell_held=False))
     if reliability_payload(result)["score_unreliable"] or score_is_unreliable(result):
         parts.append(get_text("notifier.gate.tg_reliability_warning", language))
     if saw_only_part(result):
