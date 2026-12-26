@@ -191,14 +191,20 @@ def _fail(ctx, r, data=None, reason: str = "") -> RuntimeError:
     )
 
 
-def _scan(targets: list[str], *options: str) -> subprocess.CompletedProcess:
+# 묶음에서 규칙 하나가 파일 하나에 쓰는 시간(초) — 넘기면 묶음은 그 파일을 놓고, 그 파일만 따로 돈다. 실측: 772KB JS 하나가 든
+# 다섯 파일이 제한 30초로는 70초를 넘겨도 안 끝나고, 2초로는 5.6초에 끝난다.
+# Seconds one rule may spend on one file inside the batch; the batch then drops that file and it runs alone (measured).
+_BATCH_RULE_TIMEOUT = 2
+
+
+def _scan(targets: list[str], *options: str, per_rule: int = STATIC_ANALYSIS_TIMEOUT) -> subprocess.CompletedProcess:
     """고정한 룰로 대상들을 한 번에 훑는다 — 네트워크에 닿지 않는다(지표 · 판 확인 끔).
     Scan the targets in one process with the vendored rules; no network (metrics and version check off).
     """
     return subprocess.run(  # nosec B603 B607
         ["semgrep", "scan", f"--config={rules_config()}", "--json",
          "--metrics=off", "--disable-version-check",
-         "--timeout", str(STATIC_ANALYSIS_TIMEOUT), *options, *targets],
+         "--timeout", str(per_rule), *options, *targets],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
         # 폴더로 되돌아가면 비-ASCII 가 든 YAML 을 읽는다 — 로캘 인코딩(예: cp949)이면 semgrep 이 죽는다(실측 Windows)
@@ -211,12 +217,12 @@ class SemgrepBatch:  # pylint: disable=too-few-public-methods
     """한 분석의 파일들을 semgrep 한 번으로 훑고, 파일마다 제 몫의 출력을 내준다.
 
     시간의 대부분은 시작 비용이라(실측: 1개 3.1초 · 40개 8.2초) 파일마다 띄우면 60초 기한이 약 11개에서 넘친다.
-    semgrep 이 처음 불릴 때 한 번 돈다 — semgrep 을 끈 저장소에서는 뜨지 않는다. 출력을 믿을 수 없거나 그 파일을 훑지
-    않았으면 `None` 을 내고, 부른 쪽이 그 파일만 따로 돌린다. 판정은 `_SemgrepAnalyzer.run` 한 곳에만 있다.
+    semgrep 이 처음 불릴 때 한 번 돈다 — semgrep 을 끈 저장소에서는 뜨지 않는다. 출력을 믿을 수 없거나 그 파일을 끝까지 훑지
+    못했으면 `None` 을 내고, 부른 쪽이 그 파일만 따로 돌린다. 판정은 `_SemgrepAnalyzer.run` 한 곳에만 있다.
 
     One semgrep process for all files of an analysis; each file gets its share of the output. Start-up dominates the
     cost (measured). Lazy, so a repo that disabled semgrep never starts it. Returns None when the output cannot be
-    trusted or the file was not scanned, and the caller then runs that file alone; all verdicts stay in `run`.
+    trusted or the file was not fully scanned, and the caller then runs that file alone; all verdicts stay in `run`.
     """
 
     def __init__(self, contexts: Callable[[], list[AnalyzeContext]]) -> None:
@@ -240,13 +246,12 @@ class SemgrepBatch:  # pylint: disable=too-few-public-methods
         with tempfile.TemporaryDirectory() as root:
             targets: dict[str, AnalyzeContext] = {}
             for index, ctx in enumerate(contexts):
-                folder = Path(root) / str(index)
-                folder.mkdir()
-                path = folder / ctx.tmp_path
+                path = Path(root) / str(index) / ctx.tmp_path
+                path.parent.mkdir()
                 path.write_text(ctx.content, encoding="utf-8")
                 targets[str(path)] = ctx
             # 코어가 많은 서버에서도 메모리가 늘지 않게 동시 작업 수를 묶는다 / bound the memory on many-core hosts
-            r = _scan(list(targets), "--jobs", "2")
+            r = _scan(list(targets), "--jobs", "2", "--timeout-threshold", "1", per_rule=_BATCH_RULE_TIMEOUT)
         data = json.loads(r.stdout) if r.returncode == 0 else None
         if not isinstance(data, dict):
             raise ValueError(f"exit={r.returncode}, no usable JSON")
@@ -257,13 +262,14 @@ class SemgrepBatch:  # pylint: disable=too-few-public-methods
             raise ValueError("a finding names no file of this analysis")
         shares = {}
         for path, ctx in targets.items():
-            if not scanned[path]:
+            # 어느 파일인지 적히지 않은 오류는 모든 파일의 것으로 본다 / an error naming no known file counts for all
+            errors = [e for e in _errors(data) if not isinstance(e, dict) or e.get("path") == path
+                      or e.get("path") not in targets]
+            if not scanned[path] or any(_error_type(e) in _RULE_DID_NOT_FINISH for e in errors):
                 continue
             share = {
                 "results": [item for item in results if item["path"] == path],
-                # 어느 파일인지 적히지 않은 오류는 모든 파일의 것으로 본다 / an error naming no known file counts for all
-                "errors": [e for e in _errors(data) if not isinstance(e, dict) or e.get("path") == path
-                           or e.get("path") not in targets],
+                "errors": errors,
                 "paths": {"scanned": [path]},
             }
             shares[(ctx.filename, ctx.content)] = subprocess.CompletedProcess(r.args, 0, json.dumps(share), "")
