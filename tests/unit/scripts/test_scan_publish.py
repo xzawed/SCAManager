@@ -1067,3 +1067,8 @@ def _publish_sites():
 def test_every_script_that_publishes_is_a_known_scanned_site():
     """🔴 공개 쓰기 자리가 알려진 자리와 같다 — 새 파일 · 같은 파일의 새 자리는 늘어서, 탐지가 비면 줄어서 붉어진다."""
     assert _publish_sites() == _KNOWN_PUBLISH_SITES
+
+
+def test_the_session_address_is_found_whatever_the_case_of_the_host():
+    """주소의 호스트는 대소문자를 가리지 않는다 / a host name is case-insensitive."""
+    assert scan.count_kinds(_SAMPLES["session-url"].replace("claude", "Claude").replace(".ai", ".AI"))

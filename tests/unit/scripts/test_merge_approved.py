@@ -1710,7 +1710,8 @@ def _change_line(title: str, files: list[str], changed: int) -> str:
     ("fix(x): 고침 (원장 #1963)", ["src/gate/a.py"], True),
     ("fix: " + "가" * 200, ["src/gate/a.py"], True),
     ("fix: x", ["C++/src/a.py"], True),
-], ids=["as-is", "symbol-dropped", "cut", "folder-symbol"])
+    ("!!!", ["src/gate/a.py"], True),
+], ids=["as-is", "symbol-dropped", "cut", "folder-symbol", "nothing-left"])
 def test_a_rewritten_title_or_folder_is_said_to_be_rewritten(title, files, altered):
     """🔴 기호를 빼거나 자른 글을 원문처럼 인용하지 않는다."""
     line = _change_line(title, files, 1)

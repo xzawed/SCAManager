@@ -75,7 +75,7 @@ _KINDS = {
     "private-key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     # Claude 대화 주소 — 공개 글에 싣지 않는다(사용자 지시 12-25 · 원장 #2053 결정 8)
     # A link to a Claude conversation; never placed in public text.
-    "session-url": r"\bclaude\.ai/code/session_[A-Za-z0-9]{8,}",
+    "session-url": r"\b(?i:claude\.ai)/code/session_[A-Za-z0-9]{8,}",
     # 이름 «안에» 비밀 낱말이 든 대입(`SESSION_SECRET=…` · `"SMTP_PASS": "…"`) — 접두 이름을 놓쳤다(원장 #1940 M03 P1-14).
     # 값은 숫자가 든 16자 이상이거나, 한 가지 대소문자 글자만 16자 이상이다(Gmail 앱 비밀번호 · 패스프레이즈) — 템플릿
     # 자리표시자(`your_webhook_secret_here`) · 코드 이름(`settings.x` · camelCase 호출 `getApiToken()`)은 값이 아니다.

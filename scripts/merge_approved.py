@@ -788,7 +788,7 @@ def _change_label(state: dict) -> str:
     title = str(state.get("title") or "")
     # 기호를 걷기 전의 글로 잰다 — 걷고 나면 걸릴 꼴이 안 걸린다 / scan the raw title, before symbols are dropped
     shown = "" if count_kinds(title) else _outside_text(title, 120)
-    altered = (shown and shown != title.strip()) or any(_outside_text(name) != name for name, _ in ranked[:_NAMED_FOLDERS])
+    altered = shown != title.strip() or any(_outside_text(name) != name for name, _ in ranked[:_NAMED_FOLDERS])
     note = "(기호를 빼거나 잘라 적어 원문 그대로가 아니다)" if altered else ""
     # gh 는 파일 목록을 100개까지만 준다 / gh lists at most 100 files
     read = f" 중 목록으로 읽은 {len(files)}개" if len(files) != state.get("changed_files") else ""
