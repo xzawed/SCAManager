@@ -111,3 +111,22 @@ def test_the_tally_rides_on_compute_without_touching_unmeasured(monkeypatch):
     out = rs.compute(fetched=True)
     assert out["claim_review"] is None
     assert not any("claim" in u for u in out["unmeasured"]), out["unmeasured"]
+
+
+def test_the_share_is_split_by_who_reviewed():
+    """🔴 외부 검토와 내부 워크플로 검토는 다른 축이다 — 한 비율로 섞으면 추세를 비교할 수 없다."""
+    grok = "- session: 0d51302a-b70d-4c18-b1f7-141ac6c1ab91\n- claim: x\n- verdict: {}\n"
+    flow = "- session: `wf_7ebdc174-11f`\n- claim: x\n- verdict: {}\n"
+    out = rs.tally_verdicts([grok.format("BROKEN") + grok.format("HOLDS") + flow.format("CONFIRMED"),
+                             flow.format("REFUTED") + "- verdict: HOLDS\n"])
+    assert out["by_source"] == {
+        "grok": {"verdicts": 2, "refuted_share": 0.5},
+        "workflow": {"verdicts": 2, "refuted_share": 0.5},
+        "other": {"verdicts": 1, "refuted_share": 0.0},
+    }, out
+    assert out["refuted_share"] == 0.4, out
+
+
+def test_a_source_without_verdicts_is_none_not_zero():
+    out = rs.tally_verdicts(["- session: wf_7ebdc174-11f\n- verdict: HOLDS\n"])["by_source"]
+    assert out["grok"] == {"verdicts": 0, "refuted_share": None}, out

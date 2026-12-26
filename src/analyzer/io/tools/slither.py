@@ -171,7 +171,7 @@ def _matching_solc(content: str, installed) -> str | None:
     (`static.py` 의 경고 한 줄 — 맞는 판 없음 · pragma 를 못 읽음 같은 원인은 가르지 않는다).
 
     🔴 pragma 가 없으면 판단 근거가 없으니 **막지 않는다** — 최신 설치본으로 돌려 실행 결과로 판정한다.
-    None 은 «맞는 판이 없다» · «pragma 를 못 읽었다» 일 때뿐이다.
+    None 은 «설치본이 없다» · «맞는 판이 없다» · «pragma 가 있는데 못 읽었거나 판정 라이브러리가 없다» 일 때다.
 
     🔴 `packaging` 은 쓸 수 없다 — `SpecifierSet("^0.8.0")` 이 `InvalidSpecifier` 다(실측).
     `semantic_version` 은 `requirements.txt` 의 직접 의존이다 — semgrep 전이로만 있던 것이 #1857 에서

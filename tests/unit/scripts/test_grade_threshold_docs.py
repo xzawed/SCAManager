@@ -66,11 +66,13 @@ def test_doc_thresholds_match_constants(doc):
     path = _ROOT / doc
     assert path.exists(), f"{doc} 가 없다 — 목록 갱신 필요"
 
-    wrong = []
+    wrong, measured = [], set()
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         for grade, value in _GRADE_IN_DOC.findall(line):
+            measured.add(grade)
             if int(value) != canon[grade]:
                 wrong.append(f"{doc}:{lineno} — {grade}={value} (정본 {canon[grade]}) :: {line.strip()[:90]}")
+    assert measured == set(canon), f"{doc} 에서 잰 등급이 {sorted(measured)} 뿐이다 — 표기가 바뀌어 못 재면 red 다"
     assert not wrong, (
         "문서의 등급 임계값이 `src/constants.py::GRADE_THRESHOLDS` 와 다르다:\n  "
         + "\n  ".join(wrong)
