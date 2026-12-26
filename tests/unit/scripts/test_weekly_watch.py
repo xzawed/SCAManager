@@ -56,6 +56,22 @@ def test_a_hold_that_cannot_be_measured_is_reported():
     assert len(items) == len(watch.HOLDS) and all("못 쟀다" in i.text for i in items)
 
 
+# witness-corpus: 선택 설치에만 드는 요구의 다른 적는 꼴 — PEP 508 은 빈칸 없이도, 좌우를 바꿔도 받는다
+_OPTIONAL_REQUIREMENTS = ["{name}>=9; extra=='all'", "{name}>=9; 'all' == extra", "{name}>=9 ; python_version<'4' and extra  ==  \"cli\""]
+
+
+@pytest.mark.parametrize("spelling", _OPTIONAL_REQUIREMENTS)
+def test_an_optional_requirement_is_not_the_hold(spelling):
+    """선택 설치의 요구는 우리가 깔 때의 제약이 아니다 / a requirement of an extra does not constrain our install."""
+    def fetch(url):
+        doc = _answers()(url)
+        if "info" in doc:
+            doc["info"]["requires_dist"] += [spelling.format(name=h.package) for h in watch.HOLDS if h.url == url]
+        return doc
+    assert any(h.field == "requires_dist" for h in watch.HOLDS)
+    assert watch.hold_items(fetch) == []
+
+
 def test_a_dropped_requirement_is_a_change():
     """요구 자체가 사라져도 달라진 것이다 / a requirement that disappears is a change too."""
     items = watch.hold_items(lambda url: {"info": {"requires_dist": []}})

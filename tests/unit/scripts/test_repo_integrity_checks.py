@@ -50,4 +50,5 @@ def test_the_readme_badges_carry_no_dependency_version():
     """🔴 배지가 판을 복사하면 Dependabot PR 마다 사람이 손 커밋을 붙여야 했다 — 판은 `requirements.txt` 만 갖는다."""
     for name in ("README.md", "README.ko.md"):
         text = (_ROOT / name).read_text(encoding="utf-8")
-        assert "badge/FastAPI-009688?" in text and not re.search(r"badge/FastAPI-\d+\.", text), name
+        labels = re.findall(r"img\.shields\.io/badge/FastAPI-([^?\s)\"]*)\?", text)
+        assert labels == ["009688"], f"{name}: {labels}"

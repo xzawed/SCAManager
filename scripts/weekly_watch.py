@@ -86,7 +86,7 @@ def _requirement(hold: Hold, doc) -> str:
         if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
             raise TypeError("요구 목록의 꼴이 다르다")
         name = re.compile(rf"{re.escape(hold.package)}(?![A-Za-z0-9._-])", re.IGNORECASE)
-        found = [r.split(";")[0].strip() for r in listed if name.match(r) and "extra ==" not in r]
+        found = [r.split(";")[0].strip() for r in listed if name.match(r) and not re.search(r"\bextra\b", r.partition(";")[2])]
         return " · ".join(sorted(set(found))) or "없음"
     return (doc.get(hold.field) or {}).get(hold.package, "없음")
 
