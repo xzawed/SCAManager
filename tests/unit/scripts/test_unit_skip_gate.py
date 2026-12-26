@@ -114,12 +114,14 @@ def test_the_pg_job_fails_on_any_skip():
     assert "--no-skips" in _pytest_args(_job_block(_CI.read_text(encoding="utf-8"), "PG-only tests"))
 
 
-@pytest.mark.parametrize(("body", "code"), [("pytest.skip('x')", 1), ("pass", 0)])
+@pytest.mark.parametrize(("body", "code"), [
+    ("pytest.skip('x')", 1), ("pass", 0), ("pytest.xfail('x')", 0), ("with subtests.test('a'):\n        pytest.skip('x')", 1),
+])
 def test_no_skips_turns_a_skip_into_a_failure(tmp_path, body, code):
     """`--no-skips` 는 허용 목록을 보지 않는다 — 하나라도 skip 이면 세션이 실패한다."""
     target = tmp_path / "test_sample.py"
-    target.write_text(f"import pytest\n\n\ndef test_x():\n    {body}\n", encoding="utf-8")
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.conftest",
+    target.write_text(f"import pytest\n\n\ndef test_x(subtests):\n    {body}\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "tests.conftest",
                            "--no-skips", "--rootdir", str(tmp_path), str(target)],
                           cwd=_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert done.returncode == code, done.stdout + done.stderr

@@ -149,6 +149,16 @@ def _where(report, root: Path) -> str:
     return ""
 
 
+# 보고된 skip 전부 — `subtests` 안의 skip 은 기본 출력에서 stats 에 남지 않는다(`--no-skips` 만 쓴다)
+# Every reported skip; one inside `subtests` never reaches the terminal stats at default verbosity.
+_SKIPPED_REPORTS: list = []
+
+
+def pytest_runtest_logreport(report):
+    if report.skipped and not hasattr(report, "wasxfail"):
+        _SKIPPED_REPORTS.append(report)
+
+
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001  # pylint: disable=unused-argument
     no_skips = session.config.getoption("--no-skips")
     if not no_skips and not session.config.getoption("--strict-skips"):
@@ -160,7 +170,7 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001  # pylint: disabl
         return
     observed: dict[str, str] = {}
     root = Path(str(session.config.rootpath)).resolve()
-    for report in reporter.stats.get("skipped", []):
+    for report in reporter.stats.get("skipped", []) + (_SKIPPED_REPORTS if no_skips else []):
         observed.setdefault(base_nodeid(report.nodeid), _where(report, root))
     collected = {base_nodeid(item.nodeid) for item in getattr(session, "items", [])}
     for msg in judge(observed, collected, set() if no_skips else read_allowlist()):

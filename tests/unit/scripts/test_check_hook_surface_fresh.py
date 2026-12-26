@@ -217,6 +217,9 @@ def test_a_session_started_in_a_worktree_is_told_about_the_worktree(repo, tmp_pa
         _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
     tree = tmp_path / "wt"
     _git(repo, "worktree", "add", "-q", str(tree), "-b", "fix/x", "HEAD~1" if behind else "HEAD")
+    (tree / "sub").mkdir()
+    for opened in (tree, tree / "sub"):  # 하위 폴더에서 열어도 워크트리다 / a subfolder is still the worktree
+        out = _run(opened).stdout
+        assert "워크트리" in out and "주 체크아웃이 main 이 아니다" not in out and "git switch main" not in out
     out = _run(tree).stdout
-    assert "워크트리" in out and "주 체크아웃이 main 이 아니다" not in out and "git switch main" not in out
     assert ("git merge origin/main" in out) is behind

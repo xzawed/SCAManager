@@ -58,7 +58,7 @@ py -3 -m pytest e2e/ -p no:asyncio  # E2E (tests/ 와 같이 돌리지 않는다
 - 스키마·API·권한·데이터모델 변경은 착수 전 확인받고, 나머지는 진행하고 보고한다.
 - 사용자 결정은 `[WBS]` 원장의 결정 줄(날짜 · 결정 이름)과, 그 결정을 이행하는 PR 본문의 원문 인용 한 줄로 남긴다 —
   민감한 결정은 두 곳 모두 «내용은 작성자 메모» 로만 적는다. 문서 · 런북에 «결정» 으로 적는 것은 그 뒤다.
-- 운영은 행위로 가른다: 배포·로그·상태 읽기 · DB 읽기(`scripts/observe_db.py` — 관측 역할) · 실패한 배포의 재시도(`scripts/railway_redeploy.py`)만 자율,
+- 운영은 행위로 가른다: 배포·로그·상태 읽기 · DB 읽기(`scripts/observe_db.py` — 관측 역할) · 멈춘 배포 복구(`scripts/railway_redeploy.py`)만 자율,
   `railway ssh`·`run`·배포·변수 변경 · MCP 서버 등록(`claude mcp add`·`remove`)과 `~/.claude.json` 읽기 · 쓰기 · 실행을 정의하는 설정(git 설정의 실행 값 · git 훅 · pre-commit · Claude 설정)의 셸 쓰기(훅이 막는다)와 그 밖의 DB SQL · 운영 DB 직접 접속은 사용자가 `!` 로. `SET SESSION …` 은 풀러가 앱 연결에 남긴다.
 - 문서 수치는 실행 결과를 옮긴다. 코드 좌표는 **줄번호가 아니라 앵커**다 — `path::파일에 실재하는 문자열`(`scripts/check_doc_anchors.py` 가 강제).
 

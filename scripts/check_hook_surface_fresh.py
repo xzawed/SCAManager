@@ -113,6 +113,12 @@ def _inside_repo(root: str) -> bool:
     return any((d / ".git").exists() for d in (here, *here.parents))
 
 
+def _in_linked_worktree(root: str) -> bool:
+    """연결된 워크트리 안인가 — 거기서는 가장 가까운 `.git` 이 폴더가 아니라 파일이다. / Its nearest .git is a file."""
+    here = Path(root).resolve()
+    return next(((d / ".git").is_file() for d in (here, *here.parents) if (d / ".git").exists()), False)
+
+
 def _has_base(root: str) -> bool:
     """비교 기준 origin/main 이 있는가 — 0 = 있다 · 1 = 없다(원격 없음 · fetch 전, 정상) · 그 밖 = git 의 거부(못 쟀다 → exit 2)."""
     probe = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", _BASE_REF],  # nosec B603 B607
@@ -131,8 +137,7 @@ def main() -> int:
             return 0  # 저장소가 아니거나 비교 기준이 없다(원격 없음 · fetch 전) / nothing to compare against
         branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
         differing = [p for p in _git(root, "diff", "--name-only", _BASE_REF, "--", *SURFACE).splitlines() if p.strip()]
-        # 연결된 워크트리의 `.git` 은 폴더가 아니라 파일이다 / a linked worktree's .git is a file
-        for line in advice(branch, differing, worktree=(Path(root) / ".git").is_file()):
+        for line in advice(branch, differing, worktree=_in_linked_worktree(root)):
             print(line)
     except (SystemExit, subprocess.SubprocessError, OSError):
         # 🔴 못 재면 조용히 넘기지 않고 알린다 — git 실패 · 시간 초과 · git 을 못 부름 · 작업 디렉터리가 사라짐
