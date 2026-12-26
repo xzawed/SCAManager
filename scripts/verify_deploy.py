@@ -8,7 +8,7 @@ Verify a merge commit's production deploy by its status and its logs; read-only 
 위임 머지 뒤 상태(SUCCESS)만 보고 «배포까지 확인» 이라 보고한 일이 되풀이됐다 — 그래서 로그 읽기를 한 명령으로 묶는다.
   1. `railway deployment list` 에서 그 커밋(`meta.commitHash`)의 가장 새 배포를 찾는다. 진행 중이거나 아직 없으면 «아직»(5)
      — 다만 머지 뒤 `--wait-minutes`(기본 60분)가 지났으면 문제(1)다. 꽉 찬 목록에 없으면 밀려난 것이라 판정 불가(2).
-     SKIPPED 는 사유와 함께, FAILED · CRASHED 는 문제(1). SUCCESS · REMOVED(뒤 배포로 바뀜)는 로그로 간다.
+     SKIPPED 는 사유와 함께(문서만 바뀐 머지는 배포하지 않으니 0), FAILED · CRASHED 는 문제(1). SUCCESS · REMOVED(뒤 배포로 바뀜)는 로그로 간다.
   2. 그 배포의 로그를 전체 id 로 `--lines 4000 --json` 받아 **모든 줄을 꼴로 나눈다** — 앱 줄(수준 · 로거) · uvicorn 접근 줄
      (상태 코드) · uvicorn INFO · alembic INFO · starlette 설정 경고 · Railway 컨테이너 줄. 2026-12-03 운영 배포 12개는 이 꼴만
      냈다. 분류 못 한 줄 · 앱 ERROR · CRITICAL · 5xx 접근 줄은 문제(1)다 — 처음 보는 꼴은 문제 쪽으로 센다(fail-closed).
@@ -149,6 +149,17 @@ def _merged_minutes(run, sha: str, now: datetime) -> int | None:
     return int((now - merged).total_seconds() // 60)
 
 
+def _is_docs_only(run, sha: str) -> bool:
+    """머지가 문서만 바꿨는가 — `docs/` 아래와 맨 위 `.md`(Railway Watch Paths 가 빼는 것과 같다). 못 읽거나 목록이 꽉 찼으면 아니다.
+    Did the merge change documents only, the same paths Watch Paths excludes? Unreadable or full lists count as no."""
+    try:
+        text = run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}?per_page=100", "--jq", ".files[].filename"])
+    except (CommandFailed, OSError):
+        return False
+    files = text.split("\n")[:-1]
+    return 0 < len(files) < 100 and all(re.fullmatch(r"docs/.+|[^/]+\.md", name) for name in files)
+
+
 def _not_yet_or_late(run, sha, now, wait, out, what: str) -> int:
     """«아직» 이 영원히 머물지 않게 — 머지 뒤 wait 분이 지났으면 문제다 / not-yet expires after the wait."""
     minutes = _merged_minutes(run, sha, now)
@@ -243,6 +254,9 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
         return _not_yet_or_late(run, sha, now, wait, out, f"배포 {dep_id[:8]} 가 {status}")
     if status == "SKIPPED":
         reason = (found.get("meta") or {}).get("skippedReason") or "사유 없음"
+        if _is_docs_only(run, sha):
+            out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 문서만 바뀐 머지라 배포할 것이 없다")
+            return 0
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")
         return 1
     if status in _FAILED:

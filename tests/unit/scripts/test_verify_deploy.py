@@ -60,10 +60,10 @@ def _deployment(status="SUCCESS", *, sha=_SHA, ident=_ID, created="2026-12-03T14
 class _Fake:
     """명령 꼴로 답을 고르는 가짜 실행기 — 부른 명령을 모두 적는다 / a fake runner that records every call."""
 
-    def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None):
+    def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None, files=("src/main.py",)):
         self.deployments = [_deployment()] if deployments is None else deployments
         self.logs = _jsonl(_HEALTHY) if logs is None else logs
-        self.merged_at, self.fail = merged_at, fail
+        self.merged_at, self.fail, self.files = merged_at, fail, files
         self.calls = []
 
     def __call__(self, args):
@@ -74,6 +74,8 @@ class _Fake:
             return json.dumps(self.deployments)
         if args[1] == "logs":
             return self.logs
+        if args[:2] == ["gh", "api"] and ".files" in args[-1]:
+            return "\n".join(self.files) + "\n"
         if args[:2] == ["gh", "api"]:
             return (self.merged_at or "") + "\n"
         raise AssertionError(f"모르는 명령: {args}")
@@ -302,6 +304,24 @@ def test_an_unfinished_deploy_past_the_wait_is_a_problem(status):
 def test_a_skipped_deploy_is_a_problem_and_says_why():
     code, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="CI check suite failed")]))
     assert code == 1 and "CI check suite failed" in out, out
+
+
+# witness-corpus: 배포에 닿지 않는 경로(docs 아래 · 맨 위 .md)와 닮은꼴(다른 폴더의 .md · docs 로 시작하는 다른 이름 · 섞임 · 빈 목록)
+@pytest.mark.parametrize(("files", "code"), [
+    (("docs/workflow/deploy.md", "README.md", "CLAUDE.md"), 0),
+    (("src/scripts/README.md",), 1), (("docsite/x.html",), 1), (("docs/a.md", "src/main.py"), 1), ((), 1),
+])
+def test_a_skipped_docs_only_merge_is_not_a_problem(files, code):
+    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록을 못 읽으면 문제다."""
+    got, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=files))
+    assert got == code and "No changes to watched files" in out, out
+
+
+def test_a_long_or_unreadable_file_list_is_not_docs_only():
+    """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다."""
+    skipped = [_deployment("SKIPPED", skipped="x")]
+    assert _main(_Fake(deployments=skipped, files=["docs/a.md"] * 300))[0] == 1
+    assert _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))[0] == 1
 
 
 @pytest.mark.parametrize(("status", "needles"), [
