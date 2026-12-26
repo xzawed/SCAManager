@@ -42,13 +42,13 @@ test-v:
 test-fast:
 	python -m pytest tests/ -m "not slow" -q
 
-# 통합 테스트만 (tests/integration/ — pylint/flake8/bandit/semgrep 실제 실행)
-# Integration tests only — runs real pylint/flake8/bandit/semgrep subprocesses.
+# slow 표시가 붙은 시험만 — 실제 도구 · 서브프로세스를 부른다
+# Only tests marked slow; they call real tools and subprocesses.
 test-slow:
 	python -m pytest tests/ -m "slow" -q
 
-# Windows 로컬 환경용 — subprocess(slow) 154개 제외, 짧은 traceback, 헤더 없음
-# Local Windows run — excludes 154 slow subprocess tests, short tracebacks, no header.
+# Windows 로컬 환경용 — slow 표시 제외, 짧은 traceback, 헤더 없음
+# Local Windows run — excludes tests marked slow, short tracebacks, no header.
 test-local:
 	python -m pytest tests/ -m "not slow" --tb=short -q --no-header
 

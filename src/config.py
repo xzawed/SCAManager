@@ -5,7 +5,6 @@ from typing import Literal, get_args
 from urllib.parse import urlparse, parse_qs, unquote_plus
 from pydantic_settings import BaseSettings
 from pydantic import Field, ValidationError, field_validator, model_validator
-from src.constants import MERGE_VERIFIER_BAND_DEFAULT
 from src.shared.model_catalog import parse_model_value
 from src.logging_config import _redact
 
@@ -81,9 +80,6 @@ class Settings(BaseSettings):
     # openai_api_key and its model in openai_verifier_model. Provider must support chat completions
     # with response_format=json_object.
     verifier_base_url: str = ""
-    # 경계 밴드 폭(점) — >= 1 강제 (0/음수면 모든 score 가 밴드 밖 = 검증 silent 무효화 방지)
-    # Band width in points — enforce >= 1 (0/negative would silently disable verification while key set)
-    merge_verifier_band: int = Field(default=MERGE_VERIFIER_BAND_DEFAULT, ge=1)
     claude_review_model: str = "claude-sonnet-5"  # AI 코드리뷰 모델 (환경변수 CLAUDE_REVIEW_MODEL로 오버라이드)
     # Phase 2 d-🅓 (사이클 74) — Insight narrative 영역 한정 모델 (default Haiku — 67% 비용 절감)
     # AI 리뷰 (review_code) 는 claude_review_model (Sonnet) 보존 — 명시 제외 영역 (메모리 feedback-ai-review-quality-protect.md)

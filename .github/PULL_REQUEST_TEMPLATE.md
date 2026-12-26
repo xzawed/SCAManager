@@ -1,3 +1,6 @@
+<!-- 첫 줄에 단위 시험 수를 적는다(CI 가 대조). 문서 자수가 늘면 `doc-growth: <이유>` 를 줄 맨 앞에 더한다 -->
+pytest tests/unit → N passed / M skipped
+
 ## 요약
 
 <!-- 변경 내용 1~3줄 -->
@@ -19,7 +22,7 @@
 
 <!-- 해당 시 작성 · 없으면 삭제
 ## MCP 자율 실행
-- 도구 + 영향 범위 / SELECT-only 자율 · 변경·PII = 사전 승인 여부:
+- 도구 + 영향 범위 / 자율인 것은 배포 · 로그 · 상태와 관측 역할 DB 읽기뿐(CLAUDE.md) — 그 밖은 사전 승인 여부:
 
 ## Grok claim-review
 - session: <Grok sessionId — 못 쓸 때만 고정 검토 워크플로 run id(verify.md 6)>

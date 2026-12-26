@@ -65,7 +65,7 @@ def test_real_eslint_reports_issues_for_every_supported_extension(ext, tmp_path)
     """실 eslint 가 6개 확장자 전부에서 **진짜 이슈**를 낸다 (결함 1·3·4·5 동시 봉인).
 
     분석기가 쓰는 실제 설정 상수(`_CONFIG_PATH`/`_REACT_CONFIG_PATH`)와 동일한 인자·cwd 계약으로
-    호출한다 — 합성 설정을 만들면 실경로를 검증하지 못한다 (AGENTS.md 불변식 2).
+    호출한다 — 합성 설정을 만들면 실경로를 검증하지 못한다.
     """
     language, source = _PROBES[ext]
     target = tmp_path / f"analyze{ext}"
@@ -101,7 +101,7 @@ def test_analyzer_run_end_to_end_with_global_eslint():
     """`_ESLintAnalyzer().run()` 전 경로 — 운영과 동일하게 전역 `eslint` 바이너리를 호출한다.
 
     위 테스트가 설정·인자 계약을 덮고, 이 테스트는 그것이 **분석기 진입점에서 실제로 도달하는지**
-    를 확인한다 (AGENTS.md 불변식 3 — 정의 ≠ 배선).
+    를 확인한다 (정의 ≠ 배선).
     """
     with tempfile.TemporaryDirectory() as tmpdir:      # static.py 와 동일한 배치
         tmp_path = os.path.join(tmpdir, "analyze.js")

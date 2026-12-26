@@ -25,7 +25,7 @@ PR 의 **생산 표면 변경 전체**를 base 로 되돌린 뒤, 그 PR 이 추
 
 - **red 여야 한다.** green 이면 그 테스트는 이 PR 이 고친 것을 보지 않는다 → 게이트 실패.
 - 되돌림이 no-op 이면(파일이 실제로 안 바뀜) **판정 불가로 실패**한다 — 뮤테이션 유효성
-  (AGENTS.md 불변식 2)을 게이트 자신에게도 적용한다.
+ 을 게이트 자신에게도 적용한다.
 - baseline(되돌리기 전)이 이미 red 면 **판정 불가로 실패**한다 — 무엇 때문에 빨간지 모른다.
 - **e2e 시험이 바뀐 PR 은 E2E 잡이 잰다** — 단위 잡은 넘기고(⏭️), E2E 잡이 `--with-e2e` 로 생산 변경을
   제자리에서 되돌리고 CSS 를 다시 빌드한 뒤 이 PR 이 바꾼 단위 · e2e 시험을 함께 돌린다. 어느 쪽이든 red 면 관측됨이다
@@ -438,7 +438,7 @@ def evaluate(base_sha: str, head_sha: str, repo: Path | None = None) -> tuple[in
             for f in created:
                 _run(["git", "rm", "-f", "--quiet", f], wt, timeout=120)
 
-            # 🔴 뮤테이션 유효성 (AGENTS.md 불변식 2) — 게이트 자신에게도 적용한다.
+            # 🔴 뮤테이션 유효성 — 게이트 자신에게도 적용한다.
             #    `git diff` 는 작업트리↔index 를 보므로 `checkout` 뒤에는 항상 비어 있다.
             dirty = _run(["git", "status", "--porcelain"], wt, timeout=120)
             if not (dirty.stdout or "").strip():

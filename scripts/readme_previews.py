@@ -91,13 +91,13 @@ def demo_inputs(locale: str) -> DemoInputs:
     from src.analyzer.io.ai_review import AiReviewResult
     from src.analyzer.io.static import StaticAnalysisResult
     from src.analyzer.pure.registry import AnalysisIssue, Category, Severity
-    from src.scorer.calculator import ScoreResult
+    from src.scorer.calculator import ScoreResult, calculate_grade
 
     item = readme_seed.FEATURED[locale]
     raw = item["result"]
     breakdown = dict(readme_seed.FEATURED_BREAKDOWN)
     total = sum(breakdown.values())
-    grade = readme_seed.grade_for(total)
+    grade = calculate_grade(total)
     score = ScoreResult(total=total, grade=grade, code_quality_score=breakdown["code_quality"],
                         security_score=breakdown["security"], breakdown=breakdown)
     by_file: dict[str, list] = {}

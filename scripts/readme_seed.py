@@ -185,16 +185,6 @@ INSIGHT_NARRATIVES = {
 }
 
 
-def grade_for(score: int) -> str:
-    """정본 임계값으로 등급을 낸다 / the grade from the canonical thresholds."""
-    from src.constants import GRADE_THRESHOLDS  # noqa: PLC0415 — 리포 경로를 세운 뒤에만 / only after the path is set
-
-    for grade, floor in sorted(GRADE_THRESHOLDS.items(), key=lambda item: -item[1]):
-        if score >= floor:
-            return grade
-    return "F"
-
-
 def breakdown_for(score: int) -> dict[str, int]:
     """다섯 항목의 합이 score 가 되도록 만점에서 한 점씩 돌아가며 뺀다(결정적) / a deterministic breakdown summing to score."""
     parts = dict(PARTS)
@@ -222,6 +212,7 @@ def seed(db_path: str) -> dict[str, int]:
     Insert the history and featured analyses (idempotent); return {locale: featured analysis id}."""
     from sqlalchemy import create_engine, text  # noqa: PLC0415
 
+    from src.scorer.calculator import calculate_grade  # noqa: PLC0415
     from src.scorer.reliability import score_is_unreliable  # noqa: PLC0415
 
     engine = create_engine(f"sqlite:///{db_path}")
@@ -244,7 +235,7 @@ def seed(db_path: str) -> dict[str, int]:
                 "INSERT INTO analyses (repo_id, commit_sha, commit_message, score, grade, result, author_login,"
                 " pr_number, score_unreliable, created_at)"
                 " VALUES (:rid, :sha, :msg, :score, :grade, :res, 'demo', :pr, :unreliable, datetime('now', :off))"
-            ), {"rid": repo_id, "sha": sha, "msg": message, "score": score, "grade": grade_for(score),
+            ), {"rid": repo_id, "sha": sha, "msg": message, "score": score, "grade": calculate_grade(score),
                 "res": json.dumps(result, ensure_ascii=False), "pr": pr_number,
                 "unreliable": score_is_unreliable(result), "off": offset})
         featured = {locale: conn.execute(text("SELECT id FROM analyses WHERE repo_id=:rid AND commit_sha=:sha"),

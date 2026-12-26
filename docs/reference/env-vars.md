@@ -43,7 +43,6 @@
 |`OPENAI_API_KEY`||빈 값=검증자 비활성|
 |`VERIFIER_BASE_URL`||OpenAI 호환|
 |`OPENAI_VERIFIER_MODEL`|gpt-5-mini|
-|`MERGE_VERIFIER_BAND`|10|threshold~+N 검증|
 |`TELEGRAM_BOT_TOKEN`|필수|
 |`TELEGRAM_CHAT_ID`|필수|
 |`TELEGRAM_WEBHOOK_SECRET`||미설정=401(버튼 off)|
