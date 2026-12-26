@@ -564,6 +564,25 @@ async def test_sync_claude_models_job_runs_its_db_work_off_the_loop(world, monke
     assert {name for _, name in world.http} == {"anthropic", "telegram"}
 
 
+async def test_claude_model_digest_job_runs_its_db_work_off_the_loop(world, monkeypatch):
+    """하루 요약은 비용 기록 · 고정 판을 워커 스레드에서 읽고 알림만 루프에서 보낸다 / reads off the loop, alerts on it."""
+    monkeypatch.setattr(model_catalog_service, "_SVC", model_catalog_service._ServiceState())
+    for name, value in (("telegram_bot_token", "123:ABC"), ("telegram_chat_id", "-100ops")):
+        monkeypatch.setattr(model_catalog_service.settings, name, value)
+    monkeypatch.setattr(model_catalog_service, "telegram_post_message", _http(world, "telegram"))
+    with world.factory() as db:
+        claude_api_cost_repo.record(
+            db, model="claude-sonnet-9", status="success", input_tokens=1, output_tokens=1, cache_read_tokens=0,
+            cache_creation_tokens=0, cost_usd=0.01, duration_ms=1.0, user_id=1,
+            now=datetime.now(timezone.utc) - timedelta(days=1))
+    world.reset_records()
+
+    await _run("claude-model-digest")
+
+    _assert_off_loop(world, expect_http=True)
+    assert {name for _, name in world.http} == {"telegram"}
+
+
 # 🔴 새 job 은 여기에 시나리오를 더해야 한다 — 없으면 아래 테스트가 red 다(«루프 밖» 은 job 마다 증명한다).
 # A new job must add a scenario here; otherwise the test below goes red.
 _COVERED = {
@@ -575,6 +594,7 @@ _COVERED = {
     "scan-security": test_scan_security_job_runs_its_db_work_off_the_loop,
     "db-heartbeat": test_db_heartbeat_job_runs_its_db_work_off_the_loop,
     "sync-claude-models": test_sync_claude_models_job_runs_its_db_work_off_the_loop,
+    "claude-model-digest": test_claude_model_digest_job_runs_its_db_work_off_the_loop,
 }
 
 

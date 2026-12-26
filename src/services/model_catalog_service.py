@@ -17,7 +17,7 @@ import logging
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 
 import anthropic
@@ -98,9 +98,6 @@ class _ServiceState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # 재시작 기준을 어느 목록으로 세웠나("" = 아직) / which listing the restart baseline was built from ("" = not yet)
     baseline_source: str = ""
-    # 고정 판 알림은 프로세스마다 한 번(곧 배포마다 한 번) — 따로 저장하지 않는 대가로 받아들인 한계.
-    # Pin alerts go out once per process (so once per deploy); the accepted cost of not persisting them.
-    alerted_pins: set[str] = field(default_factory=set)
     sync_failures: int = 0
     last_sync_alert_at: datetime | None = None
 
@@ -476,15 +473,64 @@ def _pin_alert_text(model_id: str, language: str) -> str | None:
     return None
 
 
-async def _alert_pins(pinned: tuple[str, ...]) -> None:
-    for model_id in pinned:
-        if model_id in _SVC.alerted_pins:
-            continue
-        text = _pin_alert_text(model_id, settings.default_locale)
-        if text is None:
-            continue
-        _SVC.alerted_pins.add(model_id)
-        await notify_operator(text)
+# 내려가는 날이 이만큼 남은 날에 알린다 / days before the retirement date on which a pin is announced
+_PIN_NOTICE_DAYS = frozenset({30, 7, 1})
+
+
+def _pin_notice_due(model_id: str, today: date) -> bool:
+    """고정 판을 알리는 날인가 — 내려가는 날 30 · 7 · 1일 전, 앞둔 날짜가 없으면 월요일. 보낸 기록이 필요 없다.
+
+    Whether a pin is announced today: 30, 7 and 1 days before retirement, or on Mondays without a coming date.
+    Decided by the calendar alone, so nothing is stored and a deploy repeats nothing.
+    """
+    entry = mc.entry_for(model_id)
+    if entry is not None and entry.lifecycle == "deprecated" and entry.retires_at is not None:
+        left = (entry.retires_at.date() - today).days
+        if left > 0:
+            return left in _PIN_NOTICE_DAYS
+    return today.weekday() == 0
+
+
+# ── 하루 요약 / daily digest ──
+
+def _digest_lines(db: Session, since: datetime, until: datetime, language: str) -> list[str]:
+    """[since, until) 에 운영자가 알아야 할 것 — 없으면 빈 목록 / what the operator should know from that day."""
+    lines = [get_text("notifier.models.digest_unrated", language, model=escape(model))
+             for model in claude_api_cost_repo.first_used_models(db, since=since, until=until)
+             if is_estimated_rate(model)]
+    rejected = claude_api_cost_repo.real_call_errors(db, since=since, until=until, error_type=mc.MODEL_REJECTED)
+    lines += [get_text("notifier.models.digest_rejected", language, model=escape(model), count=count)
+              for model, count in rejected.items()]
+    answered = claude_api_cost_repo.refusals_answered_by_another(db, since=since, until=until)
+    lines += [get_text("notifier.models.digest_answered", language, model=escape(model), answered=escape(other),
+                       count=count) for (model, other), count in sorted(answered.items())]
+    return lines
+
+
+def _read_digest(session_factory, since: datetime, until: datetime, language: str) -> tuple[list[str], tuple[str, ...]]:
+    pinned = _read_usage(session_factory).pinned
+    with session_factory() as db:
+        return _digest_lines(db, since, until, language), pinned
+
+
+async def send_daily_digest(*, session_factory) -> bool:
+    """어제(UTC 하루)의 모델 소식과 오늘 알릴 고정 판을 운영자에게 한 번에 — 알릴 것이 없으면 보내지 않는다(False).
+
+    Send yesterday's (UTC day) model news and today's pin notices as one message; nothing to say sends nothing.
+    """
+    until = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=1)
+    language = settings.default_locale
+    lines, pinned = await run_blocking(_read_digest, session_factory, since, until, language)
+    parts = []
+    if lines:
+        head = get_text("notifier.models.digest_title", language, date=since.date().isoformat())
+        parts.append("\n".join([head, *lines]))
+    parts += [text for model_id in pinned if _pin_notice_due(model_id, until.date())
+              and (text := _pin_alert_text(model_id, language)) is not None]
+    if parts:
+        await notify_operator("\n\n".join(parts))
+    return bool(parts)
 
 
 # ── 갱신 / refresh ──
@@ -549,7 +595,6 @@ async def refresh_catalog(*, api_key: str, session_factory) -> RefreshReport:
                 promoted[line] = value
             else:
                 failed[line] = value
-        await _alert_pins(usage.pinned)
         # 첫 동기화 뒤 이 한 줄로 목록의 꼴(모델 수 · 계열별 최신)을 확인한다 / the first sync is checked from this line
         logger.info("claude model catalog — source=%s models=%d %s", mc.snapshot_source(), len(mc.snapshot_entries()),
                     " ".join(_line_summary(line) for line in sorted(usage.lines)) or "(no lines in use)")

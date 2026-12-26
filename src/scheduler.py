@@ -43,7 +43,7 @@ from src.services.cron_service import (
 )
 from src.services.db_heartbeat_service import run_db_heartbeat
 from src.services.merge_retry_service import process_pending_retries
-from src.services.model_catalog_service import refresh_catalog
+from src.services.model_catalog_service import refresh_catalog, send_daily_digest
 from src.services.security_scan_service import scan_all_repos
 from src.shared.off_loop import run_blocking, session_off_loop
 
@@ -178,6 +178,12 @@ async def _sync_claude_models():
     await refresh_catalog(api_key=api_key, session_factory=SessionLocal)
 
 
+async def _claude_model_digest():
+    """어제의 Claude 모델 소식 요약(#1905) — 알릴 것이 있을 때만 / yesterday's Claude model news, only when there is any."""
+    sent = await send_daily_digest(session_factory=SessionLocal)
+    logger.info("scheduler claude_model_digest: sent=%s", sent)
+
+
 # 🔴 구 railway.toml `[[deploy.cronJobs]]` 5종과 **동일 주기** — 값 변경은 운영 동작 변경이다.
 # Same schedules as the (inert) railway.toml cron blocks; guarded by tests.
 JOBS = (
@@ -191,6 +197,8 @@ JOBS = (
     Job("db-heartbeat", _db_heartbeat, every_seconds=60),
     # Claude 모델 목록 · 새 판 시험(#1905) — 기동 직후 한 번, 그 뒤 6시간마다 / at start, then every 6 hours
     Job("sync-claude-models", _sync_claude_models, every_seconds=21600, run_at_start=True),
+    # 어제(UTC) 모델 소식 — 날이 바뀐 뒤 한 번 / yesterday's (UTC) model news, once after the day turns
+    Job("claude-model-digest", _claude_model_digest, daily_at=(0, 30)),          # 30 0 * * *
 )
 
 
@@ -207,6 +215,7 @@ CRON_PATH_TO_JOB = {
     "scan-security": "scan-security",
     "db-heartbeat": "db-heartbeat",
     "sync-claude-models": "sync-claude-models",
+    "claude-model-digest": "claude-model-digest",
 }
 
 # 🔴 의도적으로 주기 실행하지 **않는** cron 경로 → 사유 (2026-07-19 회고 P1).

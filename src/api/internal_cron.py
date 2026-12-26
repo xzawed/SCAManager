@@ -27,7 +27,7 @@ from src.services.cron_service import (
 )
 from src.services.db_heartbeat_service import run_db_heartbeat
 from src.services.merge_retry_service import process_pending_retries
-from src.services.model_catalog_service import refresh_catalog
+from src.services.model_catalog_service import refresh_catalog, send_daily_digest
 from src.services.security_scan_service import scan_all_repos
 from src.shared.off_loop import run_blocking, session_off_loop
 
@@ -201,3 +201,17 @@ async def trigger_sync_claude_models() -> dict:
     report = await refresh_catalog(api_key=settings.anthropic_api_key, session_factory=SessionLocal)
     logger.info("sync_claude_models: source=%s promoted=%s failed=%s", report.source, report.promoted, report.failed)
     return {"status": "ok", "source": report.source, "promoted": report.promoted, "failed": report.failed}
+
+
+@router.post("/claude-model-digest", status_code=200)
+async def trigger_claude_model_digest() -> dict:
+    """어제의 Claude 모델 소식 요약 1회 — 스케줄러 `claude-model-digest` 의 HTTP 쌍둥이(#1905).
+
+    Send yesterday's Claude model digest once; the HTTP twin of the scheduler job (#1905).
+
+    Returns:
+        {"status": "ok", "sent": bool} — 알릴 것이 없으면 False / False when there was nothing to say
+    """
+    sent = await send_daily_digest(session_factory=SessionLocal)
+    logger.info("claude_model_digest: sent=%s", sent)
+    return {"status": "ok", "sent": sent}

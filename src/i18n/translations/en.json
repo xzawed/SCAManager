@@ -741,7 +741,11 @@
       "pinned_retiring": "⚠️ <b>A pinned Claude model is being retired</b> — <code>{model}</code>, retires {date}. Pick another model or «latest {line}» in the settings.",
       "pinned_missing": "⚠️ <b>A pinned Claude model is not in the model list</b> — <code>{model}</code>. Still calling it; if calls fail, pick another model in the settings.",
       "pinned_retired": "⚠️ <b>A pinned Claude model has been retired</b> — <code>{model}</code>. Calling instead: <code>{moved}</code>",
-      "sync_failed": "⚠️ <b>Could not read the Claude model list</b> — {count} times in a row. Still using the last list ({source})."
+      "sync_failed": "⚠️ <b>Could not read the Claude model list</b> — {count} times in a row. Still using the last list ({source}).",
+      "digest_title": "📋 <b>Claude model daily summary</b> — {date} (UTC)",
+      "digest_unrated": "• First use of a model with no listed rate: <code>{model}</code> — its costs are estimates until the rate is added.",
+      "digest_rejected": "• Model that rejected real calls: <code>{model}</code> — {count}. They were retried on the previous model.",
+      "digest_answered": "• Answered by another model after a refusal: <code>{model}</code> → <code>{answered}</code> — {count}."
     },
     "no_issues": "No issues",
     "score_label": "Score: {score}/100",

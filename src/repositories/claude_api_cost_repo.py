@@ -87,6 +87,63 @@ def failed_models(db: Session, *, since: datetime, error_types: frozenset[str]) 
     ).all())
 
 
+# 실제 호출 — 시험 호출에는 리포도 사용자도 없다 / real calls; probes carry neither a repo nor a user
+_REAL_CALL = or_(ClaudeApiCall.repo_id.is_not(None), ClaudeApiCall.user_id.is_not(None))
+# 거절한 호출과 이어서 답한 호출의 행이 이 안에 적히면 한 요청으로 본다(행에 요청 번호가 없다).
+# A refusal and the answer that follows count as one request when written within this gap (rows carry no request id).
+_ANSWER_GAP = timedelta(minutes=5)
+
+
+def first_used_models(db: Session, *, since: datetime, until: datetime) -> list[str]:
+    """실제 호출에 돈을 처음 쓴 때가 [since, until) 인 판(가나다순) / models whose first billed real call is in the window."""
+    first = func.min(ClaudeApiCall.created_at)  # pylint: disable=not-callable,assignment-from-no-return
+    return sorted(db.scalars(
+        select(ClaudeApiCall.model).where(_REAL_CALL, ClaudeApiCall.cost_usd > 0)
+        .group_by(ClaudeApiCall.model)
+        .having(first >= to_naive_utc(since), first < to_naive_utc(until))
+    ).all())
+
+
+def real_call_errors(db: Session, *, since: datetime, until: datetime, error_type: str) -> dict[str, int]:
+    """[since, until) 의 실제 호출 가운데 `error_type` 행 수 — 판마다 / real calls with this error_type, per model."""
+    count = func.count()  # pylint: disable=not-callable
+    return {str(model): int(n) for model, n in db.execute(
+        select(ClaudeApiCall.model, count)
+        .where(_REAL_CALL, ClaudeApiCall.error_type == error_type,
+               ClaudeApiCall.created_at >= to_naive_utc(since), ClaudeApiCall.created_at < to_naive_utc(until))
+        .group_by(ClaudeApiCall.model).order_by(ClaudeApiCall.model)
+    ).all()}
+
+
+def refusals_answered_by_another(db: Session, *, since: datetime, until: datetime) -> dict[tuple[str, str], int]:
+    """[since, until) 에 거절된 요청 가운데 다른 판이 이어서 답한 수 — (거절한 판, 답한 판)마다.
+
+    같은 리포 · 사용자의 바로 다음 행으로 짝짓는다. 한 리포의 두 리뷰가 겹치면 덜 셀 수 있다.
+    Requests refused in the window and then answered by another model, per (refused, answered). Paired with the next
+    row of the same repo and user, so two overlapping reviews of one repo may be undercounted.
+    """
+    start, end = to_naive_utc(since), to_naive_utc(until)
+    rows = db.execute(
+        select(ClaudeApiCall.repo_id, ClaudeApiCall.user_id, ClaudeApiCall.model, ClaudeApiCall.status,
+               ClaudeApiCall.created_at)
+        .where(_REAL_CALL, ClaudeApiCall.status.in_(("refused", "success")),
+               ClaudeApiCall.created_at >= start, ClaudeApiCall.created_at < end + _ANSWER_GAP)
+        .order_by(ClaudeApiCall.id)
+    ).all()
+    waiting: dict[tuple, tuple[str, datetime]] = {}  # 사슬의 첫 거절 (판, 마지막 거절 시각) / the chain's first refusal
+    pairs: dict[tuple[str, str], int] = {}
+    for repo_id, user_id, model, status, at in rows:
+        held = waiting.pop((repo_id, user_id), None)
+        if held is not None and at - held[1] > _ANSWER_GAP:
+            held = None
+        if status == "refused":
+            if held is not None or at < end:
+                waiting[(repo_id, user_id)] = (held[0] if held else model, at)
+        elif held is not None and held[0] != model:
+            pairs[(held[0], model)] = pairs.get((held[0], model), 0) + 1
+    return pairs
+
+
 def window_totals(db: Session, *, since: datetime, until: datetime) -> dict:
     """[since, until](naive UTC · 두 끝 포함)에 기록된 모든 호출의 호출 수 · 비용 · 토큰 합 — 테넌트를 거르지 않는다.
 

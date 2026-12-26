@@ -208,7 +208,7 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 | 채널 | 받는 내용 | 켜는 방법 |
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청과 버튼 응답 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경과 실패 경보 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청과 버튼 응답 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경 · 실패 경보와 하루 요약 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
 | **Discord** · **Slack** | 점수 · 항목 점수 · 주요 이슈 · AI 요약을 embed · attachment 로(제안은 빠짐) | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
 | **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(GitHub 이 보낸 이슈 · 작성자 정보 그대로, 본문은 길이 상한 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
@@ -331,6 +331,7 @@ flowchart TD
 | `scan-security` | 보안 화면에 쓸 GitHub 코드 스캐닝 · 시크릿 스캐닝 경보를 가져옵니다 |
 | `db-heartbeat` | 데이터베이스에 아직 쓸 수 있는지 확인하고, 읽기 전용이 된 세션을 되돌리고 알립니다 |
 | `sync-claude-models` | 설정 페이지가 보여 주는 Claude 모델 목록을 갱신합니다 |
+| `claude-model-digest` | 알릴 것이 있는 날에만 Claude 모델 소식을 운영자에게 하루 한 번 보냅니다 |
 
 <p align="right"><a href="#한눈에">↑ 맨 위로</a></p>
 
