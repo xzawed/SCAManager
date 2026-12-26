@@ -8,36 +8,53 @@ import re
 
 from src.analyzer.pure.language import detect_language, is_test_file
 
+
+def _after(opener: str, directive: str) -> str:
+    """줄의 첫 `opener` 뒤 어딘가에 `directive`. 🔴 남이 올린 긴 줄에 돈다 — 첫 여는 글자에 못 박지 않으면 여는 글자마다
+    줄 끝까지 다시 훑어 제곱으로 느려진다.
+
+    `directive` somewhere after the line's FIRST `opener`; unanchored, every opener would rescan the rest of an
+    attacker-sized line and the cost would be quadratic.
+    """
+    return rf"^(?:(?!{opener}).)*(?:{opener}).*?{directive}"
+
+
+_SHELLCHECK = _after(r"#\s*shellcheck\s", r"\bdisable=")
+
 # 분석기 이름 → (그 분석기가 보는 언어, 그 언어의 주석 꼴로 쓴 억제 표기). 등록된 분석기 전부가 여기 있어야 한다
 # (`tests/unit/analyzer/test_suppressions.py` 가 이름과 언어를 등록부와 대조한다).
 # Analyzer -> (languages it reads, its suppression form in that language's comment syntax). A test compares the
 # names and languages with the registry, so a new analyzer cannot be forgotten.
 DIRECTIVES: dict[str, tuple[frozenset[str], str]] = {
-    "pylint": (frozenset({"python"}), r"#.*?\bpylint:\s*(?:disable|skip-file)"),
-    "flake8": (frozenset({"python"}), r"#.*?\b(?i:noqa)\b"),
-    "bandit": (frozenset({"python"}), r"#.*?\bnosec\b"),
+    "pylint": (frozenset({"python"}), _after("#", r"\bpylint:\s*(?:disable|skip-file)")),
+    "flake8": (frozenset({"python"}), _after("#", r"\b(?i:noqa)\b")),
+    "bandit": (frozenset({"python"}), _after("#", r"\bnosec\b")),
     "semgrep": (
         frozenset({"python", "javascript", "typescript", "java", "go", "csharp", "scala", "kotlin", "swift"}),
-        r"(?:#|//|/\*).*?\bnosem(?:grep)?\b",
+        _after(r"#|//|/\*", r"\bnosem(?:grep)?\b"),
     ),
     "eslint": (frozenset({"javascript", "typescript"}), r"(?://|/\*)\s*eslint-disable"),
     "tsc": (frozenset({"typescript"}), r"(?://|/\*)\s*@ts-(?:ignore|expect-error|nocheck)\b"),
     "cppcheck": (frozenset({"c", "cpp"}), r"(?://|/\*)\s*cppcheck-suppress"),
     "golangci-lint": (frozenset({"go"}), r"//\s*(?:nolint\b|lint:(?:file-)?ignore\b)"),
     "clippy": (frozenset({"rust"}), r"^\s*#!?\[\s*(?:allow|expect)\s*\("),
-    "rubocop": (frozenset({"ruby"}), r"#.*?\brubocop:\s*(?:disable|todo)\b"),
-    "shellcheck": (frozenset({"shell"}), r"#\s*shellcheck\s.*?\bdisable="),
+    "rubocop": (frozenset({"ruby"}), _after("#", r"\brubocop:\s*(?:disable|todo)\b")),
+    "shellcheck": (frozenset({"shell"}), _SHELLCHECK),
     "slither": (frozenset({"solidity"}), r"//\s*slither-disable"),
     "sqlfluff": (frozenset({"sql"}), r"--\s*noqa\b"),
     "yamllint": (frozenset({"yaml"}), r"#\s*yamllint\s+disable"),
-    "hadolint": (frozenset({"dockerfile"}), r"#\s*hadolint\s+(?:global\s+)?ignore\s*="),
+    "hadolint": (
+        frozenset({"dockerfile"}),
+        # hadolint 는 RUN 줄을 ShellCheck 로도 본다 / hadolint also runs ShellCheck on RUN lines
+        rf"#\s*hadolint\s+(?:global\s+)?ignore\s*=|{_SHELLCHECK}",
+    ),
     "tflint": (frozenset({"terraform"}), r"(?:#|//|/\*)\s*tflint-ignore"),
     "ktlint": (
         frozenset({"kotlin"}),
         # 주석이 인용한 어노테이션은 억제가 아니다 / an annotation quoted in a comment suppresses nothing
-        r"(?://|/\*)\s*ktlint-disable|^(?!\s*\*)(?:(?!//|/\*).)*?@(?:file:)?Suppress\([^)]*\bktlint\b",
+        r"(?://|/\*)\s*ktlint-disable|^(?!\s*\*)(?:(?!//|/\*).)*?@(?:file:)?Suppress\([^)@]*\bktlint\b",
     ),
-    "phpstan": (frozenset({"php"}), r"(?:#|//|/?\*).*?@phpstan-ignore"),
+    "phpstan": (frozenset({"php"}), _after(r"#|//|\*", "@phpstan-ignore")),
     "stylelint": (frozenset({"css"}), r"(?://|/\*)\s*stylelint-disable"),
     "swiftlint": (frozenset({"swift"}), r"//\s*swiftlint:disable"),
     "dart_analyze": (frozenset({"dart"}), r"//\s*ignore(?:_for_file)?\s*:"),

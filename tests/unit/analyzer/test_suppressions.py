@@ -4,9 +4,12 @@ Count the check-suppression directives a change adds; shown in notices, never bl
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from src.analyzer.io import static
+from src.analyzer.pure import suppressions
 from src.analyzer.pure.language import detect_language
 from src.analyzer.pure.registry import REGISTRY, AnalyzeContext
 from src.analyzer.pure.suppressions import DIRECTIVES, count_added_suppressions
@@ -36,6 +39,7 @@ _FORMS = [
     ("rubocop", "a.rb", "x # rubocop:disable Lint/Eval"), ("shellcheck", "a.sh", "# shellcheck disable=SC2086"),
     ("slither", "a.sol", "// slither-disable-next-line reentrancy-eth"), ("sqlfluff", "a.sql", "SELECT 1 -- noqa: LT01"),
     ("yamllint", "a.yml", "key: v  # yamllint disable-line"), ("hadolint", "Dockerfile", "# hadolint ignore=DL3008"),
+    ("hadolint", "Dockerfile", "# shellcheck disable=SC2086"),
     ("tflint", "a.tf", "# tflint-ignore: rule"), ("ktlint", "a.kt", "x // ktlint-disable no-wildcard-imports"),
     ("ktlint", "a.kt", '@Suppress("ktlint:standard:no-wildcard-imports")'),
     ("phpstan", "a.php", "// @phpstan-ignore-next-line"), ("stylelint", "a.css", "/* stylelint-disable */"),
@@ -197,3 +201,29 @@ def test_the_html_notice_carries_one_icon(language):
     result = {"static_suppressions_added": 3, "static_uncovered_languages": ["dart"]}
     lines = unreliable_score_warning_lines(result, language, flavor="html")
     assert [line[0] for line in lines] == ["ℹ", "ℹ"] and not any("⚠" in line for line in lines)
+
+
+# 식마다 «거의 맞다가 틀리는» 조각 — 되풀이하면 다시 훑기가 가장 많아진다 / near-misses that maximise rescanning
+_HOSTILE = [
+    "#", "//", "/*", "*", "-", " ", "@", "[", "# ", "// ", "-- ", "<!-- ", "# shellcheck ", "# hadolint ", "# yamllint ",
+    "# pylint:", "# rubocop:", "# nose", "// ktlint ", "@Suppress(", "@Suppress(ktlin ", "@phpstan", "// @ts-", "// ignore",
+    "[Suppress", "[a.SuppressMessage ", "#[ allow ", "/* stylelint ",
+]
+
+
+@pytest.mark.parametrize("language", sorted(suppressions._BY_LANGUAGE))
+def test_the_cost_of_a_long_line_grows_linearly(language):
+    """🔴 남이 올린 긴 줄 하나가 분석 자리를 붙잡지 못한다 — 첫 글자에 못 박기 전에는 `#` 2만 자 한 줄에 십여 초가 걸렸다.
+
+    A single long line from an untrusted change must not hold an analysis slot.
+    """
+    pattern = suppressions._BY_LANGUAGE[language]
+    slow = {}
+    for piece in _HOSTILE:
+        line = (piece * 8_000)[:8_000]
+        started = time.process_time()
+        pattern.search(line)
+        spent = time.process_time() - started
+        if spent > 0.25:
+            slow[piece] = round(spent, 2)
+    assert not slow, f"{language}: 8천 자 한 줄에 0.25초를 넘겼다 {slow}"
