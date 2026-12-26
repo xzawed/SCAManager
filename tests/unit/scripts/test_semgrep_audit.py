@@ -510,6 +510,17 @@ def test_the_client_premise_is_measured_on_the_installed_semgrep(tmp_path, sourc
     assert mod.main(["--premises", str(_venv(tmp_path, source))]) == code
 
 
+@pytest.mark.parametrize(("name", "code"), [("StdioServerParameters", 1), ("ServerSession", 0)])
+def test_client_names_are_read_from_the_installed_mcp(tmp_path, name, code):
+    """🔴 클라이언트처럼 보이지 않는 이름도 있다 — 깔린 `mcp` 가 `client` 에서 다시 내보내는 이름을 그대로 읽는다."""
+    venv = _venv(tmp_path, f"from mcp import {name} as x\n")
+    package = tmp_path / "lib" / "python3.12" / "site-packages" / "mcp"
+    package.mkdir()
+    (package / "__init__.py").write_text("from .client.stdio import StdioServerParameters, stdio_client\n"
+                                         "from .server.session import ServerSession\n", encoding="utf-8")
+    assert mod.main(["--premises", str(venv)]) == code
+
+
 def test_every_installed_copy_is_measured(tmp_path):
     """파이썬 판이 둘이면 둘 다 잰다 / both copies are read when two Python versions left one."""
     _venv(tmp_path, "import mcp.types\n")

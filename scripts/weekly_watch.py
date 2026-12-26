@@ -25,7 +25,7 @@ from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
-from semgrep_audit import _gh, _make_stdout_safe  # noqa: E402  # pylint: disable=wrong-import-position
+from semgrep_audit import _make_stdout_safe, _gh  # noqa: E402  # pylint: disable=wrong-import-position
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = "주간 점검 — 의존성 보류 · 엔진 판 · 열린 PR · 경고"
@@ -82,7 +82,7 @@ def fetch_json(url: str):
 def _requirement(hold: Hold, doc) -> str:
     """상류 문서에서 그 요구를 꺼낸다 — 사라졌으면 «없음». / The requirement as published, or «없음»."""
     if hold.field == "requires_dist":
-        listed = doc["info"]["requires_dist"] or []
+        listed = [] if doc["info"]["requires_dist"] is None else doc["info"]["requires_dist"]
         if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
             raise TypeError("요구 목록의 꼴이 다르다")
         name = re.compile(rf"{re.escape(hold.package)}(?![A-Za-z0-9._-])", re.IGNORECASE)

@@ -138,17 +138,27 @@ def _mcp_names(tree: ast.AST) -> list[tuple[int, str]]:
     return names
 
 
+def _reexported_client_names(site: Path) -> set[str]:
+    """함께 깔린 `mcp` 가 `client` 에서 최상위로 다시 내보내는 이름 — 손으로 적은 목록은 새 이름을 놓친다.
+    Names the installed `mcp` re-exports from its client modules, read from its own __init__."""
+    init = site.parent / "mcp" / "__init__.py"
+    if not init.is_file():
+        return set()
+    return {f"mcp.{a.asname or a.name}" for node in ast.walk(ast.parse(init.read_text(encoding="utf-8", errors="replace")))
+            if isinstance(node, ast.ImportFrom) and re.match(r"(?:mcp\.)?client\b", node.module or "") for a in node.names}
+
+
 def client_imports(site: Path) -> tuple[int, list[str]]:
     """semgrep 소스가 `mcp` 의 클라이언트를 쓰는 자리 — (읽은 파일 수, 자리). 예외 셋의 «클라이언트를 안 쓴다» 전제다.
 
     Where semgrep's own source uses the mcp client, the premise behind three exceptions; also returns files read.
     """
-    seen, hits = 0, []
+    seen, hits, exported = 0, [], _reexported_client_names(site)
     for path in sorted(site.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
         seen += 1
         hits += [f"{path.relative_to(site).as_posix()}:{line} {name}" for line, name in _mcp_names(tree)
-                 if _MCP_CLIENT.fullmatch(name)]
+                 if _MCP_CLIENT.fullmatch(name) or name in exported]
     return seen, hits
 
 

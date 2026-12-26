@@ -1043,7 +1043,9 @@ _PUBLISH_WORDS = {"comment", "create", "edit", "review", "--body", "--body-file"
 # 없음은 test_merge_approved 가 잰다 · 원장 #1963 N01 P1-2). 셋째는 머지를 확인한 뒤 기록 댓글의 상태 줄을 «머지됨» 으로
 # 고치는 PATCH 다 — 고친 본문도 올리기 전에 count_kinds 로 잰다(test_the_updated_record_is_scanned_before_it_is_sent · N05 P2-47).
 # Second site: a read-only GraphQL query. Third: the PATCH that marks the record merged, scanned first.
-_KNOWN_PUBLISH_SITES = {"merge_approved.py": 3, "semgrep_audit.py": 2}
+# weekly_watch.py 의 셋(만들기 · 고치기 · 댓글)은 `publish` 가 항목마다, 본문 전체를 한 번 더 잰 글만 올린다
+# The three weekly_watch.py sites post only text that `publish` scanned per item and as a whole.
+_KNOWN_PUBLISH_SITES = {"merge_approved.py": 3, "semgrep_audit.py": 2, "weekly_watch.py": 3}
 
 
 def _publish_sites():

@@ -62,8 +62,8 @@ def test_a_dropped_requirement_is_a_change():
     assert len(items) == len(watch.HOLDS)
 
 
-@pytest.mark.parametrize("answer", [{"mcp==1.29.0": None}, "mcp==1.29.0", [{"mcp": 1}], 3],
-                         ids=["dict", "str", "list-of-dicts", "number"])
+@pytest.mark.parametrize("answer", [{"mcp==1.29.0": None}, "mcp==1.29.0", [{"mcp": 1}], 3, "", {}, False],
+                         ids=["dict", "str", "list-of-dicts", "number", "empty-str", "empty-dict", "false"])
 def test_a_requirement_list_of_another_shape_is_not_measured(answer):
     """🔴 꼴이 다른 답에서 우연히 같은 글자를 읽고 «그대로다» 라고 하지 않는다."""
     items = {i.key: i.text for i in watch.hold_items(lambda url: {"info": {"requires_dist": answer}})}
