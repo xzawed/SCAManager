@@ -129,6 +129,20 @@ def repo_review_totals(db: Session, *, repo_id: int, since: datetime) -> dict:
     return {"cost_usd": float(cost), "tokens": int(tokens)}
 
 
+def repo_review_models(db: Session, *, repo_id: int, since: datetime) -> list[str]:
+    """`repo_review_totals` 의 금액을 만든 모델 이름(가나다순) — 토큰을 쓰지 않은 호출(실패)은 뺀다.
+
+    The models behind `repo_review_totals`' cost, sorted; calls that used no tokens (failures) are left out.
+    """
+    return sorted(db.scalars(
+        select(ClaudeApiCall.model).distinct()
+        .where(ClaudeApiCall.repo_id == repo_id)
+        .where(ClaudeApiCall.user_id.is_(None))
+        .where(ClaudeApiCall.created_at >= since)
+        .where(ClaudeApiCall.cost_usd > 0)
+    ).all())
+
+
 def _owned_repo_ids_subquery(user_id: int):
     """사용자 소유 repo id 서브쿼리 — 레거시 repo(user_id IS NULL) 포함, dashboard owner 필터와 동일 컨벤션
     (`dashboard_service._apply_analysis_user_filter`/`_apply_merge_attempt_user_filter`, db.md: 레거시

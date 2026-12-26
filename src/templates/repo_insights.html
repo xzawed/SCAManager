@@ -373,8 +373,8 @@
   }
 
   buildRiChart();
-  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — <script onload> 가 호출 (no-anim)
-     Repaint the instant Chart.js finishes loading (faster display) — invoked by <script onload> (no-anim) */
+  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — 스크립트 태그의 onload 가 호출 (no-anim)
+     Repaint the instant Chart.js finishes loading (faster display) — invoked by the script tag's onload (no-anim) */
   document._riChartReady = function() { buildRiChart(false); };
   // hx-boost 재방문 시 이전 리스너 제거 후 현재 스코프 함수 재등록 (stale closure 방지)
   // Remove stale listener then re-register fresh function on each hx-boost activation

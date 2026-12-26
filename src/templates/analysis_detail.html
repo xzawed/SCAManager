@@ -654,8 +654,8 @@
   /* 최초 렌더 / Initial render */
   _buildAnalysisChart();
 
-  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — <script onload> 가 호출 (no-anim)
-     Repaint the instant Chart.js finishes loading (faster display) — invoked by <script onload> (no-anim) */
+  /* Chart.js async 로드 완료 시 즉시 재빌드 (노출 속도 향상) — 스크립트 태그의 onload 가 호출 (no-anim)
+     Repaint the instant Chart.js finishes loading (faster display) — invoked by the script tag's onload (no-anim) */
   document._adChartReady = function() { _buildAnalysisChart(false); };
 
   /* themechange — remove-before-add 패턴 (ui.md: _<pageScope><Domain>Handler)

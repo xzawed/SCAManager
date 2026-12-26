@@ -306,6 +306,7 @@
       "tokens": "(input+output {count} tokens)",
       "no_data": "No data — no token-tracked analyses this month yet.",
       "disclaimer": "※ Estimated based on Anthropic official pricing. Actual charges may differ. Pre-push hook costs (user API key) are not included.",
+      "rate_estimated": "(estimated) Includes models not in the rate table yet, priced at another model's rate: {models}",
       "model_change": "Change model:",
       "settings_link": "Settings page"
     },
@@ -735,6 +736,7 @@
     },
     "models": {
       "promoted": "🧭 <b>Claude model switched</b> — {line}: <code>{old}</code> → <code>{new}</code> (repos following this line: {count})",
+      "rate_estimated": " This model is not in the rate table yet; until its rate is added, costs are estimated from another model's rate.",
       "probe_failed": "⚠️ <b>A new Claude model failed its test call</b> — {line}: <code>{model}</code> ({reason}). Still using <code>{current}</code>.",
       "pinned_retiring": "⚠️ <b>A pinned Claude model is being retired</b> — <code>{model}</code>, retires {date}. Pick another model or «latest {line}» in the settings.",
       "pinned_missing": "⚠️ <b>A pinned Claude model is not in the model list</b> — <code>{model}</code>. Still calling it; if calls fail, pick another model in the settings.",
