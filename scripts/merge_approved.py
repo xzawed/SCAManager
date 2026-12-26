@@ -14,6 +14,7 @@ Squash-merge a PR only at the head the user approved, after mechanical checks (r
   2. 그 head 의 검사가 모두 끝났고 실패 · 취소가 없다 · main 의 required 검사가 모두 그 안에서 통과했다.
   3. `src/templates/` · `src/static/` · `src/i18n/` 를 바꾼 PR 은 사용자가 화면을 본 발화(`--visual`)가 있다 — 정적
      시험 통과는 근거가 아니다. 문구도 화면이다(길이가 줄바꿈을 바꾼다). 바꾼 파일 목록을 다 못 읽으면 시각 변경으로 본다.
+     같은 발화가 승인 기록에도 `- 화면을 본 발화: «…»` 줄로 있어야 한다(#2053 «정할 것» 19).
   4. main 과 합친 트리 = 시험한 트리(기본 = PR head 의 트리 · 합친 트리를 따로 돌렸으면 `--tested-tree`).
   5. 리뷰 스레드가 모두 resolved 다 — 판정 때와 기록 댓글 직전에 두 번 읽는다. 지난 head 에 단 스레드(outdated)도 센다.
      resolve 여부만 본다 — 답을 달았는지, 리뷰 본문 · 이슈 댓글로 단 지적은 보지 않는다. 다음 쪽이 있어(100개 넘음) 다 못
@@ -335,10 +336,15 @@ def _when_key(rec: dict) -> tuple:
     return (when if isinstance(when, str) else "", ident if isinstance(ident, int) else 0)
 
 
-def _user_approval_text(head: str, utterance: str, responded_at: str | None = None) -> str:
-    """올릴 승인 기록 네 줄 — 응답 시각을 모르면 자리표시 / the four-line approval record to post."""
+def _visual_line(visual: str) -> str:
+    """승인 기록의 «화면을 본 발화» 줄 / the record's line quoting the user who saw the screens."""
+    return f"- 화면을 본 발화: «{visual.strip()}»"
+
+
+def _user_approval_text(head: str, utterance: str, responded_at: str | None = None, visual: str | None = None) -> str:
+    """올릴 승인 기록 — 응답 시각을 모르면 자리표시, 화면이 바뀌면 그 발화 줄까지 / the approval record to post."""
     return "\n".join([_USER_APPROVAL, f"- head: `{head}`", f"- 발화: «{utterance}»",
-                      _TIME_LABEL + (responded_at or _TIME_PLACEHOLDER)])
+                      _TIME_LABEL + (responded_at or _TIME_PLACEHOLDER), *([_visual_line(visual)] if visual else [])])
 
 
 def _parse_utc(value, fmt: str) -> datetime | None:
@@ -425,7 +431,7 @@ def matching_approval(state: dict, approval: str) -> dict | None:
     return min(found, key=_when_key) if found else None
 
 
-def _approval_refusal(state: dict, approval: str, responded_at: str | None = None) -> str | None:
+def _approval_refusal(state: dict, approval: str, responded_at: str | None = None, visual: str | None = None) -> str | None:
     """사용자 승인이 PR 에 없으면 막을 이유 / why the PR has no usable user approval."""
     if _note_records(state) is None:
         return "PR 댓글·리뷰를 못 읽었다 — 못 읽으면 머지하지 않는다"
@@ -438,7 +444,7 @@ def _approval_refusal(state: dict, approval: str, responded_at: str | None = Non
         return "PR 에 쓸 수 있는 사용자 승인이 없다 — 발화에 줄바꿈이 있어 승인 기록을 만들 수 없다 · 사용자에게 한 줄 발화로 다시 받는다"
     head = state.get("head") if isinstance(state.get("head"), str) else ""
     shown = head if len(head) == 40 else (head[:12] or "?")
-    record = _user_approval_text(shown, text, responded_at)
+    record = _user_approval_text(shown, text, responded_at, visual)
     issues = ([_time_problem(lines, posted) for _rec, lines, posted in _candidates(state, head, text)]
               if len(head) == 40 and text else [])
     if issues:
@@ -717,6 +723,23 @@ def _broken_problem(state: dict, record: dict | None) -> str | None:
             "사용자의 수락을 승인 기록에 «- BROKEN 수락: «발화» · 옮겨 적음 · 응답 시각: …» 으로 남긴다(작성자의 반박은 세지 않는다)")
 
 
+def _visual_problem(state: dict, approval: str, visual: str | None, recorded: bool) -> str | None:
+    """시각 변경인데 화면을 본 발화가 없거나 승인 기록에 없으면 그 이유(#2053 «정할 것» 19) — 시각 변경이 아니면 None.
+    A visual change needs the user's utterance about the screens, quoted on an approval record as well."""
+    files_seen = type(state["changed_files"]) is int and state["changed_files"] == len(state["files"])
+    if files_seen and not any(path.startswith(_VISUAL_PREFIXES) for path in state["files"]):
+        return None
+    if not (visual or "").strip():
+        why = "바꾼 파일 목록을 다 못 읽었다" if not files_seen else "templates/ · static/ · i18n/ 을 바꿨다"
+        return f"시각 변경 PR 이다({why}) — 사용자가 화면을 본 발화(--visual) 없이는 머지하지 않는다"
+    line = _visual_line(visual)
+    # 기록 자체가 없으면 그 까닭이 이미 나갔다 / a missing record is already reported
+    if not recorded or any(line in lines and _time_problem(lines, posted) is None
+                           for _rec, lines, posted in _candidates(state, state["head"], approval.strip())):
+        return None
+    return f"승인 기록에 화면을 본 발화가 없다 — 사용자가 한 말 그대로 이 줄을 넣어 기록을 다시 올린다:\n{line}"
+
+
 def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_tree: str | None,
            responded_at: str | None = None) -> list[str]:
     """막을 이유 목록 — 비면 머지해도 된다 / reasons to refuse; empty means the merge may go ahead."""
@@ -738,7 +761,7 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
         problems.append(f"base 가 {_BASE} 가 아니다({state['base']})")
     if not state["head"] or not state["head"].startswith(head):
         problems.append(f"지금 head {state['head'][:12] or '?'} ≠ 승인한 head {head[:12]} — 승인 뒤 바뀌었다, 다시 받는다")
-    refusal = _approval_refusal(state, approval, responded_at)
+    refusal = _approval_refusal(state, approval, responded_at, visual)
     if refusal:
         problems.append(refusal)
     record = None if refusal else matching_approval(state, approval)
@@ -751,11 +774,9 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
         problems.append(broken)
     problems += _check_problems(state)
     problems += _thread_problems(state)
-    files_seen = type(state["changed_files"]) is int and state["changed_files"] == len(state["files"])
-    visual_change = not files_seen or any(path.startswith(_VISUAL_PREFIXES) for path in state["files"])
-    if visual_change and not (visual or "").strip():
-        why = "바꾼 파일 목록을 다 못 읽었다" if not files_seen else "templates/ · static/ · i18n/ 을 바꿨다"
-        problems.append(f"시각 변경 PR 이다({why}) — 사용자가 화면을 본 발화(--visual) 없이는 머지하지 않는다")
+    unseen = _visual_problem(state, approval, visual, recorded=not refusal)
+    if unseen:
+        problems.append(unseen)
     expected = tested_tree or state["head_tree"]
     if not _TREE.fullmatch(expected or ""):
         problems.append("시험한 트리를 모른다 — head 트리를 못 읽었거나 --tested-tree 가 40자리 16진수가 아니다")
