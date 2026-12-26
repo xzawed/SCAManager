@@ -131,7 +131,7 @@ _NOT_COVERED_JOBS = {
     "dependency-audit": "pip-audit — 서비스/네트워크 의존",
     "lint-js-nonvacuous": "lint-js — node + eslint 필요(여기선 검사 범위만)",
     "pg-concurrency": "PG-only job — PostgreSQL 서비스 필요",
-    "test-and-analyze": "tests/integration · 커버리지 — 이 스크립트는 --full 에서도 단위만 돈다",
+    "test-and-analyze": "tests/integration · 커버리지 · skip 집합 대조(--strict-skips) · semgrep 스키마 덤프 — 이 스크립트는 --full 에서도 단위만 돈다",
     "docker-image": "Dockerfile build + analyzer contract — Docker 필요(운영 이미지 빌드 · 분석기 계약 · 출력 오라클)",
     # 🔴 required check 인데 여기선 수집 건수(check_e2e_scope)만 본다 — 템플릿 변경이 4테마
     #    AA 대비 e2e 를 깨뜨린 채 이 게이트가 전건 초록이었다.

@@ -130,6 +130,10 @@ def pytest_addoption(parser):
         "--strict-skips", action="store_true",
         help="skip 집합이 tests/SKIP_ALLOWLIST 와 다르면 세션을 실패시킨다(CI 전용 · 공허화 차단).",
     )
+    parser.addoption(
+        "--no-skips", action="store_true",
+        help="skip 이 하나라도 있으면 세션을 실패시킨다(CI PG 잡 — 거기서 skip 되면 어디서도 돌지 않는다).",
+    )
 
 
 def _where(report, root: Path) -> str:
@@ -146,7 +150,8 @@ def _where(report, root: Path) -> str:
 
 
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001  # pylint: disable=unused-argument
-    if not session.config.getoption("--strict-skips"):
+    no_skips = session.config.getoption("--no-skips")
+    if not no_skips and not session.config.getoption("--strict-skips"):
         return
     from tests._skip_gate import base_nodeid, judge, read_allowlist  # pylint: disable=import-outside-toplevel
 
@@ -158,6 +163,6 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001  # pylint: disabl
     for report in reporter.stats.get("skipped", []):
         observed.setdefault(base_nodeid(report.nodeid), _where(report, root))
     collected = {base_nodeid(item.nodeid) for item in getattr(session, "items", [])}
-    for msg in judge(observed, collected, read_allowlist()):
+    for msg in judge(observed, collected, set() if no_skips else read_allowlist()):
         reporter.write_line(msg, red=True)
         session.exitstatus = 1
