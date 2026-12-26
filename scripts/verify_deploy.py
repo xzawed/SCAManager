@@ -158,7 +158,7 @@ def _is_docs_only(run, sha: str) -> bool:
     except (CommandFailed, OSError):
         return False
     files = text.split("\n")[:-1]
-    return 0 < len(files) < 100 and all(re.fullmatch(r"docs/.+|[^/]+\.md", name) for name in files)
+    return text.endswith("\n") and 0 < len(files) < 100 and all(re.fullmatch(r"docs/.+|[^/]+\.md", name) for name in files)
 
 
 def _not_yet_or_late(run, sha, now, wait, out, what: str) -> int:
@@ -257,7 +257,8 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
         reason = (found.get("meta") or {}).get("skippedReason") or "사유 없음"
         # 감시 경로 때문이라고 적힌 것만 정상이다 — CI 실패나 모르는 까닭은 문서만 바뀌었어도 문제다
         # Only a reason naming the watch paths is fine; a CI failure or an unknown reason stays a problem.
-        if re.search(r"\bwatch(?:ed)?\b", str(reason), re.I) and _is_docs_only(run, sha):
+        named = re.search(r"\bwatch(?:ed)?\b", str(reason), re.I) and not re.search(r"\bci\b|fail", str(reason), re.I)
+        if named and _is_docs_only(run, sha):
             out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 문서만 바뀐 머지라 배포할 것이 없다")
             return 0
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")

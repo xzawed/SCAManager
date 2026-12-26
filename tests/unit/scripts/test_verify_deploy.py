@@ -63,7 +63,7 @@ class _Fake:
     def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None, files=("src/main.py",)):
         self.deployments = [_deployment()] if deployments is None else deployments
         self.logs = _jsonl(_HEALTHY) if logs is None else logs
-        self.merged_at, self.fail, self.files = merged_at, fail, files
+        self.merged_at, self.fail, self.files, self.files_end = merged_at, fail, files, "\n"
         self.calls = []
 
     def __call__(self, args):
@@ -75,7 +75,7 @@ class _Fake:
         if args[1] == "logs":
             return self.logs
         if args[:2] == ["gh", "api"] and ".files" in args[-1]:
-            return "\n".join(self.files) + "\n"
+            return "\n".join(self.files) + self.files_end
         if args[:2] == ["gh", "api"]:
             return (self.merged_at or "") + "\n"
         raise AssertionError(f"모르는 명령: {args}")
@@ -327,6 +327,7 @@ def test_a_docs_only_merge_skipped_for_a_ci_failure_is_still_a_problem():
 @pytest.mark.parametrize(("reason", "code"), [
     ("No changes to watched files", 0), ("Watch paths did not match", 0),
     (None, 1), ("ci checks failed", 1), ("Deployment superseded", 1), ("watchdog failure", 1),
+    ("CI check suite failed; no changes to watched files", 1), ("Watched files changed but the build failed", 1),
 ])
 def test_a_docs_only_merge_is_fine_only_when_the_reason_names_the_watch_paths(reason, code):
     """까닭을 모르면 문서만 바뀌었어도 문제로 알린다 — 다른 이유로 건너뛴 배포를 정상이라고 하지 않는다."""
@@ -347,6 +348,9 @@ def test_a_long_or_unreadable_file_list_is_not_docs_only():
     skipped = [_deployment("SKIPPED", skipped="No changes to watched files")]
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"] * 300))[0] == 1
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))[0] == 1
+    cut = _Fake(deployments=skipped, files=["docs/a.md", "src/main.py"])
+    cut.files_end = ""  # 중간에 끊긴 출력 / output cut short
+    assert _main(cut)[0] == 1
 
 
 @pytest.mark.parametrize(("status", "needles"), [
