@@ -1,6 +1,6 @@
 ## 테스트·검증
 
-- `tests/unit` — `py -3 -m pytest tests/unit -q`
+- `tests/unit` — `py -3 -m pytest tests/unit -q`. CI 와 같은 판(3.12 · `requirements-dev.txt` 를 깐 venv)에서 재고, PC 가 바쁘면 `--timeout=600`
 - `tests/integration` — `-m "slow"`(자동 마킹)
 - `e2e/` — `py -3 -m pytest e2e/ -p no:asyncio -v`. playwright 핀이 바뀌면 먼저
   `py -3 -m playwright install chromium`
@@ -17,9 +17,9 @@
 
 ### push 전 절차
 
-1. `py -3 -m pytest tests/unit -q` **전체**. 파이프(`| tail`) 금지 — 종료코드 소실.
-2. `py -3 scripts/pre_push_gate.py --full --pr-body <본문 파일>`(`--full` = pylint·bandit·unit 추가). 본문 없이는
-   본문 · base/head 를 읽는 가드가 `SKIP` 이다.
+1. `py -3 -m pytest tests/unit -q` **전체** — 그 수를 본문 첫 줄에 옮긴다. 파이프(`| tail`) 금지 — 종료코드 소실.
+2. `py -3 scripts/pre_push_gate.py --pr-body <본문 파일>`. 본문 없이는 본문 · base/head 를 읽는 가드가 `SKIP` 이다.
+   `--full` 은 pylint · bandit 에 단위 전체까지 돌린다 — 1 과 겹치니 `src/` 의 pylint 를 미리 볼 때만 쓴다.
 3. 출력 끝 "보지 못하는 축"·인터프리터 줄 확인(로컬 초록 ≠ CI).
 4. `git push` → `gh pr create` → **도달 확인**. `git push` 의 exit 만으로는 부족하다:
 
@@ -88,7 +88,7 @@
 - `test-and-analyze` — `pytest tests/` 전량 + coverage.xml → Codecov. PR 은
   역-뮤테이션(되돌리면 red? · e2e 시험이 바뀐 PR 은 1번 `e2e-shard` 끝에서) + 본문 수치 ↔ junit.
 - `pg-concurrency` — SKIP LOCKED + 마이그레이션 round-trip.
-  **node-id 핀 목록** — 새 PG 테스트를 등재 안 하면 단위 스위트가 red 로 잡는다.
+  새 PG 시험은 두 곳에 올린다 — 이 잡의 실행 목록과 `tests/SKIP_ALLOWLIST`(단위 잡에서는 skip 이라). 이 잡의 skip 은 red 다(`--no-skips`).
 - `e2e-shard` — CSS 빌드 후 스위트를 matrix 수만큼 나눠 `--e2e-strict-skips`(skip 집합 ↔ `e2e/SKIP_ALLOWLIST`, 양방향 red),
   수집 건수 ↔ `e2e/EXPECTED_COUNT` 대조 · 스위트 시간 ↔ 스텝 벽(85% 초과 red, `scripts/e2e_budget.py`).
   `e2e`(필수 검사)가 샤드 결과와 «모두 한 번씩 돌았는가» 를 모아 잰다(`scripts/e2e_shards.py`).
@@ -114,7 +114,8 @@
 1. 위협 모형은 «실수하는 정직한 세션» 이다 — 그런 세션이 칠 만한 꼴을 막고, 임의 코드 실행은 범위 밖이다
    (`.claude/hooks/block_credential_dump.py` 머리 docstring). 막는 훅은 `deny` 만 낸다 — bypass 모드에서는 `ask` 가 창 없이 통과한다.
    막는 훅 항목에는 `"onFailure": "block"` 을 둔다 — 훅이 시작하지 못하거나 죽거나 시간을 넘기면 그 호출을 막는다.
-   그래서 시간 제한은 30초 이상으로 둔다 — PC 가 바쁘면 훅 시작만으로 10초를 넘겨 모든 셸 호출이 막힌다.
+   그래서 시간 제한은 30초 이상으로 둔다 — PC 가 바쁘면 훅 시작만으로 10초를 넘겨 모든 셸 호출이 막힌다. 편집 훅(`check_edit_allowed.py`)은
+   예외다 — 환경 안내라 못 재면 알리고 통과시킨다.
    credential 훅의 판정은 셸 흉내로 풀지 않는다 — 오탐은 평평한 명령의 허락 목록(`.claude/hooks/credential_honest_shapes.py`)이
    Bash 가 돌릴 꼴로 바꿔 같은 판정을 다시 받게 하고, 차등 시험이 «원래 판정은 막고 새 판정은 여는» 집합을 정직한 꼴 목록과
    대조한다(`tests/unit/hooks/test_credential_honest_shapes.py::def test_only_the_honest_shapes_loosen_and_all_are_inside_the_grammar`).

@@ -155,12 +155,13 @@ def _semgrep_argv_lists() -> list[tuple[str, list]]:
 # no path-filter flags, the target is our own temp file, no `--trace` or `mcp`. Re-check every exception before changing it.
 _SEMGREP_CALL_SHAPE = [
     "semgrep", "scan", "f'--config={rules_config()}'", "--json", "--metrics=off", "--disable-version-check",
-    "--timeout", "str(STATIC_ANALYSIS_TIMEOUT)", "*options", "*targets",
+    "--timeout", "str(per_rule)", "*options", "*targets",
 ]
 
 # 위 꼴의 `*targets` · `*options` 에 실제로 넘기는 것 — 여기를 안 재면 `--include` 가 가려진 채 들어온다.
 # What the call sites actually pass for `*targets` and `*options`; unpinned, `--include` could slip in unseen.
-_SCAN_CALLS = [["[ctx.tmp_path]"], ["list(targets)", "'--jobs'", "'2'"]]
+_SCAN_CALLS = [["[ctx.tmp_path]"], ["list(targets)", "'--jobs'", "'2'", "'--timeout-threshold'", "'1'",
+                                    "per_rule=_BATCH_RULE_TIMEOUT"]]
 
 
 def test_the_semgrep_exception_premises_still_hold():

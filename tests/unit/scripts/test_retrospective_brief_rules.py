@@ -364,3 +364,68 @@ def test_a_round_with_one_finding_spawns_no_grouping_agent():
 def test_the_gap_round_is_grouped_too():
     out = _run_workflow(groups={"group:gap": [[1, 2]]}, round2=[])
     assert out["result"]["roi"]["grouped"] == 1, out["result"]["roi"]
+
+
+# ── 4. 분석 트리 · 종료 범위 재확인 (원장 #1999 M01) ───────────────────────────────
+
+
+def _prompts(**scenario) -> dict[str, str]:
+    """실제로 띄운 에이전트의 라벨 → 브리프 / label to brief of every spawned agent."""
+    text = _WF.read_text(encoding="utf-8")
+    full = {"findings": _FINDINGS, "round2": _ROUND2, "gaps": _GAPS, "failFirstVerify": False, "failAllVerify": False,
+            "groups": {}, "groupFails": False, "verdicts": [], "args": {}, **scenario}
+    harness = _HARNESS.replace("calls.map(({ label, folder }) => ({ label, folder }))", "calls")
+    program = (harness.replace("__SRC__", json.dumps(text)).replace("__SCENARIO__", json.dumps(full))
+               .replace("__RUN_RULES__", _function_source(text, "runRules")))
+    return {f"{i}:{c['label']}": c["prompt"] for i, c in enumerate(_node(program)["calls"])}
+
+
+def test_every_agent_is_told_which_tree_to_read():
+    """🔴 띄우는 에이전트 전부(범위 산출 포함)가 분석 트리 경로를 받는다 — 세션의 작업 폴더가 다른 워크트리여도."""
+    tree = "F:/wt/retro-tree"
+    prompts = _prompts(args={"tree": tree})
+    assert prompts and not [label for label, prompt in prompts.items() if tree not in prompt]
+    assert not [label for label, prompt in _prompts().items() if tree in prompt]
+
+
+def test_a_run_without_a_tree_says_so():
+    assert any("분석 트리가 넘어오지 않았다" in line for line in _run_workflow()["logs"])
+    out = _run_workflow(args={"tree": "F:/wt/retro-tree"})
+    assert not any("분석 트리가 넘어오지 않았다" in line for line in out["logs"])
+    assert out["result"]["analysis_tree"] == "F:/wt/retro-tree"
+    assert _run_workflow()["result"]["analysis_tree"] is None
+
+
+_CLOSING = "if (o.label.startsWith('scope:')) return"
+
+
+def _run_with_closing(answer: str):
+    """종료 범위 재확인의 답만 바꾼다 / change only the closing scope answer."""
+    text = _WF.read_text(encoding="utf-8")
+    full = {"findings": [], "round2": [], "gaps": [], "failFirstVerify": False, "failAllVerify": False,
+            "groups": {}, "groupFails": False, "verdicts": [], "args": {}}
+    assert _HARNESS.count(_CLOSING) == 1
+    harness = _HARNESS.replace(_CLOSING, f"if (o.label === 'scope:closing') {{ {answer} }}\n  {_CLOSING}")
+    program = (harness.replace("__SRC__", json.dumps(text)).replace("__SCENARIO__", json.dumps(full))
+               .replace("__RUN_RULES__", _function_source(text, "runRules")))
+    return _node(program)["result"]
+
+
+@pytest.mark.parametrize("answer", ["return { ok: false, raw: 'boom' }", "return null", "throw new Error('x')"])
+def test_a_failed_closing_check_is_not_the_same_as_no_drift(answer):
+    """🔴 종료 재확인을 못 했으면 «범위 이동 없음» 과 다른 값이다."""
+    result = _run_with_closing(answer)
+    assert result["scope_drift_during_run"] is None and result["scope_recheck"] == "not-measured", result
+
+
+def test_a_closing_check_that_ran_says_measured_and_names_the_drift():
+    ok = "return { ok: true, pr_count: 0, prs: [], head: 'h', raw: '', unmeasured: [] }"
+    assert _run_with_closing(ok)["scope_recheck"] == "measured"
+    moved = _run_with_closing(ok.replace("prs: []", "prs: [7]").replace("head: 'h'", "head: 'h2'"))
+    assert moved["scope_recheck"] == "measured" and moved["scope_drift_during_run"]["added"] == [7], moved
+
+
+def test_the_result_carries_the_head_the_agents_actually_read():
+    """보고서의 분석 `head` 는 시작 때의 것이다 — 도는 동안 머지된 PR 이 다음 창에 든다."""
+    moved = _run_with_closing("return { ok: true, pr_count: 1, prs: [7], head: 'h2', raw: '', unmeasured: [] }")
+    assert moved["analysis_head"] == "h", moved

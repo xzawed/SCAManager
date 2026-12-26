@@ -58,6 +58,7 @@
       "insight": "인사이트",
       "security": "보안",
       "usage": "사용량",
+      "repos": "저장소",
       "security_tooltip": "GitHub Code Scanning + Secret Scanning alert audit (사이클 73 F2 — read-only)",
       "usage_tooltip": "본인 사용량 (SaaS Phase 1 read-only — 사이클 79 PR 3b)"
     },
@@ -68,7 +69,7 @@
       "active_repos": "활성 리포",
       "auto_merge_success": "자동 머지 성공률 (PR 기준)",
       "auto_merge_tooltip": "PR 기준 최종 success rate (retry 후 결과). 단순 시도 success rate 는 sub-text 참고.",
-      "monthly_cost": "이번 달 AI 비용",
+      "monthly_cost": "최근 30일 AI 비용",
       "monthly_cost_tooltip": "최근 30일 고정 (페이지 조회 기간과 무관)"
     },
     "delta": {
@@ -103,7 +104,7 @@
       "empty_hint_link": "GitHub Security 탭에서 직접 확인",
       "empty_hint_part2": "도 가능합니다.",
       "load_failed": "⚠️ Security 데이터 로딩 실패 — 잠시 후 다시 시도해주세요.",
-      "card_aria": "Security audit 4 카드",
+      "card_aria": "보안 알림 요약",
       "closed_title": "✅ GitHub 에서 닫힘",
       "closed_label": "해결 · 무시로 닫힌 alert",
       "total_label": "전체 alert 누적",
@@ -153,8 +154,8 @@
       "loading": "✨ AI 인사이트를 만드는 중입니다 — 새로 만들 때는 잠시 걸립니다.",
       "load_failed": "⚠️ AI Insight 생성 실패 ({status}) — 잠시 후 다시 시도해주세요.",
       "disabled": "AI 인사이트가 설정으로 비활성화되었습니다 (INSIGHT_DISABLED).",
-      "daily_limit": "⏳ 오늘 새로 만들 수 있는 AI 인사이트 {cap}회를 모두 썼습니다 — 내일(UTC 기준) 다시 만들 수 있습니다.",
-      "daily_limit_stale": "오늘 생성 한도({cap}회)에 닿아 마지막으로 만든 인사이트를 보여 줍니다"
+      "daily_limit": "⏳ 오늘 쓸 수 있는 AI 호출 {cap}회를 모두 썼습니다(인사이트와 저장소 진단을 합한 수) — 내일(UTC 기준) 다시 만들 수 있습니다.",
+      "daily_limit_stale": "오늘의 AI 호출 한도({cap}회)에 닿아 마지막으로 만든 인사이트를 보여 줍니다"
     },
     "select_repo_placeholder": "— Repo를 선택하세요 —",
     "score_trend": "점수 트렌드",
@@ -670,7 +671,7 @@
       "api_cost_input_tokens": "input 토큰",
       "api_cost_hint": "호출 {count}건이 남긴 비용의 합 (claude_api_calls) — 재배포해도 유지",
       "cache_dist_title": "📊 Cache 토큰 분포",
-      "cache_dist_hint": "read = 0.1× / creation = 1.25× input rate",
+      "cache_dist_hint": "캐시 읽기는 입력보다 싸고 캐시 쓰기는 비쌉니다. 요율은 모델마다 다릅니다.",
       "merge_title": "🔀 Merge Success",
       "merge_period_label": "최근 {days}일 성공률",
       "merge_attempts_label": "시도 / 성공",
@@ -802,7 +803,8 @@
       "file_feedback_header": "### 파일별 피드백",
       "ai_suggestions_header": "### 개선 제안",
       "issues_header": "### 정적 분석 이슈 (상위 {count}건)",
-      "static_no_dedicated_observer_warning": "> ℹ️ **범용 검사기만 본 언어 포함: {languages}** — 이 배포에서 해당 언어의 전담 분석기가 하나도 실행되지 않아, 다언어 범용 분석기 하나에만 기대었습니다. 그 규칙 밀도는 언어마다 편차가 큽니다 — 여기서의 만점은 \"깨끗함\" 이 아니라 \"거의 검사 안 됨\" 입니다 — AI 리뷰와 수동 검토로 보완하세요."
+      "static_no_dedicated_observer_warning": "> ℹ️ **범용 검사기만 본 언어 포함: {languages}** — 이 배포에서 해당 언어의 전담 분석기가 하나도 실행되지 않아, 다언어 범용 분석기 하나에만 기대었습니다. 그 규칙 밀도는 언어마다 편차가 큽니다 — 여기서의 만점은 \"깨끗함\" 이 아니라 \"거의 검사 안 됨\" 입니다 — AI 리뷰와 수동 검토로 보완하세요.",
+      "static_suppressions_added_notice": "> ℹ️ **검사 억제 표시 {count}줄 추가** — 이 변경은 nosec · noqa · eslint-disable 처럼 검사기를 끄는 주석을 더했습니다. 검사기는 그 줄을 지나치므로 직접 확인해 주세요."
     },
     "github_issue": {
       "title_prefix_low_score": "[SCAManager] Low score commit: {sha} ({score}pt)",
@@ -967,8 +969,8 @@
     "chart_qual_warn": "코드품질 경고",
     "count_items": "{count}건",
     "total_items": "전체 {count}건",
-    "narrative_daily_limit": "오늘 새로 만들 수 있는 AI 진단 {cap}회를 모두 썼습니다 — 내일(UTC 기준) 다시 만들 수 있습니다.",
-    "narrative_daily_limit_stale": "오늘 생성 한도({cap}회)에 닿아 마지막으로 만든 진단을 보여 줍니다"
+    "narrative_daily_limit": "오늘 쓸 수 있는 AI 호출 {cap}회를 모두 썼습니다(인사이트와 저장소 진단을 합한 수) — 내일(UTC 기준) 다시 만들 수 있습니다.",
+    "narrative_daily_limit_stale": "오늘의 AI 호출 한도({cap}회)에 닿아 마지막으로 만든 진단을 보여 줍니다"
   },
   "landing": {
     "page_title": "SCAManager — AI 코드 리뷰 자동화",

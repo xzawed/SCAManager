@@ -211,16 +211,17 @@ def test_purge_expired_deletes_only_expired_rows(db):
     insight_narrative_cache_repo.upsert(
         db, user_id=1, days=7, language="en", response={"s": 1}, ttl_seconds=60, now=now,
     )
-    # 신선 행 (ttl 3600s)
+    # 신선 행 — 보존 기간이 지난 시점에도 유효하다 / still valid at purge time
+    later = now + timedelta(days=insight_narrative_cache_repo.EXPIRED_RETENTION_DAYS, seconds=120)
     insight_narrative_cache_repo.upsert(
-        db, user_id=2, days=7, language="en", response={"s": 2}, ttl_seconds=3600, now=now,
+        db, user_id=2, days=7, language="en", response={"s": 2}, ttl_seconds=3600, now=later,
     )
-    # 120초 후 시점에 purge → 첫 행만 만료
-    deleted = insight_narrative_cache_repo.purge_expired(db, now=now + timedelta(seconds=120))
+    # 보존 기간 뒤 purge → 첫 행만 지운다 / past the retention only the first row goes
+    deleted = insight_narrative_cache_repo.purge_expired(db, now=later)
     assert deleted == 1, "만료 행이 삭제되지 않음 (naive/aware 비교 정합 실패 가능)"
     # 신선 행은 여전히 조회 가능
     assert insight_narrative_cache_repo.get_fresh(
-        db, user_id=2, days=7, now=now + timedelta(seconds=120),
+        db, user_id=2, days=7, now=later,
     ) is not None
 
 

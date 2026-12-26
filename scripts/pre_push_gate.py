@@ -55,6 +55,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 # The body env name is owned by the sole reader; imported by path because this runs standalone.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_claim_review_trace import PR_BODY_ENV  # noqa: E402  # pylint: disable=wrong-import-position
+from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
 
 # CI 워크플로의 `python-version: "X.Y"` 지점 — 로컬↔CI 인터프리터 이원 관측용 (backlog R30).
 # 🔴 기지 한계 (Grok `019fbe61` F2·F3 — 정직 명시): 원시 텍스트 정규식이라 **주석 안의 핀도
@@ -131,7 +132,7 @@ _NOT_COVERED_JOBS = {
     "dependency-audit": "pip-audit — 서비스/네트워크 의존",
     "lint-js-nonvacuous": "lint-js — node + eslint 필요(여기선 검사 범위만)",
     "pg-concurrency": "PG-only job — PostgreSQL 서비스 필요",
-    "test-and-analyze": "tests/integration · 커버리지 — 이 스크립트는 --full 에서도 단위만 돈다",
+    "test-and-analyze": "tests/integration · 커버리지 · skip 집합 대조(--strict-skips) · semgrep 스키마 덤프 — 이 스크립트는 --full 에서도 단위만 돈다",
     "docker-image": "Dockerfile build + analyzer contract — Docker 필요(운영 이미지 빌드 · 분석기 계약 · 출력 오라클)",
     # 🔴 required check 인데 여기선 수집 건수(check_e2e_scope)만 본다 — 템플릿 변경이 4테마
     #    AA 대비 e2e 를 깨뜨린 채 이 게이트가 전건 초록이었다.
@@ -245,6 +246,19 @@ def run_diff_scoped(py: str, base: str, env: dict | None = None) -> list[str]:
     return failures
 
 
+def commit_text_failures(base: str) -> list[str]:
+    """올릴 커밋문에 대화 주소가 있는가 — 커밋문은 게시 전 검사 훅을 거치지 않는다. 못 읽으면 실패다.
+    Whether the commits to push link a Claude conversation; the publish hook never sees commit messages."""
+    proc = subprocess.run(  # nosec B603
+        ["git", "log", "--format=%B", f"{base}..HEAD"], cwd=str(_ROOT), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
+    found = count_kinds(proc.stdout, only=("session-url",)) if proc.returncode == 0 else None
+    print(f"  {'OK  ' if found == {} else 'FAIL'} 커밋문의 대화 주소"
+          + ("" if found == {} else " — 커밋문을 못 읽었다" if found is None else " — 그 줄을 빼고 커밋을 고친다"))
+    return [] if found == {} else ["커밋문의 대화 주소"]
+
+
 _PYLINT_BADGE = re.compile(r"badge/pylint-(\d+\.\d+)%2F10")
 # 배지는 소수 2자리 반올림 표기 — 실점수가 그만큼 낮을 수 있다(ci.yml 과 동일 폭).
 _BADGE_ROUNDING = 0.005
@@ -335,7 +349,7 @@ def main() -> int:
     base = _base_sha(args.base)
     env = pr_env(args.pr_body, args.pr_title, base)
 
-    failures = run_integrity(py, env) + run_diff_scoped(py, base, env)
+    failures = run_integrity(py, env) + run_diff_scoped(py, base, env) + commit_text_failures(base)
     if args.full:
         failures += run_slow(py)
 

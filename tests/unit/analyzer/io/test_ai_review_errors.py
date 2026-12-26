@@ -695,7 +695,7 @@ async def test_duration_ms_reflects_real_elapsed_time():
     import asyncio  # pylint: disable=import-outside-toplevel
 
     async def _slow(*_args, **_kwargs):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)  # 문턱(40ms)보다 타이머 해상도(Windows 약 16ms)만큼 넉넉히
         raise httpx.ConnectError("net")
 
     fake_client = MagicMock()
@@ -704,7 +704,7 @@ async def test_duration_ms_reflects_real_elapsed_time():
          patch("src.analyzer.io.ai_review.log_claude_api_call") as mock_log:
         await review_code("sk-test", "feat: t", [("a.py", "+ x = 1")])
     elapsed = mock_log.call_args.kwargs["duration_ms"]
-    assert elapsed >= 40, f"50ms 지연이 계측에 반영되지 않았다: {elapsed}ms"
+    assert elapsed >= 40, f"100ms 지연이 계측에 반영되지 않았다: {elapsed}ms"
 
 
 async def test_duration_ms_is_logged_even_on_cancellation():
@@ -722,7 +722,7 @@ async def test_duration_ms_is_logged_even_on_cancellation():
     import pytest as _pytest  # pylint: disable=import-outside-toplevel
 
     async def _slow_cancel(*_args, **_kwargs):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)  # 문턱(40ms)보다 타이머 해상도(Windows 약 16ms)만큼 넉넉히
         raise asyncio.CancelledError()
 
     fake_client = MagicMock()

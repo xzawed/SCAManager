@@ -26,7 +26,7 @@ PR 제목·본문·PR 범위 커밋 메시지에 **seal 주장**(봉인·fail-cl
 1. **위조** — 저자가 Grok 을 돌리지 않고 섹션만 손으로 채우는 것. 실행 여부·판정의 진위는
    정적으로 검증 불가하다.
 2. **주장의 의미적 진실** — HOLDS 라 적힌 판정이 실제로 참인지. (저장소는 이미 "fail-open 은
-   semantic 이라 완전 자동 탐지 불가" 를 `AGENTS.md` 에 확정해 두었다.)
+   semantic 이라 완전 자동 탐지 불가" 로 확정해 두었다.)
 3. **우회 어휘** — "강화했다 · 틈을 막았다" 처럼 트리거 어휘를 피한 표현.
 4. **PR 밖 주장** — 대화에서만 한 주장은 이 표면에 오지 않는다.
 
@@ -315,7 +315,7 @@ _GUARD_SURFACES = (
 
 # 🔴 **디렉토리 열거만으로는 부족하다** (Grok claim-review `019fe089` 적발 — 실측 반례).
 #    `tools/check_new_guard.py` 처럼 목록 **밖**에 가드를 새로 만들면 위 접두사에 안 걸린다.
-#    AGENTS.md 가 기록하듯 이 리포의 최다 observer-lie 표면은 **test-as-guard** 이고,
+#    이 리포의 최다 observer-lie 표면은 **test-as-guard** 이고,
 #    그것은 어느 디렉토리에나 생길 수 있다. 그래서 **이름 규칙**을 함께 본다.
 # Directory prefixes alone miss a guard authored outside the list; match by filename too.
 _GUARD_FILENAME = re.compile(r"(?:^|/)(?:check_\w+|test_[a-z0-9_]*guard[a-z0-9_]*)\.py$")
@@ -332,7 +332,7 @@ def guard_surfaces(paths: list[str] | None) -> list[str]:
     🔴 **정직 기준 — 이 판정은 완전하지 않다**: allowlist + 이름 규칙 둘 다 열거이므로,
     둘 다 피해 가는 새 가드(예: `tests/unit/gate/test_foo.py` 에 심은 test-as-guard)는
     잡지 못한다. 이 축을 완전하게 만들려면 *"이 변경이 가드인가"* 를 의미적으로 판정해야
-    하는데 그건 정적으로 불가하다(AGENTS.md §정적 탐지의 천장). 잔여는 backlog 에 등재한다.
+    하는데 그건 정적으로 불가하다. 잔여는 backlog 에 등재한다.
     """
     if not paths:
         return []

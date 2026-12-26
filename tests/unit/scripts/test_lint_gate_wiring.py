@@ -26,7 +26,7 @@ from pathlib import Path
 
 import yaml
 
-from scripts.check_memory_refs import normalize, resolve_memory_dir
+from scripts.check_memory_refs import main_checkout, normalize, resolve_memory_dir
 
 _ROOT = Path(__file__).resolve().parents[3]
 _CI = _ROOT / ".github" / "workflows" / "ci.yml"
@@ -37,7 +37,8 @@ _MAKEFILE = _ROOT / "Makefile"
 #   누적됐고 그중 하나는 CLAUDE.md 가 자기 정책 근거로 인용하는 메모리였다.
 #   가드와 동일한 유도 로직을 재사용해 drift 를 한 곳으로 모은다.
 # The old hardcoded slug made this skip on every machine; reuse the guard's own resolution.
-_MEMORY = resolve_memory_dir(_ROOT)
+# 메모리는 주 체크아웃의 슬러그에 있다 — 작업은 워크트리에서 한다 / work happens in worktrees; the memory is the main checkout's
+_MEMORY = resolve_memory_dir(main_checkout(_ROOT))
 
 # 🔴 모듈 레벨로 뺀 이유 (2026-07-31): 아래 dangling 스캔은 **리포 상태** 단언이라 탐지기가
 #   좁아져도 잡을 대상이 없으면 그대로 초록이다 — 실측으로 확인했다(패턴을 하이픈 전용으로

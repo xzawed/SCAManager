@@ -85,7 +85,7 @@ def test_dashboard_overview_renders_korean_kpi_titles():
     assert "보안 이슈 (HIGH)" in out
     assert "활성 리포" in out
     assert "자동 머지 성공률 (PR 기준)" in out
-    assert "이번 달 AI 비용" in out
+    assert "최근 30일 AI 비용" in out
     assert "$0.0123" in out
     assert "vs 직전 30일" in out
     # Section
@@ -93,6 +93,7 @@ def test_dashboard_overview_renders_korean_kpi_titles():
     assert "자주 발생 이슈 (최근 7일)" in out
     # Nav
     assert ">📊 개요</a>" in out
+    assert ">📋 저장소</a>" in out
     assert ">💬 인사이트</a>" in out
     assert ">🛡️ 보안</a>" in out
     assert ">📈 사용량</a>" in out
@@ -153,7 +154,8 @@ def test_dashboard_overview_renders_japanese_kpi_titles():
     assert "セキュリティ問題 (HIGH)" in out
     assert "アクティブなリポ" in out
     assert "自動マージ成功率 (PR基準)" in out
-    assert "今月のAIコスト" in out
+    assert "直近30日のAIコスト" in out
+    assert ">📋 リポジトリ</a>" in out
     assert "$0.0123" in out
     assert "スコアトレンド (30日)" in out
     assert "頻発する問題 (最近 30 日)" in out

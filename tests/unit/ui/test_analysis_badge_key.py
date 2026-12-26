@@ -198,7 +198,7 @@ def test_an_undefined_key_is_never_written_to_the_state_map():
     등록에 성공하면 **모든 AI 행이 배지 하나를 공유**한다(Grok 01a042e5 Q3).
     """
     body = _TEMPLATE.read_text(encoding="utf-8")
-    assert re.search(r"if \(_currentItem\.key\)\s*stateMap\[_currentItem\.key\]", body), (
+    assert re.search(r"if \(item\.key\)\s*stateMap\[item\.key\]", body), (
         "키가 없을 때도 stateMap 에 쓴다"
     )
 

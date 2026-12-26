@@ -122,7 +122,7 @@ def _seed_merge_row(session, *, pr, status, updated_at):
 
 @_requires_postgres
 def test_purge_expired_deletes_only_past_rows_on_postgres():
-    """purge_expired: `expires_at < now` 만 삭제, fresh 보존 (naive/aware 정합, PG)."""
+    """purge_expired: 보존 기간이 지난 만료 행만 삭제, fresh 보존 (naive/aware 정합, PG)."""
     from src.models.insight_narrative_cache import (  # pylint: disable=import-outside-toplevel
         InsightNarrativeCache,
     )
@@ -131,7 +131,7 @@ def test_purge_expired_deletes_only_past_rows_on_postgres():
     session = _fresh_session()
     try:
         uid = _seed_user(session)
-        expired = _seed_cache(session, uid, days=7, expires_at=_NAIVE_NOW - timedelta(hours=1))
+        expired = _seed_cache(session, uid, days=7, expires_at=_NAIVE_NOW - timedelta(days=insight_narrative_cache_repo.EXPIRED_RETENTION_DAYS, hours=1))
         fresh = _seed_cache(session, uid, days=30, expires_at=_NAIVE_NOW + timedelta(hours=1))
 
         deleted = insight_narrative_cache_repo.purge_expired(session, now=_NOW)  # aware now
@@ -185,7 +185,7 @@ def test_purge_correct_under_non_utc_session_timezone():
     try:
         session.execute(text("SET TimeZone = 'America/New_York'"))
         uid = _seed_user(session)
-        expired = _seed_cache(session, uid, days=7, expires_at=_NAIVE_NOW - timedelta(hours=1))
+        expired = _seed_cache(session, uid, days=7, expires_at=_NAIVE_NOW - timedelta(days=insight_narrative_cache_repo.EXPIRED_RETENTION_DAYS, hours=1))
         fresh = _seed_cache(session, uid, days=30, expires_at=_NAIVE_NOW + timedelta(hours=1))
 
         deleted = insight_narrative_cache_repo.purge_expired(session, now=_NOW)

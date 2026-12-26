@@ -66,12 +66,20 @@ def after_merge_notes(files: list[str], pull: str = _PULL) -> list[str]:
     return []
 
 
-def advice(branch: str, differing: list[str]) -> list[str]:
+def advice(branch: str, differing: list[str], worktree: bool = False) -> list[str]:
     """알릴 줄 목록 — 비면 조용하다. branch 는 `git rev-parse --abbrev-ref HEAD` 값(분리되면 «HEAD»).
 
     다른 파일이 있으면 상태 한 줄 + 머지 관문과 같은 파일별 안내다 — 일괄 «재시작» 은 잰 적 없는 모형이었다(P2-60).
     State lines, then the same per-file notes the merge gate prints; no blanket restart.
     """
+    if worktree:
+        # 세션의 훅은 연 폴더의 파일로 돈다 — 워크트리는 main 으로 바꿀 수 없으니(주 체크아웃이 잡고 있다) 합치거나 옮긴다
+        # Hooks run from the folder the session opened; a worktree cannot switch to main, so merge or reopen.
+        lines = ["세션을 워크트리에서 열었다 — 리포 훅 · 설정은 이 워크트리의 파일로 돈다(주 체크아웃에서 열면 main 의 것으로 돈다)"]
+        if differing:
+            lines.append(f"🔴 이 워크트리의 훅 ≠ {_BASE_REF} 의 훅 — {len(differing)} 파일이 다르다(예: {', '.join(differing[:3])}). "
+                         f"이 브랜치가 고친 것이 아니면 `git merge {_BASE_REF}` 로 맞춘다")
+        return lines
     lines = []
     if branch != "main":
         where = "분리된 HEAD" if branch == "HEAD" else branch
@@ -105,6 +113,12 @@ def _inside_repo(root: str) -> bool:
     return any((d / ".git").exists() for d in (here, *here.parents))
 
 
+def _in_linked_worktree(root: str) -> bool:
+    """연결된 워크트리 안인가 — 거기서는 가장 가까운 `.git` 이 폴더가 아니라 파일이다. / Its nearest .git is a file."""
+    here = Path(root).resolve()
+    return next(((d / ".git").is_file() for d in (here, *here.parents) if (d / ".git").exists()), False)
+
+
 def _has_base(root: str) -> bool:
     """비교 기준 origin/main 이 있는가 — 0 = 있다 · 1 = 없다(원격 없음 · fetch 전, 정상) · 그 밖 = git 의 거부(못 쟀다 → exit 2)."""
     probe = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", _BASE_REF],  # nosec B603 B607
@@ -123,7 +137,7 @@ def main() -> int:
             return 0  # 저장소가 아니거나 비교 기준이 없다(원격 없음 · fetch 전) / nothing to compare against
         branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
         differing = [p for p in _git(root, "diff", "--name-only", _BASE_REF, "--", *SURFACE).splitlines() if p.strip()]
-        for line in advice(branch, differing):
+        for line in advice(branch, differing, worktree=_in_linked_worktree(root)):
             print(line)
     except (SystemExit, subprocess.SubprocessError, OSError):
         # 🔴 못 재면 조용히 넘기지 않고 알린다 — git 실패 · 시간 초과 · git 을 못 부름 · 작업 디렉터리가 사라짐
