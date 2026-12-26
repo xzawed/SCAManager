@@ -15,6 +15,10 @@ from src.i18n.loader import get_text
 # i18n key prefix — reuse github_pr_comment keys to avoid duplicating copy.
 _KEY_PREFIX = "notifier.github_pr_comment"
 
+# 안내일 뿐 신뢰도 사유가 아닌 코드 — 기계 채널의 신뢰도 값에 넣지 않는다.
+# A notice, not a reliability reason; kept out of the machine channels' reliability fields.
+_SUPPRESSIONS_CODE = "suppressions_added"
+
 
 def unreliable_score_warning_lines(
     result: dict | None,
@@ -79,6 +83,12 @@ def unreliable_score_warning_lines(
         ))
         codes.append("static_no_dedicated_observer")
 
+    # 점수를 못 믿을 까닭이 아니라 «직접 볼 줄» 의 안내다. / Not a reliability reason; it points at lines to look at.
+    suppressions = result.get("static_suppressions_added") or 0
+    if suppressions:
+        raw.append(get_text(f"{_KEY_PREFIX}.static_suppressions_added_notice", language, count=suppressions))
+        codes.append(_SUPPRESSIONS_CODE)
+
     if not raw:
         return []
 
@@ -99,7 +109,9 @@ def _format_line(line: str, flavor: str) -> str:
         return line
     plain = line.lstrip("> ").strip().replace("**", "")
     if flavor == "html":
-        return f"⚠️ {escape(plain.lstrip('⚠️').strip())}"
+        # 안내(ℹ️)는 자기 아이콘을 그대로 둔다 — 경고 아이콘을 덧붙이면 둘이 겹친다.
+        # A notice keeps its own ℹ️; prefixing the warning sign would show both.
+        return escape(plain) if plain.startswith("ℹ️") else f"⚠️ {escape(plain.lstrip('⚠️').strip())}"
     # plain / slack
     return plain
 
@@ -108,7 +120,7 @@ def reliability_payload(result: dict | None) -> dict:
     """기계 채널(n8n/webhook)용 구조화 신뢰도 필드.
     Structured reliability fields for machine channels (n8n/webhook).
     """
-    codes = unreliable_score_warning_lines(result, "en", flavor="codes")
+    codes = [c for c in unreliable_score_warning_lines(result, "en", flavor="codes") if c != _SUPPRESSIONS_CODE]
     return {
         "score_unreliable": bool(codes),
         "reliability_reasons": codes,

@@ -29,6 +29,7 @@
   하나도 안 돎(범용 semgrep 만 · 전담이 `src/analyzer/pure/registry.py::class FileNotReadable` 을 올림). 같은 계약 — 차단하지 않고 가시화만. 새 분석기가 범용이면
   클래스에 선언한다(`src/analyzer/io/tools/semgrep.py::is_generic = True`). 프로토콜 속성으로는
   선언하지 않는다 — `runtime_checkable` 이 인스턴스에 요구해 미선언 어댑터가 전부 떨어진다(실측 3건 red).
+- `static_suppressions_added`(`src/analyzer/pure/suppressions.py::def count_added_suppressions`) — 더해진 검사 억제 주석의 줄 수. 알림에만 보인다(점수 · 게이트 · 신뢰도는 읽지 않는다).
 - 신뢰도 판정 = `src/scorer/reliability.py` — `should_null_persist_score`(AI 실패만 컬럼 NULL) / `score_is_unreliable`(그 외는 집계만 제외 — 못 읽은 언어는 전담 분석기가 읽은 파일이 하나도 없을 때만).
 
 ## 분석기 추가

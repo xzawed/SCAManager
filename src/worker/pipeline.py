@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from src.database import WorkerSessionLocal as SessionLocal
 from src.config import settings
 from src.constants import PIPELINE_MAX_CONCURRENCY
+from src.analyzer.pure.suppressions import count_added_suppressions
 from src.shared.log_safety import sanitize_for_log
 from src.shared.stage_metrics import stage_timer
 from src.shared.time_utils import now_naive_utc
@@ -61,6 +62,8 @@ class _AnalysisSaveParams:  # pylint: disable=too-many-instance-attributes
     # 정적분석 타임아웃 등 불완전 분석 여부 — True 시 result 에 마커 + auto-merge 차단
     # Static analysis incomplete (e.g. timeout) — when True, marks result + blocks auto-merge
     static_incomplete: bool = False
+    # 이 변경이 더한 검사 억제 표시의 줄 수 — 알림에만 쓴다 / check-suppression lines this change adds; notices only
+    suppressions_added: int = 0
     # PR 의 대상 브랜치가 바뀌어 다시 하는 분석인가 / reanalysis because the PR's base branch changed
     base_changed: bool = False
     # 분석을 시작할 때 PR 의 대상 브랜치 — 머지는 이것과 지금 대상을 견준다
@@ -807,6 +810,7 @@ async def _save_and_gate(db: Session, params: _AnalysisSaveParams):
     # auto-merge; also persisted on the Analysis row for observability.
     if params.static_incomplete:
         result_dict["static_analysis_incomplete"] = True
+    result_dict["static_suppressions_added"] = params.suppressions_added
     if params.pr_base_ref:
         result_dict["pr_base_ref"] = params.pr_base_ref
     ai = params.ai_review
@@ -1277,6 +1281,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     score_result=score_result,
                     author_login=_extract_author_login(event, data),
                     static_incomplete=static_timed_out,
+                    suppressions_added=count_added_suppressions(files),
                     base_changed=base_changed,
                     pr_base_ref=((data.get("pull_request") or {}).get("base") or {}).get("ref"),
                 )
