@@ -17,7 +17,7 @@ from src.shared.log_safety import sanitize_for_log
 from src.shared.stage_metrics import stage_timer
 from src.shared.time_utils import now_naive_utc
 from src.github_client.diff import get_pr_files, get_push_files, ChangedFile
-from src.analyzer.io.static import analyze_file, semgrep_batch, StaticAnalysisResult
+from src.analyzer.io.static import analyze_file, StaticAnalysisResult, tool_batches
 from src.analyzer.io.static_provenance import ensure_probed, invoked_tools, static_provenance
 from src.analyzer.io.ai_review import review_code
 from src.scorer.calculator import calculate_score
@@ -277,7 +277,7 @@ def _extract_pr_head_ref(event: str, data: dict) -> str | None:
 
 
 async def _run_static_analysis(
-    files: list[ChangedFile], repo_config: object | None = None, batch: object | None = None
+    files: list[ChangedFile], repo_config: object | None = None, batches: dict | None = None
 ) -> list[StaticAnalysisResult]:
     """Run registered analyzers on the given changed files in one worker thread.
 
@@ -290,7 +290,7 @@ async def _run_static_analysis(
     repo_config: RepoConfig instance — used for disabled_tools filtering.
     """
     return await asyncio.to_thread(
-        lambda: [analyze_file(f.filename, f.content, repo_config=repo_config, batch=batch) for f in files]
+        lambda: [analyze_file(f.filename, f.content, repo_config=repo_config, batches=batches) for f in files]
     )
 
 
@@ -327,7 +327,7 @@ async def _run_static_with_timeout(
     deadline = loop.time() + PIPELINE_ANALYSIS_TIMEOUT
     # semgrep 은 파일마다 뜨지 않고 이 묶음으로 한 번 돈다 — 첫 파일의 시간에 든다.
     # semgrep runs once for all files through this batch; its cost falls on the first file that needs it.
-    batch = semgrep_batch(files)
+    batches = tool_batches(files)
     for f in files:
         remaining = deadline - loop.time()
         if remaining <= 0:
@@ -340,7 +340,7 @@ async def _run_static_with_timeout(
             break
         try:
             part = await asyncio.wait_for(
-                _run_static_analysis([f], repo_config=repo_config, batch=batch),
+                _run_static_analysis([f], repo_config=repo_config, batches=batches),
                 timeout=remaining,
             )
             results.extend(part)

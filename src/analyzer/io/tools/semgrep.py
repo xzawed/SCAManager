@@ -327,7 +327,7 @@ class _SemgrepAnalyzer:
         Analyze with the vendored rules and return issues; no network (metrics and version check off).
         """
         try:
-            r = ctx.batch.output_for(ctx) if ctx.batch is not None else None
+            r = ctx.batches[self.name].output_for(ctx) if self.name in ctx.batches else None
             if r is None:
                 r = _scan([ctx.tmp_path])
             # 🔴 stdout 이 JSON 이 아니면 semgrep 이 **분석하지 않은** 것이다.

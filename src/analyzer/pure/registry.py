@@ -14,6 +14,7 @@ Usage:
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -59,9 +60,9 @@ class AnalyzeContext:  # pylint: disable=too-many-instance-attributes
     # Tool subprocess-timeout signal — a timed-out tool sets this True; analyze_file promotes it to
     # StaticAnalysisResult.incomplete so unanalyzed code is not auto-merged with an inflated score.
     timed_out: bool = False
-    # 한 분석의 파일들을 한 번에 돌리는 도구가 결과를 나눠 갖는 자리(`src/analyzer/io/tools/semgrep.py::class SemgrepBatch`)
-    # Shared by the files of one analysis for a tool that runs once over all of them; None means run this file alone.
-    batch: Any | None = None
+    # 도구 이름 → 한 분석의 파일들을 한 번에 돌리고 결과를 나눠 주는 묶음(`src/analyzer/io/static.py::def tool_batches`)
+    # Tool name -> the batch that runs once over the files of one analysis; a tool not listed runs on this file alone.
+    batches: Mapping[str, Any] = field(default_factory=dict)
 
 
 class FileNotReadable(Exception):
