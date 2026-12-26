@@ -77,6 +77,11 @@ _PYLINT_STREAM = ("--verbose", "--score=n", "--output-format=no-header",
 # `--verbose` 가 파일마다 보기 시작할 때 찍는 줄 — «경로 (3 of 20)» / printed as pylint starts on each file
 _PYLINT_PROGRESS = re.compile(r"(.+) \(\d+ of \d+\)")
 
+# 임시 파일의 이름(`static.py` 가 붙인다)을 모듈로 가져오는 줄 — 묶음에서는 그 이름이 다른 파일로 풀린다. 넓게 잡는다: 걸리면
+# 따로 돌 뿐이다. / Imports of our own temp-file name, which a batch would resolve to another file; over-matching only
+# means running alone.
+_IMPORTS_TEMP_NAME = re.compile(r"(?:\b(?:import|from)|,|\\)\s*analyze\b")
+
 
 def _finished_files(output: str, targets: Collection[str], ended: bool) -> dict[str, list[dict]]:
     """묶음 출력에서 끝까지 본 파일과 그 결과 — 깨끗한 파일도 빈 목록으로 든다. 여기 없는 파일은 안 본 것이다.
@@ -140,7 +145,7 @@ class PylintBatch:  # pylint: disable=too-few-public-methods
     def _grouped(self) -> dict[tuple[str, str], list[AnalyzeContext]]:
         by_rules: dict[str, list[AnalyzeContext]] = defaultdict(list)
         for ctx in self._contexts():
-            if _PylintAnalyzer().supports(ctx):
+            if _PylintAnalyzer().supports(ctx) and not _IMPORTS_TEMP_NAME.search(ctx.content):
                 by_rules[_pylint_disable(ctx)].append(ctx)
         return {
             (ctx.filename, ctx.content): members[i:i + _PYLINT_BATCH_FILES]

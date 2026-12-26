@@ -160,13 +160,28 @@ async def test_a_message_of_several_lines_stays_whole():
     assert _own(results)["b.py"] == ["B = 1\n"]
 
 
+# witness-corpus: 우리가 붙이는 파일 이름과 같은 모듈을 가져오는 여러 꼴 — 묶으면 다른 사용자의 파일로 풀린다(Grok 4af104b1 반례에서 넓힘)
+_IMPORTS_OUR_NAME = ["import analyze\n", "from analyze import VALUE\n", "import os, analyze as a\n", "import os, \\\n    analyze\n",
+                     "def f():\n    import\tanalyze.core\n"]
+
+
+@pytest.mark.usefixtures("only_pylint")
+@pytest.mark.parametrize("source", _IMPORTS_OUR_NAME)
+async def test_a_file_that_imports_our_temp_name_runs_alone(source):
+    """🔴 묶음의 파일은 모두 `analyze.py` 다 — `analyze` 를 가져오는 파일을 섞으면 남의 파일을 그 모듈로 읽는다."""
+    fake = _Pylint()
+    await _analyze(fake, [("a.py", "A = 1\n"), ("uses.py", source), ("b.py", "analyzer = 1\n")])
+    assert sorted(len(c) for c in fake.calls) == [1, 2]
+
+
 @pytest.mark.skipif(shutil.which("pylint") is None, reason="pylint 없음")
 async def test_the_real_binary_gives_the_same_issues_either_way(monkeypatch):
     """🔴 진짜 pylint — 한 번에 돌려도 파일마다 돌린 것과 이슈가 같다."""
     monkeypatch.setattr(static, "REGISTRY", [a for a in registry.REGISTRY if a.name == "pylint"])
     files = [
         ("a.py", "import os\n\n\ndef f(x=[]):\n    return x\n"),
-        ("clean.py", "A = 1\n"),
+        ("clean.py", "VALUE = 1\n"),
+        ("uses.py", "import analyze  # pylint: disable=import-self\n\n\ndef f():\n    return analyze.VALUE\n"),
         ("broken.py", "def (:\n"),
         ("dir/a.py", "def g(items):\n    for i in range(len(items)):\n        print(items[i])\n    return undefined_name\n"),
         ("tests/test_a.py", "import os\n\n\ndef test_x(obj):\n    assert obj._hidden\n    eval('1')\n"),
@@ -182,7 +197,7 @@ async def test_the_real_binary_gives_the_same_issues_either_way(monkeypatch):
         return sorted((i.line, i.severity, i.message) for i in result.issues), result.incomplete
     with patch("src.analyzer.io.tools.python.subprocess.run", side_effect=seen):
         together, _ = await _run_static_with_timeout([ChangedFile(n, c, "@@") for n, c in files])
-    assert calls == [4, 2], "묶음이 버려지고 파일마다 돌았다"
+    assert calls == [4, 1, 2], "묶음이 버려지고 파일마다 돌았다"
     alone = [static.analyze_file(n, c) for n, c in files]
     assert {r.filename: shape(r) for r in together} == {r.filename: shape(r) for r in alone}
     assert sum(len(r.issues) for r in alone) >= 5
