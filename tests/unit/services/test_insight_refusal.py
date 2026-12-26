@@ -82,7 +82,7 @@ async def test_dashboard_haiku_refusal_is_answered_by_sonnet():
 async def test_dashboard_insight_deadline_row_keeps_the_timeout_label(monkeypatch):
     # 페이지 기한은 호출부의 것이다 — 기한에 걸린 호출의 행은 예전처럼 TimeoutError 로 하나
     # The page deadline belongs to the caller; the call it cut off still gets one TimeoutError row.
-    monkeypatch.setattr(dashboard_service, "ANTHROPIC_PAGE_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(dashboard_service, "ANTHROPIC_PAGE_DEADLINE_SECONDS", 0.1)
 
     async def _hang(**_kwargs):
         await asyncio.Event().wait()

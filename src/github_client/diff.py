@@ -68,12 +68,33 @@ def get_pr_filenames(github_token: str, repo_name: str, pr_number: int) -> list[
     return [f.filename for f in pr.get_files()]
 
 
+class CommitNotFoundError(Exception):
+    """push 의 커밋이 GitHub 에 없다 — 강제 push 로 사라진 커밋처럼 / the pushed commit is not on GitHub."""
+
+
+def _is_missing_commit(exc: GithubException) -> bool:
+    """422 가운데 «그런 커밋 없음» 만 — diff 를 못 만들었다는 422 도 있어 상태만으로는 가르지 못한다.
+
+    Only the 422 that says there is no such commit; GitHub also answers 422 when it cannot build a diff.
+    """
+    message = exc.data.get("message") if isinstance(exc.data, dict) else None
+    return exc.status == 422 and str(message or "").startswith("No commit found")
+
+
 def get_push_files(github_token: str, repo_name: str, commit_sha: str) -> list[ChangedFile]:
-    """Fetch all changed files for a given push commit SHA."""
+    """push 커밋의 변경 파일을 모두 가져온다. 커밋이 없으면 `CommitNotFoundError`.
+
+    Fetch all changed files for a push commit; raises `CommitNotFoundError` when it does not exist.
+    """
     g = _make_github_client(github_token)
     repo = g.get_repo(repo_name)
-    commit = repo.get_commit(commit_sha)
-    files = list(commit.files)
+    try:
+        commit = repo.get_commit(commit_sha)
+        files = list(commit.files)
+    except GithubException as exc:
+        if _is_missing_commit(exc):
+            raise CommitNotFoundError(commit_sha) from exc
+        raise
     changed = _collect_changed_files(repo, files, commit_sha)
     return _mark_omitted_patches(changed, files, lambda: commit.stats.total)
 

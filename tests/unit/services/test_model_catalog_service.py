@@ -582,6 +582,35 @@ async def test_settled_probe_failures_survive_restart(world):
     assert (client.messages.calls, world.alerts) == ([], [])
 
 
+async def test_restart_baseline_is_rebuilt_once_the_listing_arrives(world):
+    """🔴 기동 때 목록을 못 읽으면 대체 목록에 없는 판의 기록이 빠진다 — 목록이 오면 기준을 다시 세운다."""
+    newer = _info("claude-haiku-6", "haiku", _d(2026, 11, 20))
+    assert mc.entry_for("claude-haiku-6") is None, "전제 — 대체 목록이 모르는 판이어야 한다"
+    _record(world, "claude-haiku-5-5", hours_ago=3)
+    _record(world, "claude-haiku-6", hours_ago=2)
+    _use(world, _FakeClient(list_error=anthropic.APIConnectionError(request=httpx.Request("GET", "https://x.test"))))
+    await _refresh(world)
+    client = _use(world, _FakeClient(listing=[*_LISTING, newer], plain=[_message()]))
+    await _refresh(world)
+    assert mc.verified_latest("haiku") == "claude-haiku-6"
+    assert (client.messages.calls, world.alerts) == ([], []), "이미 쓰던 판을 다시 시험하고 «새 판» 이라 알렸다"
+
+
+async def test_the_baseline_is_not_rebuilt_while_the_listing_stays_away(world, monkeypatch):
+    """목록이 계속 안 오면 처음 한 번만, 오면 한 번 더 — 갱신마다 되풀이하지 않는다."""
+    built = []
+    real = svc.bootstrap_from_history
+    monkeypatch.setattr(svc, "bootstrap_from_history", lambda db: (built.append(mc.snapshot_source()), real(db)))
+    _record(world, "claude-haiku-5-5")
+    _use(world, _FakeClient(list_error=anthropic.APIConnectionError(request=httpx.Request("GET", "https://x.test"))))
+    await _refresh(world)
+    await _refresh(world)
+    _use(world, _FakeClient(listing=_LISTING))
+    await _refresh(world)
+    await _refresh(world)
+    assert built == ["fallback", "api"]
+
+
 async def test_unrecognised_line_values_are_warned(world, caplog):
     _use(world, _FakeClient(listing=[_info("claude-haiku-5-5", "haiku", _d(2026, 10, 1)),
                                      _info("claude-x-1", "Haiku-Next", _d(2026, 11, 1)),

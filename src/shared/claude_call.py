@@ -23,9 +23,6 @@ from src.shared.claude_metrics import extract_anthropic_usage
 logger = logging.getLogger(__name__)
 
 SERVER_FALLBACK_BETA = "server-side-fallback-2026-07-01"
-# 서버 대체 인자를 400 으로 거부한 시도의 비용 행 라벨 — 그 판은 이 프로세스 동안 대체 없이 부른다.
-# Cost-row label of an attempt that 400'd on the fallback arguments; that model is then called plainly.
-FALLBACKS_REJECTED = "fallbacks_rejected"
 # 서버 대체가 없는 Haiku 의 거절은 검증된 최신 Sonnet 으로 다시(사용자 11-21 «Haiku는 Sonnet으로 대체 수행»).
 # A Haiku refusal (no server fallback) is retried on the verified latest Sonnet (user decision 11-21).
 _REFUSAL_RETRY_FROM = "haiku"
@@ -157,24 +154,29 @@ class _Attempts:
     async def send(self, model: str):
         """한 번 부른다 — 나가 있는 동안은 Unfinished.out 에 남는다 / one call, kept in Unfinished.out while out.
 
-        서버 대체 인자를 400 으로 거부한 판은 그 시도를 적고(fallbacks_rejected) 이 프로세스 동안 대체 없이 부른다 —
-        곧바로 대체 없이 한 번 더. 대체가 붙은 요청 꼴은 오프라인으로 확인할 수 없어 둔 안전판이다.
-        A model that 400s on the fallback arguments gets that attempt written and is called without them for the rest
-        of the process, starting with an immediate plain retry: the shape with fallbacks cannot be checked offline.
+        대체를 붙인 요청이 400 이면 그 시도를 적고 곧바로 대체 없이 한 번 더 — 대체가 붙은 요청 꼴은 오프라인으로 확인할
+        수 없어 둔 안전판이다. 그 재시도가 답을 얻었을 때만 «대체 인자가 까닭» 으로 보고 이 프로세스 동안 대체 없이
+        부른다. 재시도도 실패하면 까닭이 다른 데(지출 한도 · 잘못된 요청) 있는 것이라 대체를 끄지 않는다.
+        A 400 with the fallback arguments is written and retried plainly at once (that shape cannot be checked
+        offline). Only when the plain retry is answered are the arguments to blame, and the model is called without
+        them for the rest of the process; if it fails too (a spend limit, a bad request) they stay on.
         """
+        without_fallbacks_after_400 = False
         if mc.takes_fallbacks(model):
             self._trace.out = (model, time.perf_counter())
             try:
                 response = await send_once(self._client, model, with_fallbacks=True, **self._request)
             except anthropic.BadRequestError:
-                mc.refuse_fallbacks(model)
-                logger.warning("claude model %s rejected the server-fallback arguments — calling it without them "
-                               "for the rest of this process", model)
-                await self.fail(FALLBACKS_REJECTED)
+                without_fallbacks_after_400 = True
+                await self.fail("BadRequestError")
             else:
                 return response, self._take_out()[1]
         self._trace.out = (model, time.perf_counter())
         response = await send_once(self._client, model, **self._request)
+        if without_fallbacks_after_400:
+            mc.refuse_fallbacks(model)
+            logger.warning("claude model %s rejected the server-fallback arguments — calling it without them "
+                           "for the rest of this process", model)
         return response, self._take_out()[1]
 
     def _take_out(self) -> tuple[str, float]:

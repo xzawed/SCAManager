@@ -5,7 +5,7 @@
 `deploy.cronSchedule`)이며 배열을 지원하지 않는다. 실측: SCAManager 서비스 `cronSchedule=null`
 · `nextCronRunAt=null` → weekly/trend/retry/orphan/retention **5종 전부 한 번도 실행 안 됨**.
 결정적 증거 = 20:00 UTC 스윕 3.5시간 경과 후에도 만료 캐시 8건 잔존(`purge_expired` 는
-`expires_at < now` 를 지우므로 실행됐다면 0이어야 함).
+그때 `expires_at < now` 를 지웠으므로 실행됐다면 0이어야 함).
 Incident: `[[deploy.cronJobs]]` is not a Railway config key — silently ignored. All 5 crons had
 never run. Replaced with an in-app scheduler so wiring is asserted by tests, not invisible config.
 

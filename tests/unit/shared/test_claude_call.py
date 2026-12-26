@@ -432,8 +432,20 @@ async def test_rejected_fallback_arguments_are_dropped_for_the_process(rows):
     first = await _call(client, rows, "claude-sonnet-5")
     second = await _call(client, rows, "claude-sonnet-5")
     assert (len(client.beta.messages.calls), len(client.messages.calls)) == (1, 2)
-    assert _row_view(rows) == [("claude-sonnet-5", "error", "fallbacks_rejected")]
+    assert _row_view(rows) == [("claude-sonnet-5", "error", "BadRequestError")]
     assert (first.model, second.model, first.refused) == ("claude-sonnet-5", "claude-sonnet-5", False)
+
+
+async def test_a_400_that_has_nothing_to_do_with_fallbacks_keeps_them(rows):
+    # 지출 한도 같은 계정 쪽 400 은 대체를 떼도 400 이다 — 그 판의 서버 대체를 끄지 않는다
+    # An account-side 400 (a spend limit) fails without the fallback arguments too, so they stay on.
+    mc.install_snapshot([_entry("claude-sonnet-5", "sonnet", server_fallback=True)], source="api")
+    client = _client(beta=[_status_error(anthropic.BadRequestError, 400)],
+                     plain=[_status_error(anthropic.BadRequestError, 400)])
+    with pytest.raises(anthropic.BadRequestError):
+        await _call(client, rows, "claude-sonnet-5")
+    assert mc.takes_fallbacks("claude-sonnet-5")
+    assert _row_view(rows) == [("claude-sonnet-5", "error", "BadRequestError")] * 2
 
 
 async def test_a_new_model_that_rejects_both_shapes_is_still_a_rejection(rows):
@@ -445,7 +457,7 @@ async def test_a_new_model_that_rejects_both_shapes_is_still_a_rejection(rows):
                      plain=[_status_error(anthropic.BadRequestError, 400), _message(model="claude-sonnet-5")])
     outcome = await _call(client, rows, "auto:sonnet")
     assert outcome.model == "claude-sonnet-5" and mc.is_failed("claude-sonnet-5-5")
-    assert _row_view(rows) == [("claude-sonnet-5-5", "error", "fallbacks_rejected"),
+    assert _row_view(rows) == [("claude-sonnet-5-5", "error", "BadRequestError"),
                                ("claude-sonnet-5-5", "error", "model_rejected")]
 
 
