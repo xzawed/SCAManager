@@ -43,7 +43,7 @@ from src.models.merge_attempt import MergeAttempt
 from src.models.repository import Repository
 from src.scorer.calculator import calculate_grade
 from src.scorer.reliability import score_is_unreliable
-from src.shared.anthropic_caching import first_text_block, build_cached_system_param
+from src.shared.anthropic_caching import last_text_block, build_cached_system_param
 from src.shared.claude_metrics import (
     ANTHROPIC_PAGE_DEADLINE_SECONDS, ANTHROPIC_RETRY_AFTER_CAP_PAGE_SECONDS, aclose_anthropic_client,
     extract_anthropic_usage, log_claude_api_call, new_async_anthropic, release_session_before_claude,
@@ -834,9 +834,9 @@ def _recorded_insight_status(recorded: str) -> str:
     return recorded if recorded in ("api_error", "parse_error") else "api_error"
 
 
-# 서술 출력 상한 — 리포 서술과 같은 1500. 상한 경고·기록이 이 값을 싣는다 (#1702).
-# Narrative output cap, same as the repo narrative; the cap warning and record carry this value.
-_INSIGHT_MAX_TOKENS = 1500
+# 서술 출력 상한 — 상한 경고 · 기록이 이 값을 싣는다 (#1702)
+# Narrative output cap; the cap warning and record carry this value.
+_INSIGHT_MAX_TOKENS = constants.INSIGHT_MAX_TOKENS
 
 
 def _is_card_payload(candidate: str) -> bool:
@@ -946,7 +946,7 @@ async def _call_insight_claude_api(
                 # Schema-enforced shape; the non-dict/null guards below stay for truncation/failure.
                 schema=_INSIGHT_RESPONSE_SCHEMA,
                 messages=[{"role": "user", "content": user_prompt}],
-                record=record, unfinished=unfinished, effort=settings.claude_call_effort,
+                record=record, unfinished=unfinished, effort=constants.INSIGHT_EFFORT,
             )
         response = outcome.response
         duration_ms = (time.perf_counter() - outcome.started) * 1000
@@ -969,7 +969,7 @@ async def _call_insight_claude_api(
         # Cap detection reads stop_reason only. A closed 4-card body is kept with a warning; an
         # unreadable one logs max_tokens and the returned text still becomes the existing parse_error.
         at_cap = getattr(response, "stop_reason", None) == "max_tokens"
-        text = _insight_text_at_cap(response) if at_cap else first_text_block(response)
+        text = _insight_text_at_cap(response) if at_cap else last_text_block(response)
         if at_cap and _parse_insight_cards(text, quiet=True) is None:
             logger.warning(
                 "insight_narrative truncated at max_tokens=%d (output_tokens=%d)",
@@ -1032,11 +1032,11 @@ _INSIGHT_RESPONSE_SCHEMA: dict = {
 
 def _insight_text_at_cap(response: object) -> str:
     """상한에서 멈춘 응답의 text — text 블록이 없으면 `""`(못 읽는 본문 → 잘림)다 (#1702).
-    상한이 아니면 이 함수를 쓰지 않는다 — `first_text_block` 의 ValueError 가 기존 api_error 경로로 간다.
+    상한이 아니면 이 함수를 쓰지 않는다 — `last_text_block` 의 ValueError 가 기존 api_error 경로로 간다.
     Text of a response stopped at the cap; no text block means an unreadable body (truncation).
     """
     try:
-        return first_text_block(response)
+        return last_text_block(response)
     except ValueError:
         return ""
 

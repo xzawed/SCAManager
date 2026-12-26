@@ -79,7 +79,7 @@ class _ReviewModelOptions(HTMLParser):
             self.options[-1][2] += data.strip()
 
 
-def _render(review_model, lang="ko"):
+def _settings_page(review_model, lang="ko") -> str:
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = MagicMock(
         id=1, full_name=_REPO, user_id=1)
@@ -90,8 +90,12 @@ def _render(review_model, lang="ko"):
                new_callable=AsyncMock, return_value=False):
         r = TestClient(app).get("/repos/owner%2Frepo/settings", headers={"Accept-Language": lang})
     assert r.status_code == 200
+    return r.text
+
+
+def _render(review_model, lang="ko"):
     parser = _ReviewModelOptions()
-    parser.feed(r.text)
+    parser.feed(_settings_page(review_model, lang))
     assert parser.options, "review_model 선택지를 하나도 못 찾았다 — 이 시험은 아무것도 재지 못했다"
     return parser.options
 
@@ -324,3 +328,18 @@ def test_the_global_default_effort_line_names_the_level(lang):
     options = _render_effort(None, lang)
     name = get_text(f"settings.effort_level_{app_settings.claude_call_effort}", lang)
     assert options[0][0] == "" and name in options[0][2], options[0]
+
+
+@pytest.mark.parametrize("lang, hint", [
+    ("ko", "«전역 기본값 사용» 은 최신 Sonnet — 지금 Claude claude-sonnet-5-5 입니다"),
+    ("en", "«Use global default» means Latest Sonnet — now Claude claude-sonnet-5-5."),
+    ("ja", "「グローバルデフォルトを使用」は 最新 Sonnet — 現在 Claude claude-sonnet-5-5 です"),
+])
+def test_the_hint_names_the_model_a_following_default_runs_now(monkeypatch, lang, hint):
+    """전역 기본값이 계열이면 저장값(`auto:sonnet`)이 아니라 지금 부르는 판을 화면에 적는다 · 고정 판이면 id 그대로."""
+    _loaded_listing()
+    monkeypatch.setattr("src.ui.routes.settings.app_settings.claude_review_model", "auto:sonnet")
+    page = _settings_page(None, lang)
+    assert hint in page and "auto:sonnet 입니다" not in page
+    monkeypatch.setattr("src.ui.routes.settings.app_settings.claude_review_model", "claude-opus-5")
+    assert "claude-opus-5" in _settings_page(None, lang).split('name="review_effort"')[0].rsplit("field-hint", 1)[1]

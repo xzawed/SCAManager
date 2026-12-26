@@ -20,7 +20,7 @@ from src.models.claude_api_call import ClaudeApiCall
 from src.models.insight_narrative_cache import InsightNarrativeCache
 from src.models.repository import Repository
 from src.models.user import User
-from src.services import repo_insight_service
+from src.services import dashboard_service, repo_insight_service
 from src.shared import model_catalog as mc
 
 _TABLE_MODELS = (Analysis, ClaudeApiCall, InsightNarrativeCache, Repository, User)
@@ -82,3 +82,30 @@ async def test_repo_insight_calls_resolved_model(db, owner):
     assert out["status"] == "success"
     assert client.messages.create.await_args.kwargs["model"] == "claude-haiku-5-5"
     assert cost_row.call_args.kwargs["model"] == "claude-haiku-5-5"
+
+
+async def test_both_insights_ask_for_low_effort_with_room_for_thinking(db, owner, monkeypatch):
+    """🔴 인사이트는 리뷰용 effort(high)를 쓰지 않는다 — 생각 토큰도 출력 상한에 들어 카드가 잘린다(#1940 P2-73).
+
+    Insights never use the review effort: thinking counts against the output cap and would cut the cards.
+    """
+    user_id, repo_id = owner
+    mc.set_verified("haiku", "claude-haiku-5-5")
+    monkeypatch.setattr(dashboard_service.settings, "claude_call_effort", "high")
+    monkeypatch.setattr(dashboard_service.settings, "claude_insight_model", "auto:haiku")
+    monkeypatch.setattr(dashboard_service.settings, "anthropic_api_key", "sk-ant-test")
+    response = MagicMock(content=[MagicMock(type="text", text=json.dumps({"text": "진단"}))], stop_reason="end_turn",
+                         usage=MagicMock(input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
+                                         cache_creation_input_tokens=0, iterations=None))
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=response)
+    with patch.object(repo_insight_service, "new_async_anthropic", MagicMock(return_value=client)), \
+         patch.object(repo_insight_service, "aclose_anthropic_client", AsyncMock()), \
+         patch.object(repo_insight_service, "log_claude_api_call", MagicMock()), \
+         patch.object(dashboard_service, "log_claude_api_call", MagicMock()):
+        await repo_insight_service.repo_insight_narrative(
+            db, repo_id, 30, repo_full_name="resolver/r", kpi=_KPI, recurring=[], user_id=user_id, language="en")
+        await dashboard_service._call_insight_claude_api(client, "auto:haiku", "prompt", user_id=user_id)
+    sent = [(c.kwargs["output_config"]["effort"], c.kwargs["max_tokens"])
+            for c in client.messages.create.await_args_list]
+    assert sent == [("low", 4096), ("low", 4096)]

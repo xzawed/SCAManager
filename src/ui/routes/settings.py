@@ -244,6 +244,20 @@ def _model_selector(stored: str | None) -> dict:
     }
 
 
+def _default_model_name(locale: str) -> str:
+    """«전역 기본값» 이 가리키는 모델의 화면 이름 — 계열이면 지금 부르는 판까지, 고정 판이면 id 그대로.
+
+    What the global default runs, in words: a line with the model it runs now, or a pinned id as is.
+    """
+    default = app_settings.claude_review_model
+    choice = mc.parse_model_value(default)
+    if choice.kind != "auto":
+        return default
+    auto, _pinned = mc.catalog_choices()
+    current = next(c for c in auto if c.line == choice.line)
+    return get_text("settings.model_auto_option", locale, line=current.line.capitalize(), name=current.current_name)
+
+
 def _detect_initial_mode(config: RepoConfigData, railway_api_token_set: bool) -> str:
     """단순 모드 노출 5개 핵심 필드 외에 사용자가 한 번이라도 비-기본값으로 저장한 흔적이 있으면 'advanced' 반환.
     Return 'advanced' when any non-simple-mode field carries a non-default value.
@@ -356,7 +370,7 @@ async def repo_settings(  # pylint: disable=too-many-positional-arguments,too-ma
         "initial_mode": initial_mode,
         "locale": get_locale(request),
         "model_selector": _model_selector(config.review_model),
-        "default_review_model": app_settings.claude_review_model,
+        "default_review_model": _default_model_name(get_locale(request)),
         "default_review_effort": app_settings.claude_call_effort,
     })
 

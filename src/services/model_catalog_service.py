@@ -31,7 +31,7 @@ from src.notifier.telegram import telegram_post_message
 from src.repositories import claude_api_cost_repo
 from src.shared import claude_call as cc
 from src.shared import model_catalog as mc
-from src.shared.anthropic_caching import first_text_block
+from src.shared.anthropic_caching import last_text_block
 from src.shared.claude_metrics import (
     ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS,
     is_estimated_rate,
@@ -339,8 +339,11 @@ def _judge(response) -> str:
         return "refusal"
     if stop_reason == "max_tokens":
         return "truncated"
+    if stop_reason == cc.SCHEMA_MISS:
+        # 드물게 나는 일이라 판의 탓으로 굳히지 않는다 — 다음 주기에 다시 / rare, so never settled: retried next cycle
+        return f"transient:{cc.SCHEMA_MISS}"
     try:
-        payload = json.loads(first_text_block(response))
+        payload = json.loads(last_text_block(response))
     except ValueError:
         return "bad_output"
     return "ok" if payload == {"ok": True} else "bad_output"

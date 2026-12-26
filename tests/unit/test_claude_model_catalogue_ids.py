@@ -9,7 +9,7 @@
 ## 이 파일이 잠그는 것
 
 1. 카탈로그 id 에 날짜 접미사(`-YYYYMMDD`)가 없다.
-2. 설정의 기본 리뷰 · 인사이트 모델이 카탈로그 id 다 — 한 모델 한 이름.
+2. 설정의 기본 리뷰 · 인사이트 모델(`auto:<계열>`)이 목록을 못 받았을 때 부르는 판이 카탈로그 id 다 — 한 모델 한 이름.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import pytest
 
 from src.config import Settings
 from src.constants import CLAUDE_MODELS
+from src.shared import model_catalog as mc
 
 _DATED = re.compile(r"-\d{8}$")
 
@@ -49,6 +50,6 @@ def test_catalogue_ids_are_aliases():
 
 @pytest.mark.parametrize("field", ["claude_review_model", "claude_insight_model"])
 def test_the_default_models_are_catalogue_ids(field):
-    """🔴 설정 기본값이 카탈로그와 같은 이름이다 — 다르면 셀렉터 · 비용 · 기록이 한 모델을 두 이름으로 다룬다."""
-    default = Settings.model_fields[field].default
+    """🔴 기본 계열이 처음 부르는 판이 카탈로그와 같은 이름이다 — 다르면 셀렉터 · 비용 · 기록이 한 모델을 두 이름으로 다룬다."""
+    default = mc.resolve_model(None, default_value=Settings.model_fields[field].default)
     assert default in {m["id"] for m in CLAUDE_MODELS}, f"{field} 기본값 {default!r} 가 카탈로그 id 가 아니다"

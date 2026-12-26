@@ -28,7 +28,7 @@ from src.constants import (
     AI_DEFAULT_COMMIT_RAW, AI_DEFAULT_DIRECTION_RAW, AI_DEFAULT_TEST_RAW,
     AI_RAW_COMMIT_MAX, AI_RAW_DIRECTION_MAX, AI_RAW_TEST_MAX,
 )
-from src.shared.anthropic_caching import first_text_block, build_cached_system_param
+from src.shared.anthropic_caching import last_text_block, build_cached_system_param
 from src.shared.claude_call import CallOutcome, Unfinished, create_json_message, record_response
 from src.shared.claude_metrics import (
     ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS, aclose_anthropic_client, extract_anthropic_usage,
@@ -268,7 +268,7 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
             return _default_result("api_error", error_derived_cause=REFUSED_CAUSE)
         input_tokens, output_tokens = extract_anthropic_usage(response)
         # 🔴 파싱이 끝난 **뒤에** success 로 승격한다 — 추출/파싱 실패는 성공이 아니다.
-        result = _parse_response(first_text_block(response))
+        result = _parse_response(last_text_block(response))
         _log["status"] = "success"
         result.detected_languages = languages
         result.input_tokens = input_tokens

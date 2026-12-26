@@ -176,8 +176,8 @@ async def aclose_anthropic_client(client) -> None:
         # line moves (#567 -> #614), so bind the result instead.
         _ = await result
 
-# 판마다 요율 (USD per 1M tokens) — Anthropic 요율(claude-api 참조 2026-11) · 키는 별칭(날짜 접미사 없는 id) (#1905 ②).
-# Per-model rates (USD per 1M tokens), Anthropic pricing as of 2026-11; keys are aliases without a date suffix.
+# 판마다 요율 (USD per 1M tokens) — Anthropic 요율(가격 페이지 2026-12) · 키는 별칭(날짜 접미사 없는 id) (#1905 ②).
+# Per-model rates (USD per 1M tokens), Anthropic pricing as of 2026-12; keys are aliases without a date suffix.
 # 🔴 PARITY GUARD: 이 표가 가격 SSOT 다. 설정 화면 선택지 가격은 이 표를 `headline_rate` 로 읽고(#1905 ③b),
 #   constants.CLAUDE_MODELS 의 가격은 tests/unit/shared/test_pricing_parity.py 가 이 표와 대조한다(정책 4).
 # 🔴 PARITY GUARD: this table is the pricing SSOT; the settings selector reads it via headline_rate.
@@ -212,6 +212,7 @@ _LISTED_RATES: dict[str, ModelRate] = {
     "claude-sonnet-4-5": ModelRate(3.0, 15.0),
     "claude-sonnet-5": ModelRate(2.0, 10.0),
     "claude-sonnet-5-5": ModelRate(2.0, 10.0, cache_read=0.10),
+    "claude-sonnet-5-6": ModelRate(2.0, 10.0, cache_read=0.10),
     "claude-opus-4-5": ModelRate(5.0, 25.0),
     "claude-opus-4-6": ModelRate(5.0, 25.0),
     # Opus 4.8 — 서버 대체가 답할 수 있는 판이라 hop 비용 행이 이 이름으로 온다
@@ -222,6 +223,7 @@ _LISTED_RATES: dict[str, ModelRate] = {
     "claude-opus-4-7": ModelRate(5.0, 25.0),
     "claude-opus-5": ModelRate(5.0, 25.0),
     "claude-opus-5-5": ModelRate(4.0, 20.0, cache_read=0.20),
+    "claude-opus-5-6": ModelRate(4.0, 20.0, cache_read=0.20),
     "claude-fable-5": ModelRate(10.0, 50.0),
     "claude-fable-5-1": ModelRate(10.0, 50.0, cache_read=0.25),
     "claude-fable-5-2": ModelRate(8.0, 40.0, cache_read=0.20),

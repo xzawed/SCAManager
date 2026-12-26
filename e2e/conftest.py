@@ -1853,7 +1853,7 @@ def _seed_fresh_user(db_path: str) -> dict:
         # AI 리뷰가 성공한 첫 분석 — 카테고리 피드백 다섯 칸과 제안·파일 피드백을 함께 낸다.
         # 성공 호출은 리뷰어가 쓴 모델과 토큰을 남긴다(파이프라인이 그 값을 비용 열로 옮긴다).
         FRESH_FIRST_REPO: AiReviewResult(
-            used_model=settings.claude_review_model, input_tokens=3200, output_tokens=1400,
+            used_model="claude-sonnet-5", input_tokens=3200, output_tokens=1400,
             commit_score=14, ai_score=16, test_score=8, summary="e2e: 첫 분석 요약",
             suggestions=[FRESH_SUGGESTION],
             commit_message_feedback="e2e: 커밋 메시지가 바꾼 이유를 말한다",
@@ -1997,7 +1997,7 @@ def _seed_settled_users(db_path: str) -> dict:
             (9312, True, None, "direct_merged", cur_at)]),
     }
     review = AiReviewResult(
-        used_model=settings.claude_review_model, input_tokens=2100, output_tokens=900,
+        used_model="claude-sonnet-5", input_tokens=2100, output_tokens=900,
         commit_score=16, ai_score=17, test_score=8, summary="e2e: PR 리뷰",
         suggestions=["e2e: 실패 경로 시험을 하나 더 두세요"],
         commit_message_feedback="e2e: 이유가 드러난다", code_quality_feedback="e2e: 읽기 쉽다",

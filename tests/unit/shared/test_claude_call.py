@@ -526,3 +526,49 @@ async def test_the_requested_effort_is_fitted_to_what_the_model_takes(rows, requ
     client = _client(plain=[_message(model="claude-sonnet-5")])
     await _call(client, rows, "claude-sonnet-5", effort=requested)
     assert client.messages.calls[0]["output_config"].get("effort") == sent
+
+
+# ── 형식이 어긋난 응답 / responses that miss the schema ──
+
+_MISS = "schema_enforcement_failed"
+
+
+async def test_a_schema_miss_is_written_and_called_once_more(rows):
+    """🔴 형식이 어긋난 응답은 버리고 한 번 더 부른다 — 읽을 수 있는 JSON 조각이 들어 있어도 답으로 쓰지 않는다."""
+    client = _client(plain=[_message(model="claude-sonnet-5", stop_reason=_MISS), _message(model="claude-sonnet-5")])
+    outcome = await _call(client, rows, "claude-sonnet-5")
+    assert (outcome.response.stop_reason, len(client.messages.calls)) == ("end_turn", 2)
+    assert _row_view(rows) == [("claude-sonnet-5", "error", _MISS)]
+    assert rows.rows[0]["output_tokens"] == 5  # 버린 응답도 과금된다 / the dropped response is billed too
+
+
+async def test_two_schema_misses_raise_and_leave_one_row_each(rows):
+    client = _client(plain=[_message(model="claude-sonnet-5", stop_reason=_MISS)] * 2)
+    unfinished = cc.Unfinished()
+    with pytest.raises(cc.SchemaEnforcementError):
+        await _call(client, rows, "claude-sonnet-5", unfinished=unfinished)
+    await unfinished.flush(rows.record, error_type="late")
+    assert _row_view(rows) == [("claude-sonnet-5", "error", _MISS)] * 2
+    assert len(client.messages.calls) == 2
+
+
+async def test_an_error_on_the_second_call_keeps_its_own_row(rows):
+    client = _client(plain=[_message(model="claude-sonnet-5", stop_reason=_MISS),
+                            _status_error(anthropic.RateLimitError, 429)])
+    with pytest.raises(anthropic.RateLimitError):
+        await _call(client, rows, "claude-sonnet-5")
+    assert _row_view(rows) == [("claude-sonnet-5", "error", _MISS), ("claude-sonnet-5", "error", "RateLimitError")]
+
+
+async def test_a_new_model_is_not_failed_when_the_previous_one_only_misses_the_schema(rows):
+    """새 판이 400 이고 앞 판도 형식을 못 맞추면 앞 판이 «답한» 것이 아니다 — 새 판에 실패 표식을 남기지 않는다."""
+    mc.set_verified("sonnet", "claude-sonnet-5")
+    mc.set_verified("sonnet", "claude-sonnet-5-5")
+    client = _client(plain=[_status_error(anthropic.BadRequestError, 400),
+                            _message(model="claude-sonnet-5", stop_reason=_MISS),
+                            _message(model="claude-sonnet-5", stop_reason=_MISS)])
+    with pytest.raises(anthropic.BadRequestError):
+        await _call(client, rows, "auto:sonnet")
+    assert not mc.is_failed("claude-sonnet-5-5")
+    assert sorted(_row_view(rows)) == sorted([("claude-sonnet-5-5", "error", "BadRequestError")]
+                                             + [("claude-sonnet-5", "error", _MISS)] * 2)

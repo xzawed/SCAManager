@@ -171,3 +171,21 @@ async def test_repo_refusal_with_a_failing_negative_cache_write_keeps_one_row_pe
                                                             _refused("claude-sonnet-5")))
     assert rows == [("claude-haiku-4-5", "refused", ""), ("claude-sonnet-5", "refused", "")]
     assert out["status"] == "internal_error"
+
+
+async def test_repeated_schema_misses_are_a_vendor_failure_on_both_insights(db, owner, monkeypatch):
+    """형식이 어긋난 답이 거듭되면 벤더 쪽 실패다 — api_error, 부정 캐시도 같은 status 로 되살린다."""
+    monkeypatch.setattr(repo_insight_service.settings, "anthropic_api_key", "sk-ant-test")
+    monkeypatch.setattr(repo_insight_service.settings, "claude_insight_model", "claude-haiku-4-5")
+    missed = Message.construct(**{**_message(model="claude-haiku-4-5").__dict__,
+                                  "stop_reason": "schema_enforcement_failed"})
+    out, rows, _ = await _repo_narrative(db, owner, _client(missed, missed))
+    assert out == {"text": "", "status": "api_error"}
+    assert rows == [("claude-haiku-4-5", "error", "schema_enforcement_failed")] * 2
+    again, rows_again, calls = await _repo_narrative(db, owner, _client())
+    assert (again, rows_again, calls) == ({"text": "", "status": "api_error"}, [], 0)
+    with patch.object(dashboard_service, "log_claude_api_call", MagicMock()) as cost_row:
+        text = await dashboard_service._call_insight_claude_api(  # pylint: disable=protected-access
+            _client(missed, missed), "claude-haiku-4-5", "prompt", user_id=3)
+    assert text is None
+    assert _rows(cost_row) == [("claude-haiku-4-5", "error", "schema_enforcement_failed")] * 2

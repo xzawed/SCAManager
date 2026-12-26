@@ -130,7 +130,7 @@ def test_success_log_comes_after_extraction(rel: str, func: str):
 
     logs = [n.lineno for n in ast.walk(fn) if _is_success_log(n)]
     extracts = [n.lineno for n in ast.walk(fn)
-                if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "first_text_block"]
+                if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "last_text_block"]
     assert logs and extracts, f"{rel}::{func} 에서 로그/추출 호출을 못 찾았다"
     assert min(extracts) < min(logs), (
         f"{rel}::{func} — success 로그(line {min(logs)})가 추출(line {min(extracts)})보다 앞이다.\n"

@@ -27,6 +27,15 @@ SERVER_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # A Haiku refusal (no server fallback) is retried on the verified latest Sonnet (user decision 11-21).
 _REFUSAL_RETRY_FROM = "haiku"
 _REFUSAL_RETRY_TO = "sonnet"
+# 답이 스키마에 맞지 않아 멈춘 응답(Sonnet 5.6 부터) — 본문이 읽혀도 버린다 / a schema miss: dropped even if it parses
+SCHEMA_MISS = "schema_enforcement_failed"
+
+
+class SchemaEnforcementError(Exception):
+    """두 번 불러도 답이 스키마에 맞지 않았다 — 두 응답의 비용 행은 이미 적었다.
+
+    Two calls in a row missed the schema; both responses' cost rows are already written.
+    """
 
 # await record(model=, duration_ms=, status=, error_type=, input_tokens=, output_tokens=,
 #              cache_read_tokens=, cache_creation_tokens=) — 호출부가 비용 행 하나를 쓴다 / the caller writes one row
@@ -160,7 +169,20 @@ class _Attempts:
         A 400 with the fallback arguments is written and retried plainly at once (that shape cannot be checked
         offline). Only when the plain retry is answered are the arguments to blame, and the model is called without
         them for the rest of the process; if it fails too (a spend limit, a bad request) they stay on.
+        답이 스키마에 맞지 않으면 그 응답을 적고 한 번 더 부른다 — 또 어긋나면 `SchemaEnforcementError`.
+        A response that misses the schema is written and called once more; a second miss raises.
         """
+        for _ in range(2):
+            response, started = await self._send_shaped(model)
+            if getattr(response, "stop_reason", None) != SCHEMA_MISS:
+                return response, started
+            logger.warning("claude model %s answered outside the schema (%s)", model, SCHEMA_MISS)
+            await record_response(self.record, response, model=model, duration_ms=_elapsed_ms(started),
+                                  status="error", error_type=SCHEMA_MISS)
+        raise SchemaEnforcementError(model)
+
+    async def _send_shaped(self, model: str):
+        """서버 대체를 붙일지 정해 한 번 부른다(`send` 의 규칙) / one call, with or without server fallbacks."""
         without_fallbacks_after_400 = False
         if mc.takes_fallbacks(model):
             self._trace.out = (model, time.perf_counter())
@@ -184,7 +206,12 @@ class _Attempts:
         return out  # type: ignore[return-value]  # send 가 늘 채운 뒤에만 부른다 / only after send set it
 
     async def fail(self, error_type: str) -> None:
-        """나가 있던 호출을 실패 행으로 적는다 / write the call that was out as a failure row."""
+        """나가 있던 호출을 실패 행으로 적는다 — 이미 적은 시도(스키마 불일치)면 할 일이 없다.
+
+        Write the call that was out as a failure row; nothing to do when it was already written (a schema miss).
+        """
+        if self._trace.out is None:
+            return
         model, started = self._take_out()
         await _record_failure(self.record, model, error_type, _elapsed_ms(started))
 
