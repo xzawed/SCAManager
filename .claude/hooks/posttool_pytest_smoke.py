@@ -173,12 +173,15 @@ class _Turn:
     folder is unusable the smoke simply runs.
     """
 
-    def __init__(self, key):
-        self._mine = uuid.uuid4().hex
+    def __init__(self, key, started):
+        # 표시 = 훅이 시작한 시각 — 시험을 고르는 시간이 저마다 달라, 표시한 순서로는 나중 편집을 가리지 못한다
+        # The mark is when the hook started; picking the tests takes varying time, so marking order says nothing.
+        self._mine = f"{started:020d}-{uuid.uuid4().hex}"
         self._latest = _STATE_DIR / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}.latest"
         try:
             _STATE_DIR.mkdir(parents=True, exist_ok=True)
-            self._latest.write_text(self._mine, encoding="utf-8")
+            if not self.superseded():
+                self._latest.write_text(self._mine, encoding="utf-8")
         except OSError:
             self._latest = None
 
@@ -188,7 +191,8 @@ class _Turn:
         if self._latest is None:
             return False
         try:
-            return self._latest.read_text(encoding="utf-8") != self._mine
+            mark = self._latest.read_text(encoding="ascii")
+            return re.fullmatch(r"\d{20}-[0-9a-f]{32}", mark) is not None and mark > self._mine
         except (OSError, ValueError):
             return False
 
@@ -417,6 +421,7 @@ def _run(cmd, cwd):
 
 
 def main():
+    started = time.time_ns()
     try:
         # 바이트로 읽어 UTF-8 로 — 로캘(cp949)로 읽으면 한글 경로가 바뀐다(원장 #1940 M06 P2-32) / bytes, decoded as UTF-8
         raw = getattr(sys.stdin, "buffer", sys.stdin).read()
@@ -464,7 +469,7 @@ def main():
         # No matching test → collection smoke (catches import/parametrize breakage).
         scope, cmd = "tests/unit (collect)", [*base, "tests/unit", "--co"]
 
-    turn = _Turn(f"{repo}|{scope}")
+    turn = _Turn(f"{repo}|{scope}", started)
     with turn.slot() as got:
         rc, tail = _run(cmd, cwd=str(repo)) if got else (None, f"앞선 스모크가 {_WAIT_SECONDS}초 안에 끝나지 않아 못 돌렸다")
     if turn.superseded():

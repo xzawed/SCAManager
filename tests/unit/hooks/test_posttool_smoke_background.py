@@ -82,7 +82,7 @@ def test_a_newer_edit_silences_the_older_run(monkeypatch, capsys):
 
     def outer(_cmd, cwd):  # 도는 중에 같은 파일의 다음 편집이 온다 / the next edit arrives during this run
         assert cwd
-        hook._Turn(f"{hook.checkout_of(path, _ROOT)}|tests/unit/scripts/test_check_main_red.py")
+        hook._Turn(f"{hook.checkout_of(path, _ROOT)}|tests/unit/scripts/test_check_main_red.py", hook.time.time_ns())
         inner.append(1)
         return 1, "1 failed"
 
@@ -91,11 +91,28 @@ def test_a_newer_edit_silences_the_older_run(monkeypatch, capsys):
     assert captured.err == "" and "❌" not in captured.out
 
 
+def test_an_older_edit_that_scans_longer_does_not_silence_the_newer_one(monkeypatch, capsys):
+    """🔴 먼저 온 편집이 시험을 고르느라 늦게 표시를 남겨도, 나중 편집의 실패는 살아 있다 — 끝난 순서가 아니라 온 순서로 가른다."""
+    path = "scripts/check_main_red.py"
+    key = f"{hook.checkout_of(path, _ROOT)}|tests/unit/scripts/test_check_main_red.py"
+    before = hook.time.time_ns()
+    late = []
+
+    def run(_cmd, cwd):
+        assert cwd
+        late.append(hook._Turn(key, before))  # 먼저 온 편집이 이제야 표시한다 / the earlier edit marks only now
+        return 1, "1 failed"
+
+    assert _main(monkeypatch, path, run) == 2
+    assert capsys.readouterr().err.startswith("❌")
+    assert late[0].superseded()
+
+
 def test_an_edit_to_another_target_does_not_silence_a_failure(monkeypatch, capsys):
     """대조군 — 다른 대상의 편집은 이 실패를 지우지 않는다."""
     def run(_cmd, cwd):
         assert cwd
-        hook._Turn("다른 대상")
+        hook._Turn("다른 대상", hook.time.time_ns())
         return 1, "1 failed"
 
     assert _main(monkeypatch, "scripts/check_main_red.py", run) == 2
@@ -107,7 +124,7 @@ def test_only_one_smoke_runs_at_a_time(monkeypatch, capsys):
     monkeypatch.setattr(hook, "_WAIT_SECONDS", 0.3)
     holder = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import posttool_pytest_smoke as h\n"
               "h._STATE_DIR = pathlib.Path(sys.argv[2])\n"
-              "with h._Turn('x').slot() as got:\n    print(got, flush=True); sys.stdin.read()\n")
+              "with h._Turn('x', 1).slot() as got:\n    print(got, flush=True); sys.stdin.read()\n")
     with subprocess.Popen([sys.executable, "-c", holder, str(_ROOT / ".claude" / "hooks"), str(hook._STATE_DIR)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
         assert other.stdout.readline().strip() == "True"
