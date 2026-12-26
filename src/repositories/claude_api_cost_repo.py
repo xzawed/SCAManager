@@ -92,6 +92,8 @@ _REAL_CALL = or_(ClaudeApiCall.repo_id.is_not(None), ClaudeApiCall.user_id.is_no
 # 거절한 호출과 이어서 답한 호출의 행이 이 안에 적히면 한 요청으로 본다(행에 요청 번호가 없다).
 # A refusal and the answer that follows count as one request when written within this gap (rows carry no request id).
 _ANSWER_GAP = timedelta(minutes=5)
+# 창보다 앞선 거절을 읽는 폭 — 한 요청의 사슬보다 넉넉히 길다 / how far before the window a chain may have started
+_CHAIN_LOOKBACK = timedelta(hours=1)
 
 
 def first_used_models(db: Session, *, since: datetime, until: datetime) -> list[str]:
@@ -116,18 +118,18 @@ def real_call_errors(db: Session, *, since: datetime, until: datetime, error_typ
 
 
 def refusals_answered_by_another(db: Session, *, since: datetime, until: datetime) -> dict[tuple[str, str], int]:
-    """[since, until) 에 거절된 요청 가운데 다른 판이 이어서 답한 수 — (거절한 판, 답한 판)마다.
+    """거절 뒤 다른 판이 [since, until) 에 답한 요청 수 — (처음 거절한 판, 답한 판)마다. 답한 때로 세어 하루에만 든다.
 
     같은 리포 · 사용자의 바로 다음 행으로 짝짓는다. 한 리포의 두 리뷰가 겹치면 덜 셀 수 있다.
-    Requests refused in the window and then answered by another model, per (refused, answered). Paired with the next
-    row of the same repo and user, so two overlapping reviews of one repo may be undercounted.
+    Requests answered in the window by another model after a refusal, per (first refused, answered); the answer's time
+    decides the day. Paired by consecutive rows of one repo and user, so overlapping reviews may be undercounted.
     """
-    start, end = to_naive_utc(since), to_naive_utc(until)
+    start = to_naive_utc(since)
     rows = db.execute(
         select(ClaudeApiCall.repo_id, ClaudeApiCall.user_id, ClaudeApiCall.model, ClaudeApiCall.status,
                ClaudeApiCall.created_at)
         .where(_REAL_CALL, ClaudeApiCall.status.in_(("refused", "success")),
-               ClaudeApiCall.created_at >= start, ClaudeApiCall.created_at < end + _ANSWER_GAP)
+               ClaudeApiCall.created_at >= start - _CHAIN_LOOKBACK, ClaudeApiCall.created_at < to_naive_utc(until))
         .order_by(ClaudeApiCall.id)
     ).all()
     waiting: dict[tuple, tuple[str, datetime]] = {}  # 사슬의 첫 거절 (판, 마지막 거절 시각) / the chain's first refusal
@@ -137,9 +139,8 @@ def refusals_answered_by_another(db: Session, *, since: datetime, until: datetim
         if held is not None and at - held[1] > _ANSWER_GAP:
             held = None
         if status == "refused":
-            if held is not None or at < end:
-                waiting[(repo_id, user_id)] = (held[0] if held else model, at)
-        elif held is not None and held[0] != model:
+            waiting[(repo_id, user_id)] = (held[0] if held else model, at)
+        elif held is not None and held[0] != model and at >= start:
             pairs[(held[0], model)] = pairs.get((held[0], model), 0) + 1
     return pairs
 

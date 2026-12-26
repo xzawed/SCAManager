@@ -17,7 +17,7 @@ import logging
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 import anthropic
@@ -477,7 +477,7 @@ def _pin_alert_text(model_id: str, language: str) -> str | None:
 _PIN_NOTICE_DAYS = frozenset({30, 7, 1})
 
 
-def _pin_notice_due(model_id: str, today: date) -> bool:
+def _pin_notice_due(model_id: str, today: datetime) -> bool:
     """고정 판을 알리는 날인가 — 내려가는 날 30 · 7 · 1일 전, 앞둔 날짜가 없으면 월요일. 보낸 기록이 필요 없다.
 
     Whether a pin is announced today: 30, 7 and 1 days before retirement, or on Mondays without a coming date.
@@ -485,7 +485,7 @@ def _pin_notice_due(model_id: str, today: date) -> bool:
     """
     entry = mc.entry_for(model_id)
     if entry is not None and entry.lifecycle == "deprecated" and entry.retires_at is not None:
-        left = (entry.retires_at.date() - today).days
+        left = (entry.retires_at.date() - today.date()).days
         if left > 0:
             return left in _PIN_NOTICE_DAYS
     return today.weekday() == 0
@@ -526,7 +526,7 @@ async def send_daily_digest(*, session_factory) -> bool:
     if lines:
         head = get_text("notifier.models.digest_title", language, date=since.date().isoformat())
         parts.append("\n".join([head, *lines]))
-    parts += [text for model_id in pinned if _pin_notice_due(model_id, until.date())
+    parts += [text for model_id in pinned if _pin_notice_due(model_id, until)
               and (text := _pin_alert_text(model_id, language)) is not None]
     if parts:
         await notify_operator("\n\n".join(parts))

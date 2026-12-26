@@ -561,6 +561,18 @@ async def test_a_pin_without_a_coming_date_is_announced_on_mondays(world, kind):
 
 # ── 하루 요약 / daily digest ──
 
+async def test_a_request_that_crosses_midnight_is_counted_on_one_day_only(world):
+    """🔴 자정을 걸친 사슬(거절 23:58 · 거절 00:01 · 답 00:01)이 이틀에 한 번씩 두 번 세어졌다 — 답한 날에만 센다."""
+    midnight = _d(2026, 11, 24)
+    _call(world, "claude-haiku-4-5", midnight - timedelta(minutes=2), status="refused")
+    _call(world, "claude-sonnet-5", midnight + timedelta(minutes=1), status="refused")
+    _call(world, "claude-opus-5", midnight + timedelta(minutes=1))
+    assert await _digest_on(world, _DAY) == []
+    (text,) = await _digest_on(world, _DAY + timedelta(days=1))
+    assert "claude-haiku-4-5</code> → <code>claude-opus-5</code>" in text and "claude-sonnet-5" not in text
+    assert await _digest_on(world, _DAY + timedelta(days=2)) == []
+
+
 _DAY = _d(2026, 11, 24) + timedelta(minutes=30)  # 화요일 — 고정 판 알림이 없는 날 / a Tuesday, no pin notices
 
 
@@ -570,6 +582,17 @@ def _call(world, model: str, at: datetime, *, status="success", error_type="", c
             db, model=model, status=status, input_tokens=1, output_tokens=1, cache_read_tokens=0,
             cache_creation_tokens=0, cost_usd=cost, duration_ms=1.0, error_type=error_type, now=at,
             repo_id=repo_id, user_id=user_id)
+
+
+async def test_a_long_chain_before_midnight_keeps_its_first_refusal(world):
+    """사슬이 자정 5분 전보다 앞에서 시작해도 처음 거절한 판을 안다 — 모르면 «같은 판이 답했다» 로 보고 빠뜨렸다."""
+    midnight = _d(2026, 11, 24)
+    _call(world, "claude-haiku-4-5", midnight - timedelta(minutes=7, seconds=30), status="refused")
+    _call(world, "claude-sonnet-5", midnight - timedelta(minutes=3, seconds=30), status="refused")
+    _call(world, "claude-sonnet-5", midnight + timedelta(seconds=20))
+    assert await _digest_on(world, _DAY) == []
+    (text,) = await _digest_on(world, _DAY + timedelta(days=1))
+    assert "claude-haiku-4-5</code> → <code>claude-sonnet-5</code>" in text
 
 
 async def test_a_quiet_day_sends_nothing(world):
@@ -612,7 +635,7 @@ async def test_only_yesterday_and_only_real_calls_count(world):
     assert "claude-haiku-9" in text and "claude-opus-8" not in text and "claude-sonnet-8" not in text
 
 
-# witness-corpus: 거절 뒤 다른 판 · 같은 판 · 사슬 전체 거절 · 다른 리포 · 5분 뒤 · 자정을 넘긴 답
+# witness-corpus: 거절 뒤 다른 판 · 같은 판 · 사슬 전체 거절 · 다른 리포 · 5분 뒤 · 어제로 넘어온 답
 @pytest.mark.parametrize(("rows", "want"), [
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 1)], 1),
     ([("refused", "claude-opus-5", 0, 1), ("refused", "claude-sonnet-5", 0, 1), ("success", "claude-haiku-4-5", 0, 1)], 1),
@@ -620,8 +643,8 @@ async def test_only_yesterday_and_only_real_calls_count(world):
     ([("refused", "claude-haiku-4-5", 0, 1), ("refused", "claude-sonnet-5", 1, 1)], 0),
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 2)], 0),
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 6, 1)], 0),
-    ([("refused", "claude-haiku-4-5", 719, 1), ("success", "claude-sonnet-5", 721, 1)], 1),
-    ([("refused", "claude-haiku-4-5", 720, 1), ("success", "claude-sonnet-5", 721, 1)], 0),
+    ([("refused", "claude-haiku-4-5", -721, 1), ("success", "claude-sonnet-5", -719, 1)], 1),
+    ([("refused", "claude-haiku-4-5", 719, 1), ("success", "claude-sonnet-5", 720, 1)], 0),
 ])
 async def test_an_answer_after_a_refusal_is_paired_with_its_own_call(world, rows, want):
     noon = _d(2026, 11, 23) + timedelta(hours=12)
