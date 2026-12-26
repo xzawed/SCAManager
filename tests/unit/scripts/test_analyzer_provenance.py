@@ -75,7 +75,7 @@ _PROVENANCE = {
 def _registered_modules() -> set:
     """`static.py` 가 import 해 자동 등록하는 tool 모듈명 전수."""
     src = _STATIC.read_text(encoding="utf-8")
-    return set(re.findall(r"import src\.analyzer\.io\.tools\.(\w+)", src))
+    return set(re.findall(r"^(?:import|from) src\.analyzer\.io\.tools\.(\w+)", src, re.M))
 
 
 def _build_command() -> str:
