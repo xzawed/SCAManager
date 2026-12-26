@@ -5,7 +5,7 @@ In-app periodic job scheduler — replaces the Railway cron config that never ra
 조용히 무시됐다. Railway cron 은 서비스당 **단일 `cronSchedule`** 이며 배열을 지원하지 않는다.
 실측: SCAManager `cronSchedule=null`·`nextCronRunAt=null` → weekly/trend/retry/orphan/retention
 5종이 **한 번도 실행되지 않았다**. 결정적 증거 = 20:00 UTC 스윕 3.5시간 경과 후에도 만료 캐시
-8건 잔존(`purge_expired` 는 `expires_at < now` 를 지우므로 실행됐다면 0이어야 함).
+8건 잔존(`purge_expired` 는 그때 `expires_at < now` 를 지웠으므로 실행됐다면 0이어야 함).
 `[[deploy.cronJobs]]` is not a Railway key — silently ignored; all 5 crons had never run.
 
 🔴 왜 인앱인가 / Why in-app: 대시보드·외부 cron 은 **저장소 밖 설정**이라 이번처럼 어긋나도

@@ -31,6 +31,10 @@ DEFAULT_TTL_SECONDS = 3600
 #   because the failure card's Refresh link is the way past it (refresh deletes the row).
 NEGATIVE_TTL_SECONDS = 120
 
+# 만료된 행을 더 두는 기간 — 하루 한도에 닿으면 만료된 «마지막 결과» 를 보여 준다(`get_latest` · `get_latest_repo`).
+# How long expired rows are kept: at the daily cap the last (expired) result is what the page shows.
+EXPIRED_RETENTION_DAYS = 7
+
 
 def _aware_utc(dt: datetime) -> datetime:
     """naive 는 UTC 로 간주해 aware 로, aware 는 UTC 로 — 컬럼(naive)과 서비스(aware) 값을 같은 축에 둔다.
@@ -197,24 +201,24 @@ def invalidate(db: Session, *, user_id: int, days: int) -> bool:
 
 
 def purge_expired(db: Session, *, now: datetime | None = None) -> int:
-    """만료된 캐시 행을 삭제하고 삭제 건수를 반환한다 — retention sweep 용 GC.
+    """만료된 지 `EXPIRED_RETENTION_DAYS` 가 지난 행을 삭제하고 삭제 건수를 반환한다 — retention sweep 용 GC.
 
-    Delete expired cache rows and return the count — GC for the retention sweep.
+    Delete rows expired for more than `EXPIRED_RETENTION_DAYS` and return the count — GC for the retention sweep.
 
     🔴 `get_fresh` 는 만료 행에 대해 None 만 반환하고 **행을 지우지 않는다** → days∈[1,365] × 언어 ×
     저장소 키 조합이 사용자 조회마다 upsert 되어 만료 행이 영구 누적된다(준비도 감사 #12, GC 0).
-    이 함수가 `expires_at < now` 행을 정리한다. 이미 TTL 이 지난 행이라 삭제해도 캐시 손실 0.
+    이 함수가 그 행을 정리한다. 만료 즉시 지우지 않는 까닭 = 하루 한도에 닿은 화면이 만료된 마지막 결과를 보여 준다.
     🔴 get_fresh only returns None for expired rows without deleting them, so stale rows pile up
-    forever. This purges `expires_at < now`; they are already past TTL so nothing useful is lost.
-    🔴 실패 행은 태어날 때 만료다 — 부정 캐시 창 안의 `last_error_at` 을 가진 행은 남긴다.
-    Error rows are born expired, so rows whose `last_error_at` is inside the negative window stay.
+    forever. They are not purged at once because a page at the daily cap shows the last expired result.
+    🔴 오래된 행에도 방금 실패가 적힐 수 있다 — 부정 캐시 창 안의 `last_error_at` 을 가진 행은 남긴다.
+    An old row can carry a fresh failure, so rows whose `last_error_at` is inside the negative window stay.
     """
     _now = to_naive_utc(now or datetime.now(timezone.utc))
     negative_floor = _now - timedelta(seconds=NEGATIVE_TTL_SECONDS)
     deleted = (
         db.query(InsightNarrativeCache)
         .filter(
-            InsightNarrativeCache.expires_at < _now,
+            InsightNarrativeCache.expires_at < _now - timedelta(days=EXPIRED_RETENTION_DAYS),
             or_(
                 InsightNarrativeCache.last_error_at.is_(None),
                 InsightNarrativeCache.last_error_at < negative_floor,

@@ -221,16 +221,19 @@ def test_success_upsert_repo_clears_the_repo_error_but_keeps_the_count(db):
     assert row.error_count == 2
 
 
+_KEEP = timedelta(days=repo_mod.EXPIRED_RETENTION_DAYS)
+
+
 # ─── 보존 스윕 ────────────────────────────────────────────────────────────────
 
 
 def test_purge_spares_a_recent_error_row_and_deletes_an_old_one(db):
-    """실패 행은 태어날 때 만료라 스윕이 곧바로 지우면 부정 상태가 창보다 먼저 사라진다."""
+    """실패 행은 태어날 때 만료라 스윕이 곧바로 지우면 부정 상태가 창보다 먼저 사라진다 — 보존 기간이 덮는다."""
     repo_mod.record_error(db, user_id=1, days=7, language="en", error_type="api_error", now=_T0)
     repo_mod.record_error_repo(db, user_id=1, repo_id=5, days=30, language="en",
                                error_type="TimeoutError", now=_T0)
     repo_mod.record_error(db, user_id=2, days=7, language="en", error_type="api_error",
-                          now=_T0 - timedelta(seconds=300))
+                          now=_T0 - _KEEP)
 
     deleted = repo_mod.purge_expired(db, now=_T0 + timedelta(seconds=30))
 
@@ -239,12 +242,21 @@ def test_purge_spares_a_recent_error_row_and_deletes_an_old_one(db):
     assert _dash(db, now=_T0 + timedelta(seconds=30)) == "api_error"
     assert _repo(db, now=_T0 + timedelta(seconds=30)) == "TimeoutError"
 
-    # 창이 지나면 같은 행도 지운다 / once the window passes the same rows go too
-    assert repo_mod.purge_expired(db, now=_T0 + timedelta(seconds=121)) == 2
+    # 보존 기간이 지나면 같은 행도 지운다 / past the retention the same rows go too
+    assert repo_mod.purge_expired(db, now=_T0 + _KEEP + timedelta(seconds=1)) == 2
     assert db.query(InsightNarrativeCache).count() == 0
 
 
 def test_purge_still_deletes_expired_success_rows(db):
     """`last_error_at` 이 NULL 인 만료 행은 예전처럼 지운다."""
     repo_mod.upsert(db, user_id=1, days=7, language="en", response={"s": 1}, ttl_seconds=60, now=_T0)
-    assert repo_mod.purge_expired(db, now=_T0 + timedelta(seconds=61)) == 1
+    assert repo_mod.purge_expired(db, now=_T0 + timedelta(seconds=61) + _KEEP) == 1
+
+
+def test_the_result_shown_at_the_daily_cap_survives_the_nightly_purge(db):
+    """🔴 한도에 닿으면 «마지막 결과» 를 보여 준다 — 그날 만료됐다고 밤 정리가 지우면 보여 줄 것이 없다."""
+    repo_mod.upsert(db, user_id=1, days=7, language="en", response={"s": 1}, ttl_seconds=60, now=_T0)
+    repo_mod.upsert_repo(db, user_id=1, repo_id=5, days=7, language="en", response={"r": 1}, ttl_seconds=60, now=_T0)
+    assert repo_mod.purge_expired(db, now=_T0 + timedelta(hours=12)) == 0
+    assert repo_mod.get_latest(db, user_id=1, days=7) == {"s": 1}
+    assert repo_mod.get_latest_repo(db, user_id=1, repo_id=5, days=7) == {"r": 1}
