@@ -75,7 +75,7 @@ jobs:
       - name: 병합 충돌 마커 차단 (check_conflict_markers)
         run: python scripts/check_conflict_markers.py
 
-      - name: README 배지 ↔ 원천 정합 — 핀 · pylint (check_docs_sync)
+      - name: README 배지 ↔ 원천 정합 — pylint (check_docs_sync)
         run: python scripts/check_docs_sync.py
 
       - name: architecture 트리 싱크 (check_architecture_tree_sync)

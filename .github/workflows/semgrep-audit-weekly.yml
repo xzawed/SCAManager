@@ -1,10 +1,13 @@
-name: semgrep venv 감사 (주간)
+name: 주간 점검 (의존성 · 엔진 · 경고)
 
 # requirements-semgrep.txt 를 바꾸지 않은 PR · main push 에서는 semgrep 감사가 경고만 남긴다(scripts/semgrep_audit.py).
 # 그 사이에 뜬 새 권고를 이 예약 실행이 이슈로 알린다(회고 원장 L09 P2-54 · 사용자 11-16 결정 — 알림 = 이슈).
+# 앱의 전이 의존 감사 · 보류 해제 조건 · 엔진 판 · 기다리는 PR · 열린 경고는 scripts/weekly_watch.py 가 다른 이슈 하나에 모은다.
 # 🔴 감사 결과로는 red 가 되지 않는다 — 실패하면 main 최신 커밋에 ❌ 가 붙고, Railway 가 CI 를 기다리는 배포와 겹치면
 #    그 배포를 SKIP 한다. 준비 단계(체크아웃 · 설치)가 실패했거나 알리지 못했을 때(이슈 목록 · 작성 실패)만 red 다.
-# Weekly audit of semgrep's own venv; findings are reported through an issue and the run itself stays green.
+# 🔴 이슈 쓰기 토큰은 `notify` 잡만 갖는다 — pip 로 깐 제3자 코드가 도는 잡과 나눈다.
+# Weekly audits and dependency watch, reported through issues; runs stay green. Only `notify`, which installs nothing,
+# holds the issue-writing token.
 on:
   schedule:
     # 월 03:23 UTC(12:23 KST) — 배포가 몰리는 저녁(KST)을 피한다 / avoids the evening deploy window
@@ -13,13 +16,15 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   audit:
-    name: semgrep venv 감사 (주간)
+    name: 의존성 감사 (주간)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      semgrep_rc: ${{ steps.audit.outputs.rc }}
+      app_rc: ${{ steps.app.outputs.rc }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -32,22 +37,91 @@ jobs:
       - name: Install pip-audit
         run: "pip install --only-binary=:all: pip-audit==2.10.1"
 
-      # 감사 실패도 이 스텝은 초록 — 결과(rc)를 다음 스텝에 넘긴다 / the step passes; rc goes to the next step
+      # 감사 실패도 이 스텝은 초록 — 결과(rc)를 알림 잡에 넘긴다 / the step passes; rc goes to the notify job
       - name: Audit semgrep's own venv requirements
         id: audit
         run: |
           set +e
-          python scripts/semgrep_audit.py --always-block --report "$RUNNER_TEMP/semgrep-audit.txt"
+          mkdir -p "$RUNNER_TEMP/audit"
+          python scripts/semgrep_audit.py --always-block --report "$RUNNER_TEMP/audit/semgrep-audit.txt"
           echo "rc=$?" >> "$GITHUB_OUTPUT"
 
-      # 앞 단계 실패로 감사를 못 돌렸어도 알린다 — 그때 본문은 «감사 출력이 없다».
-      # 🔴 `!cancelled()` 필수 — 상태 함수가 없는 `if:` 에는 `success() &&` 가 암묵으로 붙어, 앞 단계가 실패하면
-      #    이 스텝이 건너뛰어진다(Grok claim-review 0f913383 BROKEN).
-      # 🔴 rc 만 보면 안 된다 — 건너뛴 스텝의 출력은 `null` 이고, 식은 타입이 다르면 숫자로 맞춰 `null != '0'` 이
-      #    0 ≠ 0 = 거짓이 된다(Grok 9bca15d3 BROKEN). 그래서 스텝 결과(outcome)로 먼저 가른다.
-      # Notify also when the audit never ran: a skipped step's output is null, and null != '0' coerces to 0 != 0.
-      - name: 이슈로 알림 — 예외 밖 권고 · 감사 실패
-        if: ${{ !cancelled() && (steps.audit.outcome != 'success' || steps.audit.outputs.rc != '0') }}
+      # `-r` 은 전이 의존까지 풀어 잰다 — 오늘 새로 설치하면 받을 판이다 / resolves transitive pins as a fresh install would
+      - name: Audit the app requirements
+        id: app
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/audit"
+          python -m pip_audit -r requirements.txt -r requirements-dev.txt --desc on > "$RUNNER_TEMP/audit/app-audit.txt" 2>&1
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/audit/app-audit.txt"
+
+      - name: 감사 출력 넘기기
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: weekly-audit
+          path: ${{ runner.temp }}/audit
+          retention-days: 14
+
+  watch:
+    name: 보류 · 엔진 · PR · 경고 (주간)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: 재기
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/semgrep_audit.py --notify "$RUNNER_TEMP/semgrep-audit.txt"
+        run: python3 scripts/weekly_watch.py --collect "$RUNNER_TEMP/watch.json"
+
+      - name: 잰 결과 넘기기
+        uses: actions/upload-artifact@v7
+        with:
+          name: weekly-watch
+          path: ${{ runner.temp }}/watch.json
+          retention-days: 14
+
+  # 앞 잡이 실패해 결과가 없어도 알린다 — 그때 본문은 «감사 출력이 없다» · «못 쟀다».
+  # 🔴 `!cancelled()` 필수 — 상태 함수가 없는 `if:` 에는 `success() &&` 가 암묵으로 붙어, 앞 잡이 실패하면 건너뛴다.
+  # 🔴 rc 는 글자로 견준다 — 앞 잡이 실패하면 잡 출력은 빈 글자라 `'' != '0'` 이 참이다(스텝 출력의 null 과 다르다).
+  #    그래도 못 믿을 값이 섞이지 않게 잡 결과(result)로 먼저 가른다.
+  # Notify even when an earlier job failed: `!cancelled()`, then the job result, then the rc as a string.
+  notify:
+    name: 이슈로 알림
+    needs: [audit, watch]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: 앞 잡의 결과 받기
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/in
+
+      - name: 이슈로 알림 — semgrep 예외 밖 권고 · 감사 실패
+        if: ${{ !cancelled() && (needs.audit.result != 'success' || needs.audit.outputs.semgrep_rc != '0') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/semgrep_audit.py --notify "$RUNNER_TEMP/in/weekly-audit/semgrep-audit.txt"
+
+      - name: 이슈로 알림 — 보류 · 엔진 · PR · 경고 · 앱 감사
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_RC: ${{ needs.audit.outputs.app_rc }}
+        run: python3 scripts/weekly_watch.py --publish "$RUNNER_TEMP/in/weekly-watch/watch.json" --app-audit "$APP_RC" "$RUNNER_TEMP/in/weekly-audit/app-audit.txt"

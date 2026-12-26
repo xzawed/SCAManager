@@ -20,6 +20,7 @@ from tests.unit.scripts._wiring_shape import any_invokes
 from scripts.check_claim_review_trace import (
     _CODE_SURFACES,
     action_version_bump_only,
+    pre_commit_rev_bump_only,
     changed_code_surfaces,
     commit_messages,
     find_seal_claims,
@@ -990,11 +991,11 @@ def test_human_author_on_workflow_still_blocked(monkeypatch):
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def _git_repo_with_change(tmp_path, before: str, after: str, name="ci.yml"):
+def _git_repo_with_change(tmp_path, before: str, after: str, path=".github/workflows/ci.yml"):
     """워크플로 파일 1개를 before → after 로 바꾼 실제 저장소. `(root, base, head)` 반환."""
     root = tmp_path / "repo"
     (root / ".github" / "workflows").mkdir(parents=True)
-    wf = root / ".github" / "workflows" / name
+    wf = root / path
 
     def git(*args):
         out = subprocess.run(
@@ -1167,3 +1168,32 @@ def test_that_combined_case_actually_exercises_the_non_uses_rule(tmp_path, monke
     assert len(removed) == 2, f"제거 줄이 2개가 아니다 — 결합 케이스가 성립 안 함: {removed}"
     assert len(added) == 2, f"추가 줄이 2개가 아니다: {added}"
     assert any("run:" in ln for ln in removed), "제거 쪽에 uses: 아닌 줄이 없다 — 축이 공허하다"
+
+
+_PC_BEFORE = "repos:\n  - repo: https://x/a\n    rev: v1.0.0\n    hooks:\n      - id: a\n        entry: run a\n"
+
+
+@pytest.mark.parametrize(("after", "expected"), [
+    (_PC_BEFORE.replace("v1.0.0", "v2.0.0"), True),
+    (_PC_BEFORE.replace("v1.0.0", "0123abcd  # frozen: v2.0.0"), True),
+    (_PC_BEFORE.replace("v1.0.0", "v2.0.0").replace("https://x/a", "https://evil/a"), False),
+    (_PC_BEFORE.replace("v1.0.0", "v2.0.0").replace("run a", "run b"), False),
+    (_PC_BEFORE.replace("    rev: v1.0.0\n", ""), False),
+    (_PC_BEFORE.replace("run a", "run b"), False),
+    (_PC_BEFORE.replace("    rev: v1.0.0\n", "    rev: v1.0.0\n    rev: v2.0.0\n"), False),
+    (_PC_BEFORE.replace("v1.0.0", "v2.0.0") + "++ x\n", False),
+], ids=["판", "커밋 핀", "저장소도 바뀜", "실행도 바뀜", "판을 지움", "실행만 바뀜", "판을 더함", "머리처럼 보이는 줄"])
+def test_only_a_pure_rev_bump_is_a_pre_commit_bump(tmp_path, monkeypatch, after, expected):
+    """🔴 봇의 훅 판 갱신은 required 검사를 넘을 길이 없었다 — 판만 바뀐 것을 기계가 확인했을 때만 넘긴다."""
+    root, base, head = _git_repo_with_change(tmp_path, _PC_BEFORE, after, path=".pre-commit-config.yaml")
+    monkeypatch.chdir(root)
+    assert pre_commit_rev_bump_only([".pre-commit-config.yaml"], base, head) is expected
+
+
+def test_a_rev_bump_with_another_guard_file_is_not_a_bump(tmp_path, monkeypatch):
+    root, base, head = _git_repo_with_change(
+        tmp_path, _PC_BEFORE, _PC_BEFORE.replace("v1.0.0", "v2.0.0"), path=".pre-commit-config.yaml")
+    monkeypatch.chdir(root)
+    assert pre_commit_rev_bump_only([".pre-commit-config.yaml", "scripts/check_x.py"], base, head) is False
+    monkeypatch.chdir(tmp_path)
+    assert pre_commit_rev_bump_only([".pre-commit-config.yaml"], "dead1234", "beef5678") is False

@@ -466,7 +466,6 @@ def test_the_weekly_workflow_audits_and_notifies_without_turning_red():
     on = doc.get(True, doc.get("on"))
     assert on.get("schedule") and on["schedule"][0].get("cron"), "예약이 없다"
     assert "workflow_dispatch" in on
-    assert doc.get("permissions") == {"contents": "read", "issues": "write"}
     steps = _steps(doc)
     audit_steps = [s for s in steps
                    if any(args[:1] == ["--always-block"] for args in _script_args(s.get("run", "")))]
@@ -474,15 +473,67 @@ def test_the_weekly_workflow_audits_and_notifies_without_turning_red():
     audit_step = audit_steps[0]
     report_args = _script_args(audit_step["run"])[0]
     assert report_args[1:2] == ["--report"] and len(report_args) == 3, report_args
-    assert audit_step.get("id"), "알림 스텝이 결과를 읽을 id 가 없다"
-    notify = [s for s in steps if any(args[:1] == ["--notify"] for args in _script_args(s.get("run", "")))]
+    assert doc["jobs"]["audit"]["outputs"]["semgrep_rc"] == "${{ steps.%s.outputs.rc }}" % audit_step["id"]
+    job = doc["jobs"]["notify"]
+    # 🔴 앞 잡이 실패해도 알린다 — 상태 함수가 없으면 needs 의 실패에 이 잡이 건너뛰어진다
+    assert job["if"] == "${{ !cancelled() }}" and "audit" in job["needs"]
+    notify = [s for s in job["steps"] if any(args[:1] == ["--notify"] for args in _script_args(s.get("run", "")))]
     assert len(notify) == 1, "알림 스텝이 하나여야 한다"
-    # 🔴 상태 함수가 없으면 `success() &&` 가 암묵으로 붙어 앞 단계 실패 때 알림이 건너뛰어지고, 건너뛴 스텝의
-    #    출력은 null 이라 `null != '0'` 이 숫자 0 ≠ 0 = 거짓이다 — 그래서 스텝 결과로 먼저 가른다.
-    want = ("${{ !cancelled() && (steps.%s.outcome != 'success' || steps.%s.outputs.rc != '0') }}"
-            % (audit_step["id"], audit_step["id"]))
+    want = "${{ !cancelled() && (needs.audit.result != 'success' || needs.audit.outputs.semgrep_rc != '0') }}"
     assert notify[0].get("if") == want, notify[0].get("if")
     assert "GH_TOKEN" in notify[0].get("env", {}), "gh 가 쓸 토큰이 없다"
+
+
+def _venv(tmp_path, source):
+    package = tmp_path / "lib" / "python3.12" / "site-packages" / "semgrep"
+    package.mkdir(parents=True)
+    if source is not None:
+        (package / "a.py").write_text(source, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize(("source", "code"), [
+    ("from mcp.server.fastmcp import FastMCP\nimport mcp.types\n", 0),
+    ("import mcp.client.auth\n", 1), ("from mcp.client.stdio import stdio_client\n", 1),
+    ("from mcp import ClientSession\n", 1), ("from mcp import client\n", 1),
+    ("def f():\n    from mcp import ClientSession, types\n", 1), (None, 1),
+    ("from mcp import *\n", 1), ("from mcp import Client\n", 1),
+    ("from mcp.client import *\n", 1), ("from mcp.client.stdio import *\n", 1), ("from mcp.server import *\n", 0),
+    ("import mcp\nmcp.ClientSession\n", 1), ("import mcp as m\nm.stdio_client()\n", 1),
+    ("import mcp.types\nmcp.client.stdio\n", 1), ("import importlib\nimportlib.import_module('mcp.client.stdio')\n", 1),
+    ("import mcp\nmcp.types\nother.ClientSession\n'the mcp.client docs'\n", 0),
+], ids=["서버만", "클라이언트 인증", "클라이언트 전송", "최상위 이름", "하위 모듈", "함수 안", "소스 없음", "별표", "Client",
+        "하위 모듈 별표", "더 깊은 별표", "서버 별표",
+        "속성", "별칭 속성", "하위 모듈 속성", "글자로 부르기", "무관한 속성"])
+def test_the_client_premise_is_measured_on_the_installed_semgrep(tmp_path, source, code):
+    """🔴 «semgrep 은 MCP 클라이언트를 안 쓴다» 는 예외 넷의 근거인데, 핀을 올려도 아무도 다시 재지 않았다."""
+    assert mod.main(["--premises", str(_venv(tmp_path, source))]) == code
+
+
+@pytest.mark.parametrize(("name", "code"), [("StdioServerParameters", 1), ("ServerSession", 0)])
+def test_client_names_are_read_from_the_installed_mcp(tmp_path, name, code):
+    """🔴 클라이언트처럼 보이지 않는 이름도 있다 — 깔린 `mcp` 가 `client` 에서 다시 내보내는 이름을 그대로 읽는다."""
+    venv = _venv(tmp_path, f"from mcp import {name} as x\n")
+    package = tmp_path / "lib" / "python3.12" / "site-packages" / "mcp"
+    package.mkdir()
+    (package / "__init__.py").write_text("from .client.stdio import StdioServerParameters, stdio_client\n"
+                                         "from .server.session import ServerSession\n", encoding="utf-8")
+    assert mod.main(["--premises", str(venv)]) == code
+
+
+def test_every_installed_copy_is_measured(tmp_path):
+    """파이썬 판이 둘이면 둘 다 잰다 / both copies are read when two Python versions left one."""
+    _venv(tmp_path, "import mcp.types\n")
+    second = tmp_path / "lib" / "python3.13" / "site-packages" / "semgrep"
+    second.mkdir(parents=True)
+    (second / "b.py").write_text("from mcp import ClientSession\n", encoding="utf-8")
+    assert mod.main(["--premises", str(tmp_path)]) == 1
+
+
+def test_ci_measures_the_premise_right_after_installing_semgrep():
+    ci = _workflow(_ROOT / ".github" / "workflows" / "ci.yml")
+    runs = [s.get("run", "") for s in _steps(ci) if "semgrep-venv/bin/pip" in s.get("run", "")]
+    assert len(runs) == 1 and runs[0].index("semgrep-venv/bin/pip") < runs[0].index("semgrep_audit.py --premises")
 
 
 # witness-corpus: 예외로 둔 권고의 다른 이름(GHSA 별칭) — 목록이 글자로는 알아보지 못하는 같은 권고(pip-audit JSON 실측 11-16)

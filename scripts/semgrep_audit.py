@@ -18,6 +18,7 @@ measured); elsewhere it warns. The weekly scheduled run blocks and reports throu
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -54,7 +55,7 @@ _REPORT_TAIL = 15000
 #    정확 핀(`mcp==1.29.0`)이라 **버전 업으로 해결 불가**(수정판 1.30.0). 권고 전제와 우리 쪽:
 #      · 116685(리다이렉트를 따라 헤더 전송) · 116686(도구 출력 스키마의 `$ref` 를 가져옴)은 MCP «클라이언트»
 #        (`ClientSession`·`streamablehttp_client`·`sse_client`·`ClientSessionGroup`) 를 쓸 때만이다. semgrep
-#        소스에 그 API 가 0건이고(핀을 올리면 다시 잰다), 앱 설치본에는 `mcp` 가 없다.
+#        소스에 그 API 가 0건이고(CI 가 깔린 판에서 `--premises` 로 잰다), 앱 설치본에는 `mcp` 가 없다.
 #      · 116684(bearer 토큰 audience 미검사)는 SDK 의 HTTP «서버» bearer 인증(`AuthSettings`+`token_verifier`)을
 #        켤 때만이다. semgrep 에서 그 코드는 `semgrep mcp` 하위 명령뿐이고, 우리는 `semgrep scan` 만 부른다.
 #    재검토 조건 — 충족되면 세 ID 를 즉시 지운다:
@@ -65,7 +66,7 @@ _REPORT_TAIL = 15000
 #    (수정판 1.30.0 · 2.2.0). 권고 전제 = SDK 를 HTTP MCP «클라이언트»로 쓰며 `mcp.client.auth` 의 OAuth 공급자
 #    (`OAuthClientProvider` · `ClientCredentialsOAuthProvider` · `PrivateKeyJWTOAuthProvider` · `RFC7523OAuthClientProvider`)를
 #    전송 인증으로 붙일 때만이다. semgrep 1.188.0 · 1.190.0 소스는 `mcp.client` 를 한 번도 import 하지 않고(서버 · 공용 타입만 —
-#    핀을 올리면 다시 잰다), 앱 설치본에는 `mcp` 가 없다.
+#    CI 가 깔린 판에서 `--premises` 로 잰다), 앱 설치본에는 `mcp` 가 없다.
 #    재검토 조건 — 위 세 ID 의 (1) · (2) 와 같다(함께 지운다).
 #
 # CVE-2026-132276 (wcmatch 8.5.2, 2026-11-23) — semgrep 이 `wcmatch~=8.3` 을 요구해 **버전 업으로 해결 불가**(수정판 11.2).
@@ -111,6 +112,69 @@ def _make_stdout_safe() -> None:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass  # 재구성 불가한 스트림(파이프·구버전) — 출력 인코딩은 최선 노력 / best-effort only
+
+
+# mcp 의 클라이언트 쪽 이름 — `mcp.client…` 모듈과 최상위로 다시 내보내는 이름 / client modules and re-exported names
+_MCP_CLIENT = re.compile(r"mcp\.(?:client(?:\.\w+)*(?:\.\*)?|Client\w*|\w+_client|\*)")
+
+
+def _mcp_names(tree: ast.AST) -> list[tuple[int, str]]:
+    """(줄, 이름) — import 한 이름, `mcp` 를 거친 속성, 모듈 이름으로만 된 글자(`import_module` 의 인자).
+    Imported names, attributes reached through `mcp`, and strings that are exactly a module name."""
+    nodes = list(ast.walk(tree))
+    names, bound = [], set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names += [(node.lineno, a.name) for a in node.names]
+            bound |= {a.asname or "mcp" for a in node.names
+                      if a.name == "mcp" or (a.name.startswith("mcp.") and not a.asname)}
+        elif isinstance(node, ast.ImportFrom):
+            names += [(node.lineno, f"{node.module or ''}.{a.name}") for a in node.names]
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in bound:
+            names.append((node.lineno, f"mcp.{node.attr}"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.append((node.lineno, node.value))
+    return names
+
+
+def _reexported_client_names(site: Path) -> set[str]:
+    """함께 깔린 `mcp` 가 `client` 에서 최상위로 다시 내보내는 이름 — 손으로 적은 목록은 새 이름을 놓친다.
+    Names the installed `mcp` re-exports from its client modules, read from its own __init__."""
+    init = site.parent / "mcp" / "__init__.py"
+    if not init.is_file():
+        return set()
+    return {f"mcp.{a.asname or a.name}" for node in ast.walk(ast.parse(init.read_text(encoding="utf-8", errors="replace")))
+            if isinstance(node, ast.ImportFrom) and re.match(r"(?:mcp\.)?client\b", node.module or "") for a in node.names}
+
+
+def client_imports(site: Path) -> tuple[int, list[str]]:
+    """semgrep 소스가 `mcp` 의 클라이언트를 쓰는 자리 — (읽은 파일 수, 자리). 예외 셋의 «클라이언트를 안 쓴다» 전제다.
+
+    Where semgrep's own source uses the mcp client, the premise behind three exceptions; also returns files read.
+    """
+    seen, hits, exported = 0, [], _reexported_client_names(site)
+    for path in sorted(site.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        seen += 1
+        hits += [f"{path.relative_to(site).as_posix()}:{line} {name}" for line, name in _mcp_names(tree)
+                 if _MCP_CLIENT.fullmatch(name) or name in exported]
+    return seen, hits
+
+
+def check_premises(venv: Path) -> int:
+    """깔린 semgrep 에서 전제를 잰다 — 깨졌거나 소스를 못 찾으면 1. / Fails when broken or when nothing was read."""
+    sites = [p for p in (*venv.glob("lib/python*/site-packages/semgrep"), venv / "Lib/site-packages/semgrep") if p.is_dir()]
+    measured = [client_imports(site) for site in sites]
+    seen, hits = sum(count for count, _ in measured), [hit for _, found in measured for hit in found]
+    if not seen:
+        print(f"🔴 {venv} 에서 semgrep 소스를 못 찾았다 — 전제를 못 쟀다", file=sys.stderr)
+        return 1
+    if hits:
+        print("🔴 semgrep 이 MCP 클라이언트를 쓴다 — 이 파일의 mcp 예외 근거를 다시 본다:\n  " + "\n  ".join(hits), file=sys.stderr)
+        return 1
+    print(f"✅ semgrep 소스 {seen}개에 MCP 클라이언트 import 가 없다")
+    return 0
 
 
 def audit_argv() -> list[str]:
@@ -245,7 +309,7 @@ def notify(report: Path | None) -> int:
     🔴 열린 이슈를 못 읽으면 새로 만들지 않고 1 — 중복 이슈를 쌓거나 조용히 넘어가지 않는다.
     Comment on the open issue with this exact title, or open one; failing to list issues is a failure.
     """
-    listed = _gh(["issue", "list", "--state", "open", "--limit", "200", "--json", "number,title"])
+    listed = _gh(["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"])
     if listed.returncode != 0:
         print(f"🔴 열린 이슈를 읽지 못했다 — 알리지 못했다:\n{(listed.stderr or '')[-500:]}", file=sys.stderr)
         return 1
@@ -285,7 +349,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--always-block", action="store_true", help="주간 실행 — 감사 실패를 늘 red 로")
     parser.add_argument("--notify", metavar="REPORT", help="주간 실행의 알림 — 보고서 파일로 이슈에 알린다")
     parser.add_argument("--report", metavar="PATH", help="감사 출력을 이 파일에도 쓴다(주간 실행의 알림 본문)")
+    parser.add_argument("--premises", metavar="VENV", help="깔린 semgrep 에서 예외의 전제를 잰다(CI)")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.premises is not None:
+        return check_premises(Path(args.premises))
     if args.notify is not None:
         return notify(Path(args.notify))
 

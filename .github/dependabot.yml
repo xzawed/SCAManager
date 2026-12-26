@@ -49,8 +49,11 @@ updates:
         # httpx 는 묶음 밖 — 0.29 가 python-telegram-bot 22.8 과 충돌해 묶음 전체가 red 였다. 따로 PR 이 되어 red 로 보이다가
         # PTB 가 받아들이면 스스로 초록이 된다(ignore 와 달리 잊히지 않는다 · 원장 #1963 P2-73 · 결정 10).
         # httpx stays out of the group: alone it shows red until PTB accepts it, instead of blocking every bump.
+        # semgrep 도 밖 — 앱과 다른 venv 이고, 그 권고가 앱 갱신을 막는다(`scripts/semgrep_audit.py`).
+        # semgrep too: it lives in its own venv, and its advisories would block the app bumps.
         exclude-patterns:
           - "httpx"
+          - "semgrep"
         update-types:
           - "minor"
           - "patch"

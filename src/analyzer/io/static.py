@@ -19,7 +19,6 @@ import src.analyzer.io.tools.phpstan  # noqa: F401 — 모듈 로드 시 자동 
 import src.analyzer.io.tools.psscriptanalyzer  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.python  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.rubocop  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
-import src.analyzer.io.tools.semgrep  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.shellcheck  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.slither  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.sqlfluff  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
@@ -28,8 +27,8 @@ import src.analyzer.io.tools.swiftlint  # noqa: F401 — 모듈 로드 시 자�
 import src.analyzer.io.tools.tflint  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.tsc  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
 import src.analyzer.io.tools.yamllint  # noqa: F401 — 모듈 로드 시 자동 등록  # pylint: disable=unused-import
+from src.analyzer.io.tools.semgrep import SemgrepBatch  # import 가 분석기도 등록한다 / registers the analyzer too
 from src.analyzer.pure.language import detect_language, is_test_file
-from src.analyzer.io.tools.semgrep import SemgrepBatch
 from src.analyzer.pure.registry import REGISTRY, AnalysisIssue, AnalyzeContext, FileNotReadable
 from src.analyzer.io.tools.python import _BanditAnalyzer, _Flake8Analyzer, _PylintAnalyzer
 

@@ -4,7 +4,7 @@
 
 한 배포의 순서:
 
-1. **빌드** — `Dockerfile`: apt·핀 분석기 + Node 20 → 앱 venv · semgrep 자기 venv(CLI 만 PATH 링크) → `npm ci` + `npm run build`(`package.json::"build":`). `PROVISIONED_ANALYZERS` 부재면 빌드 실패(이전 배포 유지). 핀과 그 sha256 은 `ci.yml` 조달 step 과 같은 커밋에서 바꾼다(`tests/unit/scripts/test_ci_provisions_the_contract.py` 가 대조).
+1. **빌드** — `Dockerfile`: apt·핀 분석기 + Node 24 → 앱 venv · semgrep 자기 venv(CLI 만 PATH 링크) → `npm ci` + `npm run build`(`package.json::"build":`). `PROVISIONED_ANALYZERS` 부재면 빌드 실패(이전 배포 유지). 핀과 그 sha256 은 `ci.yml` 조달 step 과 같은 커밋에서 바꾼다(`tests/unit/scripts/test_ci_provisions_the_contract.py` 가 대조).
 2. **pre-deploy** — `alembic upgrade head`. 실패하면 배포가 중단된다.
 3. **기동** — Start Command 는 **비운다** → 이미지 `CMD`(`/bin/sh -c "exec uvicorn … --port ${PORT:-8000} --proxy-headers"`)가 돈다 = 테스트가 보는 명령. 값을 넣으면 exec 형이라 셸로 감싸야 `$PORT` 가 확장된다. import 시점에 `src/config.py::settings = build_settings()` 가 돌아 설정 검증 실패면 기동이 막힌다.
 4. **lifespan** — `_validate_startup_config()` → `alembic upgrade head` 재실행([db.md](db.md) §적용) → 스케줄러·루프 지연 프로브 기동(`src/main.py::async def lifespan`). 루프가 막히면 30초 창마다 `event loop lag` WARNING 한 줄.
@@ -31,7 +31,7 @@
 
 ## 의존성
 
-`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 예약 감사가 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING · [secret-prevention.md](../runbooks/secret-prevention.md))도 같은 PR 에서 맞춘다.
+`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 점검이 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). 같은 점검(`scripts/weekly_watch.py`)이 앱 전이 의존 감사 · 엔진 판 · 보류 해제 조건 · 사흘 넘은 Dependabot PR 을 이슈 하나에 모은다 — 초록인 Dependabot PR 은 변경 기록을 읽고 머지를 묻는다, red 면 까닭과 해제 조건을 #1733 에 적는다. analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING · [secret-prevention.md](../runbooks/secret-prevention.md))도 같은 PR 에서 맞춘다.
 
 ## 머지 뒤 배포 확인
 

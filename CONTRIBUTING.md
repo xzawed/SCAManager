@@ -39,6 +39,6 @@ hand** — visual and deploy-dependent behaviour is outside the suite; UI change
 (dark/light/pastel/catppuccin) × desktop/mobile.
 
 Pre-commit and CI enforce: new `src/` package or top-level module → `docs/architecture.md` (add new
-files inside a package by hand), new env var → env-vars.md, pin and pylint values in
+files inside a package by hand), new env var → env-vars.md, the pylint score in
 `docs/STATE.md` + README badges. Test counts are not written in docs — the PR body's first
 line is checked against the CI run.
