@@ -20,7 +20,7 @@ guards, which give faster turn-0 feedback for the rules they cover.
 Never treat "not indexed yet" as clean — verify the analysis for the head SHA exists first.
 
 사용법 / Usage:
-  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category]
+  python scripts/check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category ...]
 """
 import json
 import os
@@ -30,7 +30,7 @@ import time
 
 # 분석 인덱싱 대기 — 총 대기 상한(초)과 폴링 간격.
 # Analysis-indexing wait — total budget (seconds) and poll interval.
-_WAIT_SECONDS = 180
+_WAIT_SECONDS = 420
 _POLL_INTERVAL = 10
 _MAX_PAGES = 50
 
@@ -160,17 +160,18 @@ def _open_alerts(repo, ref):
     raise Undecidable("알림 쪽수 초과")
 
 
-def _wait_for_analysis(repo, pr_ref, head_sha, category=None):
+def _wait_for_analysis(repo, pr_ref, head_sha, categories=(None,)):
     """head SHA 분석이 인덱싱될 때까지 폴링 — 미확인 시 exit 2.
     Poll until the analysis for head_sha is indexed; exit 2 if never confirmed."""
     deadline = time.monotonic() + _WAIT_SECONDS
     while True:
         analyses = _gh_api(f"repos/{repo}/code-scanning/analyses?ref={pr_ref}&per_page=20")
-        if analysis_ready(analyses, head_sha, category):
+        missing = [c for c in categories if not analysis_ready(analyses, head_sha, c)]
+        if not missing:
             return
         if time.monotonic() >= deadline:
             print(f"🔴 CodeQL 분석 미인덱싱 ({_WAIT_SECONDS}s 초과) — 게이트 판정 불가 (fail-closed).")
-            print(f"   ref={pr_ref} head={head_sha[:8]} category={category or '(모두)'}")
+            print(f"   ref={pr_ref} head={head_sha[:8]} category={missing}")
             print("   🔴 '분석 없음'을 '위반 없음'으로 처리하지 않는다 (fail-OPEN 재발 차단).")
             raise Undecidable("분석 미인덱싱")
         time.sleep(_POLL_INTERVAL)
@@ -179,15 +180,15 @@ def _wait_for_analysis(repo, pr_ref, head_sha, category=None):
 def main(argv):
     """게이트 진입점 — 0 정상 · 1 신규 alert · 2 판정 불가(완화 불가 시)."""
     if len(argv) < 4:
-        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category]")
+        print("사용법 / Usage: check_codeql_alerts.py <repo> <pr_number> <head_sha> [base_ref] [category ...]")
         return 2
     repo, pr_number, head_sha = argv[1], argv[2], argv[3]
     base_ref = argv[4] if len(argv) > 4 else "refs/heads/main"
-    category = argv[5] if len(argv) > 5 else None
+    categories = argv[5:] or [None]
     pr_ref = f"refs/pull/{pr_number}/merge"
 
     try:
-        _wait_for_analysis(repo, pr_ref, head_sha, category)
+        _wait_for_analysis(repo, pr_ref, head_sha, categories)
         pr_alerts = _open_alerts(repo, pr_ref)
         base_alerts = _open_alerts(repo, base_ref)
     except Undecidable as exc:

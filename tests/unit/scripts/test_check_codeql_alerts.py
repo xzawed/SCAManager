@@ -12,6 +12,7 @@ detect them; the check passed only because `note` severity is below the check-fa
 Never treat "not indexed yet" as clean — verify the analysis exists for the head SHA first.
 """
 import os
+import re
 from pathlib import Path
 
 from tests.unit.scripts._wiring_shape import any_invokes
@@ -107,6 +108,9 @@ def test_main_waits_for_the_category_it_was_given(monkeypatch):
     args = ["x", "o/r", "1", "c", "refs/heads/main"]
     assert mod.main([*args, "/language:python"]) == 0
     assert mod.main([*args, "/language:javascript-typescript"]) == 2
+    # 🔴 여럿을 주면 모두 기다린다 — 하나라도 안 올라왔으면 그 언어의 알림은 아직 없는 것처럼 보인다.
+    # Several are all awaited: a language not uploaded yet would look free of alerts.
+    assert mod.main([*args, "/language:python", "/language:actions"]) == 2
 
 
 def _paged_api(pr_alerts, base_alerts):
@@ -171,15 +175,19 @@ def test_codeql_workflow_wires_the_gate():
     assert any_invokes(runs, "scripts/check_codeql_alerts.py"), "codeql.yml 에 게이트 배선 누락"
 
 
-def test_every_language_uploads_and_waits_under_one_category():
-    """올리는 이름과 기다리는 이름이 같아야 한다 — 다르면 매번 판정 불가로 막힌다."""
+def test_every_job_waits_for_every_language():
+    """🔴 필수 검사는 python 작업뿐이다 — 그 작업이 제 언어만 기다리면 다른 언어의 새 알림이 머지를 막지 못한다.
+
+    올리는 이름과 기다리는 이름도 같아야 한다 — 다르면 매번 판정 불가로 막힌다.
+    """
     job = _codeql_workflow()["jobs"]["analyze"]
     assert set(job["strategy"]["matrix"]["language"]) == {"python", "actions", "javascript-typescript"}
     category = "/language:${{ matrix.language }}"
     upload = next(s for s in job["steps"] if "codeql-action/analyze" in s.get("uses", ""))
     gate = next(s["run"] for s in job["steps"] if "check_codeql_alerts.py" in s.get("run", ""))
     assert upload["with"]["category"] == category
-    assert f'"{category}"' in gate
+    waited = re.findall(r'"/language:([^"]+)"', gate)
+    assert sorted(waited) == sorted(job["strategy"]["matrix"]["language"])
 
 
 def test_gate_uses_merge_commit_sha_not_head_sha():
