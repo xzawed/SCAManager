@@ -187,8 +187,9 @@ def test_call_site_does_not_index_content_zero(rel: str):
 @pytest.mark.parametrize("rel", _CALL_SITES)
 def test_call_site_actually_uses_the_helper(rel: str):
     """부재만 확인하면 '아무 데서도 응답을 안 읽는' 상태도 통과한다 — 사용을 함께 단언."""
-    src = (_ROOT / rel).read_text(encoding="utf-8")
-    assert "last_text_block(" in src, f"{rel} 이 헬퍼를 쓰지 않는다"
+    tree = ast.parse((_ROOT / rel).read_text(encoding="utf-8"))
+    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert called & {"last_text_block", "_last_text_block"}, f"{rel} 이 헬퍼를 부르지 않는다"
 
 
 def test_script_duplicate_matches_the_src_helper_behaviour():

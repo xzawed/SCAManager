@@ -88,9 +88,11 @@ class Settings(BaseSettings):
     # Phase 2 d-🅓 (Cycle 74) — model for Insight narrative only (default Haiku — 67% cheaper).
     # AI review (review_code) keeps Sonnet (memory feedback-ai-review-quality-protect.md exclusion).
     claude_insight_model: str = "auto:haiku"
-    # AI 리뷰의 effort(생각 깊이 · 토큰 소비 · 인사이트는 constants.INSIGHT_EFFORT) — effort 를 받는 판에만, 그 판이 받는 단계로 맞춰 보낸다(환경변수 CLAUDE_CALL_EFFORT).
+    # AI 리뷰의 effort(생각 깊이 · 토큰 소비 · 인사이트는 constants.INSIGHT_EFFORT) — effort 를 받는 판에만, 그 판이 받는 단계로 맞춰 보낸다(환경변수
+    # CLAUDE_CALL_EFFORT).
     # 🔴 이름을 CLAUDE_EFFORT 로 두지 않는다 — Claude Code 가 자식 프로세스에 그 이름으로 세션 effort 를 넘긴다.
-    # Effort for AI reviews (insights use constants.INSIGHT_EFFORT), sent only to models that accept it and fitted to their levels (env CLAUDE_CALL_EFFORT).
+    # Effort for AI reviews (insights use constants.INSIGHT_EFFORT), sent only to models that accept it and fitted
+    # to their levels (env CLAUDE_CALL_EFFORT).
     # Not CLAUDE_EFFORT: Claude Code passes its session effort to child processes under that name.
     # 기본 high — 코드 리뷰는 지능이 중요한 작업이라 high 이상을 권한다(Claude API 안내). 보내지 않으면 Haiku 5.5 ·
     #   Opus 5.5 는 판의 기본값 medium 으로 리뷰 깊이가 조용히 낮아진다. 리포마다 고른 값(repo_configs.review_effort)이 먼저다.
