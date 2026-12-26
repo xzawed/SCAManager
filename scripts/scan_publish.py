@@ -1224,6 +1224,28 @@ def _expands(text: str) -> bool:
     return False
 
 
+# 입력을 거르기만 하는 명령과 허락하는 낱말 — 파일에 쓰거나(`sort -o` · `uniq 입력 출력` · `sed w`) 글자를 돌리는(`sed e` ·
+# `sort --compress-program`) 길이 없는 꼴만이다(원장 #2053 P1-2).
+# Filters that can neither write a file nor run their input, with the argument shapes allowed for each.
+_FILTER_WORDS = {
+    "cut": re.compile(r"-[cdf].*|[\d,-]+|\S"), "tr": re.compile(r"-[cds]+|[^-].*", re.S), "uniq": re.compile(r"-[cdiu]+"),
+    "sort": re.compile(r"-[bdfghinruV]+|-k[\d.,bdfginrV]+"),
+}
+_SED_LINES = re.compile(r"\d+(?:,(?:\d+|\$))?p")
+# 셸이 펼치지 않는 파일 이름만 — 중괄호 · 와일드카드는 펼친 뒤 옵션이 될 수 있다 / only names the shell leaves alone
+_PLAIN_FILE = re.compile(r"[\w./:][\w./:+-]*")
+
+
+def _is_plain_filter(words: list[str]) -> bool:
+    """입력을 거르기만 하는 호출인가 — `sed` 는 `-n 줄번호p 파일…` 만이다 / Does this call only filter its input?"""
+    argv = [word for word in words[1:] if not _REDIRECT_WORD.fullmatch(word)]
+    if words[0] == "sed":
+        return (len(argv) >= 2 and argv[0] == "-n" and _SED_LINES.fullmatch(argv[1]) is not None
+                and all(_PLAIN_FILE.fullmatch(word) for word in argv[2:]))
+    allowed = _FILTER_WORDS.get(words[0])
+    return allowed is not None and all(allowed.fullmatch(word) for word in argv)
+
+
 def _quoted_text_spans(stripped: str) -> list[tuple[int, int]]:
     """따옴표 «글자» 자리 — 그 안의 gh 낱말 · 본문 파일 플래그는 호출이 아니다. 명령 전체가 허락 목록의 명령뿐이고, 작은따옴표
     밖의 `$`(`$?` 밖) · 백틱 · 따옴표 밖 괄호(서브셸 · 함수 정의 · 프로세스 치환) · 파일에 쓰는 재지정이 없을 때만이다 — 같은
@@ -1239,6 +1261,8 @@ def _quoted_text_spans(stripped: str) -> list[tuple[int, int]]:
     for redirect in _OUTPUT_REDIRECT_TARGET.finditer(masked):
         if not _harmless_redirect(redirect.group("op"), stripped[redirect.start("target"):redirect.end("target")]):
             return []
+    # 커밋 · 태그가 없는 명령에서만 읽기만 하는 gh 를 곁에 둔다 / a read-only gh is accepted only without a commit or tag
+    reads_only = re.search(r"\b(?:commit|tag)\b", masked) is None
     spans, start = [], 0
     for brk in [*_SIMPLE_COMMAND_BREAK.finditer(masked), None]:
         end = brk.start() if brk else len(stripped)
@@ -1251,7 +1275,9 @@ def _quoted_text_spans(stripped: str) -> list[tuple[int, int]]:
             sub = _git_text_subcommand(words) if head == "git" else None
             # printf 의 옵션(-v)은 재지정 뒤에도 산다 — bash 는 재지정을 인자로 세지 않는다(Cursor #1955 · 실측). 그래서 머리 뒤
             # 어느 낱말이든 `-` 로 시작하면 면제하지 않는다. / printf options survive after a redirection: check every word
-            if not (head in _TEXT_ONLY_HEADS or sub) or (head == "printf" and any(w.startswith("-") for w in words[1:])):
+            known = (head in _TEXT_ONLY_HEADS or sub or _is_plain_filter(words)
+                     or (reads_only and head == "gh" and _is_read_only_gh(words[1:])))
+            if not known or (head == "printf" and any(w.startswith("-") for w in words[1:])):
                 return []
             letters = _GIT_TEXT_OPTIONS[sub][1] if sub in _GIT_MESSAGE_COMMANDS else None
             for at, to in _quote_spans(command):

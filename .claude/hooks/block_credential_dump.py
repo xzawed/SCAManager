@@ -2566,6 +2566,122 @@ def _without_text_heredocs(command):
     return text if _heredoc_rest_is_inert(text) else command
 
 
+# ── heredoc 으로 넘긴 Python 코드는 셸 명령이 아니다 (원장 #2053 P1-1 · 사용자 결정 2) ──────────────────────────────
+# 본문에 이 글자가 하나라도 있으면 걷지 않는다 — 자격 파일을 가리키거나, 폴더를 훑거나, 다른 명령 · 앱 설정을 부를 수 있다.
+# Any of these keeps the body: it could name a credential file, walk a folder, or run something else.
+_PYTHON_BODY_SUSPECT = re.compile(
+    r"(?<![a-z])env(?![a-z])|dotenv|environb?\b|(?:get|put|print)env|secret|credential|settings|\.claude|\.railway|\.ssh|\.asc|\.pem"
+    r"|\.npmrc|\.netrc|keyring|glob\b|\bf?walk\b|listdir|iterdir|scandir|subprocess|\bsystem\b|popen|spawn|shutil"
+    r"|\bexec(?:[lv]p?e?)?\b|\beval\b|__import__|importlib|\bpty\b", re.IGNORECASE)
+# 자격 파일이 쓰지 않는 확장자를 못 박은 목록(`rglob("*.html")`)만 훑기로 치지 않는다 — `.env` · `.json` · `.yaml` 은 뺀다
+# A listing by a named extension that credential files do not use.
+_PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.(?:py|md|html|css|m?js|ts)\1""")
+# 글자를 셸로 읽는 명령 — 방금 쓴 `.py` 나 Python 의 출력을 셸로 읽을 수 있다 / may read the written .py as shell
+_READS_SHELL = re.compile(r"(?:^|[\s;&|(/\"'])(?:(?:(?:ba|da|z|k)?sh|source|eval|exec|xargs)(?:\.exe)?(?=[\s;&|)\"']|$)|\.[ \t])", re.M)
+# 앞 글자가 조건 · 반복 · 함수 안이면 그 대입이 돌았는지 모른다 / inside a branch or function an assignment may not run
+_COMPOUND = re.compile(r"\b(?:if|then|else|elif|case|for|while|until|do|select|function)\b|[()]|(?:^|\s)[{}]")
+# 이름이 가리키는 것을 바꾸는 정의 / definitions that change what a name runs
+_REDEFINES = re.compile(r"\b(?:alias|function)\b|\(\s*\)")
+
+
+def _is_python_command(head, word, before):
+    """단계의 첫 낱말이 Python 인가 — 이름 그대로이거나, 앞에서 단 한 번 Python 경로로 대입한 변수다(`P=…/python.exe`).
+    그 이름이 앞에 한 번만 나오고(쓰는 곳은 빼고), 따옴표 · 주석 · 조건 밖에서 문장의 첫 낱말로 대입할 때만 믿는다.
+    By name, or a variable whose only earlier mention is a plain statement assigning a Python path (not quoted,
+    commented or conditional)."""
+    name = re.fullmatch(r"\$(?:\{(\w+)\}|(\w+))", word)
+    if not name:
+        return _PYTHON_HEAD.fullmatch(head) is not None
+    var = name[1] or name[2]
+    if len(re.findall(rf"(?<![\w$]){var}\b", before.replace("${", "$"))) != 1:
+        return False
+    # `&&` 로 이은 앞부분은 `cd` 와 대입뿐일 때만 — 그 밖은 뒤가 돌았는지 모른다 / only cd and assignments before `&&`
+    found = re.search(rf"(?:^|[;\n])[ \t]*(?:(?:cd[ \t]+[\w:/.$-]+|\w+=[\w:/.$-]*)[ \t]*&&[ \t]*)*"
+                      rf"{var}=(?:[\w:/.$-]*/)?python[\d.]*(?:\.exe)?[ \t]*(?=[;\n]|&&)", before)
+    ahead = before[:found.start()] if found else "#"
+    return not (ahead.count("'") % 2 or ahead.count('"') % 2 or "#" in ahead or _COMPOUND.search(ahead))
+
+
+def _receives_python(stage, before):
+    """heredoc 을 받는 단계가 본문을 Python 으로만 쓰는가 — `python - …` 이거나 `cat > 이름.py` 다.
+    Does the stage use the body only as Python source?"""
+    try:
+        words = shlex.split(stage, posix=True)
+    except ValueError:
+        return False
+    head, rest = _command_words(stage)
+    targets = _heredoc_write_targets(stage)
+    if targets is None or not words or _ASSIGNMENT.fullmatch(words[0]):
+        return False
+    if head == "cat":
+        name = targets[0].rsplit("/", 1)[-1] if len(targets) == 1 else ""
+        return re.fullmatch(r"[\w.-]+\.py", name) is not None and all(w[0] in "<>" or w == targets[0] for w in rest)
+    if targets not in ([], ["/dev/null"]) or not _is_python_command(head, words[0], before) or "-" not in rest:
+        return False  # 출력을 파일에 쓰면 뒤에서 셸이 읽을 수 있다 / a later shell may read an output file
+    return all(re.fullmatch(r"-3(?:\.\d+)?|-[IBEsSu]+|-X|utf8", w) for w in rest[:rest.index("-")])
+
+
+def _may_run_as_shell(text, wrote):
+    """본문을 걷은 명령이 방금 쓴 `.py`(이름 = wrote)를 Python 아닌 것으로 돌릴 수 있는가 — 셸로 읽는 명령이 있거나, 그 이름을
+    Python · `rm` 이 아닌 단계가 부른다. Could the rest run a written .py as anything but Python source?"""
+    if _READS_SHELL.search(text) or _REDEFINES.search(text):
+        return True
+    for stage in _heredoc_stages(text):
+        head, _rest = _command_words(stage)
+        if wrote and re.match(r"\s*[^\s\[]\S*[*?\[]", stage):
+            return True  # 와일드카드로 부른 명령 — 무엇이 도는지 모른다 / a command named by a glob
+        targets = (_heredoc_write_targets(stage) or [""]) if head == "cat" and "<<" in stage else [""]
+        if targets[0].rsplit("/", 1)[-1] in wrote:
+            continue  # 그 파일을 쓴 단계다 / the stage that wrote it
+        if (any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", stage) for name in wrote)
+                and head != "rm" and not _is_python_command(head, stage.split()[0], text[:text.find(stage)])):
+            return True
+    return False
+
+
+def _without_python_heredocs(command):
+    """Python 코드인 heredoc 본문을 뺀 명령 — 본문 밖은 모두 남겨 그대로 판정한다. 경계를 하나라도 모르면 원문 그대로다.
+    The command without heredoc bodies that are Python source; everything else stays, and any doubt keeps it whole."""
+    if _CONTEXT["shell"] != "bash" or "<<" not in command:
+        return command
+    lines = command.split("\n")
+    kept, i, dropped, wrote = [], 0, False, set()
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        kept.append(line)
+        if not _heredoc_line_closes(line):
+            return command  # 줄을 넘는 따옴표 · 치환 — 경계를 모른다 / a quote or substitution runs over the line
+        found = _audit_find_heredoc(line)
+        if not found:
+            continue
+        match, inner = found
+        if inner is not None or not match.group(1) or len(_AUDIT_HEREDOC.findall(line)) != 1 or "${" in line:
+            return command
+        if not re.fullmatch(r"[\w.-]+", match.group(2)):
+            return command  # 구분자에 이스케이프 · 공백이 있으면 bash 와 끝 줄이 다를 수 있다 / bash may end it elsewhere
+        end = next((j for j in range(i, len(lines)) if lines[j].strip() == match.group(2)), None)
+        after = line[match.end():]
+        if end is None or (after and not after[0].isspace() and after[0] not in ";&|<>"):
+            return command  # 닫히지 않거나 구분자 낱말이 더 이어진다 / never closed, or the delimiter word goes on
+        # 받는 단계 = 연산자가 든 단계 전체. 파이프로 이어지면 다른 명령이 출력을 받으므로 걷지 않는다.
+        # The receiving stage is the one holding the operator; a pipe hands the output to another command.
+        stage = (list(_heredoc_stages(line[:match.start()])) or [""])[-1]
+        tail = (_split_segments(after) or [""])[0]
+        body = "\n".join(lines[i:end])
+        if ("|" not in tail and _receives_python(f"{stage} {tail}", "\n".join(kept))
+                and not _PYTHON_BODY_SUSPECT.search(_PYTHON_FIXED_LISTING.sub("", body))):
+            dropped = True
+            if _command_words(stage)[0] == "cat":
+                wrote.add(_heredoc_write_targets(f"{stage} {tail}")[0].rsplit("/", 1)[-1])
+        else:
+            kept.extend(lines[i:end])
+        kept.append(lines[end])
+        i = end + 1
+    text = "\n".join(kept)
+    return text if dropped and not _may_run_as_shell(text, wrote) else command
+
+
 def _heredoc_rest_is_inert(text):
     """본문을 걷은 명령이 본문 · 쓴 파일을 돌리지 못하는가 — 치환은 메시지 관용구의 것뿐이고(쓴 파일 내용이 인자 · 명령으로
     가지 않는다 — `cat "$(cat memo.txt)"` 는 본문에 적은 경로를 읽는다), 모든 단계가 글자만 다루는 명령이다.
@@ -2638,7 +2754,7 @@ def _decide_as_written(command, cwd=None, shell="bash", certified=False):
                     script_budget=_SHELL_SCRIPT_BUDGET)
     if not command:
         return None
-    command = _without_text_heredocs(command)  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
+    command = _without_text_heredocs(_without_python_heredocs(command))  # 글자로만 쓰이는 heredoc 본문은 명령이 아니다(P2-30) / text, not commands
     segments = _all_segments(command)
     marked = _mark_quoted_literals(command)
     marked_segments = _all_segments(marked) if marked != command else segments
@@ -3095,7 +3211,7 @@ def _shell_script_reads_within(text):
 def _decide_bash_text(text):
     """명령 글자의 Bash 판정 — 원래 판정 다음 더한 판정. 작업 폴더 후보는 늘기만 한다(글자 안의 cd 도 더한다).
     The Bash verdict on command text: the original one, then the added one; cwd candidates only grow."""
-    text = _without_text_heredocs(text)
+    text = _without_text_heredocs(_without_python_heredocs(text))
     segments = _all_segments(text)
     for segment in segments:
         _follow_directory_change(segment)
