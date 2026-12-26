@@ -2580,7 +2580,6 @@ _PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-
 _READS_SHELL = re.compile(r"(?:^|[\s;&|(/\"'])(?:(?:(?:ba|da|z|k)?sh|source|eval|exec|xargs)(?:\.exe)?(?=[\s;&|)\"']|$)|\.[ \t])", re.M)
 # 앞 글자가 조건 · 반복 · 함수 안이면 그 대입이 돌았는지 모른다 / inside a branch or function an assignment may not run
 _COMPOUND = re.compile(r"\b(?:if|then|else|elif|case|for|while|until|do|select|function)\b|\(\)")
-_PYTHON_HEAD = re.compile(r"py|python[\d.]*")
 
 
 def _is_python_command(head, word, before):
