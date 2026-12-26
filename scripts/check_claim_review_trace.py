@@ -494,6 +494,37 @@ _USES_LINE = re.compile(
 )
 
 
+# `.pre-commit-config.yaml` 의 `rev:` 한 줄 — 저장소(`repo:`)는 그대로이고 판만 바뀐 줄 / a bare `rev:` line
+_REV_LINE = re.compile(r"^[+-]\s+rev:\s*(?P<ref>[^\s#]+)(?:\s+#.*)?$")
+_PRE_COMMIT_CONFIG = ".pre-commit-config.yaml"
+
+
+def pre_commit_rev_bump_only(paths: list[str], base_sha: str, head_sha: str) -> bool:
+    """`.pre-commit-config.yaml` 에서 **훅의 판(`rev:`)만** 바뀌었는가 — 봇 PR 전용(`action_version_bump_only` 의 짝).
+
+    바뀐 줄이 전부 `rev:` 이고 지운 줄 수와 더한 줄 수가 같아야 한다. `repo:` · `entry:` · `exclude:` 한 줄이라도 섞이거나
+    git 이 실패하면 False. 판이 바뀐 훅의 **동작**이 같다고는 말하지 않는다.
+    True only when every changed line is a paired `rev:`; anything else, or a git failure, is False.
+    """
+    if paths != [_PRE_COMMIT_CONFIG]:
+        return False
+    try:
+        proc = subprocess.run(  # nosec B603 B607
+            ["git", "diff", "-U0", f"{base_sha}...{head_sha}", "--", _PRE_COMMIT_CONFIG],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    # 파일 머리(`---` · `+++`)는 첫 `@@` 앞에만 있다 — 글자로 거르면 `++ …` 꼴의 더한 줄이 머리로 읽힌다
+    # File headers live before the first hunk; filtering by text would hide an added line that starts with `++ `.
+    body = (proc.stdout or "").partition("\n@@")[2].splitlines()
+    changed = [line.rstrip() for line in body if line.startswith(("+", "-"))]
+    if proc.returncode != 0 or not all(_REV_LINE.match(line) for line in changed):
+        return False
+    removed = sum(line.startswith("-") for line in changed)
+    return removed > 0 and removed * 2 == len(changed)
+
+
 def action_version_bump_only(paths: list[str], base_sha: str, head_sha: str) -> bool:
     """워크플로 변경이 **액션 버전 범프뿐**인가 (그 외 한 줄이라도 있으면 False).
 
@@ -699,6 +730,8 @@ def main() -> int:
             #    위 판정이 False 라 여기 못 온다.
             # Machine-verified pure version bump: bots may bump, not rewrite logic.
             why = f"액션 버전 범프뿐 ({len(guarded)}개 워크플로)"
+        elif pre_commit_rev_bump_only(guarded, base_sha, head_sha):
+            why = "pre-commit 훅 판(`rev:`) 범프뿐"
         if why:
             print(f"::notice title=claim-review bot exemption::{login} — {why}")
             # 🔴 job summary 에도 남긴다 — `::notice` 는 Actions 로그 안쪽이라 추세가

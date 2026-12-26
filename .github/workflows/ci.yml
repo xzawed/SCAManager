@@ -196,7 +196,7 @@ jobs:
       - name: 병합 충돌 마커 차단 (check_conflict_markers)
         run: python scripts/check_conflict_markers.py
 
-      - name: README 배지 ↔ 원천 정합 — 핀 · pylint (check_docs_sync)
+      - name: README 배지 ↔ 원천 정합 — pylint (check_docs_sync)
         run: python scripts/check_docs_sync.py
       - name: architecture 트리 싱크 (check_architecture_tree_sync)
         run: python scripts/check_architecture_tree_sync.py
@@ -354,7 +354,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v7
@@ -446,13 +446,15 @@ jobs:
 
       - name: Install system dependencies (정적분석 도구)
         run: |
+          # 미러가 잠깐 흔들려도 required 잡이 red 가 되지 않게 / ride out a brief mirror outage
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries
           sudo apt-get update
           sudo apt-get install -y shellcheck cppcheck
 
       - name: Install Node.js (eslint)
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install global eslint
         run: npm install -g eslint@10.17.0
@@ -541,6 +543,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/semgrep-venv"
           "$RUNNER_TEMP/semgrep-venv/bin/pip" install --retries 5 --timeout 60 -r requirements-semgrep.txt
           sudo ln -sf "$RUNNER_TEMP/semgrep-venv/bin/semgrep" /usr/local/bin/semgrep
+          # 감사 예외의 전제를 깔린 판에서 잰다 — 핀을 올리면 저절로 다시 잰다 / re-measured on every bump
+          python scripts/semgrep_audit.py --premises "$RUNNER_TEMP/semgrep-venv"
           for t in rubocop golangci-lint hadolint ktlint tflint tsc slither semgrep; do
             command -v "$t" >/dev/null || { echo "🔴 조달 실패: $t"; exit 1; }
           done
@@ -650,7 +654,9 @@ jobs:
         run: python scripts/check_test_count_sync.py
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
+        # 토큰을 받는 제3자 액션은 커밋으로 핀한다 — 태그는 옮겨질 수 있다(Dependabot 이 주석의 판과 함께 올린다)
+        # A third-party action that receives a token is pinned to a commit; tags can move.
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           files: coverage.xml
           flags: unittests
@@ -939,7 +945,7 @@ jobs:
         uses: actions/setup-node@v7
         timeout-minutes: 10
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
 
       - name: Build CSS (운영과 동일 산출물)
@@ -956,7 +962,7 @@ jobs:
       # Provision the width tests' judging font instead of relying on the runner image; the test verifies it.
       - name: Install the width tests' judging font
         timeout-minutes: 5
-        run: sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+        run: sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends fonts-dejavu-core
 
       # 🔴 `--timeout` 의무 — 이 잡에만 없었다. 셀렉터가 죽으면 Playwright 가 건당
       #    30초를 소진하고, 그런 건이 여럿이면 잡 전체가 `timeout-minutes` 벽에 붙어 **원인 없이**

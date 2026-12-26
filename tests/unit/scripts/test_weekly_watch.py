@@ -1,0 +1,224 @@
+"""주간 점검 — 사람이 기억해야 했던 의존성 보류 · 엔진 판 · 열린 PR · 열린 경고를 기계가 재서 이슈 하나에 알린다.
+
+The weekly watch measures dependency holds, engine versions, waiting Dependabot PRs and open alerts into one issue.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import subprocess
+
+import pytest
+import yaml
+
+from scripts import weekly_watch as watch
+
+_ROOT = watch.ROOT
+_WORKFLOW = _ROOT / ".github" / "workflows" / "semgrep-audit-weekly.yml"
+_NOW = dt.datetime(2026, 12, 28, tzinfo=dt.timezone.utc)
+
+
+def _done(stdout="", code=0):
+    return subprocess.CompletedProcess([], code, stdout, "")
+
+
+# ── 보류 / holds ──────────────────────────────────────────────────────────
+
+
+def _answers(**changed):
+    """보류마다 «적어 둔 값 그대로» 를 답하는 가짜 원천 / a fake source answering every recorded value."""
+    def fetch(url):
+        hold = next(h for h in watch.HOLDS if h.url == url)
+        same = [h for h in watch.HOLDS if h.url == url]
+        if "pypi.org" in url:
+            return {"info": {"requires_dist": [changed.get(h.key, h.recorded) for h in same]}}
+        return {hold.field: {h.package: changed.get(h.key, h.recorded) for h in same}}
+    return fetch
+
+
+def test_an_unchanged_hold_is_silent():
+    assert watch.HOLDS, "보류 목록이 비었다 — 이 시험이 재는 것이 없다"
+    assert watch.hold_items(_answers()) == []
+
+
+@pytest.mark.parametrize("hold", watch.HOLDS, ids=lambda h: h.key)
+def test_a_changed_hold_is_reported(hold):
+    """🔴 풀린 보류를 아무도 알려 주지 않아 두 달 묻힌 적이 있다 — 적어 둔 값에서 달라지면 알린다."""
+    new = f"{hold.package}>=99" if "pypi.org" in hold.url else ">=99"
+    (item,) = watch.hold_items(_answers(**{hold.key: new}))
+    assert item.key == f"hold:{hold.key}" and new in item.text and hold.recorded in item.text
+
+
+def test_a_hold_that_cannot_be_measured_is_reported():
+    def broken(url):
+        raise OSError("dns")
+    items = watch.hold_items(broken)
+    assert len(items) == len(watch.HOLDS) and all("못 쟀다" in i.text for i in items)
+
+
+def test_a_dropped_requirement_is_a_change():
+    """요구 자체가 사라져도 달라진 것이다 / a requirement that disappears is a change too."""
+    items = watch.hold_items(lambda url: {"info": {"requires_dist": []}})
+    assert len(items) == len(watch.HOLDS)
+
+
+# ── 엔진 / engines ────────────────────────────────────────────────────────
+
+
+def test_every_release_download_in_the_dockerfile_is_watched():
+    """🔴 Dockerfile 에 엔진을 더하면 저절로 점검 대상이 된다 — 목록을 따로 적지 않는다."""
+    text = (_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    pins = watch.engine_pins(text)
+    assert text.count("/releases/download/") == sum(p.source.startswith("github:") and p.name != "solc" for p in pins) > 0
+    assert {"rubocop", "solc", "node"} <= {p.name for p in pins}
+
+
+def test_an_engine_behind_the_latest_is_reported_and_an_equal_one_is_not():
+    pins = [watch.Pin("a", "1.2.3", "github:o/a"), watch.Pin("b", "2.0.0", "github:o/b")]
+    (item,) = watch.engine_items(pins, lambda pin: "1.10.0" if pin.name == "a" else "2.0.0", _NOW)
+    assert item.key == "engine:a" and "1.2.3" in item.text and "1.10.0" in item.text
+
+
+def test_an_engine_that_cannot_be_measured_is_reported():
+    def broken(pin):
+        raise ValueError("no tag")
+    (item,) = watch.engine_items([watch.Pin("a", "1", "github:o/a")], broken, _NOW)
+    assert "못 쟀다" in item.text
+
+
+@pytest.mark.parametrize(("end", "count"), [("2027-01-30", 1), ("2026-04-30", 1), ("2028-04-30", 0)])
+def test_node_is_judged_by_its_end_of_life(end, count):
+    """Node 는 최신판이 아니라 지원이 끝나는 날로 잰다 — 반년 안이면 알린다."""
+    assert len(watch.engine_items([watch.Pin("node", "24", "node")], lambda pin: end, _NOW)) == count
+
+
+# ── PR · 경고 / PRs and alerts ─────────────────────────────────────────────
+
+
+def test_only_dependabot_prs_older_than_the_grace_are_reported():
+    prs = [
+        {"number": 1, "title": "old bump", "createdAt": "2026-12-20T00:00:00Z", "author": {"login": "app/dependabot"}},
+        {"number": 2, "title": "new bump", "createdAt": "2026-12-27T00:00:00Z", "author": {"login": "app/dependabot"}},
+        {"number": 3, "title": "mine", "createdAt": "2026-12-01T00:00:00Z", "author": {"login": "someone"}},
+    ]
+    (item,) = watch.pr_items(lambda args: _done(json.dumps(prs)), _NOW)
+    assert item.key == "pr:1" and "#1" in item.text and "8일" in item.text
+
+
+def test_open_alerts_are_reported():
+    alerts = [[{"number": 9, "rule": {"id": "py/x"}, "most_recent_instance": {"location": {"path": "src/a.py"}}}]]
+    (item,) = watch.alert_items(lambda args: _done(json.dumps(alerts)))
+    assert item.key == "alert:9" and "py/x" in item.text and "src/a.py" in item.text
+
+
+@pytest.mark.parametrize("collect", [lambda gh: watch.pr_items(gh, _NOW), watch.alert_items], ids=["pr", "alert"])
+@pytest.mark.parametrize("answer", [_done("", 1), _done("not json")], ids=["실패", "깨진 답"])
+def test_a_failed_listing_is_not_read_as_nothing(collect, answer):
+    (item,) = collect(lambda args: answer)
+    assert "못 쟀다" in item.text
+
+
+# ── 앱 감사 / app audit ────────────────────────────────────────────────────
+
+
+def test_the_app_audit_result_is_reported_only_on_failure(tmp_path):
+    report = tmp_path / "app.txt"
+    report.write_text("Found 1 known vulnerability\nname x", encoding="utf-8")
+    assert watch.audit_items("0", report) == []
+    (item,) = watch.audit_items("1", report)
+    assert item.key == "app-audit"
+    assert len(watch.audit_items("", tmp_path / "missing.txt")) == 1, "감사가 안 돌았는데 조용하다"
+
+
+# ── 이슈 / issue ──────────────────────────────────────────────────────────
+
+
+class _Gh:
+    """gh 를 흉내 내고 부른 것을 적는다. / Records gh calls."""
+
+    def __init__(self, issues, fail=None):
+        self.issues, self.fail, self.calls, self.bodies = issues, fail, [], []
+
+    def __call__(self, args):
+        self.calls.append(args[:2])
+        if "--body-file" in args:
+            with open(args[args.index("--body-file") + 1], encoding="utf-8") as fh:
+                self.bodies.append(fh.read())
+        if self.fail == args[:2]:
+            return _done("", 1)
+        return _done(json.dumps(self.issues) if args[:2] == ["issue", "list"] else "")
+
+
+_A, _B = watch.Item("engine:a", "a 가 뒤처졌다"), watch.Item("pr:1", "#1 이 기다린다")
+
+
+def test_nothing_to_say_and_no_issue_writes_nothing():
+    gh = _Gh([])
+    assert watch.publish([], gh) == 0
+    assert gh.calls == [["issue", "list"]]
+
+
+def test_the_first_finding_opens_an_issue():
+    gh = _Gh([])
+    assert watch.publish([_A], gh) == 0
+    assert gh.calls[-1] == ["issue", "create"] and _A.text in gh.bodies[-1]
+
+
+def test_a_known_finding_updates_the_body_without_a_comment():
+    """🔴 매주 같은 말을 댓글로 달지 않는다 — 새로 생긴 것이 있을 때만 단다."""
+    known = {"number": 5, "title": watch.TITLE, "body": watch.render([_A])}
+    gh = _Gh([known])
+    assert watch.publish([watch.Item(_A.key, "a 가 더 뒤처졌다")], gh) == 0
+    assert gh.calls == [["issue", "list"], ["issue", "edit"]] and "더 뒤처졌다" in gh.bodies[-1]
+
+
+def test_a_new_finding_is_also_commented():
+    known = {"number": 5, "title": watch.TITLE, "body": watch.render([_A])}
+    gh = _Gh([known])
+    assert watch.publish([_A, _B], gh) == 0
+    assert gh.calls == [["issue", "list"], ["issue", "edit"], ["issue", "comment"]]
+    assert _B.text in gh.bodies[-1] and _A.text not in gh.bodies[-1]
+
+
+def test_when_everything_clears_the_open_issue_says_so():
+    known = {"number": 5, "title": watch.TITLE, "body": watch.render([_A])}
+    gh = _Gh([known])
+    assert watch.publish([], gh) == 0
+    assert gh.calls[-1] == ["issue", "edit"] and "할 일이 없다" in gh.bodies[-1]
+
+
+@pytest.mark.parametrize("step", [["issue", "list"], ["issue", "edit"], ["issue", "comment"]])
+def test_a_failed_write_is_a_failure(step):
+    known = {"number": 5, "title": watch.TITLE, "body": ""}
+    assert watch.publish([_A], _Gh([known], fail=step)) == 1
+
+
+def test_a_secret_shape_is_never_posted():
+    """🔴 이슈는 공개다 — 비밀값 꼴이 든 본문은 올리지 않는다."""
+    gh = _Gh([])
+    assert watch.publish([watch.Item("app-audit", "key " + "ghp_" + "a1B2" * 9)], gh) == 1
+    assert gh.calls == [["issue", "list"]]
+
+
+def test_items_survive_the_round_trip_through_a_file(tmp_path):
+    path = tmp_path / "items.json"
+    watch.save([_A, _B], path)
+    assert watch.load(path) == [_A, _B]
+    missing = watch.load(tmp_path / "none.json")
+    assert len(missing) == 1 and "못 쟀다" in missing[0].text
+
+
+# ── 배선 / wiring ─────────────────────────────────────────────────────────
+
+
+def test_only_the_job_that_runs_no_third_party_code_can_write_issues():
+    """🔴 이슈 쓰기 토큰은 결정 원장을 고칠 수 있다 — pip 로 깐 코드가 도는 잡에는 주지 않는다."""
+    doc = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    assert doc["permissions"] == {"contents": "read"}
+    writers = [job for job in doc["jobs"].values() if "write" in (job.get("permissions") or {}).values()]
+    assert len(writers) == 1, "이슈에 쓰는 잡은 하나다"
+    assert writers[0]["permissions"] == {"contents": "read", "issues": "write"}
+    runs = "\n".join(step.get("run", "") for step in writers[0]["steps"])
+    assert "weekly_watch.py --publish" in runs and "pip" not in runs.replace("$RUNNER_TEMP", "")
+    others = [step.get("uses", "") for job in doc["jobs"].values() for step in job["steps"] if step.get("uses")]
+    assert others and all(u.startswith("actions/") for u in others)

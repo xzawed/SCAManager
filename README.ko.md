@@ -11,7 +11,7 @@
 [![CI](https://github.com/xzawed/SCAManager/actions/workflows/ci.yml/badge.svg)](https://github.com/xzawed/SCAManager/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/xzawed/SCAManager/actions/workflows/codeql.yml/badge.svg)](https://github.com/xzawed/SCAManager/actions/workflows/codeql.yml)
 [![pylint](https://img.shields.io/badge/pylint-9.99%2F10-brightgreen?style=flat-square&logo=python&logoColor=white)](src/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.168-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow?style=flat-square)](LICENSE)
 
 [🇺🇸 English](README.md) · [한눈에](#한눈에) · [둘러보기](#앱-둘러보기) · [동작 방식](#동작-방식) · [점수](#점수는-어떻게-매겨지나요) · [게이트](#게이트) · [설치](#서버-실행하기) · [운영](#운영하기) · [업데이트](#업데이트)
@@ -510,7 +510,7 @@ GitHub 은 저장소를 추가할 때 앱이 알려 준 주소로 웹훅을 보�
 | | |
 |---|---|
 | **Python 3.12** | CI 와 Docker 이미지가 쓰는 버전입니다. 상위 버전도 대개 동작하지만, 검증된 것은 3.12 입니다. |
-| **Node.js 20** | CSS 번들을 한 번 빌드할 때만 필요합니다. |
+| **Node.js 24** | CSS 번들을 한 번 빌드할 때만 필요합니다. |
 | **PostgreSQL** | 접속 가능한 DB 가 필요합니다. SQLite 는 테스트 스위트가 쓰고, 앱은 PostgreSQL 로 돌리세요. |
 | **GitHub OAuth 앱** | 웹 UI 로그인에 필요합니다. CLI 만 쓰신다면 없어도 됩니다. |
 | **Telegram 봇** | 봇 토큰과 chat ID 변수가 있어야 서버가 뜹니다. |

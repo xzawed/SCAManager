@@ -2,7 +2,10 @@
   "name": "SCAManager Dev",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
   "runArgs": ["--privileged"],
-  "postCreateCommand": "pip install -r requirements-dev.txt",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {"version": "24"}
+  },
+  "postCreateCommand": "pip install -r requirements-dev.txt && npm ci --ignore-scripts && npm run build",
   "forwardPorts": [8000],
   "portsAttributes": {
     "8000": {
@@ -26,6 +29,7 @@
   },
   "remoteEnv": {
     "DATABASE_URL": "sqlite:///./dev.db",
+    "SESSION_SECRET": "devcontainer-only-not-a-secret-0000000000",
     "GITHUB_WEBHOOK_SECRET": "dev_secret",
     "GITHUB_TOKEN": "",
     "TELEGRAM_BOT_TOKEN": "",

@@ -28,7 +28,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # System packages: the former aptPkgs plus python/curl/gnupg. The release pins the versions.
 # The runtime user is created here too; its home holds the tools' caches.
 # hadolint ignore=DL3008
-RUN apt-get update \
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+ && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg unzip \
       python3.12 python3.12-venv python3.12-dev \
@@ -36,13 +37,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 10001 app
 
-# Node 20 — NodeSource 공식 저장소(서명 키 검증). CI 의 setup-node 와 같은 major.
-# Node 20 from the official NodeSource repo (signed); same major as CI.
+# Node 24(지원 2028-04 까지) — NodeSource 공식 저장소(서명 키 검증). CI 의 setup-node 와 같은 major.
+# Node 24 (supported until 2028-04) from the official NodeSource repo (signed); same major as CI.
 # hadolint ignore=DL3008
 RUN mkdir -p /etc/apt/keyrings \
  && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
     | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
- && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
+ && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" \
     > /etc/apt/sources.list.d/nodesource.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends nodejs \

@@ -8,8 +8,8 @@ on:
   # No base filter: `Analyze (python)` is a required check and must not silently skip stacked PRs.
   pull_request:
   schedule:
-    # 매주 월요일 09:00 UTC 주기 스캔 (의존성 CVE 감지 목적)
-    # Weekly scan every Monday at 09:00 UTC (for dependency CVE detection).
+    # 매주 월요일 09:00 UTC 주기 스캔 (새 쿼리로 main 을 다시 본다 — 의존성 권고는 주간 점검이 잰다)
+    # Weekly scan every Monday at 09:00 UTC (re-checks main with new queries; dependency advisories are the weekly watch's job).
     - cron: "0 9 * * 1"
 
 # 같은 PR 에 새 커밋이 오면 앞 CodeQL 실행을 끊는다. main push · 주간 schedule 은 그룹이 SHA 라
