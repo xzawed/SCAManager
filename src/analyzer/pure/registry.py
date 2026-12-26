@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 class Category(StrEnum):
@@ -46,7 +46,7 @@ class AnalysisIssue:
 
 
 @dataclass
-class AnalyzeContext:
+class AnalyzeContext:  # pylint: disable=too-many-instance-attributes
     """단일 파일 분석에 필요한 모든 컨텍스트."""
     filename: str
     content: str
@@ -59,6 +59,9 @@ class AnalyzeContext:
     # Tool subprocess-timeout signal — a timed-out tool sets this True; analyze_file promotes it to
     # StaticAnalysisResult.incomplete so unanalyzed code is not auto-merged with an inflated score.
     timed_out: bool = False
+    # 한 분석의 파일들을 한 번에 돌리는 도구가 결과를 나눠 갖는 자리(`src/analyzer/io/tools/semgrep.py::class SemgrepBatch`)
+    # Shared by the files of one analysis for a tool that runs once over all of them; None means run this file alone.
+    batch: Any | None = None
 
 
 class FileNotReadable(Exception):
