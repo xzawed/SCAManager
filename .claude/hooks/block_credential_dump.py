@@ -2576,19 +2576,29 @@ _PYTHON_BODY_SUSPECT = re.compile(
 # 자격 파일이 쓰지 않는 확장자를 못 박은 목록(`rglob("*.html")`)만 훑기로 치지 않는다 — `.env` · `.json` · `.yaml` 은 뺀다
 # A listing by a named extension that credential files do not use.
 _PYTHON_FIXED_LISTING = re.compile(r"""\b(?:glob\.)?r?i?glob\(\s*r?(["'])[\w./*-]*\*\.(?:py|md|html|css|m?js|ts)\1""")
-# 셸이 파일을 돌리는 꼴 — 방금 쓴 `.py` 를 셸로 읽을 수 있다 / a shell running a file may read the .py just written as shell
-_SHELL_RUNS_A_FILE = re.compile(r"(?:^|[\s;&|(/])(?:(?:ba|da|z|k)?sh|source|\.)\s", re.M)
+# 글자를 셸로 읽는 명령 — 방금 쓴 `.py` 나 Python 의 출력을 셸로 읽을 수 있다 / may read the written .py as shell
+_READS_SHELL = re.compile(r"(?:^|[\s;&|(/\"'])(?:(?:(?:ba|da|z|k)?sh|source|eval|exec|xargs)(?:\.exe)?(?=[\s;&|)\"']|$)|\.[ \t])", re.M)
+# 앞 글자가 조건 · 반복 · 함수 안이면 그 대입이 돌았는지 모른다 / inside a branch or function an assignment may not run
+_COMPOUND = re.compile(r"\b(?:if|then|else|elif|case|for|while|until|do|select|function)\b|\(\)")
 _PYTHON_HEAD = re.compile(r"py|python[\d.]*")
 
 
 def _is_python_command(head, word, before):
     """단계의 첫 낱말이 Python 인가 — 이름 그대로이거나, 앞에서 단 한 번 Python 경로로 대입한 변수다(`P=…/python.exe`).
-    Is the stage's first word Python: by name, or a variable assigned exactly once, earlier, to a Python path?"""
+    그 이름이 앞에 한 번만 나오고(쓰는 곳은 빼고), 따옴표 · 주석 · 조건 밖에서 문장의 첫 낱말로 대입할 때만 믿는다.
+    By name, or a variable whose only earlier mention is a plain statement assigning a Python path (not quoted,
+    commented or conditional)."""
     name = re.fullmatch(r"\$(?:\{(\w+)\}|(\w+))", word)
     if not name:
         return _PYTHON_HEAD.fullmatch(head) is not None
-    values = re.findall(rf"(?:^|[\s;&|(]){name[1] or name[2]}=([^\s;&|]*)", before)
-    return len(values) == 1 and re.fullmatch(r"(?:[\w:/.$-]*/)?python[\d.]*(?:\.exe)?", values[0]) is not None
+    var = name[1] or name[2]
+    if len(re.findall(rf"(?<![\w$]){var}\b", before.replace("${", "$"))) != 1:
+        return False
+    # `&&` 로 이은 앞부분은 `cd` 와 대입뿐일 때만 — 그 밖은 뒤가 돌았는지 모른다 / only cd and assignments before `&&`
+    found = re.search(rf"(?:^|[;\n])[ \t]*(?:(?:cd[ \t]+[\w:/.$-]+|\w+=[\w:/.$-]*)[ \t]*&&[ \t]*)*"
+                      rf"{var}=(?:[\w:/.$-]*/)?python[\d.]*(?:\.exe)?[ \t]*(?=[;\n]|&&)", before)
+    ahead = before[:found.start()] if found else "#"
+    return not (ahead.count("'") % 2 or ahead.count('"') % 2 or "#" in ahead or _COMPOUND.search(ahead))
 
 
 def _receives_python(stage, before):
@@ -2605,9 +2615,24 @@ def _receives_python(stage, before):
     if head == "cat":
         name = targets[0].rsplit("/", 1)[-1] if len(targets) == 1 else ""
         return re.fullmatch(r"[\w.-]+\.py", name) is not None and all(w[0] in "<>" or w == targets[0] for w in rest)
-    if not _is_python_command(head, words[0], before) or "-" not in rest:
-        return False
+    if targets not in ([], ["/dev/null"]) or not _is_python_command(head, words[0], before) or "-" not in rest:
+        return False  # 출력을 파일에 쓰면 뒤에서 셸이 읽을 수 있다 / a later shell may read an output file
     return all(re.fullmatch(r"-3(?:\.\d+)?|-[IBEsSu]+|-X|utf8", w) for w in rest[:rest.index("-")])
+
+
+def _may_run_as_shell(text, wrote):
+    """본문을 걷은 명령이 방금 쓴 `.py`(이름 = wrote)를 Python 아닌 것으로 돌릴 수 있는가 — 셸로 읽는 명령이 있거나, 그 이름을
+    Python · `rm` 이 아닌 단계가 부른다. Could the rest run a written .py as anything but Python source?"""
+    if _READS_SHELL.search(text):
+        return True
+    for stage in _heredoc_stages(text):
+        head, _rest = _command_words(stage)
+        if wrote and re.match(r"\s*[^\s\[]\S*[*?\[]", stage):
+            return True  # 와일드카드로 부른 명령 — 무엇이 도는지 모른다 / a command named by a glob
+        if (any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", stage) for name in wrote) and "<<" not in stage
+                and head != "rm" and not _is_python_command(head, stage.split()[0], text[:text.find(stage)])):
+            return True
+    return False
 
 
 def _without_python_heredocs(command):
@@ -2616,7 +2641,7 @@ def _without_python_heredocs(command):
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
     lines = command.split("\n")
-    kept, i, dropped, wrote = [], 0, False, False
+    kept, i, dropped, wrote = [], 0, False, set()
     while i < len(lines):
         line = lines[i]
         i += 1
@@ -2643,13 +2668,14 @@ def _without_python_heredocs(command):
         if ("|" not in tail and _receives_python(f"{stage} {tail}", "\n".join(kept))
                 and not _PYTHON_BODY_SUSPECT.search(_PYTHON_FIXED_LISTING.sub("", body))):
             dropped = True
-            wrote = wrote or _command_words(stage)[0] == "cat"
+            if _command_words(stage)[0] == "cat":
+                wrote.add(_heredoc_write_targets(f"{stage} {tail}")[0].rsplit("/", 1)[-1])
         else:
             kept.extend(lines[i:end])
         kept.append(lines[end])
         i = end + 1
     text = "\n".join(kept)
-    return text if dropped and not (wrote and _SHELL_RUNS_A_FILE.search(text)) else command
+    return text if dropped and not _may_run_as_shell(text, wrote) else command
 
 
 def _heredoc_rest_is_inert(text):

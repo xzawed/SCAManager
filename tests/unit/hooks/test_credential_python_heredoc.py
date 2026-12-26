@@ -50,6 +50,9 @@ _HONEST = {
     "script-file": _heredoc("cat > fix.py @@"),
     "script-in-a-variable-folder": "S_x=src; " + _heredoc('cat > "$S_x/fix.py" @@') + "\npython src/fix.py",
     "interpreter-in-a-variable": "P_x=C:/v/Scripts/python.exe; " + _heredoc("$P_x - @@"),
+    "interpreter-on-its-own-line": 'S_x="a b"\nP_x=C:/v/Scripts/python.exe\n' + _heredoc("$P_x - @@"),
+    "assigned-in-a-cd-chain": "cd src && S_x=C:/s && P_x=$S_x/v/Scripts/python.exe && " + _heredoc("$P_x - @@"),
+    "output-to-null": _heredoc("python - > /dev/null @@"),
     "commands-around": "cd src; " + _heredoc("python - @@") + "\ngit status --short",
     "two-bodies": _heredoc("cat > a.py @@") + "\n" + _heredoc("python - @@"),
 }
@@ -110,9 +113,23 @@ def test_listing_by_a_named_extension_is_not_a_walk(line):
     _heredoc("cat > fix.py @@") + "\nsh fix.py", _heredoc("cat > fix.py @@") + "\n. fix.py",
     "bash fix.py; " + _heredoc("cat > fix.py @@"),
     _heredoc("python - @@").replace("'EOF'", '"E\\$F"').replace("\nEOF", "\nE\\$F"),
+    # 방금 쓴 파일이나 Python 의 출력을 다른 꼴로 돌린다 / the written file or Python's output is run in other ways
+    _heredoc("cat > fix.py @@") + "\ncat fix.py | bash", _heredoc("cat > fix.py @@") + "\nbash.exe fix.py",
+    _heredoc("cat > fix.py @@") + '\neval "$(cat fix.py)"', _heredoc("cat > fix.py @@") + "\n./fix.py",
+    _heredoc("cat > /t/fix.py @@") + "\nchmod +x /t/fix.py && /t/fix.py", _heredoc("cat > fix.py @@") + "\nF=fix.py; $F",
+    _heredoc("cat > fix.py @@") + "\n./f*.py",
+    _heredoc("python - > run.txt @@") + "\nbash run.txt", _heredoc("python - > run.txt @@"),
+    # 변수가 정말 Python 인지 모른다 / the variable may not hold Python
+    "echo 'P_x=python'; " + _heredoc("$P_x - @@"), "true # P_x=python\n" + _heredoc("$P_x - @@"),
+    "if false; then P_x=python; fi\n" + _heredoc("$P_x - @@"), "if false\nthen\nP_x=python\nfi\n" + _heredoc("$P_x - @@"),
+    "P_x=python; P_x+=x; " + _heredoc("$P_x - @@"), "P_x=python; read P_x; " + _heredoc("$P_x - @@"),
+    "P_x=python; printf -v P_x bash; " + _heredoc("$P_x - @@"), "false && P_x=python; " + _heredoc("$P_x - @@"),
     "python - <<'EOF'\n" + _EDIT, 'x="$(' + _heredoc("python - @@") + '\n)"',
 ], ids=["unquoted", "bash", "sh", "script.sh", "no-extension", "tee", "ssh", "piped-to-bash", "two-targets", "dash-c",
         "unknown-variable", "reassigned-variable", "sh-runs-the-file", "dot-runs-the-file", "bash-elsewhere", "escaped-delimiter",
+        "piped-into-bash", "bash.exe", "eval", "run-directly", "run-by-path", "run-by-variable", "run-by-glob", "output-run", "output-to-a-file",
+        "assigned-in-quotes", "assigned-in-a-comment", "assigned-in-a-branch", "assigned-in-a-branch-on-its-own-line",
+        "appended", "read-into", "printf-into", "assigned-after-and",
         "never-closed", "in-a-substitution"])
 def test_any_other_receiver_keeps_the_body(command):
     """받는 쪽을 모르거나 셸이면 본문 줄까지 명령으로 판정한다 / an unknown or shell receiver keeps the body."""

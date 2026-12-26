@@ -323,6 +323,17 @@ def test_a_docs_only_merge_skipped_for_a_ci_failure_is_still_a_problem():
     assert code == 1, out
 
 
+# witness-corpus: 건너뛴 까닭 — 감시 경로라고 적힌 것만 정상 · 없음 · 다른 글자 · 소문자 ci
+@pytest.mark.parametrize(("reason", "code"), [
+    ("No changes to watched files", 0), ("Watch paths did not match", 0),
+    (None, 1), ("ci checks failed", 1), ("Deployment superseded", 1), ("watchdog failure", 1),
+])
+def test_a_docs_only_merge_is_fine_only_when_the_reason_names_the_watch_paths(reason, code):
+    """까닭을 모르면 문서만 바뀌었어도 문제로 알린다 — 다른 이유로 건너뛴 배포를 정상이라고 하지 않는다."""
+    got, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped=reason)], files=["docs/a.md"]))
+    assert got == code, out
+
+
 def test_the_file_list_includes_the_old_name_of_a_moved_file():
     """코드를 문서 폴더로 옮긴 머지는 문서만 바뀐 것이 아니다 — 옛 이름도 함께 묻는다."""
     fake = _Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=["docs/a.md", "src/a.py"])
@@ -333,7 +344,7 @@ def test_the_file_list_includes_the_old_name_of_a_moved_file():
 
 def test_a_long_or_unreadable_file_list_is_not_docs_only():
     """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다."""
-    skipped = [_deployment("SKIPPED", skipped="x")]
+    skipped = [_deployment("SKIPPED", skipped="No changes to watched files")]
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"] * 300))[0] == 1
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))[0] == 1
 
