@@ -123,7 +123,7 @@ def _cut_short(code):
 
 
 @pytest.mark.usefixtures("only_pylint")
-@pytest.mark.parametrize("code", ["timeout", 1], ids=["시간 초과", "죽음"])
+@pytest.mark.parametrize("code", ["timeout", 1, -9, 137], ids=["시간 초과", "죽음", "강제 종료", "셸이 옮긴 강제 종료"])
 async def test_a_batch_cut_short_keeps_the_files_it_finished(code):
     """🔴 묶음이 시간을 넘겨도 끝낸 파일의 결과는 쓴다. 보던 파일과 못 본 파일만 따로 돈다 — 보던 파일을 «이슈 0건» 으로
     받지 않는다."""

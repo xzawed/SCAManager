@@ -162,8 +162,9 @@ class PylintBatch:  # pylint: disable=too-few-public-methods
                 Path(path).write_text(ctx.content, encoding="utf-8")
             try:
                 r = _run_pylint(list(targets), _pylint_disable(group[0]), *_PYLINT_STREAM)
-                # 1 = 추적 기록을 남기고 죽음(치명 오류만 있을 때도 1) · 32 = 사용법 오류 / crash (or fatal only) · usage error
-                output, ended = r.stdout, r.returncode not in (1, 32)
+                # 0 ~ 31 = 나온 결과의 종류를 더한 값. 1 은 추적 기록을 남기고 죽을 때도 나온다 · 32 = 사용법 오류 · 음수 = 강제 종료
+                # 0-31 is a bitmask of message kinds; 1 is also a crash, 32 a usage error, negative a signal (OOM kill)
+                output, ended = r.stdout, 0 <= r.returncode < 32 and r.returncode != 1
             except subprocess.TimeoutExpired as exc:
                 # 리눅스에서는 text=True 여도 바이트로 온다 / bytes on Linux even with text=True
                 output, ended = exc.stdout or "", False
