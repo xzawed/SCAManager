@@ -550,11 +550,17 @@ def _begin_attempt(repo_id: int, commit_sha: str, pr_number: int | None, event: 
         logger.warning("analysis_attempt 시작 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
 
 
-def _begin_queued_attempt(repo_name: str, commit_sha: str, pr_number: int | None, event: str) -> None:
+def _begin_queued_attempt(
+    repo_name: str, commit_sha: str, pr_number: int | None, event: str, refresh: bool = False,
+) -> None:
     """슬롯 대기 전 흔적 — 리포 행이 이미 있으면 시작 흔적을 남긴다(워커 스레드 · 자체 세션 · fail-safe).
 
     Breadcrumb before the slot wait: when the repo row already exists (worker thread, own session,
     fail-safe). A first-seen repo has no row yet; the body registers it and writes the breadcrumb then.
+
+    `refresh` 는 기다리는 동안의 갱신이다 — 있는 흔적의 시각만 고친다. 없으면 같은 커밋의 앞 실행이 끝나며 지운 것이라
+    되살리지 않는다(되살리면 끝난 분석이 «사라진 분석» 으로 알려진다).
+    `refresh` only touches an existing breadcrumb: a missing one was cleared by a sibling run that finished.
     """
     try:
         with SessionLocal() as db:
@@ -562,7 +568,8 @@ def _begin_queued_attempt(repo_name: str, commit_sha: str, pr_number: int | None
             if repo is None:
                 return
             # 덜 본 실행이 남긴 흔적은 넘겨받는다. / Take over a breadcrumb left by a lesser run.
-            analysis_attempt_repo.claim_attempt(
+            write = analysis_attempt_repo.restart_attempt if refresh else analysis_attempt_repo.claim_attempt
+            write(
                 db, repo_id=repo.id, commit_sha=commit_sha, pr_number=pr_number, event=event)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         logger.warning("analysis_attempt 대기 흔적 기록 실패 (sha=%s): %s", commit_sha[:8], exc)
@@ -981,18 +988,20 @@ _queued_notes: set[asyncio.Task] = set()
 _QUEUED_TRACE_REFRESH_SECONDS = 600
 
 
-async def _keep_queued_note(write: Callable[[], Awaitable[None]], waiting_over: asyncio.Event) -> None:
-    """흔적을 쓰고, 기다리는 동안 다시 쓴다 — 살아서 줄 선 파이프라인이 «사라진 분석» 으로 알려지지 않게.
+async def _keep_queued_note(write: Callable[[bool], Awaitable[None]], waiting_over: asyncio.Event) -> None:
+    """흔적을 쓰고, 기다리는 동안 그 시각을 고친다(`write(True)`).
 
-    Write the breadcrumb and rewrite it while waiting, so a live queued pipeline is not reported as lost.
+    살아서 줄 선 파이프라인이 «사라진 분석» 으로 알려지지 않게.
+
+    Write the breadcrumb, then refresh its time (`write(True)`) while waiting: a live queued pipeline is not lost.
     """
-    await write()
+    await write(False)
     while True:
         try:
             await asyncio.wait_for(waiting_over.wait(), timeout=_QUEUED_TRACE_REFRESH_SECONDS)
             return
         except TimeoutError:
-            await write()
+            await write(True)
 
 
 def _spawn_queued_note(note: Awaitable[None]) -> asyncio.Task:
@@ -1004,7 +1013,7 @@ def _spawn_queued_note(note: Awaitable[None]) -> asyncio.Task:
 
 
 @asynccontextmanager
-async def _pipeline_slot(*, sha: str = "", on_wait: Callable[[], Awaitable[None]] | None = None):
+async def _pipeline_slot(*, sha: str = "", on_wait: Callable[[bool], Awaitable[None]] | None = None):
     """분석 파이프라인 슬롯 하나를 쥔다 — 비었으면 바로, 아니면 도착 순서대로 기다린다.
     Hold one analysis-pipeline slot — immediately if free, otherwise wait FIFO.
 
@@ -1112,11 +1121,12 @@ async def run_analysis_pipeline(event: str, data: dict) -> None:
             await _run_pipeline_body(event, data)
         return
 
-    async def _note_queued() -> None:
+    async def _note_queued(refresh: bool) -> None:
         # 🔴 기다리는 동안 배포 · 재시작에 사라지면 흔적이 없어 고아 정리도 못 찾았다(회고 원장 L17 P2-32).
         #   기다리기 **전에** 남긴다 — 루프 밖(대기분 수만큼 겹칠 수 있다).
         # A pipeline lost while waiting used to leave no breadcrumb; write it before waiting, off the loop.
-        await run_blocking(_begin_queued_attempt, repo_name, commit_sha, pr_number, _trace_event(event, data))
+        await run_blocking(
+            _begin_queued_attempt, repo_name, commit_sha, pr_number, _trace_event(event, data), refresh)
 
     async with _pipeline_slot(sha=commit_sha, on_wait=_note_queued):
         await _run_pipeline_body(event, data)

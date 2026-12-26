@@ -189,10 +189,10 @@ def _slow_note_for(world, monkeypatch, slow_sha: str, seconds: float) -> None:
     """한 SHA 의 대기 전 흔적 쓰기만 느리게 — 워커 스레드에서 잠든 뒤 진짜 쓰기를 한다."""
     real = pipeline._begin_queued_attempt  # pylint: disable=protected-access
 
-    def slow(repo_name, commit_sha, pr_number, event):
+    def slow(repo_name, commit_sha, *rest):
         if commit_sha == slow_sha:
             time.sleep(seconds)
-        return real(repo_name, commit_sha, pr_number, event)
+        return real(repo_name, commit_sha, *rest)
 
     monkeypatch.setattr(pipeline, "_begin_queued_attempt", slow)
 
@@ -329,3 +329,25 @@ async def test_no_refresh_lands_after_the_body_starts(world, monkeypatch):
             holder.release.set()
         await asyncio.wait_for(waiter, timeout=5)
     assert left == [0] and world.attempts() == []
+
+
+async def test_a_refresh_does_not_bring_back_a_trace_another_run_cleared(world, monkeypatch):
+    """🔴 같은 커밋의 앞 실행이 끝나 흔적을 지웠으면, 줄 선 실행의 갱신이 그것을 되살리지 않는다.
+
+    되살린 뒤 이 실행이 취소되면 이미 끝난 분석이 «사라진 분석» 으로 알려진다.
+    A refresh only touches an existing row; recreating one would report a finished analysis as lost.
+    """
+    monkeypatch.setattr(pipeline, "_QUEUED_TRACE_REFRESH_SECONDS", 0.02)
+    with patch(_LIMIT, 1, create=True):
+        async with _Holder():
+            waiter = asyncio.create_task(pipeline.run_analysis_pipeline("push", _push(_KNOWN)))
+            await _until(lambda: world.attempts() == [(world.repo_id, _SHA)])
+            with world.make() as db:
+                db.query(AnalysisAttempt).delete()
+                db.commit()
+            seen = len(world.queued_calls)
+            await _until(lambda: len(world.queued_calls) >= seen + 2)
+            assert world.attempts() == [], "갱신이 지워진 흔적을 되살렸다"
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                _ = await waiter
