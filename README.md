@@ -212,7 +212,7 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; a daily summary of Claude model news; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (the issue and sender as GitHub sends them, body length-capped — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
@@ -336,6 +336,7 @@ These run inside the app, and only in production mode — `ENVIRONMENT=productio
 | `scan-security` | Pulls GitHub code-scanning and secret-scanning alerts for the security view |
 | `db-heartbeat` | Checks that the database can still be written to, recovers a read-only session and alerts |
 | `sync-claude-models` | Refreshes the list of Claude models the settings page offers |
+| `claude-model-digest` | Sends the operator a daily summary of Claude model news, only when there is something to report |
 
 <p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 

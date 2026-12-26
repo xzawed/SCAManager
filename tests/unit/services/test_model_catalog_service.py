@@ -502,31 +502,174 @@ async def test_rejected_probe_is_recorded_as_model_rejected(world):
 
 # ── 운영자 알림 / operator alerts ──
 
-async def test_pinned_deprecation_alert_once(world):
-    _record(world, "claude-haiku-4-5")
-    _repo(world, "o/pin", "claude-sonnet-4-5")
-    listing = [_info("claude-haiku-4-5", "haiku", _d(2025, 10, 1), effort=False),
-               _info("claude-sonnet-4-5", "sonnet", _d(2025, 9, 29), lifecycle="deprecated",
-                     deprecated=_d(2026, 8, 1), retires=_d(2026, 11, 30))]
-    for _ in range(2):
-        _use(world, _FakeClient(listing=listing))
-        await _refresh(world)
-    ((_, _, text),) = world.alerts
-    assert "claude-sonnet-4-5" in text and "2026-11-30" in text
+def _pin_listing(**extra):
+    return [_info("claude-haiku-4-5", "haiku", _d(2025, 10, 1), effort=False),
+            _info("claude-sonnet-5-5", "sonnet", _d(2026, 10, 1)),
+            _info("claude-sonnet-4-5", "sonnet", _d(2025, 9, 29), **extra)]
 
 
-async def test_pinned_model_missing_from_listing_alerts_once(world):
+async def _digest_on(world, day: datetime) -> list[str]:
+    """그 날의 요약 하나 — 보낸 글을 돌려준다 / one digest on that day; returns what was sent."""
+    world.clock["now"] = day
+    before = len(world.alerts)
+    await svc.send_daily_digest(session_factory=world.session_factory)
+    return [text for _chat, _mode, text in world.alerts[before:]]
+
+
+async def test_refresh_never_repeats_pin_alerts(world):
+    """🔴 고정 판 알림은 동기화(기동마다 돈다)가 보내지 않는다 — 배포할 때마다 같은 알림이 다시 왔다(#1940 P2-73)."""
     _record(world, "claude-haiku-4-5")
     _record(world, "claude-sonnet-5-5")
-    _repo(world, "o/pin", "claude-sonnet-4-6")
-    listing = [_info("claude-haiku-4-5", "haiku", _d(2025, 10, 1), effort=False),
-               _info("claude-sonnet-5-5", "sonnet", _d(2026, 10, 1))]
+    _repo(world, "o/pin", "claude-sonnet-4-5")
     for _ in range(2):
-        _use(world, _FakeClient(listing=listing))
+        _use(world, _FakeClient(listing=_pin_listing(lifecycle="deprecated", retires=_d(2026, 11, 30))))
         await _refresh(world)
-    ((_, _, text),) = world.alerts
-    assert "claude-sonnet-4-6" in text and "claude-sonnet-5-5" not in text
-    assert mc.resolve_model("claude-sonnet-4-6", default_value="auto:haiku") == "claude-sonnet-4-6"
+    assert world.alerts == []
+
+
+async def test_a_retiring_pin_is_announced_thirty_seven_and_one_days_before(world):
+    # witness-corpus: 폐기일 31 · 30 · 29 · 8 · 7 · 6 · 2 · 1 일 전 · 당일(월요일) · 지난 뒤의 월요일과 화요일
+    _record(world, "claude-haiku-4-5")
+    _record(world, "claude-sonnet-5-5")
+    _repo(world, "o/pin", "claude-sonnet-4-5")
+    _use(world, _FakeClient(listing=_pin_listing(lifecycle="deprecated", retires=_d(2026, 11, 30))))
+    await _refresh(world)
+    sent = {}
+    for left in (31, 30, 29, 8, 7, 6, 2, 1, 0, -7, -8):
+        texts = await _digest_on(world, _d(2026, 11, 30) - timedelta(days=left) + timedelta(minutes=30))
+        assert all("claude-sonnet-4-5" in t and "2026-11-30" in t for t in texts), texts
+        sent[left] = len(texts)
+    assert sent == {31: 0, 30: 1, 29: 0, 8: 0, 7: 1, 6: 0, 2: 0, 1: 1, 0: 1, -7: 1, -8: 0}
+
+
+@pytest.mark.parametrize("kind", ["missing", "retired"])
+async def test_a_pin_without_a_coming_date_is_announced_on_mondays(world, kind):
+    _record(world, "claude-haiku-4-5")
+    _record(world, "claude-sonnet-5-5")
+    pin = "claude-sonnet-4-6" if kind == "missing" else "claude-sonnet-4-5"
+    _repo(world, "o/pin", pin)
+    listing = _pin_listing(lifecycle="retired")
+    _use(world, _FakeClient(listing=listing))
+    await _refresh(world)
+    week = {day: await _digest_on(world, _d(2026, 11, day)) for day in range(23, 30)}  # 23 = 월요일 / Monday
+    assert [day for day, texts in week.items() if texts] == [23]
+    (text,) = week[23]
+    assert pin in text and ("claude-sonnet-5-5" in text) is (kind == "retired")
+    # 목록에 없는 판은 그대로 부르고, 내려간 판은 최신으로 / a missing pin is kept, a retired one is rerouted
+    assert mc.resolve_model(pin, default_value="auto:haiku") == (pin if kind == "missing" else "claude-sonnet-5-5")
+
+
+# ── 하루 요약 / daily digest ──
+
+async def test_a_request_that_crosses_midnight_is_counted_on_one_day_only(world):
+    """🔴 자정을 걸친 사슬(거절 23:58 · 거절 00:01 · 답 00:01)이 이틀에 한 번씩 두 번 세어졌다 — 답한 날에만 센다."""
+    midnight = _d(2026, 11, 24)
+    _call(world, "claude-haiku-4-5", midnight - timedelta(minutes=2), status="refused")
+    _call(world, "claude-sonnet-5", midnight + timedelta(minutes=1), status="refused")
+    _call(world, "claude-opus-5", midnight + timedelta(minutes=1))
+    assert await _digest_on(world, _DAY) == []
+    (text,) = await _digest_on(world, _DAY + timedelta(days=1))
+    assert "claude-haiku-4-5</code> → <code>claude-opus-5</code>" in text and "claude-sonnet-5" not in text
+    assert await _digest_on(world, _DAY + timedelta(days=2)) == []
+
+
+_DAY = _d(2026, 11, 24) + timedelta(minutes=30)  # 화요일 — 고정 판 알림이 없는 날 / a Tuesday, no pin notices
+
+
+def _call(world, model: str, at: datetime, *, status="success", error_type="", cost=0.01, repo_id=1, user_id=None):
+    with world.session_factory() as db:
+        claude_api_cost_repo.record(
+            db, model=model, status=status, input_tokens=1, output_tokens=1, cache_read_tokens=0,
+            cache_creation_tokens=0, cost_usd=cost, duration_ms=1.0, error_type=error_type, now=at,
+            repo_id=repo_id, user_id=user_id)
+
+
+async def test_a_long_chain_before_midnight_keeps_its_first_refusal(world):
+    """사슬이 자정 5분 전보다 앞에서 시작해도 처음 거절한 판을 안다 — 모르면 «같은 판이 답했다» 로 보고 빠뜨렸다."""
+    midnight = _d(2026, 11, 24)
+    _call(world, "claude-haiku-4-5", midnight - timedelta(minutes=7, seconds=30), status="refused")
+    _call(world, "claude-sonnet-5", midnight - timedelta(minutes=3, seconds=30), status="refused")
+    _call(world, "claude-sonnet-5", midnight + timedelta(seconds=20))
+    assert await _digest_on(world, _DAY) == []
+    (text,) = await _digest_on(world, _DAY + timedelta(days=1))
+    assert "claude-haiku-4-5</code> → <code>claude-sonnet-5</code>" in text
+
+
+async def test_a_dated_id_and_its_alias_are_one_model(world):
+    """서버 대체 hop 은 날짜 붙은 id 를 남길 수 있다 — 같은 판을 «처음 씀» · «다른 모델이 답함» 으로 알리지 않는다."""
+    _call(world, "claude-sonnet-9", _d(2026, 11, 20))
+    _call(world, "claude-sonnet-9-20261101", _d(2026, 11, 23) + timedelta(hours=3))
+    _call(world, "claude-haiku-4-5", _d(2026, 11, 23) + timedelta(hours=5), status="refused", repo_id=2)
+    _call(world, "claude-haiku-4-5-20251001", _d(2026, 11, 23) + timedelta(hours=5), repo_id=2)
+    assert await _digest_on(world, _DAY) == []
+    _call(world, "claude-opus-9", _d(2026, 11, 23) + timedelta(hours=6), status="error",
+          error_type=mc.MODEL_REJECTED, cost=0.0)
+    _call(world, "claude-opus-9-20261101", _d(2026, 11, 23) + timedelta(hours=7), status="error",
+          error_type=mc.MODEL_REJECTED, cost=0.0)
+    (text,) = await _digest_on(world, _DAY)
+    assert text.count("claude-opus-9</code>") == 1 and "20261101" not in text
+
+
+async def test_a_quiet_day_sends_nothing(world):
+    noon = _d(2026, 11, 23) + timedelta(hours=12)
+    _call(world, "claude-haiku-4-5", noon)
+    _call(world, "claude-haiku-4-5", noon, status="error", error_type="RateLimitError", cost=0)
+    assert await _digest_on(world, _DAY) == []
+
+
+async def test_the_digest_reports_each_kind_once_for_yesterday(world):
+    noon = _d(2026, 11, 23) + timedelta(hours=12)
+    _call(world, "claude-sonnet-9", noon)                                             # 요율표에 없는 판
+    _call(world, "claude-sonnet-9", noon + timedelta(hours=1))
+    for _ in range(2):
+        _call(world, "claude-opus-9", noon, status="error", error_type="model_rejected", cost=0)
+    _call(world, "claude-haiku-4-5", noon, status="refused", repo_id=2)
+    _call(world, "claude-sonnet-5", noon + timedelta(minutes=1), repo_id=2)
+    (text,) = await _digest_on(world, _DAY)
+    head, *lines = text.split("\n")
+    assert "2026-11-23" in head and len(lines) == 3, text
+    assert "claude-sonnet-9" in lines[0]
+    assert "claude-opus-9" in lines[1] and "2" in lines[1].replace("claude-opus-9", "")
+    assert "claude-haiku-4-5" in lines[2] and "claude-sonnet-5" in lines[2]
+    # 다음 날엔 다시 오지 않는다 / not repeated the day after
+    assert await _digest_on(world, _DAY + timedelta(days=1)) == []
+
+
+async def test_only_yesterday_and_only_real_calls_count(world):
+    """하루 창의 두 끝(00:00 포함 · 24:00 제외)과, 리포도 사용자도 없는 시험 호출은 세지 않는다."""
+    start, end = _d(2026, 11, 23), _d(2026, 11, 24)
+    _call(world, "claude-sonnet-8", start - timedelta(days=9))          # 전부터 쓰던 판 / already in use
+    _call(world, "claude-sonnet-8", start + timedelta(hours=1))
+    _call(world, "claude-opus-8", end)                                  # 오늘 것 / today's
+    _call(world, "claude-fable-8", start + timedelta(hours=2), repo_id=None)  # 시험 호출 / a probe
+    _call(world, "claude-opus-7-7", start, cost=0, status="error")      # 토큰을 쓰지 않은 실패 / a costless failure
+    _call(world, "claude-opus-8", start, status="error", error_type="model_rejected", cost=0, repo_id=None)
+    assert await _digest_on(world, _DAY) == []
+    _call(world, "claude-haiku-9", start, repo_id=None, user_id=5)      # 인사이트도 실제 호출 / insights count too
+    (text,) = await _digest_on(world, _DAY)
+    assert "claude-haiku-9" in text and "claude-opus-8" not in text and "claude-sonnet-8" not in text
+
+
+# witness-corpus: 거절 뒤 다른 판 · 같은 판 · 사슬 전체 거절 · 다른 리포 · 15분 앞뒤 · 어제로 넘어온 답
+@pytest.mark.parametrize(("rows", "want"), [
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 1)], 1),
+    ([("refused", "claude-opus-5", 0, 1), ("refused", "claude-sonnet-5", 0, 1), ("success", "claude-haiku-4-5", 0, 1)], 1),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-haiku-4-5", 1, 1)], 0),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("refused", "claude-sonnet-5", 1, 1)], 0),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 2)], 0),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 14, 1)], 1),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 16, 1)], 0),
+    ([("refused", "claude-haiku-4-5", -721, 1), ("success", "claude-sonnet-5", -719, 1)], 1),
+    ([("refused", "claude-haiku-4-5", 719, 1), ("success", "claude-sonnet-5", 720, 1)], 0),
+])
+async def test_an_answer_after_a_refusal_is_paired_with_its_own_call(world, rows, want):
+    noon = _d(2026, 11, 23) + timedelta(hours=12)
+    for status, model, minutes, repo_id in rows:
+        _call(world, model, noon + timedelta(minutes=minutes), status=status, repo_id=repo_id)
+    texts = await _digest_on(world, _DAY)
+    assert len(texts) == want, texts
+    if want:
+        assert f"{rows[0][1]}</code>" in texts[0] and f"{rows[-1][1]}</code>" in texts[0]
 
 
 async def test_sync_failure_alert_at_most_daily(world):
@@ -568,21 +711,6 @@ async def test_dated_listing_keeps_alias_pins_and_history(world):
     # 전환 알림 하나 — 고정 판 «목록 없음» 알림은 없다 / one promotion alert, no absent-pin alert
     ((_, _, text),) = world.alerts
     assert "claude-haiku-4-5</code> →" in text
-
-
-async def test_retired_pin_is_rerouted_and_alerted(world):
-    _record(world, "claude-haiku-4-5")
-    _record(world, "claude-sonnet-5-5")
-    _repo(world, "o/pin", "claude-sonnet-4-5")
-    listing = [_info("claude-haiku-4-5", "haiku", _d(2025, 10, 1), effort=False),
-               _info("claude-sonnet-4-5", "sonnet", _d(2025, 9, 29), lifecycle="retired"),
-               _info("claude-sonnet-5-5", "sonnet", _d(2026, 10, 1))]
-    for _ in range(2):
-        _use(world, _FakeClient(listing=listing))
-        await _refresh(world)
-    assert mc.resolve_model("claude-sonnet-4-5", default_value="auto:haiku") == "claude-sonnet-5-5"
-    ((_, _, text),) = world.alerts
-    assert "claude-sonnet-4-5" in text and "claude-sonnet-5-5" in text
 
 
 async def test_settled_probe_failures_survive_restart(world):

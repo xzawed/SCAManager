@@ -741,7 +741,11 @@
       "pinned_retiring": "⚠️ <b>고정한 Claude 모델이 내려갈 예정</b> — <code>{model}</code> · 내려가는 날 {date}. 설정에서 바꿀 수 있습니다: 다른 판 · «최신 {line}»",
       "pinned_missing": "⚠️ <b>고정한 Claude 모델이 목록에 없습니다</b> — <code>{model}</code>. 그대로 부릅니다 — 호출이 실패하면 설정에서 다른 판을 고르세요.",
       "pinned_retired": "⚠️ <b>고정한 Claude 모델이 내려갔습니다</b> — <code>{model}</code>. 대신 부르는 판: <code>{moved}</code>",
-      "sync_failed": "⚠️ <b>Claude 모델 목록을 읽지 못했습니다</b> — {count}회 연속. 마지막으로 읽은 목록({source})으로 계속 부릅니다."
+      "sync_failed": "⚠️ <b>Claude 모델 목록을 읽지 못했습니다</b> — {count}회 연속. 마지막으로 읽은 목록({source})으로 계속 부릅니다.",
+      "digest_title": "📋 <b>Claude 모델 하루 요약</b> — {date} (UTC)",
+      "digest_unrated": "• 요율표에 없는 모델을 처음 썼습니다: <code>{model}</code> — 요율을 넣을 때까지 비용은 추정값입니다.",
+      "digest_rejected": "• 실제 호출을 거부한 모델: <code>{model}</code> — {count}건. 앞 모델로 다시 불렀습니다.",
+      "digest_answered": "• 거절 뒤 다른 모델이 답했습니다: <code>{model}</code> → <code>{answered}</code> — {count}건."
     },
     "no_issues": "이슈 없음",
     "score_label": "점수: {score}/100",

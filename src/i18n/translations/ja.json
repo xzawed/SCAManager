@@ -741,7 +741,11 @@
       "pinned_retiring": "⚠️ <b>固定した Claude モデルが提供終了予定</b> — <code>{model}</code>・終了日 {date}。設定で変更できます: 別のモデル・«最新の {line}»",
       "pinned_missing": "⚠️ <b>固定した Claude モデルが一覧にありません</b> — <code>{model}</code>。そのまま呼び出します。呼び出しに失敗する場合は設定で別のモデルを選んでください。",
       "pinned_retired": "⚠️ <b>固定した Claude モデルが提供終了しました</b> — <code>{model}</code>。代わりに呼び出すモデル: <code>{moved}</code>",
-      "sync_failed": "⚠️ <b>Claude モデル一覧を取得できませんでした</b> — {count}回連続。最後に取得した一覧 ({source}) で呼び出し続けます。"
+      "sync_failed": "⚠️ <b>Claude モデル一覧を取得できませんでした</b> — {count}回連続。最後に取得した一覧 ({source}) で呼び出し続けます。",
+      "digest_title": "📋 <b>Claude モデルの1日のまとめ</b> — {date} (UTC)",
+      "digest_unrated": "• 料金表にないモデルを初めて使いました: <code>{model}</code> — 料金を追加するまでコストは推定値です。",
+      "digest_rejected": "• 実際の呼び出しを拒否したモデル: <code>{model}</code> — {count}件。前のモデルで呼び直しました。",
+      "digest_answered": "• 応答拒否のあと別のモデルが答えました: <code>{model}</code> → <code>{answered}</code> — {count}件。"
     },
     "no_issues": "問題なし",
     "score_label": "スコア: {score}/100",

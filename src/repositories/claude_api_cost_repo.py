@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from src.models.claude_api_call import ClaudeApiCall
 from src.models.repository import Repository
+from src.shared.model_catalog import alias_of
 from src.shared.time_utils import to_naive_utc
 
 # 모델 패밀리 매핑 — claude_metrics 와 동일 규칙(sonnet/haiku/opus/other)
@@ -85,6 +86,73 @@ def failed_models(db: Session, *, since: datetime, error_types: frozenset[str]) 
         select(ClaudeApiCall.model)
         .where(ClaudeApiCall.id.in_(last_ids), ClaudeApiCall.error_type.in_(sorted(error_types)))
     ).all())
+
+
+# 실제 호출 — 시험 호출에는 리포도 사용자도 없다 / real calls; probes carry neither a repo nor a user
+_REAL_CALL = or_(ClaudeApiCall.repo_id.is_not(None), ClaudeApiCall.user_id.is_not(None))
+# 거절한 호출과 이어서 답한 호출의 행이 이 안에 적히면 한 요청으로 본다(행에 요청 번호가 없다).
+# 한 리뷰의 시간 초과 재시도와 형식 재시도가 겹치면 6분을 넘는다(ai_review 의 90초 × 2 × 2) — 넉넉히 둔다.
+# A refusal and the answer that follows count as one request when written within this gap (rows carry no request id).
+# One review can take over six minutes when timeout and schema retries stack up (90 s x 2 x 2), hence the margin.
+_ANSWER_GAP = timedelta(minutes=15)
+# 창보다 앞선 거절을 읽는 폭 — 한 요청의 사슬보다 넉넉히 길다 / how far before the window a chain may have started
+_CHAIN_LOOKBACK = timedelta(hours=1)
+
+
+def first_used_models(db: Session, *, since: datetime, until: datetime) -> list[str]:
+    """실제 호출에 돈을 처음 쓴 때가 [since, until) 인 판(가나다순) / models whose first billed real call is in the window."""
+    first = func.min(ClaudeApiCall.created_at)  # pylint: disable=not-callable,assignment-from-no-return
+    first_at: dict[str, datetime] = {}
+    for model, at in db.execute(
+        select(ClaudeApiCall.model, first).where(_REAL_CALL, ClaudeApiCall.cost_usd > 0).group_by(ClaudeApiCall.model)
+    ).all():
+        name = alias_of(model)
+        first_at[name] = min(at, first_at.get(name, at))
+    return sorted(name for name, at in first_at.items() if to_naive_utc(since) <= at < to_naive_utc(until))
+
+
+def real_call_errors(db: Session, *, since: datetime, until: datetime, error_type: str) -> dict[str, int]:
+    """[since, until) 의 실제 호출 가운데 `error_type` 행 수 — 판마다 / real calls with this error_type, per model."""
+    count = func.count()  # pylint: disable=not-callable
+    totals: dict[str, int] = {}
+    for model, n in db.execute(
+        select(ClaudeApiCall.model, count)
+        .where(_REAL_CALL, ClaudeApiCall.error_type == error_type,
+               ClaudeApiCall.created_at >= to_naive_utc(since), ClaudeApiCall.created_at < to_naive_utc(until))
+        .group_by(ClaudeApiCall.model).order_by(ClaudeApiCall.model)
+    ).all():
+        totals[alias_of(model)] = totals.get(alias_of(model), 0) + int(n)
+    return totals
+
+
+def refusals_answered_by_another(db: Session, *, since: datetime, until: datetime) -> dict[tuple[str, str], int]:
+    """거절 뒤 다른 판이 [since, until) 에 답한 요청 수 — (처음 거절한 판, 답한 판)마다. 답한 때로 세어 하루에만 든다.
+
+    같은 리포 · 사용자의 바로 다음 행으로 짝짓는다. 한 리포의 두 리뷰가 겹치면 덜 세거나 더 셀 수 있다. 실패 행은 사슬을 끊지
+    않는다 — 형식이 어긋난 답 · 거부된 판의 재시도도 실패 행을 남기고 같은 요청이 이어진다(error rows never end a chain).
+    Requests answered in the window by another model after a refusal, per (first refused, answered); the answer's time
+    decides the day. Paired by consecutive rows of one repo and user, so overlapping reviews may be miscounted.
+    """
+    start = to_naive_utc(since)
+    rows = db.execute(
+        select(ClaudeApiCall.repo_id, ClaudeApiCall.user_id, ClaudeApiCall.model, ClaudeApiCall.status,
+               ClaudeApiCall.created_at)
+        .where(_REAL_CALL, ClaudeApiCall.status.in_(("refused", "success")),
+               ClaudeApiCall.created_at >= start - _CHAIN_LOOKBACK, ClaudeApiCall.created_at < to_naive_utc(until))
+        .order_by(ClaudeApiCall.id)
+    ).all()
+    waiting: dict[tuple, tuple[str, datetime]] = {}  # 사슬의 첫 거절 (판, 마지막 거절 시각) / the chain's first refusal
+    pairs: dict[tuple[str, str], int] = {}
+    for repo_id, user_id, raw_model, status, at in rows:
+        model = alias_of(raw_model)
+        held = waiting.pop((repo_id, user_id), None)
+        if held is not None and at - held[1] > _ANSWER_GAP:
+            held = None
+        if status == "refused":
+            waiting[(repo_id, user_id)] = (held[0] if held else model, at)
+        elif held is not None and held[0] != model and at >= start:
+            pairs[(held[0], model)] = pairs.get((held[0], model), 0) + 1
+    return pairs
 
 
 def window_totals(db: Session, *, since: datetime, until: datetime) -> dict:

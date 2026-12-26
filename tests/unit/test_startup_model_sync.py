@@ -5,6 +5,7 @@ Claude model sync job: every 6 hours plus once right after start, without blocki
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -93,6 +94,22 @@ def test_cron_endpoint_reports_the_refresh(monkeypatch):
     assert resp.json() == {"status": "ok", "source": "api",
                            "promoted": {"haiku": "claude-haiku-5-5"}, "failed": {"opus": "rejected"}}
     assert calls == [{"api_key": "test-key", "session_factory": WorkerSessionLocal}]
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_cron_endpoint_sends_the_digest(monkeypatch, sent):
+    calls = []
+
+    async def _digest(**kwargs):
+        calls.append(kwargs)
+        return sent
+
+    monkeypatch.setattr(internal_cron, "send_daily_digest", _digest)
+    client, url = _cron_client(monkeypatch), "/api/internal/cron/claude-model-digest"
+    assert client.post(url).status_code in (401, 403) and not calls
+    resp = client.post(url, headers={"X-API-Key": _CRON_KEY})
+    assert (resp.status_code, resp.json()) == (200, {"status": "ok", "sent": sent})
+    assert calls == [{"session_factory": WorkerSessionLocal}]
 
 
 def test_cron_endpoint_skips_without_api_key(monkeypatch):
