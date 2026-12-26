@@ -123,3 +123,57 @@ def test_retention_days_come_from_the_claude_settings_file(tmp_path, monkeypatch
         (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     monkeypatch.setattr(rs.Path, "home", classmethod(lambda cls: home))
     assert rs.transcript_retention_days() == expected
+
+
+# ── 이 PC 에 없는 세션 기록 (원장 #1999 M09) ─────────────────────────────────────
+
+
+def _record(home: Path, folder: str, start: dt.datetime, end: dt.datetime, name: str = "s.jsonl") -> None:
+    target = home / ".claude" / "projects" / folder
+    target.mkdir(parents=True, exist_ok=True)
+    rows = [{"type": "summary"}, {"timestamp": start.strftime("%Y-%m-%dT%H:%M:%S.000Z")},
+            {"timestamp": end.strftime("%Y-%m-%dT%H:%M:%S.000Z")}, {"type": "x"}]
+    (target / name).write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    path = tmp_path / "home"
+    path.mkdir()
+    monkeypatch.setattr(rs.Path, "home", classmethod(lambda cls: path))
+    monkeypatch.setattr(rs, "transcript_retention_days", lambda: 90)
+    return path
+
+
+def _folder(repo: Path) -> str:
+    return "".join(ch if ch.isalnum() else "-" for ch in str(repo.resolve()))
+
+
+def test_a_pr_merged_while_no_local_session_ran_is_reported(aged_repo, home):
+    """🔴 보존 기간 안이어도 그 머지 시각을 덮는 세션 기록이 이 PC 에 없으면 «안 쟀다» 다."""
+    now = dt.datetime.now(dt.timezone.utc)
+    _record(home, _folder(aged_repo), now - dt.timedelta(days=41), now - dt.timedelta(days=39))
+    _record(home, _folder(aged_repo) + "-wt-x", now - dt.timedelta(days=6), now - dt.timedelta(days=4))
+    out = rs.compute(fetched=True)
+    assert out["records_expired_prs"] == [] and out["records_missing_prs"] == [11], out
+    assert "records-not-on-this-pc" in out["unmeasured"], out["unmeasured"]
+
+
+def test_a_window_fully_covered_by_local_sessions_reports_nothing(aged_repo, home):
+    now = dt.datetime.now(dt.timezone.utc)
+    _record(home, _folder(aged_repo), now - dt.timedelta(days=69), now)
+    out = rs.compute(fetched=True)
+    assert out["records_missing_prs"] == [], out
+    assert "records-not-on-this-pc" not in out["unmeasured"], out["unmeasured"]
+
+
+def test_records_of_another_project_do_not_cover_the_window(aged_repo, home):
+    now = dt.datetime.now(dt.timezone.utc)
+    _record(home, "F--somewhere-else", now - dt.timedelta(days=69), now)
+    assert rs.compute(fetched=True)["records_missing_prs"] == [11, 12, 13]
+
+
+def test_an_expired_pr_is_not_listed_twice(aged_repo, home, monkeypatch):
+    monkeypatch.setattr(rs, "transcript_retention_days", lambda: 30)
+    out = rs.compute(fetched=True)
+    assert out["records_expired_prs"] == [11, 12] and out["records_missing_prs"] == [13], out

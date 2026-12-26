@@ -229,13 +229,13 @@ def gather(pr: int, run=_run) -> dict:
     }
 
 
-def _outside_text(text) -> str:
+def _outside_text(text, limit: int = 60) -> str:
     """바깥에서 온 이름 · 제목을 기록에 적을 한 토막으로 — 글자 · 숫자와 몇 기호만 남기고 자른다.
 
     게시 검사에 걸리는 글이면 빈 글자다 — 기록 한 줄 때문에 머지가 막히지 않는다.
     One safe fragment of outside text; empty when the publish scan would refuse it.
     """
-    cleaned = " ".join(re.sub(r"[^\w .,:/()-]+", " ", str(text)).split())[:60].strip()
+    cleaned = " ".join(re.sub(r"[^\w .,:/()-]+", " ", str(text)).split())[:limit].strip()
     return "" if count_kinds(cleaned) else cleaned
 
 
@@ -264,6 +264,8 @@ def _skipped_titles(run, head: str, checks) -> dict[tuple[str, str], str]:
 
 # 이름을 적는 건너뛴 검사의 수 — 많으면 나머지는 개수만 / how many skipped checks are named; the rest are counted
 _NAMED_SKIPS = 5
+# 이름을 적는 바뀐 폴더의 수 / how many changed folders are named
+_NAMED_FOLDERS = 8
 
 
 def _check_tally(state: dict) -> str:
@@ -763,6 +765,47 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
     return problems
 
 
+def _verdict_label(state: dict) -> str:
+    """마지막 외부 판정 — 없으면 없다고 적는다(막지 않는다 · 원장 #1999 M03).
+    The last external verdict, or that there is none; a fact for the reader, not a refusal."""
+    verdict = _last_external_verdict(state.get("body") or "")
+    return f"외부 판정: {verdict}" if verdict else "외부 판정: 없음 — PR 본문에 session id 가 있는 판정이 없다"
+
+
+def _change_label(state: dict) -> str:
+    """제목 옆에 바뀐 파일을 폴더 두 마디까지로 묶어 적는다 — 뒤에 더한 커밋이 제목을 벗어났는지 사람이 본다.
+    The title beside the changed files, grouped by their first two folders."""
+    folders: dict[str, int] = {}
+    for path in state.get("files") or []:
+        parts = str(path).split("/")
+        name = "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+        folders[name] = folders.get(name, 0) + 1
+    ranked = sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))
+    named = " · ".join(f"{_outside_text(name) or '?'} {count}" for name, count in ranked[:_NAMED_FOLDERS])
+    more = f" · 외 {len(ranked) - _NAMED_FOLDERS}곳" if len(ranked) > _NAMED_FOLDERS else ""
+    title = str(state.get("title") or "")
+    # 기호를 걷기 전의 글로 잰다 — 걷고 나면 걸릴 꼴이 안 걸린다 / scan the raw title, before symbols are dropped
+    shown = "" if count_kinds(title) else _outside_text(title, 120)
+    head = f"제목 ↔ 바뀐 파일: «{shown or '적지 않음'}»"
+    line = f"{head} ↔ {state.get('changed_files')}개 — {named}{more}"
+    return f"제목 ↔ 바뀐 파일: {state.get('changed_files')}개" if count_kinds(line) else line
+
+
+def _gate_tree(run) -> tuple[str, bool]:
+    """(이 관문이 돈 트리, 주 체크아웃인가) — 고치는 PR 의 워크트리에서 돌리면 새 관문이 자기 머지를 판정한다.
+    Which tree this gate ran from, and whether that is the main checkout."""
+    here = str(Path(__file__).resolve().parent)
+    try:
+        lines = run(["git", "-C", here, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
+                     "HEAD"]).split("\n")
+        own, common, commit = (line.strip() for line in lines[:3])
+    except _SEND_ERRORS:
+        return "관문: 어느 트리의 판인지 못 읽음", False
+    if own == common:
+        return f"관문: 주 체크아웃 `{commit[:12]}`", True
+    return f"관문: 다른 워크트리 `{commit[:12]}` — 주 체크아웃의 판이 아니다", False
+
+
 def _evidence_label(evidence: dict) -> str:
     """근거로 URL 을 적고, 없으면 id / cite the comment URL, or its id when the URL is missing."""
     url = evidence.get("html_url")
@@ -816,7 +859,11 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
         (f"- 리뷰 스레드: {len(state['threads'])}개 모두 resolved(기록 직전에 다시 읽음)" if state["threads"]
          else "- 리뷰 스레드: 없음 — 외부 리뷰가 스레드를 달지 않았거나 돌지 않았다"),
         f"- 트리: `{state['merged_tree'][:8]}` = 시험한 트리",
+        f"- {_verdict_label(state)}",
+        f"- {_change_label(state)}",
     ]
+    if state.get("gate"):
+        lines.append(f"- {state['gate']}")
     return "\n".join(lines) + "\n"
 
 
@@ -826,7 +873,8 @@ def review_summary(state: dict, now: datetime) -> list[str]:
     #1941 은 이미 달린 외부 리뷰 지적을 빼고 물었고, #1944 는 PR 을 연 지 16초 만에 물었다.
     The external review state to carry into the approval question: facts for the asker, not a verdict.
     """
-    lines = ["승인 질문에 싣는 리뷰 상태:", f"  - 검사: {_check_tally(state)}"]
+    lines = ["승인 질문에 싣는 리뷰 상태:", f"  - 검사: {_check_tally(state)}", f"  - {_verdict_label(state)}",
+             f"  - {_change_label(state)}"]
     threads = state.get("threads")
     if isinstance(threads, list) and all(isinstance(t, dict) for t in threads):
         still_open = sum(1 for t in threads if t.get("resolved") is not True)
@@ -903,6 +951,9 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         return 2
     evidence = matching_approval(state, args.approval)
     state["ledger"] = _read_ledger(run, evidence)
+    state["gate"], from_main = _gate_tree(run)
+    if not from_main:
+        out(f"⚠️ {state['gate']} — 머지는 주 체크아웃에서 돌린다")
     problems = decide(state, head=head, approval=args.approval, visual=args.visual, tested_tree=tested_tree,
                       responded_at=responded_at)
     body = comment_body(state, approval=args.approval, visual=args.visual, evidence=evidence)

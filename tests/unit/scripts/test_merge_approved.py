@@ -1663,3 +1663,71 @@ def test_a_delegated_merge_gets_no_direct_merge_note():
                    comments=[_raw_comment(_delegated())])
     code, out = _main(fake)
     assert code == 0 and "직접 승인" not in out, out
+
+
+# --- 관문이 남기는 사실 — 외부 판정 · 제목과 바뀐 파일 · 관문의 판 (원장 #1999 M03 · M05) ---
+
+_GROK_BODY = ("## Grok claim-review\n\n- session: 0d51302a-b70d-4c18-b1f7-141ac6c1ab91\n- claim: x\n"
+              "- verdict: WEAKENED — 까닭\n")
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    (_GROK_BODY, "- 외부 판정: WEAKENED"),
+    ("", "- 외부 판정: 없음"),
+    ("- verdict: HOLDS\n", "- 외부 판정: 없음"),
+])
+def test_the_record_and_the_question_say_whether_an_external_verdict_exists(body, want):
+    """🔴 외부 판정이 하나도 없는 머지는 그 사실이 기록과 질문에 남는다 — 막지는 않는다."""
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD, "changedFiles": 1,
+            "files": [{"path": "src/services/x.py"}], "title": "fix: x", "body": body}
+    fake = _Fake(view=view)
+    _code, asked = _main(fake, "--check")
+    assert want.removeprefix("- ") in asked, asked
+    code, out = _main(fake)
+    assert code == 0, out
+    assert any(line.startswith(want) for line in _posted(fake).splitlines()), _posted(fake)
+
+
+def test_the_record_puts_the_title_next_to_what_changed():
+    """제목 옆에 바뀐 파일을 폴더별로 적는다 — 뒤에 더한 커밋이 제목을 벗어났는지 사람이 본다."""
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD, "changedFiles": 4,
+            "files": [{"path": p} for p in ("src/gate/a.py", "src/gate/b.py", "tests/unit/x.py", "README.md")],
+            "title": "fix(gate): 판정을 고친다", "body": ""}
+    fake = _Fake(view=view)
+    code, out = _main(fake)
+    assert code == 0, out
+    line = next(ln for ln in _posted(fake).splitlines() if ln.startswith("- 제목 ↔ 바뀐 파일:"))
+    assert "fix(gate): 판정을 고친다" in line, line
+    assert "4개 — src/gate 2 · README.md 1 · tests/unit 1" in line, line
+
+
+def test_a_title_the_publish_scan_refuses_never_blocks_the_merge():
+    view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD, "changedFiles": 1,
+            "files": [{"path": "src/services/x.py"}], "title": "fix: someone@corp.example.org", "body": ""}
+    fake = _Fake(view=view)
+    code, out = _main(fake)
+    assert code == 0, out
+    assert "corp.example.org" not in _posted(fake)
+
+
+@pytest.mark.parametrize(("answer", "want", "warned"), [
+    ("F:/repo/.git\nF:/repo/.git\n" + "a" * 40 + "\n", "주 체크아웃", False),
+    ("F:/repo/.git/worktrees/w\nF:/repo/.git\n" + "a" * 40 + "\n", "다른 워크트리", True),
+    ("", "못 읽음", True),
+])
+def test_the_record_names_the_tree_the_gate_ran_from(answer, want, warned):
+    """🔴 관문이 어느 트리의 판으로 돌았는지 적는다 — 고치는 PR 의 관문이 자기 머지를 판정한 적이 있다."""
+    class _Gate(_Fake):
+        def __call__(self, args, ok_codes=frozenset({0})):
+            if args[:2] == ["git", "-C"]:
+                self.calls.append(list(args))
+                return answer
+            return super().__call__(args, ok_codes)
+
+    fake = _Gate()
+    _code, asked = _main(fake, "--check")
+    assert ("⚠️ 관문" in asked) is warned, asked
+    code, out = _main(fake)
+    assert code == 0, out
+    line = next(ln for ln in _posted(fake).splitlines() if ln.startswith("- 관문:"))
+    assert want in line, line

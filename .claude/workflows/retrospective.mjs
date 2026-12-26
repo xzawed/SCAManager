@@ -29,7 +29,7 @@ const DEFAULT_DOMAINS = [
   { id: 'code', focus: '코드 품질·회귀·테스트 커버리지·시간차 결함·UX/시각/템플릿 회귀(form= 미제출·hx-boost 클로저 오염·i18n 키 drift·CSS :has 종속) / code quality, regressions, coverage, time-lag defects, UX/visual/template regressions (form= non-submit, hx-boost closure corruption, i18n key drift, CSS :has dependencies)' },
   { id: 'docs', focus: '문서 정합·drift·STATE/README 동기화 / doc consistency, drift, STATE/README sync' },
   { id: 'decision', focus: '의사결정 추적성·위임 경계·자율 판단 보고 / decision traceability, delegation, autonomy reporting' },
-  { id: 'tooling', focus: '도구·자동화·워크플로우·훅 ROI·공급망 예외(pip-audit 무시 근거·재검토 조건)·보안 기능 서비스(CodeQL·Dependabot·비밀 스캔) 상태 / tooling, automation, workflows, hook ROI, supply-chain exceptions, security-feature service state' },
+  { id: 'tooling', focus: '도구·자동화·워크플로우·훅 ROI·운영 배포(머지마다 재시작 · 기동 경로 결함 · 겹침 창)·공급망 예외(pip-audit 무시 근거·재검토 조건)·보안 기능 서비스(CodeQL·Dependabot·비밀 스캔) 상태 / tooling, automation, workflows, hook ROI, production deploys (restarts per merge, startup-path defects, overlap window), supply-chain exceptions, security-feature service state' },
 ]
 
 // ── 순수 헬퍼 ────────────────────────────────────────────
@@ -298,7 +298,7 @@ function completenessPrompt(domains, verified, scope, folder) {
     `현재까지 검증된 항목 ${verified.length}건 — 아래 주제는 이미 다뤘으니 gap 으로 다시 고르지 마세요:\n${priorList(verified)}`,
     '다음 미검증 영역을 식별하라:',
     '(a) 깊이 점검 안 된 관점',
-    '(b) 미검증 양식 — 정책 cross-reference 누락, 시간차 누적 결함, 메모리/docs drift, 회귀 가드 부재 등',
+    '(b) 미검증 양식 — 정책 cross-reference 누락, 시간차 누적 결함(재시작 수 × 기동 경로 결함 포함), 메모리/docs drift, 회귀 가드 부재 등',
     '각 gap 은 {domain, modality, why}. 진짜 누락만 — 추측 금지. 없으면 빈 배열.',
     ...runRules(folder),
   ].join('\n')
@@ -333,9 +333,19 @@ function nextFolder(label) {
 
 // 띄운 에이전트 수 — 동의한 상한과 견준다 / agents spawned, compared with the agreed cap
 let agentsUsed = 0
+// 분석 트리 — 하위 에이전트는 세션의 작업 폴더에서 뜬다. 그 폴더가 진행 중인 다른 워크트리면 고치는 중인 파일을 근거로 읽고,
+// 도중에 지워지기도 한다(원장 #1999 M01). 그래서 띄우는 자리 한 곳에서 모든 브리프 앞에 붙인다.
+// Subagents start in the session's folder, which may be another live worktree; name the tree in every brief.
+let analysisTree = null
+function treeNote() {
+  return analysisTree
+    ? `🔴 분석 트리: \`${analysisTree}\` — 파일 읽기 · git · 스크립트를 모두 이 경로에서 한다(Bash 는 명령마다 \`cd "${analysisTree}" &&\`). ` +
+      '지금 작업 폴더가 다른 워크트리여도 그 파일을 근거로 쓰지 않는다. 이 경로가 없으면 분석하지 말고 그 사실을 적는다.\n'
+    : ''
+}
 function spawn(prompt, options) {
   agentsUsed += 1
-  return agent(prompt, options)
+  return agent(treeNote() + prompt, options)
 }
 
 // finding 1건을 cross-verify — 고동시성 StructuredOutput 누락(flake) 대비 최대 3회 재시도.
@@ -402,7 +412,10 @@ const domains = Array.isArray(opts.domains) && opts.domains.length
   ? DEFAULT_DOMAINS.filter((d) => opts.domains.includes(d.id))
   : DEFAULT_DOMAINS
 
+analysisTree = typeof opts.tree === 'string' && opts.tree.trim() ? opts.tree.trim() : null
+
 phase('Scope')
+if (!analysisTree) log('🔴 분석 트리가 넘어오지 않았다(args.tree) — 에이전트는 세션의 작업 폴더를 읽는다. 보고서에 그 사실을 적을 것')
 log(`회고 scope=${scope} → 관점 [${domains.map((d) => d.id).join(', ')}]` + (context ? ` / 컨텍스트 有` : ''))
 
 if (dryRun) {
@@ -466,7 +479,8 @@ if (!machineScope || machineScope.ok !== true) {
       '그 축이 가리는 PR 은 이 목록에 없을 수 있다 — 「없다」가 아니라 「안 쟀다」로 다룰 것. ' +
       '(github-cross-check = GitHub 머지 목록과 대조하지 못했다, report-merge-gap = 직전 리포트가 ' +
       '분석 종료 HEAD 를 기록하지 않아 리포트 머지 직전 구간을 못 가린다, head-not-main = 작업 트리가 ' +
-      'main 끝이 아니다, origin-main-not-fetched = origin/main 을 새로 받지 못했다)\n'
+      'main 끝이 아니다, origin-main-not-fetched = origin/main 을 새로 받지 못했다, records-not-on-this-pc = 그 PR 의 ' +
+      '세션 기록이 이 PC 에 없다)\n'
     log(scopeNote)
   }
   const mentioned = prNumbersIn(context)
@@ -612,6 +626,7 @@ phase('Report')
 // Dispatch-time oracles cannot see merges that happen *during* the run; re-measure at the end
 // and surface the delta as the next retrospective's floor.
 let scopeDriftDuringRun = null
+let scopeRecheck = 'not-measured'  // 못 잰 것은 «이동 없음» 이 아니다 / unmeasured is not "no drift"
 try {
   const closing = await spawn(
     '이 리포에서 아래를 **그대로 실행**하고 출력을 보고하세요. 다른 조사·수정 금지.\n\n' +
@@ -619,7 +634,8 @@ try {
     '실패하면 `ok: false` + stderr 를 `raw` 에 넣으세요. **추정값을 만들지 마세요.**',
     { label: 'scope:closing', phase: 'Report', schema: SCOPE_SCHEMA, effort: 'low' },
   )
-  if (closing?.ok === true && Array.isArray(machineScope?.prs)) {
+  if (closing?.ok === true && Array.isArray(closing.prs) && machineScope?.ok === true && Array.isArray(machineScope.prs)) {
+    scopeRecheck = 'measured'
     const started = new Set(machineScope.prs)
     const added = closing.prs.filter((n) => !started.has(n))
     if (added.length) {
@@ -631,6 +647,7 @@ try {
 } catch (e) {
   log(`종료 시 범위 재확인 실패 — best-effort 건너뜀: ${e?.message ?? e}`)
 }
+if (scopeRecheck !== 'measured') log('🔴 종료 시 범위를 못 쟀다 — «실행 중 머지 없음» 이 아니라 «안 쟀다» 로 보고서에 적을 것')
 const all = dedupe(verified)
 const confirmed = all.filter((v) => v.verdict === 'CONFIRMED' || v.verdict === 'SEVERITY_ADJUST')
 const falsePositives = all.filter((v) => v.verdict === 'FALSE_POSITIVE')
@@ -675,9 +692,14 @@ return {
     reason: f.reason ?? null, verdict: f.verdict ?? null,
   })),
   // 🔴 회고가 도는 동안 머지된 분 — 이 회고는 그것을 보지 못했다. 다음 회고 하한이다.
-  //    null 이면 드리프트 없음 또는 재확인 실패(로그에 사유가 남는다).
+  //    null 의 뜻은 `scope_recheck` 가 가른다 — measured 면 이동 없음, not-measured 면 못 쟀다.
   // PRs merged *during* this run — outside this retrospective's evidence base.
   scope_drift_during_run: scopeDriftDuringRun,
+  scope_recheck: scopeRecheck,
+  // 에이전트가 읽은 트리와 그 시작 head — 보고서의 분석 head 는 이 값이라야 도는 동안 머지된 PR 이 다음 창에 든다
+  // The tree the agents read and its head at the start; the report records this head so later merges fall in the next window.
+  analysis_tree: analysisTree,
+  analysis_head: machineScope?.ok === true ? machineScope.head : null,
   // 동의한 에이전트 상한 · 띄운 에이전트 · 상한으로 건너뛴 단계 — 보고서 ROI 표가 옮긴다. agent_cap null = 상한 없이 돌았다.
   // The agreed agent cap, agents spawned and steps skipped by the cap, for the report's ROI table; null = uncapped.
   budget: {
