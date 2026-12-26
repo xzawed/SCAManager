@@ -595,6 +595,21 @@ async def test_a_long_chain_before_midnight_keeps_its_first_refusal(world):
     assert "claude-haiku-4-5</code> → <code>claude-sonnet-5</code>" in text
 
 
+async def test_a_dated_id_and_its_alias_are_one_model(world):
+    """서버 대체 hop 은 날짜 붙은 id 를 남길 수 있다 — 같은 판을 «처음 씀» · «다른 모델이 답함» 으로 알리지 않는다."""
+    _call(world, "claude-sonnet-9", _d(2026, 11, 20))
+    _call(world, "claude-sonnet-9-20261101", _d(2026, 11, 23) + timedelta(hours=3))
+    _call(world, "claude-haiku-4-5", _d(2026, 11, 23) + timedelta(hours=5), status="refused", repo_id=2)
+    _call(world, "claude-haiku-4-5-20251001", _d(2026, 11, 23) + timedelta(hours=5), repo_id=2)
+    assert await _digest_on(world, _DAY) == []
+    _call(world, "claude-opus-9", _d(2026, 11, 23) + timedelta(hours=6), status="error",
+          error_type=mc.MODEL_REJECTED, cost=0.0)
+    _call(world, "claude-opus-9-20261101", _d(2026, 11, 23) + timedelta(hours=7), status="error",
+          error_type=mc.MODEL_REJECTED, cost=0.0)
+    (text,) = await _digest_on(world, _DAY)
+    assert text.count("claude-opus-9</code>") == 1 and "20261101" not in text
+
+
 async def test_a_quiet_day_sends_nothing(world):
     noon = _d(2026, 11, 23) + timedelta(hours=12)
     _call(world, "claude-haiku-4-5", noon)

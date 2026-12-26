@@ -127,6 +127,11 @@ class _CatalogState:
     no_fallbacks: frozenset[str] = frozenset()
 
 
+def alias_of(model_id: str) -> str:
+    """날짜 접미사를 뗀 id — 같은 판의 두 이름을 하나로 센다 / the id without its date suffix, so one model counts once."""
+    return _DATED_SUFFIX.sub("", model_id)
+
+
 def _index(entries: tuple[ModelEntry, ...]) -> Mapping[str, ModelEntry]:
     """id 와 별칭(날짜 접미사를 뗀 id) 둘 다로 찾게 — 같은 글자의 실제 id 가 있으면 그것이 이긴다.
 
@@ -134,7 +139,7 @@ def _index(entries: tuple[ModelEntry, ...]) -> Mapping[str, ModelEntry]:
     """
     index = {e.id: e for e in entries}
     for entry in entries:
-        index.setdefault(_DATED_SUFFIX.sub("", entry.id), entry)
+        index.setdefault(alias_of(entry.id), entry)
     return MappingProxyType(index)
 
 
@@ -408,7 +413,7 @@ def catalog_choices() -> tuple[tuple[AutoChoice, ...], tuple[PinnedChoice, ...]]
     newest = {line: _newest_active(state, line) for line in _LINE_ORDER}
     pinned = []
     for entry in pinnable:
-        alias = _DATED_SUFFIX.sub("", entry.id)
+        alias = alias_of(entry.id)
         value = alias if state.by_id.get(alias) is entry else entry.id
         if not value:
             # 날짜만 있는 id 는 별칭이 빈 값 — «전역 기본값»(값 "") 과 겹치니 선택지로 만들지 않는다

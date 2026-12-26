@@ -208,6 +208,7 @@ async def trigger_claude_model_digest() -> dict:
     """어제의 Claude 모델 소식 요약 1회 — 스케줄러 `claude-model-digest` 의 HTTP 쌍둥이(#1905).
 
     Send yesterday's Claude model digest once; the HTTP twin of the scheduler job (#1905).
+    보낸 기록을 두지 않으므로 부를 때마다 다시 보낸다 / nothing records a send, so every call sends it again.
 
     Returns:
         {"status": "ok", "sent": bool} — 알릴 것이 없으면 False / False when there was nothing to say

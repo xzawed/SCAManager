@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from src.models.claude_api_call import ClaudeApiCall
 from src.models.repository import Repository
+from src.shared.model_catalog import alias_of
 from src.shared.time_utils import to_naive_utc
 
 # 모델 패밀리 매핑 — claude_metrics 와 동일 규칙(sonnet/haiku/opus/other)
@@ -99,30 +100,36 @@ _CHAIN_LOOKBACK = timedelta(hours=1)
 def first_used_models(db: Session, *, since: datetime, until: datetime) -> list[str]:
     """실제 호출에 돈을 처음 쓴 때가 [since, until) 인 판(가나다순) / models whose first billed real call is in the window."""
     first = func.min(ClaudeApiCall.created_at)  # pylint: disable=not-callable,assignment-from-no-return
-    return sorted(db.scalars(
-        select(ClaudeApiCall.model).where(_REAL_CALL, ClaudeApiCall.cost_usd > 0)
-        .group_by(ClaudeApiCall.model)
-        .having(first >= to_naive_utc(since), first < to_naive_utc(until))
-    ).all())
+    first_at: dict[str, datetime] = {}
+    for model, at in db.execute(
+        select(ClaudeApiCall.model, first).where(_REAL_CALL, ClaudeApiCall.cost_usd > 0).group_by(ClaudeApiCall.model)
+    ).all():
+        name = alias_of(model)
+        first_at[name] = min(at, first_at.get(name, at))
+    return sorted(name for name, at in first_at.items() if to_naive_utc(since) <= at < to_naive_utc(until))
 
 
 def real_call_errors(db: Session, *, since: datetime, until: datetime, error_type: str) -> dict[str, int]:
     """[since, until) 의 실제 호출 가운데 `error_type` 행 수 — 판마다 / real calls with this error_type, per model."""
     count = func.count()  # pylint: disable=not-callable
-    return {str(model): int(n) for model, n in db.execute(
+    totals: dict[str, int] = {}
+    for model, n in db.execute(
         select(ClaudeApiCall.model, count)
         .where(_REAL_CALL, ClaudeApiCall.error_type == error_type,
                ClaudeApiCall.created_at >= to_naive_utc(since), ClaudeApiCall.created_at < to_naive_utc(until))
         .group_by(ClaudeApiCall.model).order_by(ClaudeApiCall.model)
-    ).all()}
+    ).all():
+        totals[alias_of(model)] = totals.get(alias_of(model), 0) + int(n)
+    return totals
 
 
 def refusals_answered_by_another(db: Session, *, since: datetime, until: datetime) -> dict[tuple[str, str], int]:
     """거절 뒤 다른 판이 [since, until) 에 답한 요청 수 — (처음 거절한 판, 답한 판)마다. 답한 때로 세어 하루에만 든다.
 
-    같은 리포 · 사용자의 바로 다음 행으로 짝짓는다. 한 리포의 두 리뷰가 겹치면 덜 셀 수 있다.
+    같은 리포 · 사용자의 바로 다음 행으로 짝짓는다. 한 리포의 두 리뷰가 겹치면 덜 세거나 더 셀 수 있다. 실패 행은 사슬을 끊지
+    않는다 — 형식이 어긋난 답 · 거부된 판의 재시도도 실패 행을 남기고 같은 요청이 이어진다(error rows never end a chain).
     Requests answered in the window by another model after a refusal, per (first refused, answered); the answer's time
-    decides the day. Paired by consecutive rows of one repo and user, so overlapping reviews may be undercounted.
+    decides the day. Paired by consecutive rows of one repo and user, so overlapping reviews may be miscounted.
     """
     start = to_naive_utc(since)
     rows = db.execute(
@@ -134,7 +141,8 @@ def refusals_answered_by_another(db: Session, *, since: datetime, until: datetim
     ).all()
     waiting: dict[tuple, tuple[str, datetime]] = {}  # 사슬의 첫 거절 (판, 마지막 거절 시각) / the chain's first refusal
     pairs: dict[tuple[str, str], int] = {}
-    for repo_id, user_id, model, status, at in rows:
+    for repo_id, user_id, raw_model, status, at in rows:
+        model = alias_of(raw_model)
         held = waiting.pop((repo_id, user_id), None)
         if held is not None and at - held[1] > _ANSWER_GAP:
             held = None
