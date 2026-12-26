@@ -91,8 +91,10 @@ def failed_models(db: Session, *, since: datetime, error_types: frozenset[str]) 
 # 실제 호출 — 시험 호출에는 리포도 사용자도 없다 / real calls; probes carry neither a repo nor a user
 _REAL_CALL = or_(ClaudeApiCall.repo_id.is_not(None), ClaudeApiCall.user_id.is_not(None))
 # 거절한 호출과 이어서 답한 호출의 행이 이 안에 적히면 한 요청으로 본다(행에 요청 번호가 없다).
+# 한 리뷰의 시간 초과 재시도와 형식 재시도가 겹치면 6분을 넘는다(ai_review 의 90초 × 2 × 2) — 넉넉히 둔다.
 # A refusal and the answer that follows count as one request when written within this gap (rows carry no request id).
-_ANSWER_GAP = timedelta(minutes=5)
+# One review can take over six minutes when timeout and schema retries stack up (90 s x 2 x 2), hence the margin.
+_ANSWER_GAP = timedelta(minutes=15)
 # 창보다 앞선 거절을 읽는 폭 — 한 요청의 사슬보다 넉넉히 길다 / how far before the window a chain may have started
 _CHAIN_LOOKBACK = timedelta(hours=1)
 

@@ -650,14 +650,15 @@ async def test_only_yesterday_and_only_real_calls_count(world):
     assert "claude-haiku-9" in text and "claude-opus-8" not in text and "claude-sonnet-8" not in text
 
 
-# witness-corpus: 거절 뒤 다른 판 · 같은 판 · 사슬 전체 거절 · 다른 리포 · 5분 뒤 · 어제로 넘어온 답
+# witness-corpus: 거절 뒤 다른 판 · 같은 판 · 사슬 전체 거절 · 다른 리포 · 15분 앞뒤 · 어제로 넘어온 답
 @pytest.mark.parametrize(("rows", "want"), [
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 1)], 1),
     ([("refused", "claude-opus-5", 0, 1), ("refused", "claude-sonnet-5", 0, 1), ("success", "claude-haiku-4-5", 0, 1)], 1),
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-haiku-4-5", 1, 1)], 0),
     ([("refused", "claude-haiku-4-5", 0, 1), ("refused", "claude-sonnet-5", 1, 1)], 0),
     ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 1, 2)], 0),
-    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 6, 1)], 0),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 14, 1)], 1),
+    ([("refused", "claude-haiku-4-5", 0, 1), ("success", "claude-sonnet-5", 16, 1)], 0),
     ([("refused", "claude-haiku-4-5", -721, 1), ("success", "claude-sonnet-5", -719, 1)], 1),
     ([("refused", "claude-haiku-4-5", 719, 1), ("success", "claude-sonnet-5", 720, 1)], 0),
 ])
