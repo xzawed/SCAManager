@@ -55,6 +55,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 # The body env name is owned by the sole reader; imported by path because this runs standalone.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_claim_review_trace import PR_BODY_ENV  # noqa: E402  # pylint: disable=wrong-import-position
+from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
 
 # CI 워크플로의 `python-version: "X.Y"` 지점 — 로컬↔CI 인터프리터 이원 관측용 (backlog R30).
 # 🔴 기지 한계 (Grok `019fbe61` F2·F3 — 정직 명시): 원시 텍스트 정규식이라 **주석 안의 핀도
@@ -245,6 +246,19 @@ def run_diff_scoped(py: str, base: str, env: dict | None = None) -> list[str]:
     return failures
 
 
+def commit_text_failures(base: str) -> list[str]:
+    """올릴 커밋문에 대화 주소가 있는가 — 커밋문은 게시 전 검사 훅을 거치지 않는다. 못 읽으면 실패다.
+    Whether the commits to push link a Claude conversation; the publish hook never sees commit messages."""
+    proc = subprocess.run(  # nosec B603
+        ["git", "log", "--format=%B", f"{base}..HEAD"], cwd=str(_ROOT), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
+    found = count_kinds(proc.stdout, only=("session-url",)) if proc.returncode == 0 else None
+    print(f"  {'OK  ' if found == {} else 'FAIL'} 커밋문의 대화 주소"
+          + ("" if found == {} else " — 커밋문을 못 읽었다" if found is None else " — 그 줄을 빼고 커밋을 고친다"))
+    return [] if found == {} else ["커밋문의 대화 주소"]
+
+
 _PYLINT_BADGE = re.compile(r"badge/pylint-(\d+\.\d+)%2F10")
 # 배지는 소수 2자리 반올림 표기 — 실점수가 그만큼 낮을 수 있다(ci.yml 과 동일 폭).
 _BADGE_ROUNDING = 0.005
@@ -335,7 +349,7 @@ def main() -> int:
     base = _base_sha(args.base)
     env = pr_env(args.pr_body, args.pr_title, base)
 
-    failures = run_integrity(py, env) + run_diff_scoped(py, base, env)
+    failures = run_integrity(py, env) + run_diff_scoped(py, base, env) + commit_text_failures(base)
     if args.full:
         failures += run_slow(py)
 

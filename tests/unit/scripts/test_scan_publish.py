@@ -161,6 +161,7 @@ _SAMPLES = {
     "telegram-bot-token": "1234567890" + ":AA" + "Bc9" * 11,
     "slack-token": "xox" + "b-" + "1234567890" + "-" + "Ab1" * 4,
     "aws-key": "AK" + "IA" + "ABCDEFGHIJ234567",
+    "session-url": "https://claude" + ".ai/code/" + "session_" + "01Ab" * 6,
     "private-key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
     "assigned-secret": "SESSION" + "_SECRET=" + "a1B2" * 8,
     "email": _EMAIL,

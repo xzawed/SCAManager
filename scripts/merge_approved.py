@@ -769,14 +769,16 @@ def _verdict_label(state: dict) -> str:
     """마지막 외부 판정 — 없으면 없다고 적는다(막지 않는다 · 원장 #1999 M03).
     The last external verdict, or that there is none; a fact for the reader, not a refusal."""
     verdict = _last_external_verdict(state.get("body") or "")
-    return f"외부 판정: {verdict}" if verdict else "외부 판정: 없음 — PR 본문에 session id 가 있는 판정이 없다"
+    return f"외부 판정: {verdict}" if verdict else "외부 판정: 없음 — 이 관문이 PR 본문에서 읽은 판정이 없다"
 
 
 def _change_label(state: dict) -> str:
     """제목 옆에 바뀐 파일을 폴더 두 마디까지로 묶어 적는다 — 뒤에 더한 커밋이 제목을 벗어났는지 사람이 본다.
-    The title beside the changed files, grouped by their first two folders."""
+    원문과 다르게 적었거나 파일 목록을 일부만 읽었으면 그렇다고 적는다.
+    The title beside the changed files by folder; says so when text was altered or the file list is partial."""
     folders: dict[str, int] = {}
-    for path in state.get("files") or []:
+    files = state.get("files") or []
+    for path in files:
         parts = str(path).split("/")
         name = "/".join(parts[:2]) if len(parts) > 2 else parts[0]
         folders[name] = folders.get(name, 0) + 1
@@ -786,8 +788,12 @@ def _change_label(state: dict) -> str:
     title = str(state.get("title") or "")
     # 기호를 걷기 전의 글로 잰다 — 걷고 나면 걸릴 꼴이 안 걸린다 / scan the raw title, before symbols are dropped
     shown = "" if count_kinds(title) else _outside_text(title, 120)
+    altered = (shown and shown != title.strip()) or any(_outside_text(name) != name for name, _ in ranked[:_NAMED_FOLDERS])
+    note = "(기호를 빼거나 잘라 적어 원문 그대로가 아니다)" if altered else ""
+    # gh 는 파일 목록을 100개까지만 준다 / gh lists at most 100 files
+    read = f" 중 목록으로 읽은 {len(files)}개" if len(files) != state.get("changed_files") else ""
     head = f"제목 ↔ 바뀐 파일: «{shown or '적지 않음'}»"
-    line = f"{head} ↔ {state.get('changed_files')}개 — {named}{more}"
+    line = f"{head} ↔ {state.get('changed_files')}개{read} — {named}{more}{note}"
     return f"제목 ↔ 바뀐 파일: {state.get('changed_files')}개" if count_kinds(line) else line
 
 

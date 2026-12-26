@@ -484,31 +484,44 @@ def _record_span(path: Path) -> tuple[dt.datetime, dt.datetime] | None:
 
 
 def session_spans() -> list[tuple[dt.datetime, dt.datetime]]:
-    """이 PC 에 남은 이 저장소 세션 기록의 구간 — 주 체크아웃과 그 이름으로 시작하는 워크트리 폴더.
-    Spans of this repository's session records on this PC, for the main checkout and its sibling worktrees."""
-    listed = _git(["worktree", "list", "--porcelain"]).partition("\n")[0].strip()
-    main = Path(listed.removeprefix("worktree ")) if listed.startswith("worktree ") else _ROOT
+    """이 PC 에 남은 이 저장소 세션 기록의 구간 — 주 체크아웃, 등록된 워크트리, 지워진 워크트리(`<주 체크아웃>-wt…` ·
+    `.claude/worktrees/…`). 그 밖에 이름만 이어지는 폴더는 다른 저장소일 수 있어 세지 않는다.
+    Spans of this repository's session records on this PC: the main checkout, registered worktrees, and removed
+    ones under the two known places. A folder that merely continues the name may be another project."""
+    listed = [line.removeprefix("worktree ").strip() for line in _git(["worktree", "list", "--porcelain"]).splitlines()
+              if line.startswith("worktree ")]
     # Claude Code 는 작업 경로의 글자 · 숫자가 아닌 것을 `-` 로 바꿔 폴더 이름으로 쓴다
     # Claude Code names the folder after the working path, with every non-alphanumeric turned into `-`.
-    prefix = re.sub(r"[^A-Za-z0-9]", "-", str(main.resolve())).lower()
+    known = [re.sub(r"[^A-Za-z0-9]", "-", str(Path(path).resolve())).lower() for path in listed or [str(_ROOT)]]
+    removed = (f"{known[0]}-wt-", f"{known[0]}--claude-worktrees-")
     try:
         folders = [p for p in (Path.home() / ".claude" / "projects").iterdir()
-                   if p.name.lower() == prefix or p.name.lower().startswith(f"{prefix}-")]
+                   if p.name.lower() in known or p.name.lower().startswith(removed)]
         files = [f for folder in folders for f in folder.glob("*.jsonl")]
     except OSError:
         return []
     return [span for f in files if (span := _record_span(f)) is not None]
 
 
-def prs_without_records(scan_from: str, upper: str) -> list[int]:
+def _covered(when: dt.datetime | None, spans: list[tuple[dt.datetime, dt.datetime]]) -> bool:
+    return when is not None and any(start <= when <= end for start, end in spans)
+
+
+def _merged_at(number: int) -> dt.datetime | None:
+    """GitHub 이 아는 그 PR 의 머지 시각 — 못 읽으면 None. / Merge time as GitHub knows it, or None."""
+    row = _gh_json(["pr", "view", str(number), "--json", "mergedAt"])
+    stamp = row.get("mergedAt") if isinstance(row, dict) else None
+    return _parse_iso(stamp) if isinstance(stamp, str) else None
+
+
+def prs_without_records(scan_from: str, upper: str, spans: list[tuple[dt.datetime, dt.datetime]]) -> list[int]:
     """창 안 squash 머지 중 그 시각을 덮는 세션 기록이 이 PC 에 없는 PR — 다른 PC 에서 한 일이면 여기 든다.
     PRs whose merge time no local session record spans, e.g. work done on another machine."""
-    spans = session_spans()
     nums = set()
     for row in _git(["log", "--format=%cI%x09%s", f"{scan_from}..{upper}"]).splitlines():
         stamp, _, subject = row.partition("\t")
         when, number = _parse_iso(stamp), pr_of_subject(subject)
-        if when is not None and number is not None and not any(start <= when <= end for start, end in spans):
+        if when is not None and number is not None and not _covered(when, spans):
             nums.add(number)
     return sorted(nums)
 
@@ -658,13 +671,10 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
     #    운영 행위를 원본으로 대조할 수 없다. 11-06 회고는 109 PR 중 34건이 그랬는데 `unmeasured: []` 였다.
     #    Records axis: PRs merged before the retention cutoff can't be checked against their transcripts.
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=transcript_retention_days())
-    records_expired = prs_merged_before(scan_from, upper, cutoff)
-    if records_expired:
-        unmeasured.append("records-older-than-retention")
+    expired = set(prs_merged_before(scan_from, upper, cutoff))
     # 보존 기간 안이어도 다른 PC 에서 한 일은 여기 기록이 없다 / within retention, yet recorded on another machine
-    records_missing = sorted(set(prs_without_records(scan_from, upper)) - set(records_expired))
-    if records_missing:
-        unmeasured.append("records-not-on-this-pc")
+    spans = session_spans()
+    missing = set(prs_without_records(scan_from, upper, spans))
 
     # 🔴 GitHub 대조 축 — 스캔 기점 커밋 시각 뒤에 머지된 PR 전체와 git log 산출의 차집합.
     #    stacked PR 도 base=main 탈출도 이 식 하나에 걸린다.
@@ -682,6 +692,18 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         gh_only = sorted(set(gh_nums) - set(prs_git))
         prs = sorted(set(prs_git) | set(gh_only))
         gh_checked = True
+    # main 제목에 없는 PR 은 GitHub 의 머지 시각으로 잰다 / PRs absent from main's subjects are timed by GitHub
+    for number in gh_only:
+        merged_at = _merged_at(number)
+        if merged_at is not None and merged_at < cutoff:
+            expired.add(number)
+        elif not _covered(merged_at, spans):
+            missing.add(number)
+    records_expired, records_missing = sorted(expired), sorted(missing - expired)
+    if records_expired:
+        unmeasured.append("records-older-than-retention")
+    if records_missing:
+        unmeasured.append("records-not-on-this-pc")
 
     # 착수 신호의 셈 — 원장 수정 PR 을 뺀다(결정 #1917-4). 회고 범위(`prs`)에서는 빼지 않는다.
     # The start signal's count leaves out ledger-fix PRs; the retro scope keeps them.

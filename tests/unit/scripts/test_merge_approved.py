@@ -1701,6 +1701,35 @@ def test_the_record_puts_the_title_next_to_what_changed():
     assert "4개 — src/gate 2 · README.md 1 · tests/unit 1" in line, line
 
 
+def _change_line(title: str, files: list[str], changed: int) -> str:
+    return ma._change_label({"title": title, "files": files, "changed_files": changed})
+
+
+@pytest.mark.parametrize(("title", "files", "altered"), [
+    ("fix(gate): 판정을 고친다", ["src/gate/a.py"], False),
+    ("fix(x): 고침 (원장 #1963)", ["src/gate/a.py"], True),
+    ("fix: " + "가" * 200, ["src/gate/a.py"], True),
+    ("fix: x", ["C++/src/a.py"], True),
+], ids=["as-is", "symbol-dropped", "cut", "folder-symbol"])
+def test_a_rewritten_title_or_folder_is_said_to_be_rewritten(title, files, altered):
+    """🔴 기호를 빼거나 자른 글을 원문처럼 인용하지 않는다."""
+    line = _change_line(title, files, 1)
+    assert ("그대로가 아니다" in line) is altered, line
+
+
+def test_a_partial_file_list_is_said_to_be_partial():
+    """🔴 gh 는 파일 목록을 100개까지만 준다 — 폴더별 수가 전체의 것처럼 보이면 안 된다."""
+    line = _change_line("fix: x", ["src/gate/a.py"] * 100, 144)
+    assert "144개 중 목록으로 읽은 100개 — src/gate 100" in line, line
+    assert "중 목록" not in _change_line("fix: x", ["src/gate/a.py"], 1)
+
+
+def test_an_unread_verdict_is_not_called_absent_from_the_body():
+    """관문이 못 읽은 꼴일 수도 있다 — 본문에 없다고 단정하지 않는다."""
+    label = ma._verdict_label({"body": _GROK_BODY.replace("0d51302a", "0D51302A")})
+    assert "읽은 판정이 없다" in label, label
+
+
 def test_a_title_the_publish_scan_refuses_never_blocks_the_merge():
     view = {"state": "OPEN", "isDraft": False, "baseRefName": "main", "headRefOid": _HEAD, "changedFiles": 1,
             "files": [{"path": "src/services/x.py"}], "title": "fix: someone@corp.example.org", "body": ""}

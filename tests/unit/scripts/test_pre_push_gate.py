@@ -93,6 +93,7 @@ def test_failed_guard_is_reported_and_propagates(monkeypatch, capsys):
     monkeypatch.setattr(gate, "_run", _fake_run)
     monkeypatch.setattr(gate, "_changed_test_files", lambda base: [])
     monkeypatch.setattr(gate, "_base_sha", lambda explicit: "deadbeefdeadbeef")
+    monkeypatch.setattr(gate, "commit_text_failures", lambda base: [])
     monkeypatch.setattr(sys, "argv", ["pre_push_gate.py"])
 
     assert gate.main() == 1
@@ -105,6 +106,7 @@ def test_all_pass_returns_zero(monkeypatch, capsys):
     monkeypatch.setattr(gate, "_run", lambda label, argv, **_kw: True)
     monkeypatch.setattr(gate, "_changed_test_files", lambda base: [])
     monkeypatch.setattr(gate, "_base_sha", lambda explicit: "deadbeefdeadbeef")
+    monkeypatch.setattr(gate, "commit_text_failures", lambda base: [])
     monkeypatch.setattr(sys, "argv", ["pre_push_gate.py"])
     assert gate.main() == 0
 
@@ -339,3 +341,33 @@ def test_blind_spots_name_the_jobs_the_gate_covers(capsys):
     covered = [line for line in lines if line.startswith("· 여기서 도는 ci.yml 잡: ")]
     assert len(covered) == 1, lines
     assert set(covered[0].split(": ", 1)[1].split(" · ")) == gate._COVERED_JOBS
+
+
+# ── 커밋문의 대화 주소 (원장 #2053 P2-17) ──────────────────────────────────────────
+
+_SESSION_URL = "https://claude" + ".ai/code/" + "session_" + "01Ab" * 6
+
+
+@pytest.mark.parametrize(("message", "ok"), [
+    ("fix: x\n\nCo-Authored-By: a <noreply@anthropic.com>", True),
+    ("fix: x\n\nClaude-Session: " + _SESSION_URL, False),
+    ("docs: claude.ai/code 화면을 설명한다", True),
+])
+def test_a_session_url_in_a_commit_message_stops_the_push(tmp_path, monkeypatch, capsys, message, ok):
+    """🔴 커밋문은 게시 전 검사 훅을 거치지 않고 공개된다 — push 전에 잰다. 주소는 다시 찍지 않는다."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                               *args], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD").strip()
+    git("commit", "-q", "--allow-empty", "-m", message)
+    git("commit", "-q", "--allow-empty", "-m", "later")
+    monkeypatch.setattr(gate, "_ROOT", tmp_path)
+    assert (gate.commit_text_failures(base) == []) is ok
+    assert _SESSION_URL not in capsys.readouterr().out
+
+
+def test_unreadable_commit_messages_are_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "_ROOT", tmp_path)
+    assert gate.commit_text_failures("0" * 40)

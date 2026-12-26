@@ -173,6 +173,29 @@ def test_records_of_another_project_do_not_cover_the_window(aged_repo, home):
     assert rs.compute(fetched=True)["records_missing_prs"] == [11, 12, 13]
 
 
+def test_a_folder_that_only_continues_the_name_is_another_project(aged_repo, home):
+    """🔴 `<주 체크아웃>-docs` 는 다른 저장소일 수 있다 — 등록된 워크트리도 `-wt` 폴더도 아니면 덮은 것으로 보지 않는다."""
+    now = dt.datetime.now(dt.timezone.utc)
+    _record(home, _folder(aged_repo) + "-docs", now - dt.timedelta(days=69), now)
+    assert rs.compute(fetched=True)["records_missing_prs"] == [11, 12, 13]
+    _run(aged_repo, "worktree", "add", "-q", "--detach", str(aged_repo) + "-docs")
+    assert rs.compute(fetched=True)["records_missing_prs"] == [], "등록된 워크트리의 기록은 이 저장소의 것이다"
+
+
+@pytest.mark.parametrize(("days", "expired", "missing"), [(5, [], []), (20, [], [77]), (95, [77], []), (None, [], [77])],
+                         ids=["covered", "uncovered", "before-retention", "unreadable-time"])
+def test_a_pr_seen_only_on_github_is_measured_too(aged_repo, home, monkeypatch, days, expired, missing):
+    """🔴 main 제목에 없는 PR(stacked)도 머지 시각으로 잰다 — 시각을 못 읽으면 «없다» 쪽이다."""
+    now = dt.datetime.now(dt.timezone.utc)
+    _record(home, _folder(aged_repo), now - dt.timedelta(days=69), now - dt.timedelta(days=30))
+    _record(home, _folder(aged_repo), now - dt.timedelta(days=10), now, "t.jsonl")
+    monkeypatch.setattr(rs, "github_merged_prs", lambda *_a, **_k: [11, 12, 13, 77])
+    merged = None if days is None else {"mergedAt": (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    monkeypatch.setattr(rs, "_gh_json", lambda args: merged if args[:3] == ["pr", "view", "77"] else [])
+    out = rs.compute(fetched=True)
+    assert (out["records_expired_prs"], out["records_missing_prs"]) == (expired, missing), out
+
+
 def test_an_expired_pr_is_not_listed_twice(aged_repo, home, monkeypatch):
     monkeypatch.setattr(rs, "transcript_retention_days", lambda: 30)
     out = rs.compute(fetched=True)
