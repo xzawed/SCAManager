@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from railway_redeploy import CommandFailed, _railway_exe, _run  # noqa: E402  # pylint: disable=wrong-import-position
 from scan_publish import count_kinds  # noqa: E402  # pylint: disable=wrong-import-position
 
-__all__ = ["ANALYSIS_STAGE", "CommandFailed", "LIST_LIMIT", "LOG_LINES", "WATCH_SECONDS", "classify", "main"]
+__all__ = ["ANALYSIS_STAGE", "CommandFailed", "LIST_LIMIT", "LOG_LINES", "REPLACED_LINE", "WATCH_SECONDS", "classify", "main"]
 
 # 목록 · 로그를 읽는 폭 — 로그 4000 줄은 하루 넘게 돈 배포의 2175 줄 전부를 받았다(12-03). 10000 은 오류 없이 0 줄이다
 # How wide to read: 4000 log lines returned every row of a day-old deploy; 10000 silently returns none.
@@ -59,6 +59,10 @@ _PLATFORM = frozenset({"Starting Container", "Stopping Container", "sending sign
 ANALYSIS_STAGE = "notify"
 # 줄 첫머리(시각 · 수준 · 로거)부터 맞춘다 — 다른 줄이 옮겨 적은 같은 글자는 세지 않는다 / anchored to the row's own head
 _ANALYSIS_DONE = re.compile(_APP.pattern + rf"(?<=\[src\.shared\.stage_metrics\] )pipeline_stage stage={ANALYSIS_STAGE} ")
+# 저장된 결과를 교체한 분석 — 이미 알린 push 를 교체한 PR 분석은 알림 단계를 건너뛰어 위 줄을 남기지 않는다(원장 #2053 P2-13)
+# An analysis that replaced a stored one; replacing an already announced push skips notify, so the row above is absent.
+REPLACED_LINE = "Superseded a stored analysis "
+_ANALYSIS_REPLACED = re.compile(_APP.pattern + rf"(?<=\[src\.worker\.pipeline\] ){re.escape(REPLACED_LINE)}")
 
 
 def classify(message: str) -> tuple[str, object]:
@@ -113,7 +117,7 @@ def judge_logs(rows: list[dict]) -> dict:
     """줄마다 꼴을 나눠 센다 / count every row by its shape."""
     result = {"started": False, "errors": collections.Counter(), "warnings": collections.Counter(),
               "server_errors": 0, "unclassified": 0, "shapes": collections.Counter(),
-              "requests": 0, "analyses": 0, "span": _span(rows)}
+              "requests": 0, "analyses": 0, "replaced": 0, "span": _span(rows)}
     for row in rows:
         message = row["message"]
         if _STARTUP in message:
@@ -125,6 +129,7 @@ def judge_logs(rows: list[dict]) -> dict:
         kind, detail = classify(message)
         result["requests"] += kind == "access"
         result["analyses"] += bool(_ANALYSIS_DONE.match(message))
+        result["replaced"] += bool(_ANALYSIS_REPLACED.match(message))
         if kind == "app" and detail[0] in ("ERROR", "CRITICAL"):
             result["errors"][detail] += 1
         elif kind == "app" and detail[0] == "WARNING":
@@ -168,7 +173,8 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     warnings = " · ".join(f"{logger} {n}" for logger, n in sorted(result["warnings"].items()))
     total_warnings = sum(result["warnings"].values())
     out(f"로그 {rows}줄(배포 {dep_id[:8]}) · WARNING {total_warnings}" + (f"({warnings})" if warnings else ""))
-    out(f"잰 것: {result['span']} · 요청 {result['requests']}건 · 새로 저장한 분석 {result['analyses']}건")
+    out(f"잰 것: {result['span']} · 요청 {result['requests']}건 · 새로 저장한 분석 {result['analyses']}건"
+        + (f" · 저장된 결과를 교체한 분석 {result['replaced']}건" if result["replaced"] else ""))
     if result["shapes"]:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(result["shapes"].items()))
         out(f"⚠️ 비밀값 · 개인정보 꼴 {shapes}(줄은 열지 않는다)")
@@ -189,8 +195,8 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
         out("🔴 배포 로그에 문제: " + " / ".join(problems))
         return 1
     clean = f"기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]}"
-    if result["analyses"]:
-        out(f"✅ {clean} 확인({result['span']} · 분석 {result['analyses']}건)")
+    if result["analyses"] or result["replaced"]:
+        out(f"✅ {clean} 확인({result['span']} · 분석 {result['analyses']}건 · 교체 {result['replaced']}건)")
     else:
         out(f"✅ {clean} 기동만 확인({result['span']}) — 새로 저장한 분석이 없다. 분석이 돈 뒤 다시 잰다")
     return 0

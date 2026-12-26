@@ -82,6 +82,8 @@ _LEDGER_LIMIT = 100
 # 대화 기록 보존 기본값(Claude Code `cleanupPeriodDays`) — 설정 파일에 값이 없을 때.
 # Default transcript retention (Claude Code `cleanupPeriodDays`) when the settings file has none.
 _DEFAULT_RETENTION_DAYS = 30
+# 세션 기록 파일의 양 끝에서 읽는 크기 — 시각이 든 줄 하나면 된다 / bytes read from each end of a record file
+_RECORD_EDGE_BYTES = 262_144
 # 회고 착수 임계 — 직전 정식 회고 뒤 머지가 이 수 이상이면 회고를 시작할 때다(09-07 회고 리포트의 «임계 15»).
 # 이 값의 정본은 여기 한 곳이다 — 세션 시작 훅(`--signal`)이 이것으로 알린다(회고 원장 L15 · 사용자 11-15 결정).
 # Retro-start threshold: start a retro once this many PRs merged since the last formal one (single source).
@@ -98,6 +100,13 @@ from check_claim_review_trace import (  # noqa: E402  # pylint: disable=wrong-im
 # 줄마다 맞춘다 — 패턴의 `\s` 가 줄바꿈을 건너 다음 줄의 판정까지 집지 않게(Grok 반례 `verdict\n: BROKEN`).
 # Matched per line so the pattern's `\s` never reaches across a newline into the next line.
 _VERDICT = re.compile(VERDICT_LINE, re.IGNORECASE)
+# 누가 판정했는가 — 외부 검토(Grok sessionId)와 내부 워크플로(run id)는 다른 축이다(원장 #1999 M09)
+# Who judged: an external review (Grok session id) and an in-house workflow run are different axes.
+_SESSION_KINDS = (
+    ("grok", re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}", re.IGNORECASE)),
+    ("workflow", re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}", re.IGNORECASE)),
+)
+_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]", re.IGNORECASE)
 # 반박 쪽 판정 — 반증률의 분자 / the refuting verdicts, numerator of the refutation share
 _REFUTING = ("BROKEN", "WEAKENED", "REFUTED")
 
@@ -357,6 +366,23 @@ def github_merged_prs(since_iso: str, seen_upto: str | None = None) -> list[int]
     return sorted(set(out))
 
 
+def _refuted_share(counts: dict[str, int]) -> float | None:
+    total = sum(counts.values())
+    return round(sum(counts.get(v, 0) for v in _REFUTING) / total, 3) if total else None
+
+
+def _verdicts_by_source(body: str) -> list[tuple[str, str]]:
+    """(출처, 판정) 줄 — 판정은 바로 앞 `session` 줄의 출처를 한 번만 물려받는다 / each verdict takes the session above it once."""
+    out, source = [], "other"
+    for line in strip_html_comments(body or "").splitlines():
+        if _SESSION.match(line):
+            source = next((name for name, shape in _SESSION_KINDS if shape.match(line)), "other")
+        elif m := _VERDICT.match(line):
+            out.append((source, m.group(1).upper()))
+            source = "other"
+    return out
+
+
 def tally_verdicts(bodies: list[str]) -> dict:
     """PR 본문들의 claim-review 판정 줄을 센다 — 반증률 = 반박 쪽 / 전체 판정(판정 줄이 없으면 None).
 
@@ -364,20 +390,21 @@ def tally_verdicts(bodies: list[str]) -> dict:
     Count claim-review verdict lines; comment-hidden lines are skipped like the guard does.
     """
     counts: dict[str, int] = {}
+    sources: dict[str, dict[str, int]] = {"grok": {}, "workflow": {}, "other": {}}
     with_verdict = 0
     for body in bodies:
-        found = [m.group(1).upper() for line in strip_html_comments(body or "").splitlines()
-                 if (m := _VERDICT.match(line))]
+        found = _verdicts_by_source(body)
         with_verdict += bool(found)
-        for verdict in found:
+        for source, verdict in found:
             counts[verdict] = counts.get(verdict, 0) + 1
-    total = sum(counts.values())
-    refuted = sum(counts.get(v, 0) for v in _REFUTING)
+            sources[source][verdict] = sources[source].get(verdict, 0) + 1
     return {
         "prs": len(bodies),
         "prs_with_verdict": with_verdict,
         "verdicts": dict(sorted(counts.items())),
-        "refuted_share": round(refuted / total, 3) if total else None,
+        "refuted_share": _refuted_share(counts),
+        "by_source": {name: {"verdicts": sum(own.values()), "refuted_share": _refuted_share(own)}
+                      for name, own in sources.items()},
     }
 
 
@@ -422,6 +449,81 @@ def transcript_retention_days() -> int:
     if isinstance(days, int) and not isinstance(days, bool) and days > 0:
         return days
     return _DEFAULT_RETENTION_DAYS
+
+
+def _stamps(lines: list[bytes]) -> list[dt.datetime]:
+    """기록 줄들의 `timestamp` — 못 읽는 줄은 건너뛴다 / timestamps of the record lines; unreadable ones are skipped."""
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        stamp = row.get("timestamp") if isinstance(row, dict) else None
+        when = _parse_iso(stamp) if isinstance(stamp, str) else None
+        if when is not None:
+            out.append(when)
+    return out
+
+
+def _record_span(path: Path) -> tuple[dt.datetime, dt.datetime] | None:
+    """세션 기록 파일 하나의 첫 · 마지막 시각 — 양 끝 조각만 읽는다(파일이 수백 MB 다). 마지막은 파일 시각으로 재지 않는다
+    (옮기면 바뀐다). 시각을 못 읽으면 None.
+    First and last timestamps, reading only both ends of the file; None when neither end has one."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(_RECORD_EDGE_BYTES)
+            size = handle.seek(0, 2)
+            handle.seek(max(0, size - _RECORD_EDGE_BYTES))
+            tail = handle.read()
+    except OSError:
+        return None
+    first, last = _stamps(head.split(b"\n")), _stamps(tail.split(b"\n"))
+    known = first + last
+    return (min(known), max(known)) if known else None
+
+
+def session_spans() -> list[tuple[dt.datetime, dt.datetime]]:
+    """이 PC 에 남은 이 저장소 세션 기록의 구간 — 주 체크아웃, 등록된 워크트리, 지워진 워크트리(`<주 체크아웃>-wt…` ·
+    `.claude/worktrees/…`). 그 밖에 이름만 이어지는 폴더는 다른 저장소일 수 있어 세지 않는다.
+    Spans of this repository's session records on this PC: the main checkout, registered worktrees, and removed
+    ones under the two known places. A folder that merely continues the name may be another project."""
+    listed = [line.removeprefix("worktree ").strip() for line in _git(["worktree", "list", "--porcelain"]).splitlines()
+              if line.startswith("worktree ")]
+    # Claude Code 는 작업 경로의 글자 · 숫자가 아닌 것을 `-` 로 바꿔 폴더 이름으로 쓴다
+    # Claude Code names the folder after the working path, with every non-alphanumeric turned into `-`.
+    known = [re.sub(r"[^A-Za-z0-9]", "-", str(Path(path).resolve())).lower() for path in listed or [str(_ROOT)]]
+    removed = (f"{known[0]}-wt-", f"{known[0]}--claude-worktrees-")
+    try:
+        folders = [p for p in (Path.home() / ".claude" / "projects").iterdir()
+                   if p.name.lower() in known or p.name.lower().startswith(removed)]
+        files = [f for folder in folders for f in folder.glob("*.jsonl")]
+    except OSError:
+        return []
+    return [span for f in files if (span := _record_span(f)) is not None]
+
+
+def _covered(when: dt.datetime | None, spans: list[tuple[dt.datetime, dt.datetime]]) -> bool:
+    return when is not None and any(start <= when <= end for start, end in spans)
+
+
+def _merged_at(number: int) -> dt.datetime | None:
+    """GitHub 이 아는 그 PR 의 머지 시각 — 못 읽으면 None. / Merge time as GitHub knows it, or None."""
+    row = _gh_json(["pr", "view", str(number), "--json", "mergedAt"])
+    stamp = row.get("mergedAt") if isinstance(row, dict) else None
+    return _parse_iso(stamp) if isinstance(stamp, str) else None
+
+
+def prs_without_records(scan_from: str, upper: str, spans: list[tuple[dt.datetime, dt.datetime]]) -> list[int]:
+    """창 안 squash 머지 중 그 시각을 덮는 세션 기록이 이 PC 에 없는 PR — 다른 PC 에서 한 일이면 여기 든다.
+    PRs whose merge time no local session record spans, e.g. work done on another machine."""
+    nums = set()
+    for row in _git(["log", "--format=%cI%x09%s", f"{scan_from}..{upper}"]).splitlines():
+        stamp, _, subject = row.partition("\t")
+        when, number = _parse_iso(stamp), pr_of_subject(subject)
+        if when is not None and number is not None and not _covered(when, spans):
+            nums.add(number)
+    return sorted(nums)
 
 
 def prs_merged_before(scan_from: str, upper: str, cutoff: dt.datetime) -> list[int]:
@@ -569,9 +671,10 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
     #    운영 행위를 원본으로 대조할 수 없다. 11-06 회고는 109 PR 중 34건이 그랬는데 `unmeasured: []` 였다.
     #    Records axis: PRs merged before the retention cutoff can't be checked against their transcripts.
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=transcript_retention_days())
-    records_expired = prs_merged_before(scan_from, upper, cutoff)
-    if records_expired:
-        unmeasured.append("records-older-than-retention")
+    expired = set(prs_merged_before(scan_from, upper, cutoff))
+    # 보존 기간 안이어도 다른 PC 에서 한 일은 여기 기록이 없다 / within retention, yet recorded on another machine
+    spans = session_spans()
+    missing = set(prs_without_records(scan_from, upper, spans))
 
     # 🔴 GitHub 대조 축 — 스캔 기점 커밋 시각 뒤에 머지된 PR 전체와 git log 산출의 차집합.
     #    stacked PR 도 base=main 탈출도 이 식 하나에 걸린다.
@@ -589,6 +692,18 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         gh_only = sorted(set(gh_nums) - set(prs_git))
         prs = sorted(set(prs_git) | set(gh_only))
         gh_checked = True
+    # main 제목에 없는 PR 은 GitHub 의 머지 시각으로 잰다 / PRs absent from main's subjects are timed by GitHub
+    for number in gh_only:
+        merged_at = _merged_at(number)
+        if merged_at is not None and merged_at < cutoff:
+            expired.add(number)
+        elif not _covered(merged_at, spans):
+            missing.add(number)
+    records_expired, records_missing = sorted(expired), sorted(missing - expired)
+    if records_expired:
+        unmeasured.append("records-older-than-retention")
+    if records_missing:
+        unmeasured.append("records-not-on-this-pc")
 
     # 착수 신호의 셈 — 원장 수정 PR 을 뺀다(결정 #1917-4). 회고 범위(`prs`)에서는 빼지 않는다.
     # The start signal's count leaves out ledger-fix PRs; the retro scope keeps them.
@@ -627,6 +742,8 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         # 세션 기록 보존 기간보다 먼저 머지된 창 안 PR — 원본 대조를 «안 쟀다».
         # PRs in the window merged before the transcript-retention cutoff.
         "records_expired_prs": records_expired,
+        # 그 머지 시각을 덮는 세션 기록이 이 PC 에 없는 PR / PRs no local session record spans
+        "records_missing_prs": records_missing,
         # 착수 신호가 센 수와 뺀 원장 수정 PR · 그중 열린 원장이 아닌 인용(None = 안 쟀다).
         # The start signal's count, the ledger-fix PRs it left out, and cited ledgers that are not open.
         "signal_count": len(prs) - len(ledger_fixes),
@@ -727,6 +844,9 @@ def main() -> int:
     if r["records_expired_prs"]:
         print(f"  🔴 기록 보존 밖  : {', '.join('#' + str(n) for n in r['records_expired_prs'])}"
               " — 그 세션의 발화 · 승인을 원본으로 대조할 수 없다")
+    if r["records_missing_prs"]:
+        print(f"  🔴 이 PC 에 기록 없음: {', '.join('#' + str(n) for n in r['records_missing_prs'])}"
+              " — 다른 PC 의 세션일 수 있다 · 본문과 커밋으로만 대조한다")
     tally = r["claim_review"]
     if tally is None:
         print("  claim-review   : 안 쟀다 — `gh` 를 쓸 수 없거나 목록이 상한에 닿았다")
@@ -734,6 +854,9 @@ def main() -> int:
         share = "판정 줄 없음" if tally["refuted_share"] is None else f"반증률 {tally['refuted_share']:.0%}"
         print(f"  claim-review   : {share} — {tally['verdicts']} (판정이 있는 PR {tally['prs_with_verdict']}"
               f" / {tally['prs']})")
+        for name, own in tally["by_source"].items():
+            if own["verdicts"]:
+                print(f"    · {name:<8} : 판정 {own['verdicts']} · 반증률 {own['refuted_share']:.0%}")
     unowned = r["unowned_branches"]
     print("  PR 없는 브랜치 : " + ("안 쟀다 — 원격이나 `gh` 를 읽지 못했다" if unowned is None else
                               f"{len(unowned)}개 {', '.join(unowned)} — 원장에 있는지 대조한다" if unowned else "0개"))

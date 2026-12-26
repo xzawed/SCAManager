@@ -38,7 +38,7 @@ ID (`<REDACTED>`). Comments: Korean first, English next line (`# TODO`-style tag
 hand** — visual and deploy-dependent behaviour is outside the suite; UI changes list 4 themes
 (dark/light/pastel/catppuccin) × desktop/mobile.
 
-Pre-commit enforces: new `src/` file → `docs/architecture.md`, new env var → env-vars.md.
-Pin and pylint values in `docs/STATE.md` + README badges are checked in CI and by
-`py -3 scripts/pre_push_gate.py`, not at commit time. Test counts are not written in docs —
-the PR body's first line is checked against the CI run.
+Pre-commit and CI enforce: new `src/` package or top-level module → `docs/architecture.md` (add new
+files inside a package by hand), new env var → env-vars.md, pin and pylint values in
+`docs/STATE.md` + README badges. Test counts are not written in docs — the PR body's first
+line is checked against the CI run.

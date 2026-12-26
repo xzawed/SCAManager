@@ -54,11 +54,19 @@ def get_current_user(request: Request) -> CurrentUser | None:
 
 
 def require_login(request: Request) -> CurrentUser:
-    """로그인 필수 의존성. 비로그인 시 /auth/github 으로 302 리다이렉트."""
+    """로그인 필수 의존성. 비로그인 시 /auth/github 으로 302 리다이렉트.
+
+    htmx 요청(boost 이동 · 조각)은 302 를 따라가다 다른 출처인 GitHub 에서 막혀 화면이 그대로 남는다 — `HX-Redirect`
+    로 브라우저 전체 이동을 시킨다.
+    Requires a login. An htmx request would follow the 302 to another origin (GitHub), be blocked there and leave the
+    page unchanged, so it gets `HX-Redirect`, which makes the browser navigate.
+    """
     # /login 중간 단계 제거 — GitHub OAuth 직행 (사이클 117)
     # Skip /login intermediate step — go straight to GitHub OAuth (cycle 117)
     user = get_current_user(request)
     if not user:
+        if request.headers.get("HX-Request") == "true":
+            raise HTTPException(status_code=401, headers={"HX-Redirect": "/auth/github"})
         raise HTTPException(status_code=302, headers={"Location": "/auth/github"})
     return user
 

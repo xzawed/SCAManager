@@ -56,7 +56,7 @@ def test_every_seeded_analysis_counts_on_the_dashboard(db_path):
 
 def test_a_featured_analysis_per_locale_fills_the_detail_page(db_path):
     """로케일마다 대표 분석 하나 — 상세 화면이 그리는 키를 모두 채우고, 점수는 항목의 합 · 등급은 정본 임계값을 따른다."""
-    from src.constants import GRADE_THRESHOLDS
+    from src.scorer.calculator import calculate_grade
 
     featured = readme_seed.seed(db_path)
     assert set(featured) == {"en", "ko"}
@@ -68,16 +68,21 @@ def test_a_featured_analysis_per_locale_fills_the_detail_page(db_path):
         assert set(breakdown) == set(_BREAKDOWN_MAX), breakdown
         assert all(0 <= breakdown[key] <= cap for key, cap in _BREAKDOWN_MAX.items()), breakdown
         assert sum(breakdown.values()) == score, (locale, breakdown, score)
-        expected = next((g for g, floor in sorted(GRADE_THRESHOLDS.items(), key=lambda kv: -kv[1]) if score >= floor), "F")
-        assert grade == expected, (locale, score, grade)
+        assert grade == calculate_grade(score), (locale, score, grade)
 
 
 def test_the_seed_invents_no_usage_or_cost(db_path):
     """비용 · 사용량은 지어내지 않는다 — 시드는 분석만 만들고 API 호출 기록은 남기지 않는다(카드는 0 으로 남는다)."""
     readme_seed.seed(db_path)
+    assert _rows(db_path, "SELECT COUNT(*) FROM claude_api_calls")[0][0] == 0
+
+
+def test_the_seed_fills_only_the_tables_it_names(db_path):
+    """🔴 시드가 채우는 표를 전부 적는다 — 새 표를 채우면 여기서 드러난다."""
+    readme_seed.seed(db_path)
     tables = {row[0] for row in _rows(db_path, "SELECT name FROM sqlite_master WHERE type='table'")}
-    for table in tables & {"claude_usage", "ai_usage", "usage_records", "insight_cache"}:
-        assert _rows(db_path, f"SELECT COUNT(*) FROM {table}")[0][0] == 0, table
+    filled = {t for t in tables if _rows(db_path, f"SELECT COUNT(*) FROM {t}")[0][0]}
+    assert filled == {"analyses", "insight_narrative_cache", "repositories", "security_alert_process_logs", "users"}
 
 
 def test_the_entry_point_seeds_a_given_file_and_rejects_a_missing_one(db_path, capsys):

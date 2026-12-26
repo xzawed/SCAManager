@@ -114,14 +114,12 @@ def test_build_verifier_prompt_keeps_diff_intact_no_truncation():
 def test_should_verify_off_without_key(monkeypatch):
     from src.config import settings
     monkeypatch.setattr(settings, "openai_api_key", "")
-    monkeypatch.setattr(settings, "merge_verifier_band", 10)
     assert mv.should_verify(score=80, merge_threshold=75) is False
 
 
 def test_should_verify_on_in_band_with_key(monkeypatch):
     from src.config import settings
     monkeypatch.setattr(settings, "openai_api_key", "sk-test")
-    monkeypatch.setattr(settings, "merge_verifier_band", 10)
     monkeypatch.delenv("MERGE_VERIFIER_DISABLED", raising=False)
     assert mv.should_verify(score=80, merge_threshold=75) is True
 
@@ -129,7 +127,6 @@ def test_should_verify_on_in_band_with_key(monkeypatch):
 def test_should_verify_off_when_kill_switch(monkeypatch):
     from src.config import settings
     monkeypatch.setattr(settings, "openai_api_key", "sk-test")
-    monkeypatch.setattr(settings, "merge_verifier_band", 10)
     monkeypatch.setenv("MERGE_VERIFIER_DISABLED", "1")
     assert mv.should_verify(score=80, merge_threshold=75) is False
 
@@ -142,7 +139,6 @@ def test_should_verify_high_score_above_band_still_verifies(monkeypatch):
     """
     from src.config import settings
     monkeypatch.setattr(settings, "openai_api_key", "sk-test")
-    monkeypatch.setattr(settings, "merge_verifier_band", 10)
     monkeypatch.delenv("MERGE_VERIFIER_DISABLED", raising=False)
     assert mv.should_verify(score=95, merge_threshold=75) is True  # 95 >= 85 → 이전 False, 이제 True
 
@@ -151,7 +147,6 @@ def test_should_verify_below_threshold_skips(monkeypatch):
     """머지 미달(score < merge_threshold)은 검증 skip (어차피 머지 안 됨 — 하한 유지)."""
     from src.config import settings
     monkeypatch.setattr(settings, "openai_api_key", "sk-test")
-    monkeypatch.setattr(settings, "merge_verifier_band", 10)
     monkeypatch.delenv("MERGE_VERIFIER_DISABLED", raising=False)
     assert mv.should_verify(score=74, merge_threshold=75) is False
 
@@ -256,12 +251,3 @@ def test_interpret_verdict_non_list_reasons_no_crash():
     assert v.status == _mv.VERIFIER_OK and v.reasons == ()
     v2 = _mv.interpret_verdict({"safe": False, "manipulation_detected": False, "reasons": None})
     assert v2.reasons == ()
-
-
-def test_merge_verifier_band_zero_rejected():
-    # band <= 0 은 ValidationError 로 거부 — silent 무효화 차단 (Field(ge=1))
-    # band <= 0 must be rejected (silent disable guard).
-    from pydantic import ValidationError
-    from src.config import Settings
-    with pytest.raises(ValidationError):
-        Settings(merge_verifier_band=0)

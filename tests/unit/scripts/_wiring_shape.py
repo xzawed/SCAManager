@@ -15,7 +15,7 @@
 `python X` → `PY=$(command -v py ...); $PY X` 로 전면 재작성했는데, 당시 배선 가드는 그
 재작성과 `echo X` 를 **구별할 수 없었다**.
 
-## 무엇을 강제하나 (AGENTS.md 불변식 1 — fail-closed)
+## 무엇을 강제하나 (fail-closed)
 
 명령을 셸 세그먼트로 나눠 **명령어(command word)가 파이썬 인터프리터인지** 구조적으로 판정한다.
 allowlist 방식이라 모르는 형태는 "배선 아님" 으로 떨어진다(fail-closed) — 새로운 배선 형태가

@@ -22,7 +22,7 @@ review-tmp-*
 # 빌드 안에서 다시 만든다 / rebuilt inside the image
 node_modules
 src/static/css/dist
-.venv
+.venv*
 venv
 env
 

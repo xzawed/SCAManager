@@ -31,12 +31,13 @@
 
 ## 의존성
 
-`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 예약 감사가 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING)도 같은 PR 에서 맞춘다.
+`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 예약 감사가 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING · [secret-prevention.md](../runbooks/secret-prevention.md))도 같은 PR 에서 맞춘다.
 
 ## 머지 뒤 배포 확인
 
 1. 주 체크아웃(railway 가 링크된 폴더)에서 `py -3 scripts/verify_deploy.py <머지 커밋 40자리>` — 상태와 로그(기동 줄 · 앱 오류 · 5xx · 처음 보는 꼴)를 함께 잰다. 기다릴 땐 `--watch`, 1 · 2 면 출력이 가리키는 곳을 아래 2 · 3 으로 본다. «배포 확인» 은 0 일 때만 보고한다 — 그 마지막 줄을 옮긴다. 마지막 줄이 «기동만 확인» 이면 그대로 보고하고, 분석이 돈 뒤 다시 잰다.
-2. 상태를 직접 볼 때 = `railway deployment list --json` 의 머지 커밋(`meta.commitHash`) 배포(`WAITING` = CI 대기 · `SKIPPED` = `meta.skippedReason`).
+2. 상태를 직접 볼 때 = `railway deployment list --json` 의 머지 커밋(`meta.commitHash`) 배포(`WAITING` = CI 대기 · `SKIPPED` = `meta.skippedReason`). `SKIPPED` · `FAILED` 는 main CI 가 다시 초록이 돼도 저절로 배포되지 않는다 —
+   `py -3 scripts/railway_redeploy.py`(에이전트가 혼자 쓰는 유일한 배포 경로 · 조건은 스크립트가 잰다 · 크래시는 `--restart`).
 3. 로그를 직접 볼 때 = `railway logs <전체 배포 id> --deployment --lines 4000 --json`(짧은 id 는 «not found» 한 줄 — 거짓 0). 비밀값 꼴부터 세고 그 줄은 열지 않는다. 이상이 있으면 아래로.
 
 ## 배포 실패 시

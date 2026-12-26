@@ -205,3 +205,21 @@ def test_merge_and_session_start_share_one_judgement():
 
 def test_a_detached_head_is_not_main():
     assert "분리된 HEAD" in fresh.advice("HEAD", [])[0]
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_a_session_started_in_a_worktree_is_told_about_the_worktree(repo, tmp_path, behind):
+    """🔴 워크트리에서 연 세션 — «주 체크아웃이 main 이 아니다» 도, 워크트리에서 실패하는 `git switch main` 도 틀린 말이다."""
+    if behind:
+        (repo / "CLAUDE.md").write_text("new\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "newer surface")
+        _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
+    tree = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(tree), "-b", "fix/x", "HEAD~1" if behind else "HEAD")
+    (tree / "sub").mkdir()
+    for opened in (tree, tree / "sub"):  # 하위 폴더에서 열어도 워크트리다 / a subfolder is still the worktree
+        out = _run(opened).stdout
+        assert "워크트리" in out and "주 체크아웃이 main 이 아니다" not in out and "git switch main" not in out
+    out = _run(tree).stdout
+    assert ("git merge origin/main" in out) is behind

@@ -84,7 +84,8 @@ configured per repository, on that repository's **⚙️ Settings** page.
 Two things happen once, when you add a repository, regardless of those settings: a **webhook is
 installed** on it, and — for **private** repositories only — a small `.scamanager/` directory
 (a config file and an opt-in pre-push hook script) is **committed** to it. Public repositories do
-not get that commit.
+not get that commit. The config file holds a token that can submit review results for that
+repository, so leave the directory out of any copy you publish.
 
 <p align="right"><a href="#at-a-glance">↑ Back to top</a></p>
 
