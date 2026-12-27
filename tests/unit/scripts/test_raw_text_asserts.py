@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import scripts.check_guard_fail_open as floor
 import scripts.check_raw_text_asserts as mod
 from tests.unit.scripts._wiring_shape import invokes
 
@@ -97,7 +98,7 @@ def test_only_lines_this_pr_wrote_are_judged():
 
 def test_a_reviewed_line_is_exempt_but_only_that_line():
     src = ('TEXT = open("x").read()\ndef test_a():\n'
-           '    assert "alpha" in TEXT  # fail-open-reviewed: 원문 글자 그 자체가 계약이다\n'
+           '    assert "alpha" in TEXT  # raw-text-reviewed: 원문 글자 그 자체가 계약이다\n'
            '    assert "beta" in TEXT\n')
     assert _flagged(src) == [4]
 
@@ -105,7 +106,7 @@ def test_a_reviewed_line_is_exempt_but_only_that_line():
 def test_the_exemption_must_be_a_real_comment():
     """문자열 안에 표지를 적은 것은 면제가 아니다 — 주석 토큰만 인정한다."""
     src = ('TEXT = open("x").read()\ndef test_a():\n'
-           '    assert "alpha # fail-open-reviewed: x" in TEXT\n')
+           '    assert "alpha # raw-text-reviewed: x" in TEXT\n')
     assert _flagged(src) == [3]
 
 
@@ -188,6 +189,28 @@ def test_an_unparseable_changed_test_is_red_not_skipped(repo):
     _commit(root, {"tests/unit/test_broken.py": "def test_x(:\n"}, "broken")
     assert _run(root, base).returncode == 1
 
+
+def test_renaming_a_file_does_not_make_its_old_lines_new(repo):
+    """🔴 이름만 바꾼 시험 파일의 줄은 이 PR 이 쓴 것이 아니다. 옮기며 고친 줄은 그대로 잰다."""
+    root, _ = repo
+    old = 'TEXT = open("x").read()\ndef test_a():\n    assert "alpha" in TEXT\n' + "".join(
+        f"def test_{i}():\n    assert {i} == {i}\n" for i in range(20))
+    base = _commit(root, {"tests/test_old.py": old}, "old")
+    _git(root, "mv", "tests/test_old.py", "tests/test_moved.py")
+    _git(root, "commit", "-q", "-m", "move")
+    moved = _run(root, base)
+    assert moved.returncode == 0, moved.stdout
+    _commit(root, {"tests/test_moved.py": old + 'def test_b():\n    assert "beta" in TEXT\n'}, "edit")
+    edited = _run(root, base)
+    assert edited.returncode == 1 and "1건" in edited.stdout, edited.stdout
+
+
+def test_the_line_exemption_does_not_exempt_the_file_from_the_floor():
+    """🔴 이 가드의 줄 면제 표지가 B8 floor 의 표지와 같으면, 한 줄을 면제하려다 파일 전체가 B8 에서 빠진다."""
+    line = f'    assert "alpha" in TEXT  {mod._ESCAPE} 원문 글자 그 자체가 계약이다\n'
+    src = 'TEXT = open("x").read()\ndef test_a():\n' + line
+    assert _flagged(src) == []
+    assert not floor._has_escape_comment(src)
 
 # ── 4. 배선 ───────────────────────────────────────────────────────────────
 

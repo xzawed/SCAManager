@@ -752,3 +752,40 @@ def test_an_empty_needle_does_not_erase_the_outside():
     from scripts.check_witness_set_predicates import outside_witness  # noqa: PLC0415
 
     assert outside_witness(["w", "ab"], needles={"", "a"}) == ["w"]
+
+
+def test_an_empty_value_the_check_knows_is_not_outside():
+    """🔴 `x in ("", "none")` 는 `""` 를 알아본다 — 빈 needle 을 버리면 그 값이 «바깥» 반례로 세졌다."""
+    from scripts.check_witness_set_predicates import outside_witness  # noqa: PLC0415
+
+    assert outside_witness(["", "n/a"], needles={"", "none", "null"}) == ["n/a"]
+    # 대조군 — 증거집합에 `""` 가 없으면 빈 문자열은 바깥이다 / without "" in the set, "" is outside
+    assert outside_witness(["", "n/a"], needles={"none", "null"}) == ["", "n/a"]
+
+
+@pytest.mark.parametrize(("pattern", "known", "unknown"), [
+    (r"a\|b|c|d", ["a|b", "xa|b"], "a-b"),
+    (r"x|y|z|\|\|", ["||", "p||q"], "|"),
+    (r"[|]{2}|x|y", ["||"], "|"),
+    (r"\.py|\.js|\.ts", ["a.py"], "apy"),
+    (r"\d+|x|y", ["12"], "ab"),
+])
+def test_a_value_the_regex_matches_is_not_outside(tmp_path, pattern, known, unknown):
+    """🔴 정규식이 실제로 잡는 값은 «바깥» 이 아니다 — 가지를 원문 그대로 견주면 이스케이프가 든 가지가 제 값을 못 알아봤다."""
+    from scripts.check_witness_set_predicates import find_predicates, outside_witness  # noqa: PLC0415
+
+    sample = tmp_path / "p.py"
+    sample.write_text(f'import re\n_P = re.compile(r"{pattern}")\n', encoding="utf-8")
+    needles = set().union(*(h[3] for h in find_predicates(sample)))
+    assert outside_witness([*known, unknown], needles=needles) == [unknown]
+
+
+def test_a_missing_corpus_report_names_a_regex_predicates_evidence(tmp_path, capsys):
+    """정규식 술어의 증거에는 패턴 객체도 있다 — 빨강을 알리는 글이 그것을 정렬하다 죽으면 안 된다."""
+    from scripts.check_witness_set_predicates import _report_missing, find_predicates  # noqa: PLC0415
+
+    sample = tmp_path / "p.py"
+    sample.write_text('import re\n_P = re.compile(r"a\\|b|c|d")\n', encoding="utf-8")
+    line, kind, _size, evidence = find_predicates(sample)[0]
+    assert _report_missing([(sample, line, kind, evidence)], ["c"], set(evidence), []) == 1
+    assert "['a|b', 'c', 'd']" in capsys.readouterr().out
