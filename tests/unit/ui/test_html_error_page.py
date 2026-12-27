@@ -141,6 +141,8 @@ def test_a_browser_gets_an_error_page_when_the_server_fails(failing_client):
     assert r.headers["content-type"].startswith("text/html")
     assert "<nav" in r.text and 'class="error-page' in r.text
     assert "페이지를 불러오지 못했습니다" in r.text
+    title = r.text.split("<title>")[1].split("</title>")[0]
+    assert "페이지를 불러오지 못했습니다" in title, f"탭 제목이 다른 오류의 것이다: {title}"
     assert "비밀 상세" not in r.text and "Traceback" not in r.text
 
 
