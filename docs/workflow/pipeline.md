@@ -43,6 +43,13 @@
 6. `tests/unit/scripts/test_analyzer_provenance.py::_PROVENANCE = ` 에 `(바이너리, 조달모드, optional 사유)` 를 등재한다 — 미등재는 CI FAIL. 조달하지 않으면 `optional_absent_ok` + 사유. 바이너리 이름이 도구명과 다르면
    `src/analyzer/io/static.py::_BINARY_OVERRIDES:` 에 매핑한다 — 없으면 조달했는데 부재로 판정되고 행의 판도 null 이다.
 
+## 새 Claude 모델의 요율 넣기
+
+비용이 «추정» 으로 표시되는 모델(`src/shared/claude_metrics.py::def is_estimated_rate`)이 생기면:
+
+1. Anthropic 가격 페이지의 값을 `src/shared/claude_metrics.py::_LISTED_RATES: dict` 에 판 id 로 넣는다 — 캐시 읽기 · 프롬프트 길이 구간까지. `tests/unit/shared/test_claude_model_rates.py::def test_listed_model_rates_match_the_pricing_page` 에 같은 값을 더한다.
+2. 추정에 쓴 요율(같은 계열의 가장 새 판)과 다르면 그 모델의 지난 비용 행을 다시 매기는 마이그레이션을 같은 PR 에 넣는다 — 본보기 `alembic/versions/0052_reprice_claude_calls_by_model.py`(요율은 그 파일에 고정).
+
 ## 검증
 
 ```bash
