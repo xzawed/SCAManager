@@ -66,6 +66,10 @@ _EXPECTED = "expected.json"
 # Per-run temporary directory paths that some tools echo in their messages.
 _TMP_PATH = re.compile(re.escape(tempfile.gettempdir()) + r"[/\\][^/\\\s'\":]+")
 _DIFF_LINES = 400
+# 설치한 solc 가운데 맞는 판이 없는 시료 — 분석기가 돌지 않고 «미완료» 로 남는 것이 옳은 출력이다.
+# Samples no installed solc satisfies: staying un-run and «incomplete» is the correct output.
+# witness-corpus: tests/unit/scripts/test_analyzer_oracle.py::test_the_committed_corpus_holds_every_must_not_run_sample
+_MUST_NOT_RUN = frozenset({"solidity/NoMatchingCompiler.sol"})
 
 
 def corpus_files(corpus: Path) -> list[tuple[str, Path]]:
@@ -101,8 +105,20 @@ def file_report(result, score) -> dict:
     }
 
 
+def refusal(result) -> dict:
+    """`_MUST_NOT_RUN` 시료의 추가 기록 — 못 돈 분석기 · 미완료 표시. / Extra record: tools not run, incomplete flag."""
+    return {"not_run": sorted(set(getattr(result, "unavailable_tools", None) or ())),
+            "incomplete": bool(getattr(result, "incomplete", False))}
+
+
 def unmeasured(name: str, result) -> list[str]:
     """이 파일을 «잰 것» 으로 볼 수 없는 이유 — 미분석 · 바이너리 없음. / Why this file was not measured."""
+    if name in _MUST_NOT_RUN:
+        ran = sorted(set(getattr(result, "invoked_tools", None) or ()))
+        if ran or not refusal(result)["not_run"]:
+            return [f"{name}: 맞는 컴파일러가 없는데 돌았거나({', '.join(ran) or '-'}) 맡은 분석기가 없다 — 그 판을 이미지에 "
+                    "새로 깔았으면 시료의 pragma 를 안 깐 판으로 바꾼다 / must not run, or nobody claimed it"]
+        return []
     reasons = []
     if getattr(result, "incomplete", False):
         reasons.append(f"{name}: 미분석(시간 초과 · 크래시) / incomplete")
@@ -137,6 +153,8 @@ def build_report(files: list[tuple[str, Path]], analyze: Callable, score: Callab
         result = analyze(name, path.read_text(encoding="utf-8"))
         problems += unmeasured(name, result)
         report["files"][name] = file_report(result, score([result]))
+        if name in _MUST_NOT_RUN:
+            report["files"][name].update(refusal(result))
     return report, problems
 
 

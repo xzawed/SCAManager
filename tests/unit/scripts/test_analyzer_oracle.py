@@ -130,6 +130,49 @@ def test_unmeasurable_runs_are_two_and_print_nothing_to_stdout(tmp_path, capsys,
     assert out.out == "" and needle in out.err
 
 
+_REFUSED = _result([], tools=(), incomplete=True, unavailable=("slither",))
+
+
+def _run_refused(tmp_path, result, *extra, expected=None):
+    """«돌지 않아야 하는» 시료 하나와 보통 시료 하나 / one must-not-run sample beside a normal one."""
+    name = "solidity/NoMatchingCompiler.sol"
+    corpus = _corpus(tmp_path, {"python/app.py": "x = 1\n", name: "pragma solidity 0.8.21;\n"})
+    if expected is not None:
+        (corpus / "expected.json").write_text(expected, encoding="utf-8")
+    return oracle.main(["--corpus", str(corpus), *extra], score=_score, required={"pylint"},
+                       analyze=lambda n, _c: result if n == name else _result([_issue()]))
+
+
+def test_a_sample_no_compiler_fits_is_measured_as_not_run(tmp_path, capsys):
+    """맞는 컴파일러가 없는 계약은 «돌지 않음 · 미완료» 가 정상 출력이다 — 그대로면 0, 깨끗함으로 바뀌면 1."""
+    assert _run_refused(tmp_path, _REFUSED, "--print") == 0
+    expected = capsys.readouterr().out
+    entry = json.loads(expected)["files"]["solidity/NoMatchingCompiler.sol"]
+    assert (entry["tools"], entry["not_run"], entry["incomplete"]) == ([], ["slither"], True)
+    assert _run_refused(tmp_path, _REFUSED, expected=expected) == 0
+    clean = _result([], tools=(), unavailable=("slither",))
+    assert _run_refused(tmp_path, clean, expected=expected) == 1
+
+
+@pytest.mark.parametrize("result", [
+    _result([], tools=("slither",), incomplete=True), _result([_issue(tool="slither")], tools=("slither",)),
+    _result([], tools=()),
+], ids=["돌다 죽음", "돌고 이슈를 냄", "아무도 맡지 않음"])
+def test_running_a_sample_no_compiler_fits_is_two(tmp_path, capsys, result):
+    """🔴 맞지 않는 컴파일러로 돌린 것은 회귀다 — `--print` 도 그 출력을 기대값으로 내지 않는다."""
+    assert _run_refused(tmp_path, result, "--print") == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "solidity/NoMatchingCompiler.sol" in out.err
+
+
+def test_the_committed_corpus_holds_every_must_not_run_sample():
+    """이름만 남고 시료가 없으면 그 회귀를 아무도 재지 않는다."""
+    names = {name for name, _p in oracle.corpus_files(_CORPUS)}
+    assert oracle._MUST_NOT_RUN and oracle._MUST_NOT_RUN <= names
+    for name in oracle._MUST_NOT_RUN:
+        assert _expected()["files"][name]["not_run"] and _expected()["files"][name]["incomplete"] is True
+
+
 def test_missing_expectation_and_empty_corpus_are_two(tmp_path, capsys):
     assert _run(tmp_path, lambda _n, _c: _result([_issue()])) == 2
     assert "기대값 파일이 없다" in capsys.readouterr().err
