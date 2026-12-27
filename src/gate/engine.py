@@ -121,18 +121,38 @@ async def _merge_into_analysed_base(
         if _base_moved(repo_name, pr_number, analysed_base, live):
             return None
     outcome = await native_enable_with_path(github_token, repo_name, pr_number, expected_sha=expected_sha)
-    if analysed_base and outcome.ok and outcome.path == PATH_NATIVE_ENABLE:
-        # 예약하는 사이 바뀌었으면 스스로 푼다 — 웹훅은 우리 기록이 생기기 전이라 풀지 못한다. 확인할 수 없거나 풀지
-        # 못하면 예약된 그대로 돌려준다: «머지 대기» 로 기록돼야 다음 대상 변경 때 웹훅이 풀 수 있다.
-        # Disarm it ourselves if the base moved meanwhile: the webhook ran before our record existed. If the base
-        # can't be confirmed, or disarming fails, return it as armed so the record lets a later base change cancel it.
-        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback=analysed_base)
-        if _base_moved(repo_name, pr_number, analysed_base, live):
+    if outcome.ok and outcome.path == PATH_NATIVE_ENABLE:
+        # 예약하는 사이 새 커밋이 왔거나 대상이 바뀌었으면 스스로 푼다 — 웹훅은 우리 기록이 생기기 전이라 풀지 못한다. 확인할 수 없거나 풀지
+        # 못하면 예약된 그대로 돌려준다: «머지 대기» 로 기록돼야 다음 변경 때 웹훅이 풀 수 있다.
+        # Disarm it ourselves if the head or base moved meanwhile: the webhook ran before our record existed. If neither
+        # can be confirmed, or disarming fails, return it as armed so the record lets a later change cancel it.
+        if await _moved_while_arming(github_token, repo_name, pr_number, expected_sha, analysed_base):
             if await disable_native_auto_merge(github_token, repo_name, pr_number):
                 return None
-            logger.error("could not cancel GitHub auto-merge after a base change (repo=%s, pr=%d)",
+            logger.error("could not cancel GitHub auto-merge after the PR changed (repo=%s, pr=%d)",
                          sanitize_for_log(repo_name), pr_number)
     return outcome
+
+
+async def _moved_while_arming(
+    github_token: str, repo_name: str, pr_number: int, expected_sha: str | None, analysed_base: str | None,
+) -> bool:
+    """예약하는 사이 head 나 대상 브랜치가 바뀌었는가 — 읽지 못하면 그대로로 본다.
+    Did the head or the base change while we were arming? An unreadable answer counts as unchanged."""
+    if analysed_base:
+        live = await get_pr_base_ref(github_token, repo_name, pr_number, fallback=analysed_base)
+        if _base_moved(repo_name, pr_number, analysed_base, live):
+            return True
+    if not expected_sha:
+        return False
+    try:
+        _state, head_sha = await get_pr_mergeable_state(github_token, repo_name, pr_number)
+    except (*HTTPX_SEND_ERRORS, ValueError, AttributeError, TypeError):
+        return False
+    if not head_sha or head_sha == expected_sha:
+        return False
+    logger.warning("PR head changed while arming auto-merge (repo=%s, pr=%d)", sanitize_for_log(repo_name), pr_number)
+    return True
 
 
 def _base_moved(repo_name: str, pr_number: int, analysed_base: str, live: str) -> bool:

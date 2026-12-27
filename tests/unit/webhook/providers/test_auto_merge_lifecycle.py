@@ -122,8 +122,8 @@ async def test_handle_auto_merge_disabled_user_inferred_reason():
     fake_attempt.id = 42
     with patch("src.webhook.providers.github.SessionLocal") as mock_session_cls, \
          patch(
-             "src.webhook.providers.github.merge_attempt_repo.find_latest_for_pr",
-             return_value=fake_attempt,
+             "src.webhook.providers.github.merge_attempt_repo.list_armed_for_pr",
+             return_value=[fake_attempt],
          ), \
          patch(
              "src.webhook.providers.github.merge_attempt_repo.mark_disabled_externally",
@@ -154,8 +154,8 @@ async def test_handle_auto_merge_disabled_bot_inferred_reason():
     fake_attempt.id = 42
     with patch("src.webhook.providers.github.SessionLocal") as mock_session_cls, \
          patch(
-             "src.webhook.providers.github.merge_attempt_repo.find_latest_for_pr",
-             return_value=fake_attempt,
+             "src.webhook.providers.github.merge_attempt_repo.list_armed_for_pr",
+             return_value=[fake_attempt],
          ), \
          patch(
              "src.webhook.providers.github.merge_attempt_repo.mark_disabled_externally",
@@ -182,8 +182,8 @@ async def test_handle_auto_merge_disabled_returns_ignored_when_no_attempt():
 
     with patch("src.webhook.providers.github.SessionLocal") as mock_session_cls, \
          patch(
-             "src.webhook.providers.github.merge_attempt_repo.find_latest_for_pr",
-             return_value=None,
+             "src.webhook.providers.github.merge_attempt_repo.list_armed_for_pr",
+             return_value=[],
          ), \
          patch(
              "src.webhook.providers.github.merge_attempt_repo.mark_disabled_externally",
@@ -273,12 +273,43 @@ async def test_native_auto_merge_is_cancelled_only_when_we_armed_it(state, cance
     """GitHub 에 걸어 둔 자동 머지는 우리가 건 것만 푼다 — 사람이 직접 켠 것은 건드리지 않는다."""
     from src.webhook.providers import github as gh
 
-    attempt = MagicMock(state=state) if state else None
+    armed = [MagicMock(state=state)] if state == "enabled_pending_merge" else []
     with patch.object(gh, "SessionLocal"), \
-            patch.object(gh.merge_attempt_repo, "find_latest_for_pr", return_value=attempt), \
+            patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=armed), \
             patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
             patch.object(gh, "disable_native_auto_merge", new=AsyncMock(return_value=True)) as disable:
         await gh._cancel_native_auto_merge("owner/repo", 42)
+    assert disable.await_count == int(cancelled)
+
+
+async def test_a_new_commit_cancels_the_waiting_merge_before_reanalysis():
+    """새 커밋은 새로 받은 점수로만 머지한다 — 옛 예약을 재분석보다 먼저 푼다."""
+    from src.webhook.providers import github as gh
+
+    event = {**_edited({}), "action": "synchronize"}
+    tasks = BackgroundTasks()
+    with patch.object(gh.merge_retry_repo, "abandon_stale_for_pr", return_value=0), patch.object(gh, "SessionLocal"):
+        assert await gh._preprocess_pull_request(event, tasks) is None
+    assert [(t.func, t.args) for t in tasks.tasks] == [
+        (gh._cancel_native_auto_merge, ("owner/repo", 42, "a" * 40)),
+        (gh._lift_stale_approvals, ("owner/repo", 42, "a" * 40)),
+    ]
+
+
+@pytest.mark.parametrize(("analysed", "cancelled"), [
+    ("b" * 40, True), ("a" * 40, False), (None, True),
+], ids=["앞 커밋의 예약", "이 커밋의 예약", "분석이 지워짐"])
+async def test_a_redelivered_push_keeps_the_merge_armed_for_that_commit(analysed, cancelled):
+    """같은 push 가 다시 배달돼도 그 커밋으로 걸어 둔 예약은 둔다 — 풀면 다시 걸 분석이 돌지 않는다."""
+    from src.webhook.providers import github as gh
+
+    analysis = MagicMock(commit_sha=analysed) if analysed else None
+    with patch.object(gh, "SessionLocal"), \
+            patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock(analysis_id=3)]), \
+            patch.object(gh.analysis_repo, "find_by_id", return_value=analysis), \
+            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "disable_native_auto_merge", new=AsyncMock(return_value=True)) as disable:
+        await gh._cancel_native_auto_merge("owner/repo", 42, "a" * 40)
     assert disable.await_count == int(cancelled)
 
 
@@ -287,8 +318,19 @@ async def test_a_failed_cancel_does_not_stop_the_reanalysis():
     from src.webhook.providers import github as gh
 
     with patch.object(gh, "SessionLocal"), \
-            patch.object(gh.merge_attempt_repo, "find_latest_for_pr",
-                         return_value=MagicMock(state="enabled_pending_merge")), \
+            patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock()]), \
             patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
             patch.object(gh, "disable_native_auto_merge", new=AsyncMock(side_effect=ValueError("not json"))):
         await gh._cancel_native_auto_merge("owner/repo", 42)
+
+
+async def test_every_armed_record_is_closed_when_github_disables_it():
+    """예약 기록이 여럿이면 모두 닫는다 — 하나라도 남으면 나중에 사람이 켠 것을 우리 것으로 안다."""
+    from src.webhook.providers import github as gh
+
+    event = {**_edited({}), "action": "auto_merge_disabled", "sender": {"login": "u", "type": "User"}}
+    with patch.object(gh, "SessionLocal"), \
+            patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock(id=9), MagicMock(id=4)]), \
+            patch.object(gh.merge_attempt_repo, "mark_disabled_externally", return_value=True) as mark:
+        assert await gh._handle_auto_merge_disabled_event(event) == {"status": "accepted"}
+    assert [c.kwargs["attempt_id"] for c in mark.call_args_list] == [9, 4]

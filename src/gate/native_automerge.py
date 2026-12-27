@@ -104,8 +104,14 @@ _NO_FALLBACK_STATUSES = frozenset({ENABLE_FORCE_PUSHED})
 
 async def disable_native_auto_merge(github_token: str, repo_full_name: str, pr_number: int) -> bool:
     """GitHub 에 예약된 자동 머지를 푼다 — 확인됐을 때만 True / cancel the armed auto-merge; True once confirmed."""
-    node_id = await get_pr_node_id(github_token, repo_full_name, pr_number)
-    return node_id is not None and await disable_pull_request_auto_merge(github_token, node_id)
+    try:
+        node_id = await get_pr_node_id(github_token, repo_full_name, pr_number)
+        return node_id is not None and await disable_pull_request_auto_merge(github_token, node_id)
+    except (ValueError, AttributeError, TypeError) as exc:
+        # 답을 읽지 못했으면 «못 풀었다» 다 — 새면 호출자가 걸린 예약을 기록하지 못한다
+        # An unusable answer means «not cancelled»; leaking it would keep the caller from recording the armed merge
+        logger.warning("cancelling auto-merge got an unusable answer (pr=%d): %s", pr_number, type(exc).__name__)
+        return False
 
 
 async def enable_or_fallback(

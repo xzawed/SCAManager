@@ -4,7 +4,7 @@ find_latest_for_pr / mark_actually_merged / mark_disabled_externally 의
 멱등 전이 가드를 검증한다 (in-memory SQLite).
 """
 # pylint: disable=redefined-outer-name
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -190,3 +190,19 @@ def test_create_default_state_is_legacy(db_session):
         score=80, threshold=75, success=True,
     )
     assert record.state == _states.LEGACY
+
+
+def test_an_armed_row_is_found_behind_newer_ones(db_session):
+    """예약 뒤에 다른 기록이 쌓여도 예약을 찾는다 — 새 기록이 가리면 풀지 못한다."""
+    analysis = _seed_analysis(db_session)
+    now = datetime.now(timezone.utc)
+    states = ["enabled_pending_merge", "disabled_externally", "enabled_pending_merge", "legacy"]
+    ids = []
+    for minute, state in enumerate(states):
+        row = MergeAttempt(analysis_id=analysis.id, repo_name="o/r", pr_number=7, score=80, threshold=75,
+                           success=True, state=state, attempted_at=now + timedelta(minutes=minute))
+        db_session.add(row)
+        db_session.commit()
+        ids.append(row.id)
+    assert [r.id for r in merge_attempt_repo.list_armed_for_pr(db_session, "o/r", 7)] == [ids[2], ids[0]]
+    assert merge_attempt_repo.list_armed_for_pr(db_session, "o/r", 8) == []

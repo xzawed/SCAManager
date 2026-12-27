@@ -481,3 +481,12 @@ async def test_disable_native_auto_merge_needs_a_node_id_and_a_confirmation(node
             patch.object(mod, "disable_pull_request_auto_merge", AsyncMock(return_value=confirmed)) as disable:
         assert await mod.disable_native_auto_merge("tok", "owner/repo", 42) is ok
     assert disable.await_count == int(node_id is not None)
+
+
+@pytest.mark.parametrize("error", [ValueError("not json"), AttributeError("list"), TypeError("null")])
+async def test_an_unusable_answer_means_not_cancelled(error):
+    """풀렸다는 답을 읽지 못하면 «못 풀었다» 다 — 예외가 새면 걸린 예약이 기록 없이 남는다."""
+    from src.gate import native_automerge as mod
+
+    with patch.object(mod, "get_pr_node_id", AsyncMock(side_effect=error)):
+        assert await mod.disable_native_auto_merge("tok", "owner/repo", 42) is False

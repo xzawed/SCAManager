@@ -7,7 +7,7 @@ POST `src/webhook/providers/github.py::/webhooks/github.` → HMAC 검증 → `s
 
 - review_comment — `pr_review_comment` 참이면 PR 리뷰 댓글
 - approve — auto 면 `score >= approve_threshold` APPROVE / `< reject_threshold` REQUEST_CHANGES / 사이는 skip, semi-auto 면 Telegram 인라인 버튼(`src/gate/actions/approve.py::def _run_semi_auto`). 새 커밋 · 대상 변경이 오면 이 앱이 붙인 승인을 걷는다(`src/webhook/providers/github.py::async def _lift_stale_approvals`)
-- auto_merge — `score >= merge_threshold` 면 squash merge
+- auto_merge — `score >= merge_threshold` 면 squash merge. 새 커밋 · 대상 변경이 오면 이 앱이 GitHub 에 걸어 둔 자동 머지를 푼다(`src/webhook/providers/github.py::async def _cancel_native_auto_merge`)
 
 ### 알림 채널 추가
 1. `alembic revision` 으로 `repo_configs` 컬럼 추가 → `src/models/repo_config.py` 에 `Column` 1줄

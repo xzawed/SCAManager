@@ -19,7 +19,6 @@ from src.config import settings
 from src.config_manager.manager import get_repo_config
 from src.constants import HANDLED_EVENTS, PR_HANDLED_ACTIONS
 from src.database import WorkerSessionLocal as SessionLocal
-from src.gate._merge_attempt_states import ENABLED_PENDING_MERGE
 from src.gate.github_review import dismiss_reviews, find_app_approvals
 from src.gate.merge_reasons import BASE_CHANGED, SHA_DRIFT
 from src.gate.native_automerge import disable_native_auto_merge
@@ -27,7 +26,7 @@ from src.github_client.issues import close_issue
 from src.i18n.loader import get_text
 from src.notifier._language import resolve_notification_language
 from src.notifier.n8n import notify_n8n_issue
-from src.repositories import merge_attempt_repo, merge_retry_repo, repository_repo
+from src.repositories import analysis_repo, merge_attempt_repo, merge_retry_repo, repository_repo
 from src.shared.http_client import HTTPX_SEND_ERRORS
 from src.services.merge_retry_service import process_pending_retries
 from src.shared.log_safety import sanitize_for_log
@@ -142,8 +141,11 @@ def _owner_token(repo_name: str) -> str:
     return token or settings.github_token
 
 
-async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
+async def _cancel_native_auto_merge(repo_name: str, pr_number: int, new_sha: str | None = None) -> None:
     """우리가 GitHub 에 예약했다고 기록한 자동 머지를 푼다 — 기록이 없으면 사람이 켠 것이라 건드리지 않는다.
+
+    `new_sha` 로 분석해 건 예약은 둔다(같은 push 의 재배달). None(대상 변경)이면 가리지 않고 푼다.
+    A merge armed for `new_sha` stays (a redelivered push); None (base change) cancels it regardless.
 
     사람이 켠 뒤 우리도 예약을 시도한 PR 은 우리 것으로 기록돼 있어 함께 풀린다.
     상태 전이는 GitHub 이 보내는 `auto_merge_disabled` 이벤트가 한다.
@@ -152,21 +154,24 @@ async def _cancel_native_auto_merge(repo_name: str, pr_number: int) -> None:
     """
     try:
         with SessionLocal() as db:
-            latest = merge_attempt_repo.find_latest_for_pr(db, repo_name, pr_number)
-            armed = latest is not None and latest.state == ENABLED_PENDING_MERGE
+            rows = merge_attempt_repo.list_armed_for_pr(db, repo_name, pr_number)
+            armed = bool(rows)
+            if armed and new_sha:
+                analysis = analysis_repo.find_by_id(db, rows[0].analysis_id)
+                armed = analysis is None or analysis.commit_sha != new_sha
     except SQLAlchemyError as exc:
-        logger.warning("base change: merge attempt lookup failed (pr=%d): %s", pr_number, type(exc).__name__)
+        logger.warning("PR change: merge attempt lookup failed (pr=%d): %s", pr_number, type(exc).__name__)
         return
     if not armed:
         return
     try:
         cancelled = await disable_native_auto_merge(_owner_token(repo_name), repo_name, pr_number)
     except Exception:  # pylint: disable=broad-exception-caught  # 새면 뒤에 선 재분석이 돌지 않는다 / would drop the reanalysis
-        logger.exception("base change: cancelling GitHub auto-merge raised (pr=%d)", pr_number)
+        logger.exception("PR change: cancelling GitHub auto-merge raised (pr=%d)", pr_number)
         cancelled = False
     if not cancelled:
         logger.error(
-            "base change: could not cancel GitHub auto-merge (repo=%s, pr=%d) — it may merge on the old score",
+            "PR change: could not cancel GitHub auto-merge (repo=%s, pr=%d) — it may merge on the old score",
             sanitize_for_log(repo_name), pr_number,
         )
 
@@ -291,24 +296,25 @@ async def _handle_auto_merge_disabled_event(data: dict) -> dict:
 
     try:
         with SessionLocal() as db:
-            latest = merge_attempt_repo.find_latest_for_pr(db, repo_name, pr_number_int)
-            if latest is None:
+            armed = [row.id for row in merge_attempt_repo.list_armed_for_pr(db, repo_name, pr_number_int)]
+            if not armed:
                 logger.info(
-                    "auto_merge_disabled: no MergeAttempt row for %s pr=%d (skipped)",
+                    "auto_merge_disabled: no armed MergeAttempt row for %s pr=%d (skipped)",
                     sanitize_for_log(repo_name), pr_number_int,
                 )
                 return {"status": "ignored"}
-            updated = merge_attempt_repo.mark_disabled_externally(
-                db, attempt_id=latest.id,
-                disabled_at=datetime.now(timezone.utc),
-                reason=inferred_reason,
-            )
-            if updated:
-                logger.warning(
-                    "merge_attempt %d: enabled_pending_merge → disabled_externally "
-                    "(repo=%s, pr=%d, reason=%s)",
-                    latest.id, sanitize_for_log(repo_name), pr_number_int, inferred_reason,
+            for attempt_id in armed:
+                updated = merge_attempt_repo.mark_disabled_externally(
+                    db, attempt_id=attempt_id,
+                    disabled_at=datetime.now(timezone.utc),
+                    reason=inferred_reason,
                 )
+                if updated:
+                    logger.warning(
+                        "merge_attempt %d: enabled_pending_merge → disabled_externally "
+                        "(repo=%s, pr=%d, reason=%s)",
+                        attempt_id, sanitize_for_log(repo_name), pr_number_int, inferred_reason,
+                    )
     except (SQLAlchemyError, KeyError, AttributeError) as exc:
         logger.warning(
             "auto_merge_disabled 전이 실패 (repo=%s, pr=%d): %s",
@@ -508,21 +514,28 @@ async def _preprocess_pull_request(
     # Force-push guard: abandon stale pending rows on synchronize
     if action == "synchronize":
         await _handle_pr_synchronize(data)
-        _queue_approval_lift(data, background_tasks, ((data.get("pull_request") or {}).get("head") or {}).get("sha"))
+        new_sha = ((data.get("pull_request") or {}).get("head") or {}).get("sha")
+        _queue_auto_merge_cancel(data, background_tasks, new_sha)
+        _queue_approval_lift(data, background_tasks, new_sha)
     if action == "edited":
         if not is_base_change(data):
             return {"status": "ignored"}
         # 대상이 바뀌면 예전 점수로 기다리던 머지는 모두 무효다 — 재분석보다 먼저 취소한다
         # A new base voids every merge waiting on the old score; cancel before reanalysis
         await _handle_pr_synchronize(data, base_changed=True)
-        pr_number = (data.get("pull_request") or {}).get("number")
-        if isinstance(pr_number, int):
-            background_tasks.add_task(
-                _cancel_native_auto_merge, (data.get("repository") or {}).get("full_name", ""), pr_number)
+        _queue_auto_merge_cancel(data, background_tasks, None)
         _queue_approval_lift(data, background_tasks, None)
     # 이하 _loop_guard_check / _run_pipeline 으로 fall-through
     # Fall through to _loop_guard_check / _run_pipeline below
     return None
+
+
+def _queue_auto_merge_cancel(data: dict, background_tasks: BackgroundTasks, new_sha: str | None) -> None:
+    """걸어 둔 자동 머지 풀기를 분석보다 앞에 세운다 / queue cancelling the armed merge ahead of the analysis."""
+    repo_name = (data.get("repository") or {}).get("full_name")
+    pr_number = (data.get("pull_request") or {}).get("number")
+    if repo_name and isinstance(pr_number, int):
+        background_tasks.add_task(_cancel_native_auto_merge, repo_name, pr_number, new_sha)
 
 
 def _queue_approval_lift(data: dict, background_tasks: BackgroundTasks, new_sha: str | None) -> None:
