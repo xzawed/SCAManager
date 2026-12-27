@@ -742,6 +742,7 @@
       "pinned_missing": "⚠️ <b>固定した Claude モデルが一覧にありません</b> — <code>{model}</code>。そのまま呼び出します。呼び出しに失敗する場合は設定で別のモデルを選んでください。",
       "pinned_retired": "⚠️ <b>固定した Claude モデルが提供終了しました</b> — <code>{model}</code>。代わりに呼び出すモデル: <code>{moved}</code>",
       "sync_failed": "⚠️ <b>Claude モデル一覧を取得できませんでした</b> — {count}回連続。最後に取得した一覧 ({source}) で呼び出し続けます。",
+      "listing_unread": "⚠️ <b>このサーバーは起動後、Claude モデル一覧を一度も取得できていません</b> — アプリ内蔵の一覧で呼び出しを続け、新しいモデルには追従しません。",
       "digest_title": "📋 <b>Claude モデルの1日のまとめ</b> — {date} (UTC)",
       "digest_unrated": "• 料金表にないモデルを初めて使いました: <code>{model}</code> — 料金を追加するまでコストは推定値です。",
       "digest_rejected": "• 実際の呼び出しを拒否したモデル: <code>{model}</code> — {count}件。前のモデルで呼び直しました。",

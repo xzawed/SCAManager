@@ -892,3 +892,55 @@ async def test_sync_reads_the_effort_levels_each_model_takes(world):
         # 지원만 적히고 단계가 없으면 화면이 고르는 세 단계를 받는다고 본다 / assume the three UI levels
         "claude-opus-5": frozenset({"low", "medium", "high"}),
     }
+
+
+# ── 한 번도 읽지 못한 목록 / a listing never read ──
+
+_UNREAD = "has not read the Claude model list since it started"
+
+
+async def _sync_fails(world, at: datetime):
+    world.clock["now"] = at
+    _use(world, _FakeClient(list_error=_status_error(anthropic.AuthenticationError, 401)))
+    await _refresh(world)
+
+
+async def test_a_server_that_never_read_the_listing_says_so_every_day_despite_deploys(world, monkeypatch):
+    """🔴 연속 실패를 메모리에서 세어, 배포가 잦으면 두 번째 실패 전에 새 프로세스가 되어 알림이 가지 않았다(#1940 P2-73)."""
+    _record(world, "claude-haiku-5-5")  # 따를 새 판이 없다 — 시험 호출 없음 / nothing newer to probe
+    for day in range(2):
+        monkeypatch.setattr(svc, "_SVC", svc._ServiceState())  # 배포 — 새 프로세스 / a deploy: a new process
+        await _sync_fails(world, _DAY + timedelta(days=day, hours=-1))
+        assert world.alerts[day:] == []
+        (text,) = await _digest_on(world, _DAY + timedelta(days=day))
+        assert _UNREAD in text
+
+
+async def test_the_unread_notice_is_not_sent_twice_a_day(world):
+    """오래 떠 있는 서버는 연속 실패 알림을 받는다 — 하루 안에 같은 소식을 두 번 보내지 않는다."""
+    _record(world, "claude-haiku-5-5")
+    for hours in (13, 7, 1):
+        await _sync_fails(world, _DAY - timedelta(hours=hours))
+    assert len(world.alerts) == 1
+    assert await _digest_on(world, _DAY) == []
+    (text,) = await _digest_on(world, _DAY + timedelta(days=1))
+    assert _UNREAD in text
+    await _sync_fails(world, _DAY + timedelta(days=1, hours=5))
+    assert len(world.alerts) == 2
+
+
+async def test_a_digest_a_moment_earlier_than_yesterday_still_tells(world):
+    """요약이 도는 때는 날마다 조금씩 다르다 — 24시간에서 몇 초 모자라도 다음 날 소식을 건너뛰지 않는다."""
+    _record(world, "claude-haiku-5-5")
+    await _sync_fails(world, _DAY - timedelta(hours=1))
+    assert len(await _digest_on(world, _DAY + timedelta(seconds=5))) == 1
+    assert len(await _digest_on(world, _DAY + timedelta(days=1))) == 1
+
+
+async def test_the_unread_notice_stays_away_when_the_listing_was_read_or_never_asked(world):
+    assert await _digest_on(world, _DAY) == []  # 키가 없어 동기화하지 않는 서버 / a server without a key never syncs
+    _use(world, _FakeClient(listing=_LISTING, plain=[_message()] * 4))
+    await _refresh(world)
+    await _sync_fails(world, _DAY + timedelta(hours=1))
+    assert mc.snapshot_source() == "api"
+    assert not any(_UNREAD in text for text in await _digest_on(world, _DAY + timedelta(days=1)))

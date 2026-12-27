@@ -52,6 +52,9 @@ _HISTORY_WINDOW = timedelta(days=30)
 # Alert after this many straight listing failures, at most once a day.
 _SYNC_ALERT_AFTER_FAILURES = 2
 _SYNC_ALERT_INTERVAL = timedelta(hours=24)
+# 하루 요약은 날마다 몇 초씩 다른 때에 돈다 — 24시간으로 재면 다음 날 소식을 건너뛴다.
+# The daily digest drifts by seconds; measuring a full day would skip the next one.
+_UNREAD_NOTICE_GAP = timedelta(hours=12)
 _LIST_TIMEOUT_SECONDS = 30.0
 _PROBE_TIMEOUT_SECONDS = 60.0
 # 생각(thinking)을 켜 두는 판은 생각 토큰도 max_tokens 에 든다 — 짧은 답에도 여유를 둔다.
@@ -453,6 +456,18 @@ async def _note_sync_result(synced: bool) -> None:
                                    count=_SVC.sync_failures, source=mc.snapshot_source()))
 
 
+def _unread_notice_due(now: datetime) -> bool:
+    """이 서버가 목록을 한 번도 읽지 못했고, 반나절 안에 그 소식을 보낸 적이 없는가.
+
+    연속 실패 수는 프로세스 메모리라 배포가 잦으면 알림 문턱에 닿지 못한다 — 하루 요약이 그 몫을 맡는다.
+    Has this server never read the listing, with no such notice within half a day? The failure count lives in process
+    memory, so frequent deploys never reach the alert threshold; the daily digest covers that.
+    """
+    last = _SVC.last_sync_alert_at
+    return (_SVC.sync_failures > 0 and mc.snapshot_source() == "fallback"
+            and (last is None or now - last >= _UNREAD_NOTICE_GAP))
+
+
 def _pin_alert_text(model_id: str, language: str) -> str | None:
     entry = mc.entry_for(model_id)
     if entry is None:
@@ -514,9 +529,10 @@ def _read_digest(session_factory, since: datetime, until: datetime, language: st
 
 
 async def send_daily_digest(*, session_factory) -> bool:
-    """어제(UTC 하루)의 모델 소식과 오늘 알릴 고정 판을 운영자에게 한 번에 — 알릴 것이 없으면 보내지 않는다(False).
+    """어제(UTC 하루)의 모델 소식 · 오늘 알릴 고정 판 · 읽지 못한 목록을 운영자에게 한 번에 — 없으면 보내지 않는다(False).
 
-    Send yesterday's (UTC day) model news and today's pin notices as one message; nothing to say sends nothing.
+    Send yesterday's (UTC day) model news, today's pin notices and an unread listing as one message;
+    nothing to say sends nothing.
     """
     until = _utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     since = until - timedelta(days=1)
@@ -528,6 +544,10 @@ async def send_daily_digest(*, session_factory) -> bool:
         parts.append("\n".join([head, *lines]))
     parts += [text for model_id in pinned if _pin_notice_due(model_id, until)
               and (text := _pin_alert_text(model_id, language)) is not None]
+    now = _utcnow()
+    if _unread_notice_due(now):
+        _SVC.last_sync_alert_at = now
+        parts.append(get_text("notifier.models.listing_unread", language))
     if parts:
         await notify_operator("\n\n".join(parts))
     return bool(parts)
