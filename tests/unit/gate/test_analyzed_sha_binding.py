@@ -671,7 +671,7 @@ async def test_an_armed_merge_survives_a_failed_confirmation():
     assert seen["log"].call_args.kwargs["state"] == "enabled_pending_merge"
 
 
-@pytest.mark.parametrize("body", [{"base": None}, {}, ValueError("not json")])
+@pytest.mark.parametrize("body", [{"base": None}, {}, ValueError("not json"), None, [], {"base": "release"}])
 async def test_an_unusable_pr_answer_counts_as_an_unreadable_base(body):
     """200 이어도 대상을 못 읽으면 조회 실패와 같다 — 예외가 새면 예약이 기록 없이 남는다."""
     from src.gate import github_review
@@ -679,6 +679,17 @@ async def test_an_unusable_pr_answer_counts_as_an_unreadable_base(body):
     client = MagicMock(get=AsyncMock(return_value=MagicMock(json=json)))
     with patch.object(github_review, "get_http_client", return_value=client):
         assert await github_review.get_pr_base_ref("tok", "owner/repo", 42, fallback="") == ""
+
+
+@pytest.mark.parametrize("error", [ValueError("not json"), AttributeError("list"), TypeError("null")])
+async def test_an_unusable_head_answer_keeps_the_armed_merge_recorded(error):
+    """head 확인 조회의 답을 못 읽어도 예약은 «머지 대기» 로 기록한다 — 예외가 새면 기록 없이 남는다."""
+    seen = await _merge_with(
+        {"pr_base_ref": "main"}, live=AsyncMock(return_value="main"),
+        outcome=MergeOutcome(ok=True, reason=None, head_sha=_ANALYZED_SHA, path=PATH_NATIVE_ENABLE),
+        state=AsyncMock(side_effect=[("clean", _ANALYZED_SHA), error]))
+    seen["disable"].assert_not_awaited()
+    assert seen["log"].call_args.kwargs["state"] == "enabled_pending_merge"
 
 
 async def test_an_armed_merge_that_cannot_be_disarmed_is_still_recorded():

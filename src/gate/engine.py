@@ -147,7 +147,7 @@ async def _moved_while_arming(
         return False
     try:
         _state, head_sha = await get_pr_mergeable_state(github_token, repo_name, pr_number)
-    except (*HTTPX_SEND_ERRORS, ValueError, AttributeError):
+    except (*HTTPX_SEND_ERRORS, ValueError, AttributeError, TypeError):
         return False
     if not head_sha or head_sha == expected_sha:
         return False

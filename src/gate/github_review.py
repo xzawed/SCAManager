@@ -217,8 +217,8 @@ async def get_pr_base_ref(
         r = await client.get(url, headers=github_api_headers(github_token))
         r.raise_for_status()
         return (r.json().get("base") or {}).get("ref") or fallback
-    except (*HTTPX_SEND_ERRORS, ValueError):
-        # 네트워크 / HTTP 오류 · JSON 이 아닌 응답 / network or HTTP error, or a non-JSON answer
+    except (*HTTPX_SEND_ERRORS, ValueError, AttributeError):
+        # 네트워크 / HTTP 오류 · PR 로 읽을 수 없는 응답 / network or HTTP error, or an answer that is not a PR
         return fallback
 
 
