@@ -41,7 +41,7 @@ from src.gate import _merge_attempt_states as _states
 from src.shared.merge_metrics import log_merge_attempt
 from src.shared.off_loop import run_blocking
 from src.shared.time_utils import to_naive_utc
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, is_unanswered
 
 logger = logging.getLogger(__name__)
 
@@ -95,14 +95,14 @@ async def process_pending_retries(
         try:
             await _process_single_retry(db, row, now, counts, claim_token=claim_token)
         except (*HTTPX_SEND_ERRORS, SQLAlchemyError) as exc:
-            # 인프라 에러 — 클레임 해제, 짧은 백오프, attempts_count 미증가
-            # Infra error — release claim, short backoff, do NOT bump attempts_count
+            # 인프라 에러 — 클레임 해제, 짧은 백오프. GitHub 이 답하지 않은 것은 시도로 세지 않는다.
+            # Infra error — release claim, short backoff; silence from GitHub does not spend an attempt
             logger.warning(
                 "retry worker infra error row_id=%d: %s", row_id, type(exc).__name__
             )
             await run_blocking(
                 _recover_and_release, db, row, now, counts, reason="infra_error", exc=exc,
-                expected_claim_token=claim_token,
+                expected_claim_token=claim_token, refund=is_unanswered(exc),
             )
         except Exception as exc:  # pylint: disable=broad-exception-caught  # noqa: BLE001
             # 예상외 단일 행 결함(KeyError/ValueError 등) 격리 — 전체 배치 중단 방지(C3).
@@ -168,6 +168,7 @@ class _RowView:  # pylint: disable=too-many-instance-attributes  # 큐 행 컬�
     max_attempts: int
     notify_chat_id: str | None
     created_at: datetime | None
+    last_failure_reason: str | None
 
 
 def _row_view(row) -> _RowView:
@@ -177,7 +178,7 @@ def _row_view(row) -> _RowView:
 
 
 @dataclass(frozen=True)
-class _Preflight:
+class _Preflight:  # pylint: disable=too-many-instance-attributes  # 루프가 쓸 값 묶음 / values for the loop
     """토큰·설정 확인을 통과한 행 — 루프가 이어서 쓸 값만 담는다.
     A row past the token/config checks, holding only what the loop needs next."""
 
@@ -187,13 +188,15 @@ class _Preflight:
     cfg: RepoConfigData
     language: str
     config_changed: bool
+    # 시도 횟수를 다 썼다 — 머지를 부르지 않고 끝낸다 / attempts used up: end without calling merge
+    exhausted: bool = False
     # 분석한 대상 브랜치 — 남기지 않던 예전 분석이면 None / the base analysed against; None on older rows
     base_ref: str | None = None
 
 
 def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int],
                          *, reason: str, exc: Exception,
-                         expected_claim_token: str | None = None) -> None:
+                         expected_claim_token: str | None = None, refund: bool = False) -> None:
     """실패한 행의 세션을 복구하고 클레임을 안전하게 해제한다 — 두 except 핸들러 공용.
 
     Recover the session and safely release a failed row's claim — shared by both handlers.
@@ -217,6 +220,8 @@ def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int]
     못하게 한다(released 카운트도 실제 해제 시에만 증가).
     Threads the pre-refresh ownership token captured by the caller loop, since db.refresh overwrites
     row with the reclaiming worker's token; CAS ensures we never revert a row another worker owns.
+    refund: 이 시도를 세지 않는다 — 행이 나이 상한을 넘기 전까지만이다(그 뒤에는 세어야 횟수 상한이 끝낸다).
+    refund: do not count this attempt, but only until the row reaches its maximum age, so the cap still ends it.
     동기 DB 라 호출자는 워커 스레드에서 부른다(`run_blocking`). / Callers run it in a worker thread.
     """
     try:
@@ -230,6 +235,8 @@ def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int]
                 last_failure_reason=reason,
                 last_detail_message=str(exc)[:200],
                 expected_claim_token=expected_claim_token,
+                refund_attempt=refund and not is_expired(
+                    row, now=now, max_age_hours=settings.merge_retry_max_age_hours),
             )
             if released:
                 counts["released"] += 1
@@ -282,6 +289,9 @@ async def _process_single_retry(
         await _notify_config_changed(view, pre.cfg, language=pre.language)
         counts["abandoned"] += 1
         return
+    if pre.exhausted:
+        await _stop_exhausted(db, pre, now, counts)
+        return
 
     # ── c. PR 사전 검사 (D7) ──────────────────────────────────────
     pr_data = await _get_pr_data(pre.token, view.repo_full_name, view.pr_number)
@@ -328,6 +338,8 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
     Attempt cap, token and config checks (a-0, a, b) in a worker thread; None when the row is done.
     설정 변경 행은 기록·마킹까지 하고 `config_changed=True` 로 돌려준다 — 알림 await 는 루프 몫이다.
     A config-changed row is logged and marked here; the loop sends its notification.
+    횟수를 다 쓴 행은 `exhausted=True` 로 돌려준다 — 끝내기 전에 PR 이 이미 머지 · 닫힘인지 볼 수 있게.
+    An exhausted row comes back with `exhausted=True` so the loop can first see whether the PR already ended.
     """
     view = _row_view(row)
     tok = claim_token if claim_token is not None else row.claim_token
@@ -341,25 +353,11 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
     # attempts_count is pre-incremented at claim time (runs BEFORE merge_pr, so N=N-1 tries — fail-safe).
     # 🔴 This cap MUST precede token resolution: a persistently token-less repo would otherwise return at
     # the no_token release every cycle and never reach the cap → infinite 30s retry loop.
-    if view.attempts_count >= view.max_attempts:
-        # 🔴 종결 전 MergeAttempt 미러링 — merge_retry_queue 7일 GC(#1075) 후에도 최종 결과 이력
-        # 보존(회고 P2#17). cfg 미조회 시점이라 threshold 는 enqueue 스냅샷 사용(이 경로는 live-merge
-        # 게이팅이 없어 C11 live-threshold 근거가 무관 — max_attempts 는 순수 재시도 소진).
-        # Mirror to MergeAttempt before the terminal GC so the outcome survives the 7-day sweep (#1075).
-        log_merge_attempt(
-            db, analysis_id=view.analysis_id, repo_name=view.repo_full_name,
-            pr_number=view.pr_number, score=view.score,
-            threshold=view.threshold_at_enqueue, success=False, reason="max_attempts_exceeded",
-        )
-        merge_retry_repo.mark_abandoned(
-            db, view.id, reason="max_attempts_exceeded", expected_claim_token=tok,
-        )
-        counts["abandoned"] += 1
-        return None
+    exhausted = view.attempts_count >= view.max_attempts
 
     # ── a. GitHub 토큰 조회 ────────────────────────────────────────
     token = _resolve_github_token(db, view.repo_full_name)
-    if token is None:
+    if token is None and not exhausted:
         # 토큰 없음 — 30초 후 재시도 대기로 복귀 (위 a-0 cap 이 무한루프를 종결시킨다)
         # No token — release back to retry queue after 30s (the a-0 cap above bounds the loop)
         merge_retry_repo.release_claim(
@@ -374,7 +372,7 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
     # 사이클 149 Sprint 4 — 알림 사용자 언어 결정 (재시도 알림 텍스트 i18n)
     # Cycle 149 Sprint 4 — resolve user language for retry notification text i18n
     language = resolve_notification_language(db, config=cfg)
-    config_changed = not (cfg.auto_merge and view.score >= cfg.merge_threshold)
+    config_changed = not exhausted and not (cfg.auto_merge and view.score >= cfg.merge_threshold)
     if config_changed:
         # 설정이 변경되어 자동 머지 조건 미충족 → 포기 (알림은 호출자가 루프에서)
         # Config changed so auto-merge condition no longer met → abandon (the caller notifies)
@@ -389,8 +387,52 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
         )
     analysis = analysis_repo.find_by_id(db, view.analysis_id)
     result = analysis.result if analysis is not None and isinstance(analysis.result, dict) else {}
-    return _Preflight(view=view, claim_token=tok, token=token, cfg=cfg, language=language,
-                      config_changed=config_changed, base_ref=result.get("pr_base_ref"))
+    return _Preflight(view=view, claim_token=tok, token=token or "", cfg=cfg, language=language,
+                      config_changed=config_changed, exhausted=exhausted, base_ref=result.get("pr_base_ref"))
+
+
+async def _stop_exhausted(db: Session, pre: _Preflight, now: datetime, counts: dict[str, int]) -> None:
+    """횟수를 다 쓴 행을 끝내고 알린다 — 그사이 머지됐거나 닫힌 PR 은 그 결과대로 조용히 끝난다.
+    End an exhausted row and tell the operator; a PR that was merged or closed meanwhile ends as that, quietly."""
+    view = pre.view
+    pr_data = None
+    if pre.token:
+        try:
+            pr_data = await _get_pr_data(pre.token, view.repo_full_name, view.pr_number)
+        except HTTPX_SEND_ERRORS:
+            # 나이 상한까지 넘겼으면 답을 더 기다리지 않는다 — 기다리면 이 행은 영영 끝나지 않는다
+            # Past the maximum age, stop waiting for an answer; otherwise this row would never end
+            if not is_expired(view, now=now, max_age_hours=settings.merge_retry_max_age_hours):
+                raise
+    if pr_data is not None and await run_blocking(_settle_before_merge, db, pre, pr_data, now, counts):
+        return
+    if not await run_blocking(_record_exhausted, db, pre):
+        return
+    counts["abandoned"] += 1
+    tag = merge_reasons.MAX_ATTEMPTS_EXCEEDED
+    reason = f"{tag}: {view.last_failure_reason}" if view.last_failure_reason else tag
+    await _notify_merge_terminal(view, pre.cfg, reason, tag, language=pre.language)
+    if pre.cfg.auto_merge_issue_on_failure and pre.token:
+        await _create_failure_issue_safe(pre.token, view, pre.cfg, reason, tag, language=pre.language)
+
+
+def _record_exhausted(db: Session, pre: _Preflight) -> bool:
+    """횟수 소진 기록 — 워커 스레드에서. 그사이 취소 · 재클레임된 행이면 False(알리지 않는다).
+    Record an exhausted row (worker thread); False when it was cancelled or reclaimed, so nothing is sent."""
+    view = pre.view
+    if not merge_retry_repo.holds_claim(db, view.id, pre.claim_token):
+        return False
+    # 🔴 종결 전 MergeAttempt 미러링 — merge_retry_queue 7일 GC(#1075) 후에도 최종 결과 이력 보존.
+    # threshold 는 enqueue 스냅샷 — 이 경로는 머지 조건을 보지 않는 순수 재시도 소진이다.
+    # Mirror to MergeAttempt before the terminal GC so the outcome survives the 7-day sweep (#1075).
+    log_merge_attempt(
+        db, analysis_id=view.analysis_id, repo_name=view.repo_full_name,
+        pr_number=view.pr_number, score=view.score,
+        threshold=view.threshold_at_enqueue, success=False, reason=merge_reasons.MAX_ATTEMPTS_EXCEEDED,
+    )
+    return merge_retry_repo.mark_abandoned(
+        db, view.id, reason=merge_reasons.MAX_ATTEMPTS_EXCEEDED, expected_claim_token=pre.claim_token,
+    )
 
 
 def _settle_before_merge(
@@ -440,6 +482,9 @@ def _settle_before_merge(
     # head key may be present-but-None — normalize with `or {}` (PR #124 pattern)
     head_sha = (pr_data.get("head") or {}).get("sha", "")
     drift = merge_reasons.SHA_DRIFT if head_sha and head_sha != view.commit_sha else None
+    # 머지 없이 닫힌 PR — 닫은 사람이 결과를 안다, 알리지 않는다 / closed without a merge: whoever closed it knows
+    if pr_data.get("state") == "closed":
+        drift = merge_reasons.PR_CLOSED
     # 대상 브랜치도 같은 까닭으로 견준다 — 웹훅의 취소를 지나쳐 이미 집어 든 행이 여기 온다.
     # The base is bound likewise: a row claimed before the webhook's cancel still ends here.
     if drift is None and pre.base_ref and (pr_data.get("base") or {}).get("ref") != pre.base_ref:
@@ -582,8 +627,8 @@ def _resolve_github_token(db: Session, repo_full_name: str) -> str | None:
 async def _get_pr_data(
     token: str, repo_full_name: str, pr_number: int
 ) -> dict | None:
-    """PR 전체 데이터를 조회한다. 실패 시 None 반환.
-    Fetch full PR data. Returns None on failure.
+    """PR 전체 데이터를 조회한다 — 거절이면 None, GitHub 이 답하지 않았으면 예외를 그대로 낸다.
+    Fetch full PR data: None when GitHub refuses; the error propagates when GitHub did not answer.
     """
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}"
     try:
@@ -591,7 +636,9 @@ async def _get_pr_data(
         r = await client.get(url, headers=github_api_headers(token))
         r.raise_for_status()
         return r.json()
-    except HTTPX_SEND_ERRORS:
+    except HTTPX_SEND_ERRORS as exc:
+        if is_unanswered(exc):
+            raise
         return None
 
 

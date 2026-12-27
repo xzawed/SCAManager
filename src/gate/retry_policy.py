@@ -8,7 +8,8 @@ import random
 from datetime import datetime, timedelta
 
 from src.gate.merge_reasons import (
-    BASE_UNREADABLE, BRANCH_PROTECTION_BLOCKED, UNKNOWN_STATE_TIMEOUT, UNSTABLE_CI, is_retriable_tag,
+    BASE_UNREADABLE, BRANCH_PROTECTION_BLOCKED, GITHUB_UNANSWERED, UNKNOWN_STATE_TIMEOUT, UNSTABLE_CI,
+    is_retriable_tag,
 )
 from src.shared.time_utils import to_naive_utc
 
@@ -54,9 +55,9 @@ def should_retry(reason_tag: str, ci_status: str) -> bool:
     if not is_retriable_tag(reason_tag):
         return False
 
-    if reason_tag == BASE_UNREADABLE:
-        # 머지를 시도하지도 못했다 — CI 가 실패로 끝난 때만 그만둔다
-        # The merge was never attempted; give up only when CI has actually failed
+    if reason_tag in (BASE_UNREADABLE, GITHUB_UNANSWERED):
+        # 머지가 되는지 GitHub 의 답을 듣지 못했다 — CI 가 실패로 끝난 때만 그만둔다
+        # GitHub never said whether the PR can merge; give up only when CI has actually failed
         return ci_status != "failed"
 
     if reason_tag == UNSTABLE_CI:

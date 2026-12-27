@@ -10,7 +10,7 @@ from src.gate import merge_reasons
 from src.github_client.helpers import github_api_headers
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, is_unanswered
 
 logger = logging.getLogger(__name__)
 
@@ -232,8 +232,23 @@ def _interpret_merge_error(exc: httpx.HTTPStatusError) -> str:
         gh_msg = exc.response.json().get("message", "")
     except (ValueError, AttributeError):
         pass
+    if is_unanswered(exc):
+        return f"{merge_reasons.GITHUB_UNANSWERED}: HTTP {exc.response.status_code} {gh_msg}".rstrip()
     reason_tag = merge_reasons.http_status_to_reason(exc.response.status_code)
     return f"{reason_tag}: {gh_msg or str(exc)}"
+
+
+async def _went_through(github_token: str, repo_full_name: str, pr_number: int) -> bool:
+    """답을 못 받은 머지 요청이 실제로는 됐는가 — PR 을 다시 읽는다. 읽지 못하면 False(재시도가 다시 본다).
+    Did an unanswered merge request succeed after all? Re-read the PR; False when unreadable, so a retry looks again."""
+    try:
+        r = await get_http_client().get(
+            f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}", headers=github_api_headers(github_token),
+        )
+        r.raise_for_status()
+        return r.json().get("merged") is True
+    except (*HTTPX_SEND_ERRORS, ValueError):
+        return False
 
 
 async def merge_pr(  # pylint: disable=too-many-locals
@@ -256,6 +271,9 @@ async def merge_pr(  # pylint: disable=too-many-locals
         (False, reason, head_sha) on failure.
         head_sha 는 mergeable_state 조회 시점의 PR HEAD SHA.
         head_sha is the PR HEAD SHA observed during mergeable_state check.
+
+    답을 못 받은 머지 요청은 PR 을 다시 읽고 정한다 — 이미 머지됐으면 성공이다.
+    A merge request that got no answer is settled by re-reading the PR; an already merged PR is a success.
     """
     # mergeable_state 사전 확인 + unknown 재시도 (Phase F QW2: settings 로 파라미터 외부화)
     # mergeable_state pre-check + unknown retry (Phase F QW2: settings-externalised params)
@@ -263,11 +281,14 @@ async def merge_pr(  # pylint: disable=too-many-locals
     retry_delay = max(0.0, settings.merge_unknown_retry_delay)
     state = "unknown"
     head_sha = ""
+    unanswered = False
     for attempt in range(retry_limit):
         try:
+            unanswered = False
             state, head_sha = await get_pr_mergeable_state(github_token, repo_full_name, pr_number)
         except HTTPX_SEND_ERRORS as exc:
             logger.warning("mergeable_state 조회 실패 (pr=%d): %s", pr_number, exc)
+            unanswered = is_unanswered(exc)
             state = "unknown"
             head_sha = ""
         if state != "unknown":
@@ -283,7 +304,8 @@ async def merge_pr(  # pylint: disable=too-many-locals
         reason_tag = merge_reasons.mergeable_state_to_reason(state)
         return (False, reason_tag, head_sha)
     if state == "unknown":
-        return (False, merge_reasons.UNKNOWN_STATE_TIMEOUT, head_sha)
+        reason = merge_reasons.GITHUB_UNANSWERED if unanswered else merge_reasons.UNKNOWN_STATE_TIMEOUT
+        return (False, reason, head_sha)
 
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/merge"
     try:
@@ -306,11 +328,14 @@ async def merge_pr(  # pylint: disable=too-many-locals
             "PR Merge 실패 (repo=%s, pr=%d): HTTP %d — %s",
             repo_full_name, pr_number, exc.response.status_code, reason,
         )
-        return (False, reason, head_sha)
+        unanswered = is_unanswered(exc)
     except HTTPX_SEND_ERRORS as exc:
-        reason = f"{merge_reasons.NETWORK_ERROR}: {exc}"
+        unanswered = is_unanswered(exc)
+        reason = f"{merge_reasons.GITHUB_UNANSWERED if unanswered else merge_reasons.NETWORK_ERROR}: {exc}"
         logger.warning(
             "PR Merge 실패 (repo=%s, pr=%d): %s",
             sanitize_for_log(repo_full_name), pr_number, sanitize_for_log(reason),
         )
-        return (False, reason, head_sha)
+    if unanswered and await _went_through(github_token, repo_full_name, pr_number):
+        return (True, None, head_sha)
+    return (False, reason, head_sha)

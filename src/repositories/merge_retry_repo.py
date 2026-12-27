@@ -381,6 +381,7 @@ def release_claim(
     last_failure_reason: str | None = None,
     last_detail_message: str | None = None,
     expected_claim_token: str | None = None,
+    refund_attempt: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """클레임 해제 — pending 재시도 대기 상태로 복귀.
@@ -390,6 +391,7 @@ def release_claim(
     Sets claimed_at=None, claim_token=None, updates next_retry_at.
     행 없으면 False, 있으면 True 반환.
     Returns False if row not found, True if found.
+    refund_attempt: 클레임 때 미리 센 시도를 되돌린다 / gives back the attempt counted at claim time.
 
     🔴 소유권 CAS (종합감사 P1-5): expected_claim_token 전달 시 그 토큰 소유 행만 write-back.
     batch 가 stale 임계(300s)를 넘겨 다른 워커가 재클레임하면 claim_token 이 바뀌므로 0행 매치
@@ -410,6 +412,8 @@ def release_claim(
     row.claimed_at = None
     row.claim_token = None
     row.next_retry_at = next_retry_at
+    if refund_attempt:
+        row.attempts_count = max(0, row.attempts_count - 1)
     if last_failure_reason is not None:
         row.last_failure_reason = last_failure_reason
     if last_detail_message is not None:

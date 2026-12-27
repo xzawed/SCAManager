@@ -28,6 +28,7 @@ CONFLICT_SHA_CHANGED = "conflict_sha_changed"  # HTTP 409
 # --- 네트워크 / 기타 --------------------------------------------------------
 # --- Network / other --------------------------------------------------------
 NETWORK_ERROR = "network_error"           # HTTPX_SEND_ERRORS (전송 오류, non-status)
+GITHUB_UNANSWERED = "github_unanswered"   # 연결 실패 · 시간 초과 · 5xx · 429 / no answer, unlike a refusal
 UNKNOWN = "unknown"                       # 분류 불가
 
 # --- 2nd-LLM 머지 검증자 (cross-vendor 거버넌스 가드) ---------------------
@@ -43,6 +44,10 @@ VERIFIER_ERROR = "verifier_error"
 # --- Phase 12 retry queue specific tags -------------------------------------
 # 재시도 대기 중 (첫 번째 지연 항목) / Waiting for retry (initial deferral entry)
 DEFERRED = "deferred"
+# 재시도 횟수를 다 썼다 / the retry attempts are used up
+MAX_ATTEMPTS_EXCEEDED = "max_attempts_exceeded"
+# 머지 없이 닫힌 PR / the PR was closed without a merge
+PR_CLOSED = "pr_closed"
 # 이미 병합됨 (중복 감지) / Already merged (duplicate detection)
 ALREADY_MERGED = "already_merged"
 # force-push 로 커밋 SHA 변경됨 / Commit SHA changed due to force-push
@@ -82,7 +87,7 @@ CONFIG_CHANGED = "config_changed"
 # `blocked` conflates "required checks still running" with "rule cannot be satisfied".
 # Treat it as waitable here; `should_retry` confirms only while CI is actually running.
 _RETRIABLE_TAGS: frozenset[str] = frozenset(
-    {UNSTABLE_CI, UNKNOWN_STATE_TIMEOUT, BRANCH_PROTECTION_BLOCKED, BASE_UNREADABLE}
+    {UNSTABLE_CI, UNKNOWN_STATE_TIMEOUT, BRANCH_PROTECTION_BLOCKED, BASE_UNREADABLE, GITHUB_UNANSWERED}
 )
 
 

@@ -47,6 +47,14 @@ HTTPX_SEND_ERRORS = (
     httpx.CookieConflict,
 )
 
+
+def is_unanswered(exc: BaseException) -> bool:
+    """상대가 답하지 않은 오류인가 — 연결 · 시간 초과 · 5xx · 429. 거절(그 밖의 4xx)과 잘못된 주소는 아니다.
+    Did the other side fail to answer? Connection errors, timeouts, 5xx and 429; a refusal or a bad URL is not."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.RequestError)
+
 # Phase 2 — 명시적 connection pool 한도 (httpx 기본값 100/20 보다 여유)
 # Phase 2 — explicit connection-pool limits (more headroom than httpx default 100/20)
 # 폭주 시나리오 (monorepo check_suite 50개 동시 + 알림 6채널 fan-out + retry queue):
