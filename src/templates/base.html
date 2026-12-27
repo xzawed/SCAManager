@@ -1448,11 +1448,15 @@
         box.querySelector('.alert__msg').textContent = box.dataset['i18n' + kind + 'Desc'].replace('__STATUS__', status);
         box.classList.remove('hidden');
       }
+      function hide() {
+        var box = document.getElementById('stayNotice');
+        if (box) box.classList.add('hidden');
+      }
       document._stayNoticeHandlers = {
-        'htmx:beforeSend': function (e) {
-          var box = document.getElementById('stayNotice');
-          if (box && e.detail && e.detail.boosted) box.classList.add('hidden');
-        },
+        'htmx:beforeSend': function (e) { if (e.detail && e.detail.boosted) hide(); },
+        // 떠나는 화면의 사본에 남기지 않는다 — «뒤로» · «앞으로» 로 돌아왔을 때 끝난 실패의 안내가 다시 떴다.
+        // Keep it out of the history copy, or an old failure reappears on Back/Forward.
+        'htmx:beforeHistorySave': hide,
         'htmx:responseError': function (e) { show(e, 'Response'); },
         'htmx:sendError': function (e) { show(e, 'Connection'); }
       };

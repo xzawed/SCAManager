@@ -85,6 +85,29 @@ def test_the_notice_can_be_dismissed_and_goes_away_when_retrying(seeded_page, ba
     assert len(held) == 1, "전제 — 다시 보낸 요청이 응답을 기다린다"
 
 
+def test_going_back_and_forward_does_not_bring_an_old_notice_back(seeded_page, base_url):
+    """🔴 끝난 실패의 안내는 «뒤로» · «앞으로» 로 되살아나지 않는다 — htmx 가 떠나는 화면의 사본을 저장한다."""
+    page = seeded_page
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    link = page.locator("nav a[href='/dashboard']").first
+    link.click()
+    page.wait_for_url("**/dashboard*")
+    page.wait_for_load_state("networkidle")
+    page.route(f"{base_url}/", lambda r: r.abort())
+    page.locator("nav a.nav-logo").click()
+    page.wait_for_selector(_NOTICE, state="visible")
+    page.unroute(f"{base_url}/")
+    page.go_back()
+    page.wait_for_url(f"{base_url}/")
+    page.wait_for_timeout(500)
+    assert not page.locator(_NOTICE).is_visible(), "떠난 화면의 안내가 앞 화면에 남았다"
+    page.go_forward()
+    page.wait_for_url("**/dashboard*")
+    page.wait_for_timeout(500)
+    assert not page.locator(_NOTICE).is_visible(), "새로 실패한 요청이 없는데 안내가 다시 떴다"
+
+
 def test_a_link_to_a_failing_page_opens_the_server_error_page(seeded_page, base_url):
     """링크가 500 을 받으면 메뉴 있는 오류 화면으로 간다 — 글자 한 줄이 아니다. 서버를 진짜로 실패시킨다."""
     page = seeded_page
