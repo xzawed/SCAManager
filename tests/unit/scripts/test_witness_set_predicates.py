@@ -769,6 +769,7 @@ def test_an_empty_value_the_check_knows_is_not_outside():
     (r"[|]{2}|x|y", ["||"], "|"),
     (r"\.py|\.js|\.ts", ["a.py"], "apy"),
     (r"\d+|x|y", ["12"], "ab"),
+    (r"\s\+|x|y", [" +"], r"\s+"),
 ])
 def test_a_value_the_regex_matches_is_not_outside(tmp_path, pattern, known, unknown):
     """🔴 정규식이 실제로 잡는 값은 «바깥» 이 아니다 — 가지를 원문 그대로 견주면 이스케이프가 든 가지가 제 값을 못 알아봤다."""

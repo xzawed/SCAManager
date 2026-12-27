@@ -250,7 +250,8 @@ def _regex_evidence(pattern: str, branches: list[str]) -> frozenset:
        맞을 때만 쓴다 — 그때는 `search` · `match` · `fullmatch` 어느 것으로 불러도 알아보는 값이다.
     Unescaped branches, plus the pattern itself, which counts only on a full match (true for every call style).
     """
-    literal = {re.sub(r"\\(\W)", r"\1", b) for b in branches}
+    # `\s\+` 처럼 다른 기호가 남는 가지는 글자가 아니라서 풀지 않는다 / a branch with other escapes is not a literal
+    literal = {b if "\\" in re.sub(r"\\\W", "", b) else re.sub(r"\\(\W)", r"\1", b) for b in branches}
     try:
         return frozenset(literal | {re.compile(pattern)})
     except re.error:
