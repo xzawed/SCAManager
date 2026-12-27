@@ -139,3 +139,61 @@ def test_a_pr_whose_final_head_moved_past_the_recorded_tip_is_not_mapped(squashe
     out = rs.compute(fetched=True)
     assert out["scan_from_kind"] == "boundary", out
     assert "report-head-not-on-main" in out["unmeasured"], out["unmeasured"]
+
+
+def _gap_repo(tmp_path, monkeypatch, *, other="fix: other (#105)", squash_subject="feat: x (#101)", stacked=False):
+    """브랜치가 갈라진 뒤 squash 전에 다른 PR(#105)이 main 에 들어온 저장소 — `(기점, compute 결과)`.
+
+    feat : c0 → (stacked 면 #150 의 머지 커밋) → B(리포트가 적은 head)
+    main : c0 → #105 → S(#101, B 의 squash) → R 리포트(#102) → #103
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run(repo, "init", "-q", "-b", "main")
+    _run(repo, "config", "user.email", "t@example.com")
+    _run(repo, "config", "user.name", "t")
+    _run(repo, "config", "commit.gpgsign", "false")
+    fork = _commit(repo, "chore: init (#100)")
+    _run(repo, "checkout", "-q", "-b", "feat")
+    merged = {150: _commit(repo, "fix: y (#150)", "y.txt", "y\n")} if stacked else {}
+    tip = _commit(repo, "wip: x", "x.txt", "x\n")
+    _run(repo, "checkout", "-q", "main")
+    merged[105] = _commit(repo, other)
+    merged[101] = _commit(repo, squash_subject, "x.txt", "x\n")
+    merged[102] = _commit(
+        repo, "docs: 회고 리포트 (#102)", "docs/reports/2026-01-01-retrospective.md", f"| head | `{tip[:8]}` |\n")
+    merged[103] = _commit(repo, "fix: a (#103)")
+    _run(repo, "update-ref", "refs/remotes/origin/main", "main")
+    monkeypatch.setattr(rs, "_ROOT", repo)
+    monkeypatch.setattr(rs, "_REPORTS", repo / "docs" / "reports")
+    by_tip = _gh_maps_tip_to(merged[101], tip)
+
+    def fake(args):
+        if args[:4] == ["pr", "list", "--state", "merged"]:
+            return [{"number": n, "mergedAt": "2099-01-01T00:00:00Z", "mergeCommit": {"oid": oid}, "body": ""}
+                    for n, oid in merged.items()]
+        return by_tip(args)
+
+    monkeypatch.setattr(rs, "_gh_json", fake)
+    return fork, rs.compute(fetched=True)
+
+
+def test_a_pr_merged_between_the_fork_and_the_squash_is_not_dropped(tmp_path, monkeypatch):
+    """🔴 브랜치가 갈라진 뒤 squash 전에 main 에 들어온 PR 은 직전 회고가 본 트리에 없다 — 이 창에 들어와야 한다."""
+    fork, out = _gap_repo(tmp_path, monkeypatch)
+    assert out["prs"] == [102, 103, 105], out["prs"]
+    assert out["gh_only"] == [], out["gh_only"]
+    assert out["scan_from"] == fork[:8] and out["scan_from_kind"] == "report-head-fork-point", out
+    assert 101 not in out["records_expired_prs"] + out["records_missing_prs"], out
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"squash_subject": "feat: x"},  # 회고 자신의 squash 제목에 번호가 없다 / the retro's own squash has no suffix
+    {"stacked": True},              # 회고 브랜치에만 머지된 PR / a PR merged only into the retro's branch
+    {"other": "fix: other"},        # 사이에 들어온 PR 의 제목에 번호가 없다 / the gap PR has no suffix
+])
+def test_the_fork_window_counts_only_what_the_previous_retro_did_not_read(tmp_path, monkeypatch, kwargs):
+    """기점을 갈라진 지점으로 당겨도 직전 회고가 본 PR(#101 · #150)은 다시 들어오지 않고 #105 는 빠지지 않는다."""
+    _, out = _gap_repo(tmp_path, monkeypatch, **kwargs)
+    assert out["prs"] == [102, 103, 105], out
+    assert not {101, 150} & set(out["records_expired_prs"] + out["records_missing_prs"]), out

@@ -90,6 +90,37 @@ def test_hook_with_a_dead_interpreter_is_not_healthy(tmp_path):
     assert mod.hook_is_precommit(hooks) is False
 
 
+def _posix_hook(hooks: Path, assignment: str) -> Path:
+    """리눅스 · 맥에서 생성되는 꼴 — 특수문자 없는 경로는 따옴표가 없고, 끝에 PATH 폴백이 있다(4.6.1 틀)."""
+    body = _generated_hook("pre-commit").splitlines()
+    body[4] = assignment
+    body[-1:] = ["elif command -v pre-commit > /dev/null; then", '    exec pre-commit "${ARGS[@]}"', "fi"]
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit").write_text(NL.join(body) + NL, encoding="utf-8")
+    return hooks
+
+
+def test_an_unquoted_dead_interpreter_is_not_healthy(tmp_path, monkeypatch):
+    """🔴 `shlex.quote` 는 평범한 경로에 따옴표를 붙이지 않는다 — 그 꼴의 죽은 경로도 잡는다."""
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    hooks = _posix_hook(tmp_path / "hooks", "INSTALL_PYTHON=/home/u/gone/bin/python3")
+    assert mod.hook_is_precommit(hooks) is False
+
+
+def test_a_dead_interpreter_with_pre_commit_on_path_is_healthy(tmp_path, monkeypatch):
+    """🔴 훅은 경로가 죽으면 PATH 의 pre-commit 으로 실행된다 — 도는 훅을 «실행되지 않습니다» 라고 하지 않는다."""
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/pre-commit" if name == "pre-commit" else None)
+    hooks = _posix_hook(tmp_path / "hooks", "INSTALL_PYTHON='/home/u/gone dir/python3'")
+    assert mod.hook_is_precommit(hooks) is True
+
+
+def test_a_hook_without_the_path_fallback_stays_dead(tmp_path, monkeypatch):
+    """대조군 — 폴백 줄이 없는 훅은 PATH 에 pre-commit 이 있어도 죽은 훅이다."""
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/pre-commit")
+    hooks = _install(tmp_path / "hooks", "pre-commit", interpreter="/home/u/gone/python3")
+    assert mod.hook_is_precommit(hooks) is False
+
+
 def test_hook_declaring_another_type_is_not_counted(tmp_path):
     """파일명만 바꿔 놓은 훅을 인정하지 않는다 — 선언된 `--hook-type` 으로 판정한다."""
     hooks = tmp_path / "hooks"
