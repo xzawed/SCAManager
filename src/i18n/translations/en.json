@@ -763,6 +763,8 @@
       "unprocessable": "Merge conditions were not satisfied (422) — check all of the PR's checks and protection rules.",
       "conflict_sha_changed": "The head SHA changed (409) — if another push went first, it will retry automatically on the next push.",
       "network_error": "GitHub API network error — this may be temporary. Try merging directly on the PR page.",
+      "github_unanswered": "GitHub did not answer in time, so the merge was not completed or its result could not be confirmed — check the PR page and, if it is still open, merge it yourself.",
+      "max_attempts_exceeded": "Stopped after using up the allowed retries without merging — check the remaining conditions on the PR page and merge it yourself.",
       "auto_merge_disabled_in_repo_settings": "The repo Settings → General → 'Allow auto-merge' toggle is OFF. Enable it in the GitHub repo settings and native auto-merge will work from the next PR.",
       "enable_permission_denied": "The GitHub token lacks GraphQL `enablePullRequestAutoMerge` permission. Check the `repo` scope on the OAuth user token or the GitHub App `pull_requests: write` permission.",
       "force_pushed": "The PR head SHA differs from when it was enabled, so a force-push was detected. When the new SHA arrives, re-analysis and retry run automatically (no user action needed).",

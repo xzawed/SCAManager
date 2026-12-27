@@ -36,6 +36,7 @@ def _row(**over):
         analysis_id=11, repo_full_name="owner/repo", pr_number=3,
         score=90, threshold_at_enqueue=75, commit_sha="abc123",
         notify_chat_id=None, status="pending", created_at=_NOW.replace(tzinfo=None),
+        last_failure_reason=None,
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -57,8 +58,14 @@ async def test_process_single_retry_threads_token_on_abandon():
     """
     row = _row(claim_token="TOK-XYZ", attempts_count=30, max_attempts=30)
     counts = _counts()
+    cfg = SimpleNamespace(auto_merge=True, merge_threshold=70,
+                          notify_chat_id=None, auto_merge_issue_on_failure=False)
     with patch.object(svc, "merge_retry_repo") as repo, \
-         patch.object(svc, "log_merge_attempt"):
+         patch.object(svc, "log_merge_attempt"), \
+         patch.object(svc, "_resolve_github_token", return_value=None), \
+         patch.object(svc, "get_repo_config", return_value=cfg), \
+         patch.object(svc, "resolve_notification_language", return_value="ko"), \
+         patch.object(svc, "_notify_merge_terminal", new=AsyncMock()):
         await svc._process_single_retry(MagicMock(), row, _NOW, counts)
 
     repo.mark_abandoned.assert_called_once()

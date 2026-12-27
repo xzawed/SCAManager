@@ -247,9 +247,9 @@ class TestProcessPendingRetries:
         """
         row = _seed_queue_row(db_session, attempts_count=30)  # == max_attempts=30
 
-        with patch(
-            "src.services.merge_retry_service._resolve_github_token",
-            return_value=None,
+        with (
+            patch("src.services.merge_retry_service._resolve_github_token", return_value=None),
+            patch("src.services.merge_retry_service._notify_merge_terminal", new=AsyncMock()),
         ):
             result = await process_pending_retries(db_session, only_ids=[row.id])
 
@@ -704,6 +704,8 @@ class TestProcessPendingRetries:
         db_session.commit()
         with (
             patch("src.services.merge_retry_service._resolve_github_token", return_value="ghp"),
+            patch("src.services.merge_retry_service._get_pr_data", new=AsyncMock(return_value=_DEFAULT_PR_DATA)),
+            patch("src.services.merge_retry_service._notify_merge_terminal", new=AsyncMock()),
             patch("src.services.merge_retry_service.log_merge_attempt") as mock_log,
         ):
             await process_pending_retries(
@@ -975,9 +977,10 @@ class TestProcessPendingRetries:
         row.attempts_count = row.max_attempts
         db_session.commit()
 
-        with patch(
-            "src.services.merge_retry_service._resolve_github_token",
-            return_value="ghp_token",
+        with (
+            patch("src.services.merge_retry_service._resolve_github_token", return_value="ghp_token"),
+            patch("src.services.merge_retry_service._get_pr_data", new=AsyncMock(return_value=_DEFAULT_PR_DATA)),
+            patch("src.services.merge_retry_service._notify_merge_terminal", new=AsyncMock()),
         ):
             result = await process_pending_retries(
                 db_session,

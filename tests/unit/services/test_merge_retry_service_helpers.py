@@ -173,21 +173,21 @@ async def test_get_pr_data_returns_json_on_success():
     assert result == {"merged": False, "head": {"sha": "x"}}
 
 
-async def test_get_pr_data_returns_none_on_httperror():
-    """HTTPError → None 반환 (예외 미전파)."""
+async def test_get_pr_data_propagates_when_github_does_not_answer():
+    """연결 오류는 전파한다 — 거절(None)과 섞이면 답 없는 동안에도 시도 횟수가 준다."""
     fake_client = MagicMock()
     fake_client.get = AsyncMock(side_effect=httpx.ConnectError("DNS"))
 
     with patch("src.services.merge_retry_service.get_http_client", return_value=fake_client):
-        result = await _get_pr_data("token", "owner/repo", 42)
-    assert result is None
+        with pytest.raises(httpx.ConnectError):
+            await _get_pr_data("token", "owner/repo", 42)
 
 
 async def test_get_pr_data_returns_none_on_4xx_status():
     """raise_for_status() 가 HTTPStatusError 던지면 None."""
     fake_response = MagicMock()
     fake_response.raise_for_status = MagicMock(
-        side_effect=httpx.HTTPStatusError("404", request=MagicMock(), response=MagicMock()),
+        side_effect=httpx.HTTPStatusError("404", request=MagicMock(), response=httpx.Response(404)),
     )
     fake_client = MagicMock()
     fake_client.get = AsyncMock(return_value=fake_response)

@@ -14,7 +14,7 @@ _LOCALES = ["ko", "en", "ja"]
 _TAGS = [
     "branch_protection_blocked", "dirty_conflict", "behind_base", "draft_pr", "unstable_ci",
     "unknown_state_timeout", "permission_denied", "not_mergeable", "unprocessable",
-    "conflict_sha_changed", "network_error", "auto_merge_disabled_in_repo_settings",
+    "conflict_sha_changed", "network_error", "github_unanswered", "max_attempts_exceeded", "auto_merge_disabled_in_repo_settings",
     "enable_permission_denied", "force_pushed", "enable_api_error", "default",
 ]
 

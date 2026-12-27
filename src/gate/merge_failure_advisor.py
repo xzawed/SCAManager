@@ -32,6 +32,8 @@ _KNOWN_TAGS: frozenset[str] = frozenset({
     merge_reasons.UNPROCESSABLE,
     merge_reasons.CONFLICT_SHA_CHANGED,
     merge_reasons.NETWORK_ERROR,
+    merge_reasons.GITHUB_UNANSWERED,
+    merge_reasons.MAX_ATTEMPTS_EXCEEDED,
     ENABLE_DISABLED_IN_REPO,
     ENABLE_PERMISSION_DENIED,
     ENABLE_FORCE_PUSHED,
