@@ -20,7 +20,8 @@ B8 floor(`check_guard_fail_open.py`)는 파일 단위다 — 파일 어디서든
 
 ## 면제
 
-정당하게 원문 글자 자체를 재는 단언은 그 줄에 `# fail-open-reviewed: <사유>` 주석(B8 과 같은 표지 · 주석 토큰만).
+정당하게 원문 글자 자체를 재는 단언은 그 줄에 `# raw-text-reviewed: <사유>` 주석(주석 토큰만). B8 의 표지와 다르다 —
+B8 은 그 표지가 하나만 있어도 파일 전체를 면제하므로, 같은 글자를 쓰면 한 줄의 면제가 B8 을 끈다.
 
 ## 🔴 한계 (못 보는 것)
 
@@ -44,7 +45,7 @@ import tokenize
 import warnings
 from pathlib import PurePosixPath, PureWindowsPath
 
-_ESCAPE = "# fail-open-reviewed:"
+_ESCAPE = "# raw-text-reviewed:"
 # 원문을 읽는 메서드 / methods that read raw file text
 _READS = frozenset({"read_text", "read_bytes"})
 # 원문을 그대로 두는 메서드 — 결과도 원문이다 / methods whose result is still raw text
@@ -284,10 +285,24 @@ def _git(*args: str) -> str:
     return result.stdout or ""
 
 
-def _added_lines(base: str, head: str, path: str) -> set[int]:
+def _changed_tests(base: str, head: str) -> dict[str, list[str]]:
+    """바뀐 시험 파일 → diff 에 줄 경로. 이름을 바꾼 파일은 옛 경로도 준다 — 새 경로만 주면 git 이 짝을 못 찾아
+    손대지 않은 줄까지 모두 새 줄로 낸다. `.py` 가 아니던 파일은 잰 적이 없으므로 새 경로만 준다.
+    Changed test file -> the paths to diff; a renamed file needs its old path too, or every line looks new.
+    A file that was not `.py` before was never judged, so only its new path is given."""
+    changed: dict[str, list[str]] = {}
+    names = _git("diff", "--name-status", "-M", "--diff-filter=ACMR", f"{base}...{head}", "--", "tests", "e2e")
+    for line in names.splitlines():
+        paths = line.split("\t")[1:]
+        if paths[-1].endswith(".py"):
+            changed[paths[-1]] = paths if paths[0].endswith(".py") else paths[-1:]
+    return changed
+
+
+def _added_lines(base: str, head: str, paths: list[str]) -> set[int]:
     """그 파일에서 이 PR(병합 기점 → head)이 더하거나 고친 줄."""
     added: set[int] = set()
-    for line in _git("diff", "-U0", f"{base}...{head}", "--", path).splitlines():
+    for line in _git("diff", "-U0", "-M", f"{base}...{head}", "--", *paths).splitlines():
         m = _HUNK.match(line)
         if m:
             start, count = int(m.group(1)), int(m.group(2) or 1)
@@ -299,15 +314,14 @@ def main(argv: list[str]) -> int:
     _make_stdout_safe()
     base = argv[1] if len(argv) > 1 else "origin/main"
     head = argv[2] if len(argv) > 2 else "HEAD"
-    names = _git("diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}", "--", "tests", "e2e")
-    paths = [p for p in names.splitlines() if p.endswith(".py")]
+    paths = _changed_tests(base, head)
     if not paths:
         print("✅ 바뀐 시험 파일 없음 — 잴 것이 없다")
         return 0
     found: list[tuple[str, int, str]] = []
     broken: list[str] = []
-    for path in paths:
-        added = _added_lines(base, head, path)
+    for path, diffed in paths.items():
+        added = _added_lines(base, head, diffed)
         if not added:
             continue
         try:
@@ -324,7 +338,7 @@ def main(argv: list[str]) -> int:
         for path, line, text in found:
             print(f"   - {path}:{line}  {text}")
         print("해결: 구조를 읽고 판정한다 — 템플릿 · JS 는 tests/unit/ui/_code_view.py, CSS 는 주석을 지운 본문,")
-        print("   그 밖은 ast · 파서. 정당하게 원문 글자 자체를 재면 그 줄에 `# fail-open-reviewed: <사유>`.")
+        print("   그 밖은 ast · 파서. 정당하게 원문 글자 자체를 재면 그 줄에 `# raw-text-reviewed: <사유>`.")
         return 1
     print(f"✅ 이 PR 이 쓴 «원문 글자 포함» 단언 없음 — 바뀐 시험 파일 {len(paths)}개")
     return 0

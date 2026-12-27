@@ -243,6 +243,23 @@ def _alternation_branches(pattern: str) -> list[str]:
     return [b for b in branches if b]
 
 
+def _regex_evidence(pattern: str, branches: list[str]) -> frozenset:
+    """정규식의 증거 — 이스케이프를 푼 가지 글자(`a\\|b` → `a|b`)와 패턴 자신.
+
+    🔴 가지를 원문 그대로 부분 문자열로 견주면 정규식이 실제로 잡는 값이 «바깥» 으로 세진다. 패턴은 값 전체가
+       맞을 때만 쓴다 — 그때는 `search` · `match` · `fullmatch` 어느 것으로 불러도 알아보는 값이다.
+    Unescaped branches, plus the pattern itself, which counts only on a full match (true for every call style).
+    """
+    # `\s\+` · `x+\)` 처럼 정규식 기호가 남는 가지는 글자가 아니라서 풀지 않는다
+    # A branch that still holds regex operators is not a literal, so it stays as written.
+    plain = re.compile(r"(?:[^\\.^$*+?{}\[\]()|]|\\\W)*")
+    literal = {re.sub(r"\\(\W)", r"\1", b) if plain.fullmatch(b) else b for b in branches}
+    try:
+        return frozenset(literal | {re.compile(pattern)})
+    except re.error:
+        return frozenset(literal)
+
+
 def _call_hits(node: ast.Call) -> list[Hit]:
     """호출 형태의 증거집합 — `isinstance` 타입 열거 · 접두/접미 튜플 · 정규식 교대."""
     out: list[Hit] = []
@@ -265,7 +282,7 @@ def _call_hits(node: ast.Call) -> list[Hit]:
                 if isinstance(a, ast.Constant) and isinstance(a.value, str):
                     branches = _alternation_branches(a.value)
                     if len(branches) >= MIN_INLINE_SIZE:
-                        out.append((node.lineno, "정규식 교대", len(branches), frozenset(branches)))
+                        out.append((node.lineno, "정규식 교대", len(branches), _regex_evidence(a.value, branches)))
     return out
 
 
@@ -365,16 +382,21 @@ def predicates_on_surface(rel: str, path: pathlib.Path) -> list[Hit]:
     return find_predicates(path, judgment_only=surface == "judgment")
 
 
-def outside_witness(values: list[str], *, needles: set[str]) -> list[str]:
+def _knows(needle: str | re.Pattern, value: str) -> bool:
+    """그 증거가 값을 알아보는가 — 빈 증거는 모든 값에 들어 있어 «바깥» 을 지우므로 빈 값만 알아본다(원장 R-2).
+    An empty needle is contained in every value, so it only knows the empty value."""
+    if isinstance(needle, re.Pattern):
+        return needle.fullmatch(value) is not None
+    return needle in value if needle else not value
+
+
+def outside_witness(values: list[str], *, needles: set) -> list[str]:
     """증거집합이 **알아보지 못하는** 값만 남긴다.
 
     🔴 이것이 요구의 본체다. `"e" in raw` 때 내 테스트는 `1e-400`·`0e0` 를 썼는데
     둘 다 검사가 잡는 값이라, 초록이 「부류를 덮었다」를 전혀 뜻하지 않았다.
     """
-    # 빈 needle 은 아무것도 가르지 못한다 — 빈 문자열은 모든 값에 들어 있어 «바깥» 을 통째로 지운다(원장 R-2).
-    # An empty needle separates nothing: it is contained in every value and would erase every outside value.
-    real = [n for n in needles if n]
-    return [v for v in values if not any(n in v for n in real)]
+    return [v for v in values if not any(_knows(n, v) for n in needles)]
 
 
 def _git(*args: str) -> str:
@@ -511,13 +533,18 @@ def _new_predicates(base: str) -> list[tuple[str, int, str, frozenset]]:
     return out
 
 
+def _shown(evidence) -> list[str]:
+    """사람에게 보일 증거 — 글자만. 정규식 객체는 글자와 함께 정렬할 수 없다 / strings only; patterns don't sort."""
+    return sorted(n for n in evidence if isinstance(n, str))
+
+
 def _report_missing(new, values, needles, outside) -> int:
     """왜 막혔는지 말한다 — 「무엇을 하라」까지 적지 않으면 사람이 가드를 끈다."""
     if values:
         print(f"🔴 이 PR 이 단 반례 코퍼스가 있지만 **검사가 알아보는 값뿐**이다 "
               f"(바깥 {len(outside)} < {MIN_OUTSIDE}):")
         print("   The corpus this PR added holds only values the check already recognises.")
-        print(f"   증거집합: {sorted(needles)[:8]}")
+        print(f"   증거집합: {_shown(needles)[:8]}")
         print(f"   코퍼스 값: {values[:8]}")
         print()
         print('   `"e" in raw` 때 내 테스트는 `1e-400`·`0e0` 를 썼다 — 둘 다 검사가')
@@ -527,7 +554,7 @@ def _report_missing(new, values, needles, outside) -> int:
     print("🔴 새 **유한 증거집합 술어**에 **이 PR 이 단** 외부 반례 코퍼스가 없다 — 이미 있던 코퍼스는 세지 않는다:")
     print("   New finite-witness-set predicate without a counterexample corpus added by this PR:")
     for path, line, kind, evidence in new:
-        shown = f" {sorted(evidence)[:5]}" if evidence else ""
+        shown = f" {_shown(evidence)[:5]}" if evidence else ""
         print(f"   - {path}:{line}  {kind}{shown}")
     print()
     print("해결 / Fix: 이 PR 의 테스트에 그 부류이면서 **검사가 못 알아보는** 값을")
@@ -593,7 +620,7 @@ def main() -> int:
     # 🔴 여기가 이 가드의 본체다. 표기가 있는지가 아니라, **검사가 못 알아보는 값을
     #    실제로 넣었는지**를 묻는다. 첫 판은 표기만 세서 주석 한 줄로 통과했다
     #    (Grok 01a043f2 Q1, 실측 exit 0) — 그것은 서류 절차이지 가드가 아니었다.
-    needles: set[str] = set()
+    needles: set = set()
     for _p, _l, _k, evidence in new:
         needles |= set(evidence)
     outside = outside_witness(values, needles=needles) if needles else values
