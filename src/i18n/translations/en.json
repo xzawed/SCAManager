@@ -713,11 +713,21 @@
     "hook_repo_not_found": "Repository not found",
     "repo_unclaimed": "This repository has no owner registered in SCAManager (it was created automatically from a webhook). To change its settings, register it via 'Add Repository' to claim ownership.",
     "stale_unclaimed_form": "That page was opened while the repository had no owner, so its notification fields were blank. Saving would have erased the stored values, so nothing was saved - the fields below show the current values; review them and save again.",
+    "stay": {
+      "response_title": "Your request could not be completed",
+      "response_desc": "The server answered with an error ({status}). Your last change may not have been saved, so please check it and try again.",
+      "connection_title": "Could not reach the server",
+      "connection_desc": "Check your internet connection and try again. Your last change may not have been saved.",
+      "close_aria": "Dismiss this message"
+    },
     "page": {
       "title_404": "Page not found",
       "desc_404": "The address may have changed, it may have been deleted, or this account cannot view it.",
       "title_403": "You don't have access to this page",
       "desc_403": "You may be signed in with another account, or access to this page is restricted.",
+      "title_5xx": "This page could not be loaded",
+      "desc_5xx": "Something went wrong on the server. Please try again in a moment.",
+      "retry": "Try again",
       "go_overview": "Go to overview",
       "go_dashboard": "Go to dashboard"
     }

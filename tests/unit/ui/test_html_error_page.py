@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.auth.session import CurrentUser, get_current_user, require_login
 from src.main import app
@@ -121,3 +122,61 @@ def test_non_get_requests_keep_the_default_response(client):
     """대조군 — 화면이 아닌 메서드(POST 등)의 오류는 오류 화면으로 바꾸지 않는다."""
     r = client.post("/no-such-page", headers=_BROWSER)
     assert not r.headers["content-type"].startswith("text/html"), r.headers["content-type"]
+
+
+# ── 서버 오류(5xx) / server errors ───────────────────────────────────────────
+
+
+@pytest.fixture
+def failing_client(client):
+    """개요 화면의 라우트가 처리되지 않은 예외를 낸다 — 응답까지 보려고 예외를 다시 올리지 않는다."""
+    with patch("src.ui.routes.overview.SessionLocal", side_effect=RuntimeError("비밀 상세")):
+        yield TestClient(app, raise_server_exceptions=False)
+
+
+def test_a_browser_gets_an_error_page_when_the_server_fails(failing_client):
+    """🔴 브라우저 화면 요청의 500 은 메뉴 있는 오류 화면이다 — `Internal Server Error` 한 줄이 아니다."""
+    r = failing_client.get("/", headers={**_BROWSER, "Accept-Language": "ko-KR"})
+    assert r.status_code == 500
+    assert r.headers["content-type"].startswith("text/html")
+    assert "<nav" in r.text and 'class="error-page' in r.text
+    assert "페이지를 불러오지 못했습니다" in r.text
+    assert "비밀 상세" not in r.text and "Traceback" not in r.text
+
+
+def test_the_server_error_page_keeps_the_security_headers(failing_client):
+    """처리되지 않은 예외의 응답은 보안 헤더 미들웨어 바깥에서 만들어진다 — 그래도 같은 헤더가 붙는다."""
+    normal = failing_client.get("/health").headers
+    failed = failing_client.get("/", headers=_BROWSER).headers
+    for name in ("content-security-policy", "x-frame-options", "x-content-type-options"):
+        assert failed.get(name) == normal[name], name
+
+
+@pytest.mark.parametrize("accept", ["*/*", "application/json"])
+def test_a_client_that_is_not_a_browser_keeps_the_plain_server_error(failing_client, accept):
+    r = failing_client.get("/", headers={"Accept": accept})
+    assert (r.status_code, r.text) == (500, "Internal Server Error")
+
+
+def test_the_server_error_page_does_not_touch_the_database(client):
+    """DB 장애로 난 오류일 수 있다 — 오류 화면은 사용자 조회를 다시 하지 않는다."""
+    with patch("src.ui.routes.overview.SessionLocal", side_effect=RuntimeError), \
+            patch("src.ui.error_page.get_current_user") as lookup:
+        r = TestClient(app, raise_server_exceptions=False).get("/", headers=_BROWSER)
+    assert r.status_code == 500 and 'class="error-page' in r.text
+    lookup.assert_not_called()
+
+
+def test_a_failure_while_drawing_the_error_page_falls_back_to_plain_text(failing_client):
+    with patch("src.ui.error_page.templates.TemplateResponse", side_effect=RuntimeError):
+        r = failing_client.get("/", headers=_BROWSER)
+    assert (r.status_code, r.text) == (500, "Internal Server Error")
+
+
+def test_a_deliberate_5xx_is_also_an_error_page_for_a_browser(client):
+    with patch("src.ui.routes.detail.SessionLocal", side_effect=StarletteHTTPException(503)):
+        page = client.get("/repos/o%2Fr", headers=_BROWSER)
+        api = client.get("/repos/o%2Fr")
+    assert page.status_code == api.status_code == 503
+    assert 'class="error-page' in page.text and ">503<" in page.text
+    assert api.headers["content-type"].startswith("application/json")

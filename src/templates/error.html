@@ -15,12 +15,18 @@
   {% if status_code == 403 %}
   <h1 class="error-page__title">{{ 'errors.page.title_403' | i18n_args(locale | default('ko')) }}</h1>
   <p class="error-page__desc">{{ 'errors.page.desc_403' | i18n_args(locale | default('ko')) }}</p>
+  {% elif status_code >= 500 %}
+  <h1 class="error-page__title">{{ 'errors.page.title_5xx' | i18n_args(locale | default('ko')) }}</h1>
+  <p class="error-page__desc">{{ 'errors.page.desc_5xx' | i18n_args(locale | default('ko')) }}</p>
   {% else %}
   <h1 class="error-page__title">{{ 'errors.page.title_404' | i18n_args(locale | default('ko')) }}</h1>
   <p class="error-page__desc">{{ 'errors.page.desc_404' | i18n_args(locale | default('ko')) }}</p>
   {% endif %}
   <div class="error-page__actions">
-    <a class="btn btn--primary" href="/">{{ 'errors.page.go_overview' | i18n_args(locale | default('ko')) }}</a>
+    {% if status_code >= 500 %}
+    <button type="button" class="btn btn--primary" onclick="location.reload()">{{ 'errors.page.retry' | i18n_args(locale | default('ko')) }}</button>
+    {% endif %}
+    <a class="btn {{ 'btn--ghost' if status_code >= 500 else 'btn--primary' }}" href="/">{{ 'errors.page.go_overview' | i18n_args(locale | default('ko')) }}</a>
     {% if current_user %}
     <a class="btn btn--ghost" href="/dashboard">{{ 'errors.page.go_dashboard' | i18n_args(locale | default('ko')) }}</a>
     {% endif %}

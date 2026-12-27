@@ -39,7 +39,7 @@ from src.api.admin import router as api_admin_router
 from src.api.issue_registration import router as issue_registration_router
 from src.ui.routes.admin import router as ui_admin_router
 from src.ui.router import router as ui_router
-from src.ui.error_page import html_aware_http_exception_handler
+from src.ui.error_page import html_aware_http_exception_handler, server_error_response
 from src.auth.github import router as auth_router
 
 # 🔴 import 시점 설정 — 이후 모든 모듈 logger 의 INFO 가 실제로 출력된다.
@@ -165,7 +165,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):  # pylint: disable=too-few-
     Adds security response headers to all responses."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        response = await call_next(request)
+        return self.apply(await call_next(request))
+
+    @staticmethod
+    def apply(response: Response) -> Response:
+        """응답 하나에 헤더를 붙인다 — 이 미들웨어 바깥에서 만드는 500 응답도 쓴다. / Also used for 500s built outside."""
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -374,9 +378,17 @@ app = FastAPI(
 # Register slowapi rate limiting — IP-based 60 req/min (DoS defense for API endpoints)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-# 브라우저 화면 요청의 404·403 은 오류 화면, 그 밖은 FastAPI 기본 JSON 그대로(src/ui/error_page.py).
-# Browser page requests get an error page for 404/403; everything else keeps FastAPI's default JSON.
+# 브라우저 화면 요청의 404·403·5xx 는 오류 화면, 그 밖은 기본 응답 그대로(src/ui/error_page.py).
+# Browser page requests get an error page for 404/403/5xx; everything else keeps the default response.
 app.add_exception_handler(StarletteHTTPException, html_aware_http_exception_handler)
+
+
+@app.exception_handler(Exception)
+def _unhandled_exception_response(request: Request, _exc: Exception) -> Response:
+    """처리되지 않은 예외 — 응답을 보낸 뒤 Starlette 가 예외를 다시 올려 로그에 남긴다. / Starlette re-raises after responding."""
+    return SecurityHeadersMiddleware.apply(server_error_response(request))
+
+
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(LimitBodySizeMiddleware)
 # Phase 3 postlude — RLS 운영 활성화 미들웨어. Starlette LIFO 미들웨어 스택:

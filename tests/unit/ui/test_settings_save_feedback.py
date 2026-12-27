@@ -21,13 +21,13 @@ def _read() -> str:
 
 
 def test_form_has_htmx_loading_attributes():
-    """#settingsForm 은 hx-indicator/hx-disabled-elt 로 저장 버튼을 로딩 대상 지정."""
-    # #settingsForm has hx-indicator/hx-disabled-elt pointing at the save button.
+    """#settingsForm 은 저장 막대를 진행 표시로, 저장 버튼을 잠금 대상으로 지정."""
+    # #settingsForm points hx-indicator at the save bar and hx-disabled-elt at the save button.
     html = _read()
     form = re.search(r'<form[^>]*id="settingsForm"[^>]*>', html)
     assert form, "settingsForm not found"
     tag = form.group(0)
-    assert 'hx-indicator="#saveBtn"' in tag, "hx-indicator missing on settingsForm"
+    assert 'hx-indicator=".save-bar"' in tag, "hx-indicator missing on settingsForm"
     assert 'hx-disabled-elt="#saveBtn"' in tag, "hx-disabled-elt missing on settingsForm"
 
 

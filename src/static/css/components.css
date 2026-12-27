@@ -654,6 +654,22 @@ button { font-family: inherit; }
 .alert__body { flex: 1; }
 .alert__title { font-weight: 600; color: var(--text-1); }
 .alert__msg { color: var(--text-2); font-size: var(--fs-xs); margin-top: 2px; }
+/* 이동 · 저장 실패 안내 — 어디까지 내려가 있든 보이게 nav 바로 아래에 고정한다.
+   Failed navigation or save: pinned below the nav so it shows at any scroll position. */
+.stay-notice {
+  position: fixed;
+  top: calc(var(--nav-h) + var(--space-3) + env(safe-area-inset-top, 0px));
+  left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+  max-width: 560px;
+  margin-inline: auto;
+  z-index: 98;
+  box-shadow: var(--shadow-md);
+}
+.stay-notice.hidden { display: none; }
+/* 화면마다 `.alert` 를 접거나 버튼을 넓혀도 닫기 버튼은 글 옆에 둔다. / Keep the close button beside the text on every page. */
+.stay-notice.alert { flex-wrap: nowrap; }
+.stay-notice.alert .btn { width: auto; flex-shrink: 0; }
 
 /* ==========================================================================
    CHART FRAME (the canvas-style window for SVG charts)

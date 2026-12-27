@@ -1,6 +1,6 @@
 ## 지형
 
-페이지 = `src/ui/routes/<도메인>.py` → `TemplateResponse(request, "<x>.html", {..., "locale": get_locale(request)})`. `src/ui/router.py` 에서 `/repos/{name}`(catch-all)은 마지막. `landing.html` 만 독립 head, 나머지는 `base.html` 상속. 브라우저 화면 요청의 404·403 은 `src/ui/error_page.py` 가 `error.html` 로 그린다(`/api/…`·`Accept: */*` 는 JSON).
+페이지 = `src/ui/routes/<도메인>.py` → `TemplateResponse(request, "<x>.html", {..., "locale": get_locale(request)})`. `src/ui/router.py` 에서 `/repos/{name}`(catch-all)은 마지막. `landing.html` 만 독립 head, 나머지는 `base.html` 상속. 브라우저 화면 요청의 404·403·5xx 는 `src/ui/error_page.py` 가 `error.html` 로 그린다(`/api/…`·`Accept: */*` 는 기본 응답). 화면이 그대로 남는 실패(폼 전송 · 연결 끊김)는 `src/templates/base.html::id="stayNotice"` 가 알린다.
 CSS 순서 = `src/templates/base.html::css/tokens.css">` 부터의 `<link>` 순서.
 
 ## 설정 토글을 추가한다

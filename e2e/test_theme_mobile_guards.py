@@ -2605,6 +2605,9 @@ _FILL_ISSUE_MODAL = """() => {
 _STATE_OPENERS = {
     "#themeDropdown": ("/dashboard", "() => document.getElementById('themeToggle').click()"),
     "#langDropdown": ("/dashboard", "() => document.getElementById('langToggle').click()"),
+    # 저장이 500 을 받았을 때 htmx 가 내는 이벤트로 연다 — 글은 base.html 의 처리기가 채운다.
+    "#stayNotice": ("/repos/owner%2Ftestrepo/settings", "() => document.body.dispatchEvent(new CustomEvent("
+                    "'htmx:responseError', {bubbles: true, detail: {boosted: true, xhr: {status: 500}}}))"),
     ".save-bar": ("/repos/owner%2Ftestrepo/settings",
                   "() => document.querySelector('.save-bar').classList.add('visible')"),
     # 🔴 «빈» 모달을 열면 프로덕션에 없는 화면을 재게 된다 — `openModal` 은
