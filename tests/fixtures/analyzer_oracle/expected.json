@@ -563,6 +563,18 @@
     "shellcheck"
    ]
   },
+  "solidity/NoMatchingCompiler.sol": {
+   "incomplete": true,
+   "issues": [],
+   "not_run": [
+    "slither"
+   ],
+   "score": {
+    "code_quality": 25,
+    "security": 20
+   },
+   "tools": []
+  },
   "solidity/Vault.sol": {
    "issues": [
     {
