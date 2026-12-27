@@ -250,8 +250,10 @@ def _regex_evidence(pattern: str, branches: list[str]) -> frozenset:
        맞을 때만 쓴다 — 그때는 `search` · `match` · `fullmatch` 어느 것으로 불러도 알아보는 값이다.
     Unescaped branches, plus the pattern itself, which counts only on a full match (true for every call style).
     """
-    # `\s\+` 처럼 다른 기호가 남는 가지는 글자가 아니라서 풀지 않는다 / a branch with other escapes is not a literal
-    literal = {re.sub(r"\\(\W)", r"\1", b) if re.fullmatch(r"(?:[^\\]|\\\W)*", b) else b for b in branches}
+    # `\s\+` · `x+\)` 처럼 정규식 기호가 남는 가지는 글자가 아니라서 풀지 않는다
+    # A branch that still holds regex operators is not a literal, so it stays as written.
+    plain = re.compile(r"(?:[^\\.^$*+?{}\[\]()|]|\\\W)*")
+    literal = {re.sub(r"\\(\W)", r"\1", b) if plain.fullmatch(b) else b for b in branches}
     try:
         return frozenset(literal | {re.compile(pattern)})
     except re.error:
@@ -531,13 +533,18 @@ def _new_predicates(base: str) -> list[tuple[str, int, str, frozenset]]:
     return out
 
 
+def _shown(evidence) -> list[str]:
+    """사람에게 보일 증거 — 글자만. 정규식 객체는 글자와 함께 정렬할 수 없다 / strings only; patterns don't sort."""
+    return sorted(n for n in evidence if isinstance(n, str))
+
+
 def _report_missing(new, values, needles, outside) -> int:
     """왜 막혔는지 말한다 — 「무엇을 하라」까지 적지 않으면 사람이 가드를 끈다."""
     if values:
         print(f"🔴 이 PR 이 단 반례 코퍼스가 있지만 **검사가 알아보는 값뿐**이다 "
               f"(바깥 {len(outside)} < {MIN_OUTSIDE}):")
         print("   The corpus this PR added holds only values the check already recognises.")
-        print(f"   증거집합: {sorted(n for n in needles if isinstance(n, str))[:8]}")
+        print(f"   증거집합: {_shown(needles)[:8]}")
         print(f"   코퍼스 값: {values[:8]}")
         print()
         print('   `"e" in raw` 때 내 테스트는 `1e-400`·`0e0` 를 썼다 — 둘 다 검사가')
@@ -547,7 +554,7 @@ def _report_missing(new, values, needles, outside) -> int:
     print("🔴 새 **유한 증거집합 술어**에 **이 PR 이 단** 외부 반례 코퍼스가 없다 — 이미 있던 코퍼스는 세지 않는다:")
     print("   New finite-witness-set predicate without a counterexample corpus added by this PR:")
     for path, line, kind, evidence in new:
-        shown = f" {sorted(evidence)[:5]}" if evidence else ""
+        shown = f" {_shown(evidence)[:5]}" if evidence else ""
         print(f"   - {path}:{line}  {kind}{shown}")
     print()
     print("해결 / Fix: 이 PR 의 테스트에 그 부류이면서 **검사가 못 알아보는** 값을")

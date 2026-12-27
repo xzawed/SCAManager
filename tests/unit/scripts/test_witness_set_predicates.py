@@ -770,6 +770,7 @@ def test_an_empty_value_the_check_knows_is_not_outside():
     (r"\.py|\.js|\.ts", ["a.py"], "apy"),
     (r"\d+|x|y", ["12"], "ab"),
     (r"\s\+|x|y", [" +"], r"\s+"),
+    (r"\(x+\)|a|b", ["(xx)"], "(x+)"),
 ])
 def test_a_value_the_regex_matches_is_not_outside(tmp_path, pattern, known, unknown):
     """🔴 정규식이 실제로 잡는 값은 «바깥» 이 아니다 — 가지를 원문 그대로 견주면 이스케이프가 든 가지가 제 값을 못 알아봤다."""
@@ -788,5 +789,6 @@ def test_a_missing_corpus_report_names_a_regex_predicates_evidence(tmp_path, cap
     sample = tmp_path / "p.py"
     sample.write_text('import re\n_P = re.compile(r"a\\|b|c|d")\n', encoding="utf-8")
     line, kind, _size, evidence = find_predicates(sample)[0]
-    assert _report_missing([(sample, line, kind, evidence)], ["c"], set(evidence), []) == 1
-    assert "['a|b', 'c', 'd']" in capsys.readouterr().out
+    for values in (["c"], []):
+        assert _report_missing([(sample, line, kind, evidence)], values, set(evidence), []) == 1
+        assert "['a|b', 'c', 'd']" in capsys.readouterr().out

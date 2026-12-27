@@ -287,13 +287,15 @@ def _git(*args: str) -> str:
 
 def _changed_tests(base: str, head: str) -> dict[str, list[str]]:
     """바뀐 시험 파일 → diff 에 줄 경로. 이름을 바꾼 파일은 옛 경로도 준다 — 새 경로만 주면 git 이 짝을 못 찾아
-    손대지 않은 줄까지 모두 새 줄로 낸다.
-    Changed test file -> the paths to diff; a renamed file needs its old path too, or every line looks new."""
+    손대지 않은 줄까지 모두 새 줄로 낸다. `.py` 가 아니던 파일은 잰 적이 없으므로 새 경로만 준다.
+    Changed test file -> the paths to diff; a renamed file needs its old path too, or every line looks new.
+    A file that was not `.py` before was never judged, so only its new path is given."""
     changed: dict[str, list[str]] = {}
-    for line in _git("diff", "--name-status", "-M", "--diff-filter=ACMR", f"{base}...{head}", "--", "tests", "e2e").splitlines():
+    names = _git("diff", "--name-status", "-M", "--diff-filter=ACMR", f"{base}...{head}", "--", "tests", "e2e")
+    for line in names.splitlines():
         paths = line.split("\t")[1:]
         if paths[-1].endswith(".py"):
-            changed[paths[-1]] = paths
+            changed[paths[-1]] = paths if paths[0].endswith(".py") else paths[-1:]
     return changed
 
 

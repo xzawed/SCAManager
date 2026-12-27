@@ -205,6 +205,15 @@ def test_renaming_a_file_does_not_make_its_old_lines_new(repo):
     assert edited.returncode == 1 and "1건" in edited.stdout, edited.stdout
 
 
+def test_a_file_that_becomes_a_test_by_rename_is_judged_whole(repo):
+    """🔴 `.py` 가 아니던 파일은 잰 적이 없다 — 이름을 바꿔 시험 파일이 되면 모든 줄을 잰다."""
+    root, _ = repo
+    base = _commit(root, {"tests/test_a.py.off": 'TEXT = open("x").read()\ndef test_a():\n    assert "alpha" in TEXT\n'}, "off")
+    _git(root, "mv", "tests/test_a.py.off", "tests/test_a.py")
+    _git(root, "commit", "-q", "-m", "on")
+    assert _run(root, base).returncode == 1
+
+
 def test_the_line_exemption_does_not_exempt_the_file_from_the_floor():
     """🔴 이 가드의 줄 면제 표지가 B8 floor 의 표지와 같으면, 한 줄을 면제하려다 파일 전체가 B8 에서 빠진다."""
     line = f'    assert "alpha" in TEXT  {mod._ESCAPE} 원문 글자 그 자체가 계약이다\n'
