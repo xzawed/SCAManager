@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -68,6 +70,17 @@ def _resolve_token(user) -> str | None:
 _MAX_ALERT_PAGES = 20
 
 
+_NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+def _next_cursor(resp: Any) -> tuple[bool, str | None]:
+    """`Link` 머리글에서 `(다음 페이지가 있는가, 그 after 커서)` / (has a next page, its `after` cursor)."""
+    link = _NEXT_LINK.search(resp.headers.get("Link") or "")
+    if link is None:
+        return False, None
+    return True, (parse_qs(urlsplit(link.group(1)).query).get("after") or [None])[0]
+
+
 async def _fetch_alerts(  # pylint: disable=too-many-return-statements
     token: str, repo_full_name: str, alert_kind: str,
 ) -> tuple[list[dict[str, Any]] | None, bool]:
@@ -88,16 +101,20 @@ async def _fetch_alerts(  # pylint: disable=too-many-return-statements
         "Accept": "application/vnd.github+json",
     }
     # 🔴 페이지네이션 (종합감사 P2) — per_page=100 단일 요청은 alert 100 개 초과분을 조용히
-    #   버렸다(대형 리포에서 보안 alert 을 '0 초과분 없음' 으로 오보고). 마지막 페이지(< 100)까지
+    #   버렸다(대형 리포에서 보안 alert 을 '0 초과분 없음' 으로 오보고). 다음 페이지가 없을 때까지
     #   순회해 전량 수집. 상한 도달 시 silent truncation 대신 WARNING(관측 부재 방지 원칙).
-    # Paginate: a single per_page=100 request silently dropped alerts beyond 100. Follow pages until
-    #   the last (< 100); on hitting the cap, WARN rather than truncate silently.
+    # 🔴 페이지 번호가 아니라 `after` 커서로 받는다 — 번호로 받으면 도중에 닫힌 alert 하나가 뒤를 한 칸 당겨
+    #   열린 alert 이 어느 페이지에도 없고, 닫힘 대조가 그것을 닫는다. 빈 `after` 가 첫 커서를 청한다.
+    # Paginate until there is no next page; on hitting the cap, WARN rather than truncate silently.
+    #   Use the `after` cursor, not page numbers: an alert closed mid-way shifts numbered pages by one and
+    #   hides an open alert, which the reconciliation would then close. An empty `after` asks for a cursor.
     alerts: list[dict[str, Any]] = []
+    cursor = ""
     for page in range(1, _MAX_ALERT_PAGES + 1):
         try:
             resp = await client.get(
                 url,
-                params={"state": "open", "per_page": 100, "page": page},
+                params={"state": "open", "per_page": 100, "after": cursor},
                 headers=headers,
             )
         except HTTPX_SEND_ERRORS as exc:
@@ -135,8 +152,16 @@ async def _fetch_alerts(  # pylint: disable=too-many-return-statements
         except (ValueError, KeyError):
             return (None, False) if page == 1 else (alerts, False)
         alerts.extend(batch)
-        if len(batch) < 100:
+        has_next, after = _next_cursor(resp)
+        if not has_next:
             return alerts, True  # 마지막 페이지 도달 — 완전한 목록 / reached the last page: the list is complete
+        if not after:
+            logger.warning(
+                "security_scan: 다음 페이지의 커서를 못 읽음 repo=%s page=%d — 이후 미스캔",
+                sanitize_for_log(repo_full_name), page,
+            )
+            return alerts, False
+        cursor = after
     # 상한 도달 — 이후 alert 미스캔을 표면화(silent truncation 금지)
     logger.warning(
         "security_scan: repo=%s alert 이 %d 페이지(=%d) 초과 — 이후 미스캔(silent 0 오인 금지)",

@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from src.cli.git_diff import get_diff_files
+from src.cli.git_diff import GitError, get_diff_files
 
 
 def _run(*args: str, cwd: Path) -> str:
@@ -199,3 +199,23 @@ def test_the_stage_prefix_really_preserves_a_colon_path(tmp_path: Path):
     assert tricky in staged, (
         f"`:0:` 형태가 경로를 보존하지 않는다: {staged!r}"
     )
+
+
+# ─── 충돌이 남은 파일 — index 에 스테이지 0 이 없다 ─────────────────────────────
+
+
+def test_staged_refuses_an_unmerged_file_instead_of_reading_it_as_empty(repo: Path):
+    """🔴 충돌이 남은 파일은 `:0:` 조회가 실패한다 — 빈 내용으로 분석해 «문제 없음» 이 되면 안 된다.
+
+    An unmerged path has no stage 0; reviewing it as an empty file would report it clean.
+    """
+    _run("commit", "-qm", "ours", cwd=repo)
+    _run("checkout", "-q", "-b", "theirs", "HEAD~1", cwd=repo)
+    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+    _run("commit", "-qam", "theirs", cwd=repo)
+    subprocess.run(["git", "merge", "-"], cwd=repo, capture_output=True, check=False)  # nosec B603 B607
+    status = _run("diff", "--cached", "--name-status", cwd=repo).splitlines()
+    assert "U\ta.py" in status, f"전제 — 충돌이 나지 않았다: {status}"
+
+    with pytest.raises(GitError, match="a.py"):
+        get_diff_files(staged=True)

@@ -562,13 +562,13 @@ def on_main(sha: str, upper: str) -> bool:
     return r.returncode == 0
 
 
-def merge_commit_of_branch_tip(sha: str) -> str | None:
-    """main 밖 SHA 가 어느 PR 의 «마지막» head 였으면 그 PR 의 머지 커밋 — 못 찾으면 None.
+def merge_commit_of_branch_tip(sha: str) -> tuple[str, int | None] | None:
+    """main 밖 SHA 가 어느 PR 의 «마지막» head 였으면 그 PR 의 `(머지 커밋, 번호)` — 못 찾으면 None.
 
     직전 회고는 그 PR 의 브랜치 끝까지 읽었으므로 그 PR 은 이미 봤다. main 에서는 그 PR 의 squash
     커밋이 같은 자리다 — 거기서부터 세면 그 PR 은 빠지고 그 뒤 머지분은 들어온다. PR 의 마지막 head 가
     그 SHA 가 아니면(회고 뒤에 커밋이 더 붙었다) 옮기지 않는다 — 그 뒤 커밋을 «봤다» 로 셀 수는 없다.
-    Map a squashed branch tip to its PR's merge commit, only when it was the PR's final head.
+    Map a squashed branch tip to its PR's merge commit and number, only when it was the PR's final head.
     """
     full = resolve_ref(sha)
     rows = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{full or sha}/pulls"])
@@ -580,7 +580,7 @@ def merge_commit_of_branch_tip(sha: str) -> str | None:
         head = (row.get("head") or {}).get("sha") if isinstance(row.get("head"), dict) else None
         merged = row.get("merge_commit_sha")
         if row.get("merged_at") and isinstance(merged, str) and head and full and head == full:
-            return merged
+            return merged, row.get("number")
     return None
 
 
@@ -655,33 +655,46 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
     # 🔴 그 HEAD 가 main 위가 아니면(squash 된 브랜치 끝) 그대로 쓰지 않는다 — 그 PR 의 머지 커밋으로
     #    옮기거나, 못 옮기면 경계에서 세고 두 축을 «안 쟀다» 로 넘긴다.
     scan_from, scan_from_kind = boundary, "boundary"
+    # 기점 뒤에 있지만 직전 회고가 본 것 — 그 회고의 PR 과, 회고 브랜치에만 머지된 PR(머지 커밋이 `seen_upto` 의 조상).
+    # After the start, yet read by the previous retro: its own PR, and PRs merged only into its branch.
+    seen: set[int | None] = set()
+    seen_upto: str | None = None
     if newest and (rh := report_head(newest)):
         if on_main(rh, upper):
             scan_from, scan_from_kind = rh, "report-head"
-        elif not offline and (merged := merge_commit_of_branch_tip(rh)) and on_main(merged, upper):
+        elif not offline and (own := merge_commit_of_branch_tip(rh)) and on_main(own[0], upper):
+            merged, number = own
             scan_from, scan_from_kind = merged, "report-head-pr-merge"
+            # 🔴 브랜치가 갈라진 뒤 그 squash 전에 main 에 들어온 PR 은 회고가 본 트리에 없다. 있으면 갈라진 지점부터
+            #    세고 그 PR 만 뺀다 — 직전 회고가 main 에서 이미 센 것과 겹칠 수는 있어도 조용히 빠지지 않는다.
+            # PRs merged between the fork and the squash were not in the tree the retro read: count from the fork
+            # point and leave out only the retro's own PR. An overlap is possible; a silent gap is not.
+            fork = _git(["merge-base", rh, upper]).strip()
+            if fork and fork != resolve_ref(f"{merged}^"):
+                scan_from, scan_from_kind = fork, "report-head-fork-point"
+                seen, seen_upto = {number}, rh
         else:
             unmeasured += ["report-head-not-on-main", "report-merge-gap"]
     elif anchor == "report":
         unmeasured.append("report-merge-gap")
 
-    prs_git = merged_prs(scan_from, upper)
+    prs_git = [n for n in merged_prs(scan_from, upper) if n not in seen]
 
     # 🔴 기록 보존 축 — 창 안에서 대화 기록 보존 기간보다 먼저 머지된 PR 은 그 세션의 사용자 발화 · 승인 ·
     #    운영 행위를 원본으로 대조할 수 없다. 11-06 회고는 109 PR 중 34건이 그랬는데 `unmeasured: []` 였다.
     #    Records axis: PRs merged before the retention cutoff can't be checked against their transcripts.
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=transcript_retention_days())
-    expired = set(prs_merged_before(scan_from, upper, cutoff))
+    expired = set(prs_merged_before(scan_from, upper, cutoff)) - seen
     # 보존 기간 안이어도 다른 PC 에서 한 일은 여기 기록이 없다 / within retention, yet recorded on another machine
     spans = session_spans()
-    missing = set(prs_without_records(scan_from, upper, spans))
+    missing = set(prs_without_records(scan_from, upper, spans)) - seen
 
     # 🔴 GitHub 대조 축 — 스캔 기점 커밋 시각 뒤에 머지된 PR 전체와 git log 산출의 차집합.
     #    stacked PR 도 base=main 탈출도 이 식 하나에 걸린다.
     since_iso = commit_time(scan_from)
     # `offline` 이면 GitHub 을 부르지 않는다 — 세션 시작 신호가 네트워크로 세션을 막지 않게.
     # Offline skips GitHub so the session-start signal never waits on the network.
-    gh_nums = github_merged_prs(since_iso, seen_upto=scan_from) if since_iso and not offline else None
+    gh_nums = github_merged_prs(since_iso, seen_upto=seen_upto or scan_from) if since_iso and not offline else None
 
     if gh_nums is None:
         prs, gh_only = prs_git, []
@@ -689,7 +702,7 @@ def compute(since: str | None = None, fetched: bool = False, offline: bool = Fal
         # 🔴 「안 쟀음」은 「통과」가 아니다 — 이 축이 비었다는 사실을 소비자에게 넘긴다.
         unmeasured.append("github-cross-check")
     else:
-        gh_only = sorted(set(gh_nums) - set(prs_git))
+        gh_only = sorted(set(gh_nums) - set(prs_git) - seen)
         prs = sorted(set(prs_git) | set(gh_only))
         gh_checked = True
     # main 제목에 없는 PR 은 GitHub 의 머지 시각으로 잰다 / PRs absent from main's subjects are timed by GitHub

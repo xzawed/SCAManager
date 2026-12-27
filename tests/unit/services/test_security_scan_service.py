@@ -382,11 +382,17 @@ async def test_scan_repo_alerts_fetches_kinds_concurrently():
     assert concurrency["max"] == 2
 
 
+def _next_link(cursor: str) -> dict[str, str]:
+    """GitHub 이 다음 페이지가 있을 때 주는 `Link` 머리글 / the Link header GitHub sends when a next page exists."""
+    base = "https://api.github.com/repositories/1/code-scanning/alerts?state=open&per_page=100"
+    return {"Link": f'<{base}&after={cursor}>; rel="next", <{base}&before=>; rel="last"'}
+
+
 @pytest.mark.asyncio
 async def test_fetch_alerts_paginates_beyond_100():
     """🔴 alert 100 개 초과 시 다음 페이지까지 순회해 전량 수집 (종합감사 P2 — silent truncation 봉인)."""
     fake_client = MagicMock()
-    page1 = _FakeResp(200, payload=[{"number": i} for i in range(100)])   # full page → 계속
+    page1 = _FakeResp(200, payload=[{"number": i} for i in range(100)], headers=_next_link("c1"))   # 다음 있음
     page2 = _FakeResp(200, payload=[{"number": 100}, {"number": 101}])    # partial → 마지막
     fake_client.get = AsyncMock(side_effect=[page1, page2])
     with patch("src.services.security_scan_service.get_http_client", return_value=fake_client):
@@ -403,7 +409,7 @@ async def test_fetch_alerts_page_cap_warns_not_silent(caplog, monkeypatch):
     import logging as _logging
     monkeypatch.setattr(security_scan_service, "_MAX_ALERT_PAGES", 2, raising=False)
     fake_client = MagicMock()
-    full = _FakeResp(200, payload=[{"number": i} for i in range(100)])   # 항상 full → 상한까지
+    full = _FakeResp(200, payload=[{"number": i} for i in range(100)], headers=_next_link("c"))   # 늘 다음 있음 → 상한까지
     fake_client.get = AsyncMock(return_value=full)
     with patch("src.services.security_scan_service.get_http_client", return_value=fake_client):
         with caplog.at_level(_logging.WARNING, logger="src.services.security_scan_service"):
@@ -422,11 +428,52 @@ async def test_fetch_alerts_mid_way_failure_is_not_complete():
     """🔴 둘째 페이지에서 끊기면 받은 데까지의 부분 목록과 «완전하지 않음» — 부분 목록으로 닫으면 열린 alert 을 닫는다."""
     import httpx
     fake_client = MagicMock()
-    page1 = _FakeResp(200, payload=[{"number": i} for i in range(100)])
+    page1 = _FakeResp(200, payload=[{"number": i} for i in range(100)], headers=_next_link("c1"))
     fake_client.get = AsyncMock(side_effect=[page1, httpx.ConnectError("fail")])
     with patch("src.services.security_scan_service.get_http_client", return_value=fake_client):
         alerts, complete = await security_scan_service._fetch_alerts("tok", "o/r", "code-scanning")  # noqa: SLF001
     assert len(alerts) == 100 and complete is False
+
+
+@pytest.mark.asyncio
+async def test_an_alert_closed_between_pages_does_not_hide_an_open_one():
+    """🔴 1페이지를 받은 뒤 그 안의 alert 이 닫혀도 뒤의 열린 alert 이 빠지지 않는다.
+
+    페이지 번호로 받으면 뒤가 한 칸씩 당겨져 2페이지 첫 alert 이 어느 응답에도 없고, 닫힘 대조가 그것을 닫는다.
+    With page numbers a closure shifts the rest by one, and the reconciliation then closes a still-open alert.
+    """
+    open_numbers = list(range(150, 0, -1))
+
+    async def get(_url, params, headers):  # noqa: ARG001  # pylint: disable=unused-argument
+        size = params["per_page"]
+        if "after" in params:
+            rest = [n for n in open_numbers if not params["after"] or n < int(params["after"])]
+        else:
+            rest = open_numbers[(params.get("page", 1) - 1) * size:]
+        batch = rest[:size]
+        resp = _FakeResp(200, payload=[{"number": n} for n in batch],
+                         headers=_next_link(str(batch[-1])) if len(rest) > size else {})
+        if 140 in open_numbers:
+            open_numbers.remove(140)  # 첫 응답 뒤에 닫힌다 / closed right after the first response
+        return resp
+
+    fake_client = MagicMock()
+    fake_client.get = get
+    with patch("src.services.security_scan_service.get_http_client", return_value=fake_client):
+        alerts, complete = await security_scan_service._fetch_alerts("tok", "o/r", "code-scanning")  # noqa: SLF001
+    assert complete is True
+    assert set(open_numbers) <= {a["number"] for a in alerts}, "열린 alert 이 목록에서 빠졌다"
+
+
+@pytest.mark.asyncio
+async def test_a_next_page_without_a_cursor_is_not_complete():
+    """🔴 다음 페이지가 있다는데 커서를 못 읽으면 «완전하지 않음» — 닫힘 대조를 하지 않는다."""
+    fake_client = MagicMock()
+    fake_client.get = AsyncMock(return_value=_FakeResp(
+        200, payload=[{"number": 1}], headers={"Link": '<https://api.github.com/x?page=2>; rel="next"'}))
+    with patch("src.services.security_scan_service.get_http_client", return_value=fake_client):
+        alerts, complete = await security_scan_service._fetch_alerts("tok", "o/r", "code-scanning")  # noqa: SLF001
+    assert len(alerts) == 1 and complete is False
 
 
 @pytest.fixture

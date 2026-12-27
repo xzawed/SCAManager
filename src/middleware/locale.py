@@ -265,9 +265,10 @@ class LocaleMiddleware:  # pylint: disable=too-few-public-methods
             items, mentioned = cls._parse_lang_items(header_str)
             if not items:
                 continue
-            # q-weight 내림차순 안정 정렬 (동일 q-weight 시 입력 순서 보존)
-            # Stable sort by q-weight descending (preserves input order on ties)
-            items.sort(key=lambda x: x[1], reverse=True)
+            # q-weight 내림차순 안정 정렬 — 같은 q 면 직접 적은 언어가 `*` 보다 먼저, 그다음 입력 순서.
+            # `*` 를 먼저 풀면 `*, en` 에서 직접 요청한 en 만 범위에서 빠져 다른 언어가 나온다.
+            # Stable sort by q-weight descending; on ties an explicit tag precedes `*`, then input order.
+            items.sort(key=lambda x: (-x[1], x[0] == _WILDCARD))
             if supported is None:
                 return items[0][0]
             # 🔴 미지원 언어는 **건너뛴다** — 버리지 않는다. 버리면 그 아래의 지원

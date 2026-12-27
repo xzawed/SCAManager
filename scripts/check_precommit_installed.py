@@ -28,6 +28,8 @@ CI's TruffleHog does not substitute: it runs after the push and only on verified
 from __future__ import annotations
 
 import re
+import shlex
+import shutil
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
@@ -75,7 +77,10 @@ def git_hooks_dir(root: Path) -> Path | None:
 _INVOKES_PRECOMMIT = re.compile(r"-mpre_commit\b")
 _HOOK_IMPL = re.compile(r"\bhook-impl\b")
 _HOOK_TYPE = re.compile(r"--hook-type=([a-z][a-z-]*)")
-_INSTALL_PYTHON = re.compile(r"^INSTALL_PYTHON='([^']*)'", re.MULTILINE)
+_INSTALL_PYTHON = re.compile(r"^INSTALL_PYTHON=(.*)$", re.MULTILINE)
+# 틀의 마지막 분기 — 박힌 인터프리터가 없으면 PATH 의 pre-commit 으로 돈다.
+# The template's last branch: without the baked interpreter it runs `pre-commit` from PATH.
+_PATH_FALLBACK = re.compile(r"^elif command -v pre-commit\b", re.MULTILINE)
 
 # 이 저장소가 **설치돼 있어야 한다고 보는** 훅 타입.
 # 🔴 리터럴로 못박는다 — `.pre-commit-config.yaml` 에서 유도하면 그 키를 지우는 순간
@@ -85,12 +90,22 @@ _INSTALL_PYTHON = re.compile(r"^INSTALL_PYTHON='([^']*)'", re.MULTILINE)
 REQUIRED_HOOK_TYPES = ("pre-commit", "commit-msg")
 
 
+def _interpreter_runs(assigned: str) -> bool:
+    """`INSTALL_PYTHON=` 뒤의 값이 실재하는 파일인가 — pre-commit 은 `shlex.quote` 로 적어 평범한 경로엔 따옴표가 없다.
+    Whether the assigned interpreter exists; `shlex.quote` leaves plain paths unquoted."""
+    try:
+        words = shlex.split(assigned)
+    except ValueError:
+        return False
+    return len(words) == 1 and Path(words[0]).is_file()
+
+
 def _hook_health(hook: Path) -> tuple[bool, str | None]:
     """(pre-commit 이 설치한 살아있는 훅인가, 선언된 hook-type).
 
     🔴 인터프리터 **실재**까지 본다 — 생성된 훅은 절대 경로(`INSTALL_PYTHON`)를 박아 넣고
-    그것이 없으면 `command -v pre-commit` 폴백으로 내려간다. 경로가 죽어 있으면 훅은
-    형태상 멀쩡한데 실행은 실패한다.
+    그것이 없으면 `command -v pre-commit` 폴백으로 내려간다. 경로가 죽었고 폴백도 못 쓰면
+    훅은 형태상 멀쩡한데 실행은 실패한다.
     """
     if not hook.is_file():
         return False, None
@@ -101,9 +116,11 @@ def _hook_health(hook: Path) -> tuple[bool, str | None]:
     if not (_INVOKES_PRECOMMIT.search(text) and _HOOK_IMPL.search(text)):
         return False, None
     m = _INSTALL_PYTHON.search(text)
-    if m and not Path(m.group(1)).is_file():
-        # 박아 넣은 인터프리터가 사라졌다 — 훅은 있는데 실행되지 않는다.
-        return False, None
+    if m and not _interpreter_runs(m.group(1)):
+        # 박아 넣은 인터프리터가 사라졌다 — PATH 폴백마저 없으면 훅은 있는데 실행되지 않는다.
+        # The baked interpreter is gone; without a usable PATH fallback the hook never runs.
+        if not (_PATH_FALLBACK.search(text) and shutil.which("pre-commit")):
+            return False, None
     t = _HOOK_TYPE.search(text)
     return True, (t.group(1) if t else None)
 
