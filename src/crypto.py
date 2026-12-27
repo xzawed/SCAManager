@@ -47,11 +47,11 @@ def encrypt_token(plaintext: str) -> str:
 
 # 옛 키 토큰의 조치는 토큰마다 다르다 — 로그인은 GitHub 토큰만 바꾼다.
 # The remedy depends on the token: logging in only replaces the GitHub one.
-_OWNER_TOKEN_REMEDY = "the owner must log in again; the app-wide token is not used for that owner's repos"
-RAILWAY_TOKEN_REMEDY = "enter the Railway API token again on the repo's settings page"
+_OWNER_REMEDY = "the owner must log in again; the app-wide token is not used for that owner's repos"
+RAILWAY_REMEDY = "enter the Railway API token again on the repo's settings page"
 
 
-def decrypt_token(ciphertext: str, remedy: str = _OWNER_TOKEN_REMEDY) -> str:
+def decrypt_token(ciphertext: str, remedy: str = _OWNER_REMEDY) -> str:
     """암호화된 토큰을 복호화하여 반환. 키 미설정 또는 평문 저장값이면 원문 반환. `remedy` 는 실패 경고에 적을 조치."""
     if not ciphertext:
         return ciphertext
