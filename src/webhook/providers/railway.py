@@ -36,17 +36,7 @@ async def railway_webhook(  # pylint: disable=too-many-locals
     background_tasks: BackgroundTasks,
 ):
     """Railway 빌드 실패 Webhook 수신 → BackgroundTask 로 GitHub Issue 생성."""
-    try:
-        body = await request.json()
-    except Exception:  # pylint: disable=broad-except
-        body = {}
-    # 유효 JSON 이지만 비-dict(배열/스칼라) 면 {} 로 정규화 — parse_railway_payload 의
-    # body.get(...) AttributeError→500 차단 (telegram provider 와 대칭, 감사 P2).
-    # Normalize a valid-but-non-dict JSON body (array/scalar) to {} so parse_railway_payload's
-    # body.get(...) doesn't raise AttributeError→500 (symmetry with the telegram provider).
-    if not isinstance(body, dict):
-        body = {}
-
+    # 본문은 토큰을 확인한 뒤에 읽는다 / the body is read only after the token is checked
     with SessionLocal() as db:
         config = repo_config_repo.find_by_railway_webhook_token(db, token)
         # SQL 동등 비교 후 constant-time 재검증 — timing oracle 방지 (hook.py:62 패턴과 동일)
@@ -78,6 +68,17 @@ async def railway_webhook(  # pylint: disable=too-many-locals
 
     if not deploy_alerts:
         return {"status": "ignored"}
+
+    try:
+        body = await request.json()
+    except Exception:  # pylint: disable=broad-except
+        body = {}
+    # 유효 JSON 이지만 비-dict(배열/스칼라) 면 {} 로 정규화 — parse_railway_payload 의
+    # body.get(...) AttributeError→500 차단 (telegram provider 와 대칭, 감사 P2).
+    # Normalize a valid-but-non-dict JSON body (array/scalar) to {} so parse_railway_payload's
+    # body.get(...) doesn't raise AttributeError→500 (symmetry with the telegram provider).
+    if not isinstance(body, dict):
+        body = {}
 
     event = parse_railway_payload(body)
     if event is None:

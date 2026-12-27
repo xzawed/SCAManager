@@ -75,6 +75,13 @@ class LimitBodySizeMiddleware:  # pylint: disable=too-few-public-methods
     """
 
     _MAX_BODY = 10 * 1024 * 1024  # 10 MB
+    # 다른 서비스가 JSON 을 보내는 경로는 더 낮다 — 실제로 오는 본문은 이보다 훨씬 작다.
+    # Lower for paths where other services post JSON; real deliveries are far smaller.
+    _PREFIX_LIMITS = (
+        ("/webhooks/", 2 * 1024 * 1024),
+        ("/api/webhook/", 2 * 1024 * 1024),
+        ("/api/hook/", 512 * 1024),
+    )
 
     def __init__(self, app) -> None:
         self.app = app
@@ -84,6 +91,8 @@ class LimitBodySizeMiddleware:  # pylint: disable=too-few-public-methods
             await self.app(scope, receive, send)
             return
 
+        prefix, limit = next(
+            ((p, n) for p, n in self._PREFIX_LIMITS if scope.get("path", "").startswith(p)), ("", self._MAX_BODY))
         declared = Headers(scope=scope).get("content-length")
         if declared:
             try:
@@ -93,37 +102,46 @@ class LimitBodySizeMiddleware:  # pylint: disable=too-few-public-methods
                 # Malformed Content-Length header — prevent 500 propagation
                 await Response("Invalid Content-Length", status_code=400)(scope, receive, send)
                 return
-            if declared_size > self._MAX_BODY:
+            if declared_size > limit:
+                self._log_refusal(prefix, limit)
                 await Response("Request body too large", status_code=413)(scope, receive, send)
                 return
 
         received = 0
         started = False
+        exceeded = False
 
         async def counting_receive():
-            nonlocal received
+            nonlocal received, exceeded
             message = await receive()
             if message.get("type") == "http.request":
                 received += len(message.get("body", b""))
-                if received > self._MAX_BODY:
+                if received > limit:
+                    exceeded = True
                     raise _BodyTooLarge()
             return message
 
         async def tracking_send(message):
             nonlocal started
+            if exceeded and not started:
+                return  # 라우트가 예외를 삼키고 낸 응답 — 아래에서 413 으로 바꾼다 / swallowed by the route; 413 below
             if message.get("type") == "http.response.start":
                 started = True
             await send(message)
 
         try:
             await self.app(scope, counting_receive, tracking_send)
-        except _BodyTooLarge:
-            if started:
-                # 🔴 응답이 이미 시작됐으면 상태코드를 바꿀 수 없다 — **다시 올린다.**
-                # 삼키면 `http.response.body` 없이 반환해 응답이 미완결로 남는다.
-                # 올리면 ServerErrorMiddleware 가 처리한다(시끄럽지만 정확하다).
-                # Re-raise: swallowing would leave the response unterminated.
+        except Exception:  # pylint: disable=broad-exception-caught
+            # `_BodyTooLarge` 그대로가 아닐 수 있다 — 안쪽 `BaseHTTPMiddleware` 가 `ExceptionGroup` 으로 감싼다.
+            # It may not arrive as `_BodyTooLarge`: an inner BaseHTTPMiddleware wraps it in an ExceptionGroup.
+            #
+            # 🔴 응답이 이미 시작됐으면 상태코드를 바꿀 수 없다 — **다시 올린다.**
+            # 삼키면 `http.response.body` 없이 반환해 응답이 미완결로 남는다.
+            # 올리면 ServerErrorMiddleware 가 처리한다(시끄럽지만 정확하다).
+            # Re-raise: swallowing would leave the response unterminated.
+            if started or not exceeded:
                 raise
+        if exceeded and not started:
             # 읽지 않은 나머지 chunk 는 **서버가 처리한다.** uvicorn·hypercorn 모두
             # h11/httptools 가 프레이밍을 소유하고, keep-alive 면 현재 본문을 끝까지
             # 읽은 뒤에야 다음 요청을 파싱한다 — 앱이 배수하지 않아도 desync 는 없다
@@ -133,7 +151,13 @@ class LimitBodySizeMiddleware:  # pylint: disable=too-few-public-methods
             # 붙였는데 그 전제가 틀렸고, 남는 것은 비용뿐이다 — 미수신 데이터가 있는 채로
             # 닫으면 RST 가 나 **413 응답 자체가 유실될 수 있다.**
             # The server owns framing; closing here would risk RST-dropping this response.
+            self._log_refusal(prefix, limit)
             await Response("Request body too large", status_code=413)(scope, receive, send)
+
+    @staticmethod
+    def _log_refusal(prefix: str, limit: int) -> None:
+        """거절을 남긴다 — 경로에는 토큰이 들 수 있어 앞부분만 적는다. / Log the prefix only: a path may hold a token."""
+        logger.warning("request body over %d bytes refused (%s)", limit, prefix or "other")
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):  # pylint: disable=too-few-public-methods
