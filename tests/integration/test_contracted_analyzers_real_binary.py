@@ -763,7 +763,7 @@ def test_w2_golangci_sibling_import_shape_is_recorded(tmp_path):
 #      (B) `Issues:[]` + 비-0                  -> 대부분의 실물 Go 파일에서 **무동작**이고,
 #                                                 그것은 #1565(dotnet_format) 부류다
 #
-# 🔴 이 시험은 **판단하지 않는다.** 오늘의 동작을 단언하고 모양을 `W2-SHAPE` 로 기록한다.
+# 실측은 (A) 다. 그 항목은 다른 파일이 있으면 없을 오류라, 어댑터가 버리고 «못 읽음» 으로 올린다.
 #
 # Same-package references need no import; the one-file package may still load, so this is a
 # different code path from the sibling-package case. Measure it before concluding.
@@ -796,11 +796,9 @@ def test_w2_golangci_same_package_reference_shape_is_recorded(tmp_path):
         raise
     _w2_record("golangci-lint", "same_package_ref", seen, verdict, exc)
 
-    assert exc is None, (
-        "golangci-lint 가 같은 패키지 참조에서 이미 raise 한다 — 전환된 것이다. (%r)" % exc)
-    assert isinstance(verdict, list), "목록이 아니다 — %r" % verdict
-    # 🔴 개수를 단언하지 않는다 — (A)/(B) 를 가르는 것이 이 시험의 목적이다.
-    #    `W2-SHAPE` 줄의 `adapter=issues=N` 과 `exit=` 를 CI 로그에서 읽는다.
+    # (A) 다 — `typecheck` 가 `undefined: helper` 를 낸다. 떼어 놓아서 생긴 오류라 감점하지 않고 «못 읽음» 으로 드러낸다.
+    # It is shape (A): typecheck reports the name; isolation caused it, so it surfaces as unread instead of costing points.
+    assert isinstance(exc, FileNotReadable), "떼어 놓아서 생긴 오류가 감점으로 남았다 — %r %r" % (verdict, exc)
 
 
 # ── golangci-lint: 타입 오류가 **다른 린터까지 끈다** (#1584) ──────────────────
@@ -924,23 +922,20 @@ def test_w2_golangci_control_a_compiling_file_does_report_ineffassign(tmp_path):
 
 
 def test_w2_golangci_an_ill_typed_file_shape_is_recorded(tmp_path):
-    """🔴 치료군 — `undefined:` 하나가 있는 같은 파일. **판단하지 않고 기록한다.**
+    """🔴 치료군 — `undefined:` 하나가 있는 같은 파일. 린터 분포는 기록만 한다.
 
-    구조적 예측은 「typecheck 뿐」이다(`runner_action.go` 의 `IllTyped` 건너뛰기).
-    그 예측이 실바이너리에서도 참이면 `#1584` 의 필터-만(A1)은 그 파일을
-    **이슈 0건 · 완전**으로 만든다 — 처방은 A2(필터 + 신호)여야 한다.
+    `runner_action.go` 가 `IllTyped` 패키지의 린터를 모두 건너뛰어 typecheck 만 남는다. 그것만 거르면 그 파일이
+    **이슈 0건 · 완전**이 되므로(A1), 어댑터는 거르고 «못 읽음» 을 함께 올린다(A2).
 
-    🔴 여기서 오늘의 값을 단언하지 않는다. 상류가 `RunDespiteErrors` 를 존중하도록
-    바뀌면 그것은 **개선**인데, 못박아 두면 그 개선이 red 가 된다.
+    🔴 상류가 `RunDespiteErrors` 를 존중하도록 바뀌면 다른 린터의 지적이 남는다 — 그것은 **개선**이라 받아들인다.
     """
     _require("golangci-lint")
     seen, verdict, exc = _w2_observe_go(tmp_path, _go_probe(with_undefined_symbol=True))
     _w2_record("golangci-lint", "ill_typed", seen, verdict, exc)
     _record_linters("ill_typed", seen)
 
-    assert exc is None, (
-        "golangci-lint 가 이 모양에서 이미 raise 한다 — 전환된 것이다. (%r)" % exc)
-    assert isinstance(verdict, list), "목록이 아니다 — %r" % verdict
+    assert isinstance(exc, FileNotReadable) or verdict, "못 읽은 파일이 깨끗함으로 나왔다 — %r %r" % (verdict, exc)
+    assert not any("undefined: helper" in issue.message for issue in verdict or []), verdict
 
 
 # ── 못 읽은 파일을 «깨끗함» 으로 내지 않는다 — bandit · tflint ─────────────────

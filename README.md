@@ -418,7 +418,7 @@ quietly. [docs/STATE.md](docs/STATE.md) carries the current counts.
 Analyzed by the Docker image:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
-Go is analyzed one file at a time. The dedicated analyzer cannot read a file that imports another package of the repository or an external module; only the Semgrep rules cover it, and the result says so.
+Go is analyzed one file at a time. The dedicated analyzer cannot read a file that imports another package or an external module, or that uses a name defined in another file of its package; only the Semgrep rules cover it, and the result says so.
 
 Analyzed by the Docker image only for files one of its compilers can build:
 `solidity`

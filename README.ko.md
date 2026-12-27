@@ -412,7 +412,7 @@ Docker 이미지는 필수 분석기를 모두 설치합니다. 로컬 설치는
 Docker 이미지가 분석하는 언어:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
-Go 는 파일 하나씩 떼어 분석합니다. 같은 저장소의 다른 패키지나 외부 모듈을 import 하는 파일은 전담 분석기가 읽지 못해 Semgrep 규칙만 보고, 결과에 그렇게 표시됩니다.
+Go 는 파일 하나씩 떼어 분석합니다. 다른 패키지를 import 하거나 같은 패키지의 다른 파일에 있는 이름을 쓰는 파일은 전담 분석기가 읽지 못해 Semgrep 규칙만 보고, 결과에 그렇게 표시됩니다.
 
 Docker 이미지가 컴파일러가 맞는 파일만 분석하는 언어:
 `solidity`
