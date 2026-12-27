@@ -938,6 +938,21 @@ def test_w2_golangci_an_ill_typed_file_shape_is_recorded(tmp_path):
     assert not any("undefined: helper" in issue.message for issue in verdict or []), verdict
 
 
+@pytest.mark.parametrize(("case", "source", "expected"), [
+    ("used_elsewhere", "package tempmod\n\nfunc helper() int { return 1 }\n", []),
+    ("range_int", "package tempmod\n\nfunc Use() {\n\tfor range 3 {\n\t}\n}\n", None),
+])
+def test_golangci_does_not_charge_a_lone_file_for_what_it_cannot_know(tmp_path, case, source, expected):
+    """다른 파일에서 쓸 함수는 깨끗하고, 도구보다 새 문법은 «못 읽음» 이다 — 어느 쪽도 감점이 아니다."""
+    _require("golangci-lint")
+    seen, verdict, exc = _w2_observe_go(tmp_path, source)
+    _w2_record("golangci-lint", case, seen, verdict, exc)
+    if expected is None:
+        assert isinstance(exc, FileNotReadable), "%r %r" % (verdict, exc)
+    else:
+        assert (verdict, exc) == (expected, None)
+
+
 # ── 못 읽은 파일을 «깨끗함» 으로 내지 않는다 — bandit · tflint ─────────────────
 #
 # 둘 다 파싱 실패를 JSON 봉투의 `errors` 에만 적는다. 「봉투를 냈는가」로는 깨끗함과 구별되지 않는다.

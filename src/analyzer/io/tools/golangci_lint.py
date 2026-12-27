@@ -10,7 +10,7 @@ Go 특유의 요구사항: golangci-lint 는 Go 모듈(`go.mod`) 안에서만 �
 
 FromLinter 기준 severity / category 매핑:
   - gosec / gas → Severity.ERROR + Category.SECURITY
-  - 그 외 (errcheck / govet / staticcheck / unused ...) → Severity.WARNING + Category.CODE_QUALITY
+  - 그 외 (errcheck / govet / staticcheck ...) → Severity.WARNING + Category.CODE_QUALITY
 """
 from __future__ import annotations
 
@@ -49,18 +49,20 @@ def _died(r) -> bool:
     return r.returncode < 0 or r.returncode > _SHELL_SIGNAL_BASE or bool(_GO_RUNTIME_DEATH.search(r.stderr or ""))
 
 
-# 같은 패키지의 다른 파일(`go:embed` 대상 포함)이나 다른 패키지에 있는 이름을 못 찾았다는 typecheck 의 글(1.55.2 실측) — 파일 하나만 떼어
-# 분석해서 생긴 것이라 이 파일의 결함이 아니다. 문법 오류 · 안 쓴 변수처럼 파일 안에서 정해지는 오류는 여기 들지 않는다.
-# typecheck messages about a name defined in another file or package (measured on 1.55.2): isolation causes them, not
-# the file. Errors decided within the file (syntax, unused variables) do not match.
-_NAME_ELSEWHERE = re.compile(
-    r"^undefined: |^undefined array length |^could not import |^pattern .+: no matching files found"
+# 파일의 결함이 아닐 수 있는 typecheck 의 글(1.55.2 실측) — 이름이 같은 패키지의 다른 파일(`go:embed` 대상 포함)이나
+# 다른 패키지에 있거나(파일 하나만 떼어 분석한다), 도구(Go 1.21)가 모르는 range 문법이다(Go 1.22 부터). 문법 오류 ·
+# 안 쓴 변수는 들지 않는다. 표준 라이브러리 이름의 오타는 든다 — 이 Go 보다 새로운 표준 이름과 글이 같다.
+# typecheck messages that may not be the file's fault (measured on 1.55.2): the name lives in another file or package,
+# or the range syntax is newer than the tool (Go 1.22+). Syntax errors and unused variables do not match; a misspelled
+# standard name does, because a standard name newer than this Go reads the same.
+_NOT_ITS_FAULT = re.compile(
+    r"^undefined: |^cannot range over |^undefined array length |^could not import |^pattern .+: no matching files found"
     r"| undefined \(type .+ has no field or method |\(missing method ")
 
 
-def _is_isolation_error(item: dict) -> bool:
-    """떼어 놓아서 생긴 오류인가 / whether analyzing the file alone caused this report."""
-    return item.get("FromLinter") == "typecheck" and bool(_NAME_ELSEWHERE.search(item.get("Text") or ""))
+def _is_not_its_fault(item: dict) -> bool:
+    """이 파일의 결함이 아닌 오류인가 / whether the report is not the file's own fault."""
+    return item.get("FromLinter") == "typecheck" and bool(_NOT_ITS_FAULT.search(item.get("Text") or ""))
 
 
 class _GolangciLintAnalyzer:
@@ -81,14 +83,16 @@ class _GolangciLintAnalyzer:
         """golangci-lint JSON 출력을 파싱해 이슈 목록 반환.
 
         tmp_path 디렉토리에 go.mod 가 없으면 최소 모듈 정의를 자동 생성한다.
-        다른 패키지를 import 하거나 다른 파일의 이름을 쓰는 파일은 읽지 못한다 — `FileNotReadable` 로 알린다.
-        (이름을 못 찾으면 도구가 나머지 린터를 모두 건너뛴다.) 도구가 죽었으면 실패다.
+        다른 패키지를 import 하거나 다른 파일의 이름 · 도구보다 새로운 range 문법을 쓰는 파일은 읽지 못한다 —
+        파일 안의 다른 오류가 없으면 `FileNotReadable` 로 알린다(타입 오류가 있으면 도구가 나머지 린터를 모두 건너뛴다). 도구가 죽었으면 실패다.
         """
         work_dir = os.path.dirname(ctx.tmp_path) or "."
         _ensure_go_mod(work_dir)
         try:
             r = subprocess.run(  # nosec B603 B607
-                ["golangci-lint", "run", "--out-format", "json", ctx.tmp_path],
+                # `unused` 는 묻지 않는다 — 다른 파일에서만 쓰는 이름이 떼어 본 파일에서는 늘 «쓰지 않음» 이다.
+                # Never ask `unused`: names used only in other files always look unused in a lone file.
+                ["golangci-lint", "run", "--disable", "unused", "--out-format", "json", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
                 cwd=work_dir,
@@ -102,7 +106,7 @@ class _GolangciLintAnalyzer:
             if not has_output or empty_output_is_a_crash(issues, r):
                 # 파일 하나만 떼어 놓아 다른 패키지나 다른 파일의 이름을 찾지 못했다 — Go 에서는 평범한 파일이다.
                 # The lone file's imports or names could not be resolved; an ordinary Go file here, not a crash.
-                raise FileNotReadable(str(r.stderr or "").strip()[-ERR_EXCERPT:] or "names defined in other files")
+                raise FileNotReadable(str(r.stderr or "").strip()[-ERR_EXCERPT:] or "other files or newer syntax")
             return issues
         except subprocess.TimeoutExpired:
             ctx.timed_out = True
@@ -142,13 +146,13 @@ def _map_category(from_linter: str) -> Category:
 def _parse_golangci_json(json_text: str, language: str) -> list[AnalysisIssue]:
     """golangci-lint JSON 결과를 AnalysisIssue 목록으로 변환한다.
 
-    subprocess mock 없이 JSON 픽스처만으로 검증 가능하도록 분리된 모듈 레벨 함수. 떼어 놓아서 생긴 오류는 뺀다.
+    subprocess mock 없이 JSON 픽스처만으로 검증 가능하도록 분리된 모듈 레벨 함수. 이 파일의 결함이 아닌 오류는 뺀다.
     """
     data = json.loads(json_text)
     raw_issues = data.get("Issues", []) or []
     issues: list[AnalysisIssue] = []
     for item in raw_issues:
-        if _is_isolation_error(item):
+        if _is_not_its_fault(item):
             continue
         from_linter = item.get("FromLinter", "")
         pos = item.get("Pos", {}) or {}
