@@ -1,6 +1,7 @@
 """GitHub API client for fetching changed files from PRs and push commits."""
 import logging
 from collections.abc import Callable
+from pathlib import PurePosixPath
 
 from github import Auth, BadAttributeException, Github, GithubException, GithubRetry
 from requests.exceptions import RequestException
@@ -133,12 +134,18 @@ _API_ERRORS = (GithubException, RequestException)
 # After this many consecutive failures, treat it as an outage and stop asking.
 _MAX_CONSECUTIVE_FAILURES = 2
 
+# 한 번의 분석이 읽는 양의 상한 — 파일 수, 파일 하나의 바이트, 읽은 바이트의 합. 넘은 파일은 «미분석» 으로 남는다.
+# What one analysis reads at most: files, bytes per file, bytes in total. The rest stays marked as unanalyzed.
+_MAX_FILES = 200
+_MAX_FILE_BYTES = 512 * 1024
+_MAX_TOTAL_BYTES = 10 * 1024 * 1024
+
 
 def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> ChangedFile:
     """글을 얻지 못한 파일 — 분석기가 읽었을 파일이면 «미분석» 이고, 분석기가 없는 언어면 막지 않고 «미커버» 다.
 
     언어는 이름으로, 이름이 말해 주지 않으면 첫 줄(shebang)로 안다. 끝내 모르면 GitHub 이 답했는지(`answered`)로
-    가른다: 답했으면 소스가 아닌 파일이고, 답하지 않았으면 무엇인지 보지 못했으므로 미분석이다.
+    가른다: 답했으면 소스가 아닌 파일이고, 답하지 않았으면(내용도 확장자도 없는 답 포함) 무엇인지 보지 못했으므로 미분석이다.
     A file without text: unanalyzed if an analyzer would have read it, merely uncovered if none exists for its
     language. When the language stays unknown, an answered request means a non-source file; an unanswered one
     means we never saw what it was, so it counts as unanalyzed.
@@ -152,12 +159,13 @@ def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> Cha
     return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=failed, uncovered_language=uncovered)
 
 
-def _read_file(repo, filename: str, patch: str, ref: str) -> ChangedFile:
-    """파일 하나를 읽는다. 404 가 아닌 API 오류는 그대로 올린다(`_collect_changed_files` 가 받는다).
+def _read_file(repo, filename: str, patch: str, ref: str) -> tuple[ChangedFile, int]:
+    """파일 하나를 읽어 `(파일, 받은 바이트 수)` 를 준다. 404 가 아닌 API 오류는 그대로 올린다(`_collect_changed_files` 가 받는다).
 
     404(삭제된 파일)는 읽을 글이 없는 것이 정상이다. 서브모듈은 가리키는 코드가 이 리포 밖에 있어 이름과 상관없이 미분석이다.
-    Read one file; API errors other than 404 propagate to the caller. A deleted file legitimately has no text,
-    and a submodule always counts as unanalyzed because its code lives outside this repository.
+    Read one file and report the bytes received; API errors other than 404 propagate to the caller.
+    A deleted file legitimately has no text, and a submodule always counts as unanalyzed because its code lives
+    outside this repository.
     """
     log_args = (sanitize_for_log(filename), sanitize_for_log(ref))
     try:
@@ -166,46 +174,63 @@ def _read_file(repo, filename: str, patch: str, ref: str) -> ChangedFile:
         if exc.status != 404:
             raise
         logger.debug("파일이 없다(삭제) %s@%s", *log_args)
-        return ChangedFile(filename=filename, content="", patch=patch)
+        return ChangedFile(filename=filename, content="", patch=patch), 0
     if isinstance(entry, list):
         logger.debug("파일이 아니라 디렉터리 목록이 왔다 %s@%s", *log_args)
-        return _unread(filename, patch, answered=True)
+        return _unread(filename, patch, answered=True), 0
     if entry.type == "submodule":
-        return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=True)
-    head = ""
+        return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=True), 0
+    raw = b""
     try:
         raw = entry.decoded_content
-        head = raw[:200].decode("latin-1")
-        return ChangedFile(filename=filename, content=raw.decode("utf-8"), patch=patch)
+        if len(raw) <= _MAX_FILE_BYTES:
+            return ChangedFile(filename=filename, content=raw.decode("utf-8"), patch=patch), len(raw)
+        logger.warning("파일이 상한보다 커서 분석하지 않는다 %s@%s: %d바이트", *log_args, len(raw))
     except _NO_TEXT_ERRORS as exc:
         logger.debug("파일의 글을 얻지 못했다 %s@%s: %s", *log_args, exc)
-        return _unread(filename, patch, answered=True, head=head)
+    # 내용을 한 바이트도 못 받았고 확장자도 없으면 무엇인지 보지 못한 것이다 / nothing received and no extension to go by
+    seen = bool(raw or PurePosixPath(filename).suffix)
+    return _unread(filename, patch, answered=seen, head=raw.partition(b"\n")[0].decode("latin-1")), len(raw)
 
 
 def _collect_changed_files(repo, files, ref: str) -> list[ChangedFile]:
     """Collect file content and patch for each changed file in the given ref.
 
     읽지 못한 파일 하나가 나머지를 멈추지 않는다 — `_unread` 로 표시하고 계속하고, 파이프라인이 그 실행을
-    incomplete 로 잡는다. 잇달아 `_MAX_CONSECUTIVE_FAILURES` 번 실패하면 남은 파일은 묻지 않고 같은 표시를 한다.
+    incomplete 로 잡는다. 잇달아 `_MAX_CONSECUTIVE_FAILURES` 번 실패하거나 읽은 양이 상한(`_MAX_FILES` ·
+    `_MAX_TOTAL_BYTES`)에 이르면 남은 파일은 묻지 않고 같은 표시를 한다. 지운 파일은 읽을 글이 없어 묻지도 세지도 않는다.
     One unreadable file never stops the rest: it is marked via `_unread` and the pipeline marks the run incomplete.
-    After `_MAX_CONSECUTIVE_FAILURES` in a row the remaining files are marked without asking.
+    After `_MAX_CONSECUTIVE_FAILURES` in a row, or once the file or byte limit is reached, the remaining files are
+    marked without asking. Deleted files have no text, so they are neither asked for nor counted.
     """
     result: list[ChangedFile] = []
-    failures = skipped = 0
+    failures = asked = total = after_outage = over_limit = 0
     for f in files:
         patch = f.patch or ""
+        if f.status == "removed":
+            result.append(ChangedFile(filename=f.filename, content="", patch=patch))
+            continue
         if failures >= _MAX_CONSECUTIVE_FAILURES:
-            skipped += 1
+            after_outage += 1
             result.append(_unread(f.filename, patch, answered=False))
             continue
+        if asked >= _MAX_FILES or total >= _MAX_TOTAL_BYTES:
+            over_limit += 1
+            result.append(_unread(f.filename, patch, answered=False))
+            continue
+        asked += 1
         try:
-            result.append(_read_file(repo, f.filename, patch, ref))
+            item, size = _read_file(repo, f.filename, patch, ref)
+            result.append(item)
+            total += size
             failures = 0
         except _API_ERRORS as exc:
             failures += 1
             logger.debug("파일 내용 로드 실패 %s@%s: %s (status=%s)", sanitize_for_log(f.filename),
                          sanitize_for_log(ref), type(exc).__name__, getattr(exc, "status", None))
             result.append(_unread(f.filename, patch, answered=False))
-    if skipped:
-        logger.warning("GitHub 이 잇달아 %d번 실패해 남은 파일 %d개를 묻지 않았다", failures, skipped)
+    if after_outage:
+        logger.warning("GitHub 이 잇달아 %d번 실패해 남은 파일 %d개를 묻지 않았다", failures, after_outage)
+    if over_limit:
+        logger.warning("분석할 파일의 상한에 이르러 남은 파일 %d개를 읽지 않았다", over_limit)
     return result
