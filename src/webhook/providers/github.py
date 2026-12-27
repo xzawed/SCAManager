@@ -30,6 +30,7 @@ from src.repositories import analysis_repo, merge_attempt_repo, merge_retry_repo
 from src.shared.http_client import HTTPX_SEND_ERRORS
 from src.services.merge_retry_service import process_pending_retries
 from src.shared.log_safety import sanitize_for_log
+from src.shared.off_loop import run_blocking
 from src.webhook._helpers import get_webhook_secret
 from src.webhook.loop_guard import (
     BotInteractionLimiter,
@@ -37,7 +38,7 @@ from src.webhook.loop_guard import (
     is_bot_sender,
     is_whitelisted_bot,
 )
-from src.webhook.validator import verify_github_signature
+from src.webhook.validator import has_signature_shape, verify_github_signature
 from src.worker.pipeline import is_base_change, run_analysis_pipeline
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 # 프로세스 전역 봇 상호작용 리미터 — 모듈 레벨 싱글톤
 # Process-wide bot interaction limiter — module-level singleton
 _bot_limiter = BotInteractionLimiter()
+# GitHub 저장소 이름이 가질 수 있는 꼴 — `safe_repo_full_name` 과 달리 `owner/.github` 도 받는다.
+# Any name GitHub can send; unlike `safe_repo_full_name` this accepts `owner/.github`.
+_REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 
 # D9: check_suite debounce 캐시 — monorepo 이벤트 폭풍 방지 (30초 TTL)
 # D9: check_suite debounce cache — prevents monorepo event storms (30s TTL)
@@ -676,6 +680,21 @@ async def _trigger_retry_for_sha(repo_full_name: str, commit_sha: str) -> None:
         )
 
 
+def _parse_unverified(payload: bytes) -> tuple[dict, str]:
+    """서명을 확인하기 전의 본문에서 `(내용, 저장소 이름)` — 시크릿을 찾는 데 이름이 필요하다. 읽을 수 없으면 `({}, "")`.
+    Contents and repository name of a body whose signature is not checked yet; `({}, "")` when it is unusable."""
+    try:
+        data = json.loads(payload)
+        full_name = data.get("repository", {}).get("full_name", "")
+    except (ValueError, RecursionError, AttributeError):
+        # 깨진 JSON · 글자로 못 읽음 · 지나친 중첩 · 객체가 아님 / broken, undecodable, nested too deep, not an object
+        return {}, ""
+    # 꼴이 아닌 이름은 DB 로 보내지 않는다(없는 이름은 빈 글이다) / never look up a name GitHub could not have sent
+    if full_name != "" and not (isinstance(full_name, str) and _REPO_NAME.fullmatch(full_name)):
+        return {}, ""
+    return data, full_name
+
+
 @router.post("/webhooks/github", status_code=202)
 async def github_webhook(
     request: Request,
@@ -684,16 +703,11 @@ async def github_webhook(
     x_github_event: Annotated[str | None, Header()] = None,
 ):
     """GitHub Webhook 수신 엔드포인트 — HMAC 서명 검증 후 이벤트를 파이프라인에 위임한다."""
+    if not has_signature_shape(x_hub_signature_256):
+        raise HTTPException(status_code=401, detail="Invalid signature")
     payload = await request.body()
-
-    full_name = ""
-    try:
-        data = json.loads(payload)
-        full_name = data.get("repository", {}).get("full_name", "")
-    except (json.JSONDecodeError, AttributeError):
-        data = {}
-
-    secret = get_webhook_secret(full_name) if full_name else settings.github_webhook_secret
+    data, full_name = _parse_unverified(payload)
+    secret = await run_blocking(get_webhook_secret, full_name) if full_name else settings.github_webhook_secret
 
     if not secret:
         raise HTTPException(status_code=401, detail="Webhook secret not configured")

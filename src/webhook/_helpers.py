@@ -6,6 +6,7 @@ tests/conftest.py 가 매 테스트마다 캐시를 클리어 (autouse).
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,6 +20,8 @@ logger = logging.getLogger("src.webhook")
 
 # {full_name: (secret, expiry_monotonic)} — tests/conftest.py autouse 가 클리어
 _webhook_secret_cache: dict[str, tuple[str, float]] = {}
+# 조회가 워커 스레드에서 돈다 — 정리(순회)와 저장이 겹치지 않게 한다 / lookups run in worker threads
+_cache_lock = threading.Lock()
 
 
 def _store_secret(full_name: str, secret: str, now: float) -> None:
@@ -28,13 +31,14 @@ def _store_secret(full_name: str, secret: str, now: float) -> None:
     Stores the secret while enforcing the entry cap (blocks pre-auth unbounded growth):
     on overflow, purge expired entries, then evict the soonest-expiring one if still at the cap.
     """
-    if len(_webhook_secret_cache) >= WEBHOOK_SECRET_CACHE_MAX:
-        for key in [k for k, (_, exp) in _webhook_secret_cache.items() if exp <= now]:
-            del _webhook_secret_cache[key]
+    with _cache_lock:
         if len(_webhook_secret_cache) >= WEBHOOK_SECRET_CACHE_MAX:
-            soonest = min(_webhook_secret_cache, key=lambda k: _webhook_secret_cache[k][1])
-            del _webhook_secret_cache[soonest]
-    _webhook_secret_cache[full_name] = (secret, now + WEBHOOK_SECRET_CACHE_TTL)
+            for key in [k for k, (_, exp) in _webhook_secret_cache.items() if exp <= now]:
+                del _webhook_secret_cache[key]
+            if len(_webhook_secret_cache) >= WEBHOOK_SECRET_CACHE_MAX:
+                soonest = min(_webhook_secret_cache, key=lambda k: _webhook_secret_cache[k][1])
+                del _webhook_secret_cache[soonest]
+        _webhook_secret_cache[full_name] = (secret, now + WEBHOOK_SECRET_CACHE_TTL)
 
 
 def get_webhook_secret(full_name: str) -> str:

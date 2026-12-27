@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.middleware.rate_limiter import limiter, RATE_LIMIT_API
 from src.config import settings
@@ -161,9 +161,10 @@ def verify_hook(
 
 class HookResultRequest(BaseModel):
     """pre-push 훅이 POST /api/hook/result 에 전송하는 요청 바디."""
-    repo: str
-    token: str
-    commit_sha: str
+    # 본문 전체의 상한은 `LimitBodySizeMiddleware` 가 정한다 / the middleware caps the whole body
+    repo: str = Field(max_length=255)
+    token: str = Field(max_length=255)
+    commit_sha: str = Field(max_length=64)
     commit_message: str = ""
     ai_result: dict[str, Any]
 

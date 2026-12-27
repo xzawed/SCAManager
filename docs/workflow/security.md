@@ -4,7 +4,7 @@
 |---|---|---|
 | 보안 헤더 + CSP | 모든 응답 | `src/main.py::class SecurityHeadersMiddleware` |
 | HSTS | prod 만 | `src/main.py::Strict-Transport-Security` |
-| 본문 10MB 초과 → 413 | 모든 요청 | `src/main.py::class LimitBodySizeMiddleware` |
+| 본문 10MB(웹훅 2MB · 훅 결과 512KB) 초과 → 413 | 모든 요청 | `src/main.py::class LimitBodySizeMiddleware` |
 | /docs·/redoc·/openapi.json 차단 | prod 만 | `src/main.py::docs_url=` |
 | 세션 쿠키 Secure·lax·7일 | Secure 는 prod 만 | `src/main.py::max_age=60 * 60 * 24 * 7` |
 | CORS = APP_BASE_URL 단일 출처 | APP_BASE_URL 있을 때 | `src/main.py::allow_origins=[_CORS_ORIGIN]` |

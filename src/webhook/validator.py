@@ -1,7 +1,15 @@
 """HMAC-SHA256 GitHub webhook signature verification."""
 import hashlib
 import hmac
+import re
 from src.shared.secure_compare import secure_str_compare
+
+_SIGNATURE = re.compile(r"sha256=[0-9a-f]{64}")
+
+
+def has_signature_shape(signature_header: str | None) -> bool:
+    """`sha256=` 뒤에 16진수 64자인가 — 본문을 읽기 전에 거르는 데 쓴다. / Cheap pre-check before reading the body."""
+    return bool(signature_header and _SIGNATURE.fullmatch(signature_header))
 
 
 def verify_github_signature(
