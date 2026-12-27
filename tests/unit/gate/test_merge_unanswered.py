@@ -79,3 +79,9 @@ def test_silence_is_waited_out_unless_ci_failed(ci, expected):
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_new_reasons_have_their_own_advice(tag, language):
     assert get_advice(tag, language) != get_advice(None, language)
+
+
+@pytest.mark.parametrize("language, promise", [("ko", "자동으로"), ("en", "automatically"), ("ja", "自動で")])
+def test_the_silence_advice_promises_no_retry(language, promise):
+    """조언은 그만둘 때 나간다 — 다시 시도한다고 말하면 반대로 알리는 것이다."""
+    assert promise not in get_advice("github_unanswered", language)

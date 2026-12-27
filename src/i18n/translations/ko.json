@@ -763,7 +763,7 @@
       "unprocessable": "병합 조건이 충족되지 않았습니다 (422) — PR의 모든 체크와 보호 규칙을 확인하세요.",
       "conflict_sha_changed": "Head SHA가 변경되었습니다 (409) — 다른 push가 선행된 경우 다음 push 시 자동 재시도됩니다.",
       "network_error": "GitHub API 네트워크 오류 — 일시적 문제일 수 있습니다. PR 페이지에서 직접 Merge를 시도하세요.",
-      "github_unanswered": "GitHub 이 제때 답하지 않았습니다 — 재시도 대기에 들어간 PR 은 자동으로 다시 시도합니다. 그대로 열려 있으면 PR 페이지에서 직접 Merge 하세요.",
+      "github_unanswered": "GitHub 이 제때 답하지 않아 머지를 마치지 못했거나 결과를 확인하지 못했습니다 — PR 페이지에서 상태를 확인하고, 열려 있으면 직접 Merge 하세요.",
       "max_attempts_exceeded": "정해진 횟수만큼 다시 시도했지만 머지하지 못해 그만두었습니다 — PR 페이지에서 남은 조건을 확인하고 직접 Merge 하세요.",
       "auto_merge_disabled_in_repo_settings": "리포 Settings → General → 'Allow auto-merge' 토글이 OFF 입니다. GitHub 리포 설정에서 활성화하면 다음 PR 부터 native auto-merge 가 동작합니다.",
       "enable_permission_denied": "GitHub 토큰에 GraphQL `enablePullRequestAutoMerge` 권한이 없습니다. OAuth 사용자 토큰의 `repo` 스코프 또는 GitHub App `pull_requests: write` 권한을 확인하세요.",

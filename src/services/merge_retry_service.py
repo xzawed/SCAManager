@@ -101,7 +101,8 @@ async def process_pending_retries(
                 "retry worker infra error row_id=%d: %s", row_id, type(exc).__name__
             )
             await run_blocking(
-                _recover_and_release, db, row, now, counts, reason="infra_error", exc=exc,
+                _recover_and_release, db, row, now, counts,
+                reason=merge_reasons.GITHUB_UNANSWERED if is_unanswered(exc) else "infra_error", exc=exc,
                 expected_claim_token=claim_token, refund=is_unanswered(exc),
             )
         except Exception as exc:  # pylint: disable=broad-exception-caught  # noqa: BLE001
@@ -222,21 +223,22 @@ def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int]
     row with the reclaiming worker's token; CAS ensures we never revert a row another worker owns.
     refund: 이 시도를 세지 않는다 — 행이 나이 상한을 넘기 전까지만이다(그 뒤에는 세어야 횟수 상한이 끝낸다).
     refund: do not count this attempt, but only until the row reaches its maximum age, so the cap still ends it.
+    세지 않은 시도는 앞서 남은 까닭도 덮지 않는다 / an uncounted attempt keeps the reason recorded before it.
     동기 DB 라 호출자는 워커 스레드에서 부른다(`run_blocking`). / Callers run it in a worker thread.
     """
     try:
         db.rollback()
         db.refresh(row)
         if row.status == "pending":
+            refund = refund and not is_expired(row, now=now, max_age_hours=settings.merge_retry_max_age_hours)
             released = merge_retry_repo.release_claim(
                 db,
                 row.id,
                 next_retry_at=to_naive_utc(now) + timedelta(seconds=30),
-                last_failure_reason=reason,
+                last_failure_reason=None if refund and row.last_failure_reason else reason,
                 last_detail_message=str(exc)[:200],
                 expected_claim_token=expected_claim_token,
-                refund_attempt=refund and not is_expired(
-                    row, now=now, max_age_hours=settings.merge_retry_max_age_hours),
+                refund_attempt=refund,
             )
             if released:
                 counts["released"] += 1
@@ -627,16 +629,17 @@ def _resolve_github_token(db: Session, repo_full_name: str) -> str | None:
 async def _get_pr_data(
     token: str, repo_full_name: str, pr_number: int
 ) -> dict | None:
-    """PR 전체 데이터를 조회한다 — 거절이면 None, GitHub 이 답하지 않았으면 예외를 그대로 낸다.
-    Fetch full PR data: None when GitHub refuses; the error propagates when GitHub did not answer.
+    """PR 전체 데이터를 조회한다 — 거절이거나 PR 로 읽을 수 없는 답이면 None, GitHub 이 답하지 않았으면 예외를 그대로 낸다.
+    Fetch full PR data: None when GitHub refuses or the answer is unusable; no answer at all propagates.
     """
     url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}"
     try:
         client = get_http_client()
         r = await client.get(url, headers=github_api_headers(token))
         r.raise_for_status()
-        return r.json()
-    except HTTPX_SEND_ERRORS as exc:
+        data = r.json()
+        return data if isinstance(data, dict) else None
+    except (*HTTPX_SEND_ERRORS, ValueError) as exc:
         if is_unanswered(exc):
             raise
         return None

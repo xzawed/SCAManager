@@ -763,7 +763,7 @@
       "unprocessable": "マージ条件が充足されていません (422) — PR のすべてのチェックと保護ルールを確認してください。",
       "conflict_sha_changed": "Head SHA が変更されました (409) — 別の push が先行した場合、次の push 時に自動で再試行されます。",
       "network_error": "GitHub API のネットワークエラー — 一時的な問題の可能性があります。PR ページで直接 Merge を試みてください。",
-      "github_unanswered": "GitHub から時間内に応答がありませんでした — 再試行待ちの PR は自動で再試行します。開いたままの場合は PR ページで直接 Merge してください。",
+      "github_unanswered": "GitHub から時間内に応答がなく、マージを完了できなかったか結果を確認できませんでした — PR ページで状態を確認し、開いたままなら直接 Merge してください。",
       "max_attempts_exceeded": "決められた回数まで再試行しましたがマージできず、終了しました — PR ページで残りの条件を確認し、直接 Merge してください。",
       "auto_merge_disabled_in_repo_settings": "リポジトリの Settings → General → 'Allow auto-merge' トグルが OFF です。GitHub のリポジトリ設定で有効化すると、次の PR から native auto-merge が動作します。",
       "enable_permission_denied": "GitHub トークンに GraphQL `enablePullRequestAutoMerge` の権限がありません。OAuth ユーザートークンの `repo` スコープ、または GitHub App の `pull_requests: write` 権限を確認してください。",

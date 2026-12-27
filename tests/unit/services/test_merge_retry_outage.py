@@ -124,6 +124,27 @@ async def test_an_outage_outlasting_the_row_still_ends_it(db, get):
     assert len(told) == 1
 
 
+_GARBLED = [httpx.Response(200, text="<html>", request=httpx.Request("GET", "https://api.github.com/x")), _answer(200, [])]
+
+
+@pytest.mark.parametrize("get", _GARBLED, ids=["html", "list"])
+async def test_an_unusable_answer_still_ends_an_exhausted_row(db, get):
+    """200 이어도 PR 로 읽을 수 없는 답 — 횟수를 다 쓴 행이 매분 되풀이되면 안 된다."""
+    row = _queue(db, attempts=29)
+    _, _, told, _ = await _run(db, row, get=get)
+    assert row.status == "abandoned" and len(told) == 1
+
+
+@pytest.mark.parametrize("last, attempts, age, kept", [
+    ("unstable_ci", 5, 1, "unstable_ci"), (None, 5, 1, "github_unanswered"), ("unstable_ci", 5, 25, "github_unanswered"),
+], ids=["세지 않음 — 앞 까닭을 둔다", "앞 까닭이 없음", "센 시도 — 새 까닭"])
+async def test_silence_does_not_overwrite_the_last_reason(db, last, attempts, age, kept):
+    """세지 않은 조회가 까닭을 덮으면 포기 알림이 틀린 까닭을 말한다."""
+    row = _queue(db, attempts=attempts, last=last, age=timedelta(hours=age))
+    await _run(db, row, get=_answer(503))
+    assert row.last_failure_reason == kept
+
+
 async def test_an_unanswered_merge_request_is_tried_again(db):
     row = _queue(db, attempts=5)
     counts, _, told, _ = await _run(
