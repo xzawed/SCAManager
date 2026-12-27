@@ -173,10 +173,15 @@ def test_a_failure_while_drawing_the_error_page_falls_back_to_plain_text(failing
     assert (r.status_code, r.text) == (500, "Internal Server Error")
 
 
-def test_a_deliberate_5xx_is_also_an_error_page_for_a_browser(client):
-    with patch("src.ui.routes.detail.SessionLocal", side_effect=StarletteHTTPException(503)):
+# witness-corpus: 서버 오류인데 «화면으로 그리는 상태» 목록(403·404)에 이름이 없는 값 — 우리 라우트가 내는 500·502·503 과 표준의 504
+_SERVER_ERRORS = [500, 502, 503, 504]
+
+
+@pytest.mark.parametrize("status", _SERVER_ERRORS)
+def test_a_deliberate_5xx_is_also_an_error_page_for_a_browser(client, status):
+    with patch("src.ui.routes.detail.SessionLocal", side_effect=StarletteHTTPException(status)):
         page = client.get("/repos/o%2Fr", headers=_BROWSER)
         api = client.get("/repos/o%2Fr")
-    assert page.status_code == api.status_code == 503
-    assert 'class="error-page' in page.text and ">503<" in page.text
+    assert page.status_code == api.status_code == status
+    assert 'class="error-page' in page.text and f">{status}<" in page.text
     assert api.headers["content-type"].startswith("application/json")

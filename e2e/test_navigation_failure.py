@@ -10,6 +10,13 @@ _POST = "**/repos/owner/testrepo/settings"  # 폼의 action 은 빗금을 바꾸
 _NOTICE = "#stayNotice"
 
 
+def _hold_in(held):
+    """응답하지 않고 붙들어 두는 처리기 — 보내는 중인 상태를 잰다. / Hold the route so the pending state can be measured."""
+    def hold(route):
+        held.append(route)
+    return hold
+
+
 def _submit_settings(page, base_url, handler):
     """설정 화면의 진짜 폼을 아래로 내려간 상태에서 보낸다 — 응답만 바꾼다."""
     page.goto(f"{base_url}{_SETTINGS}")
@@ -44,10 +51,13 @@ def test_a_failed_save_says_so_where_the_user_is_looking(seeded_page, base_url, 
 def test_the_save_button_stops_saying_saving_when_the_save_fails(seeded_page, base_url, failure):
     """🔴 실패한 뒤 저장 버튼은 «저장 중» 을 거두고 다시 눌린다 — 보내는 동안에는 «저장 중» 이고 눌리지 않는다."""
     page, held = seeded_page, []
-    _submit_settings(page, base_url, lambda r: held.append(r))
+    _submit_settings(page, base_url, _hold_in(held))
     page.wait_for_selector("#saveBtn .save-spinner", state="visible")
     assert page.locator("#saveBtn").is_disabled() and not page.locator("#saveBtn .save-label").is_visible()
-    held[0].abort() if failure == "연결 실패" else held[0].fulfill(status=500, body="")
+    if failure == "연결 실패":
+        held[0].abort()
+    else:
+        held[0].fulfill(status=500, body="")
     page.wait_for_selector(_NOTICE, state="visible")
     page.wait_for_selector("#saveBtn .save-spinner", state="hidden", timeout=3000)
     assert page.locator("#saveBtn .save-label").is_visible() and page.locator("#saveBtn").is_enabled()
@@ -78,7 +88,7 @@ def test_the_notice_can_be_dismissed_and_goes_away_when_retrying(seeded_page, ba
     page.evaluate("document.getElementById('settingsForm').requestSubmit()")
     page.wait_for_selector(_NOTICE, state="visible")
     page.unroute(_POST)
-    page.route(_POST, lambda r: held.append(r))
+    page.route(_POST, _hold_in(held))
     page.evaluate("document.getElementById('settingsForm').requestSubmit()")
     page.wait_for_selector(_NOTICE, state="hidden")
     page.wait_for_timeout(200)
@@ -129,7 +139,10 @@ def test_a_failed_fragment_does_not_raise_the_notice(seeded_page, base_url):
     page.goto(f"{base_url}/")
     page.wait_for_load_state("networkidle")
     page.route("**/zz-fragment", lambda r: (asked.append(1), r.fulfill(status=500, body=""))[1])
-    page.evaluate("""() => { document.querySelector('.container').insertAdjacentHTML('beforeend',
-        '<div id="zz" hx-get="/zz-fragment" hx-trigger="load"></div>'); htmx.process(document.getElementById('zz')); }""")
+    page.evaluate("""() => {
+        document.querySelector('.container').insertAdjacentHTML('beforeend',
+            '<div id="zz" hx-get="/zz-fragment" hx-trigger="load"></div>');
+        htmx.process(document.getElementById('zz'));
+    }""")
     page.wait_for_timeout(800)
     assert asked and not page.locator(_NOTICE).is_visible()
