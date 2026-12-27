@@ -561,13 +561,13 @@ async def test_a_changed_base_blocks_the_merge(retry_enabled, result, live, merg
     mock_queue.enqueue_or_bump.assert_not_called()
 
 
-def _base_patches(*, live, outcome, retry_enabled=True, ci="running", disarmed=True):
+def _base_patches(*, live, outcome, retry_enabled=True, ci="running", disarmed=True, state=None):
     settings = MagicMock(merge_retry_enabled=retry_enabled, telegram_chat_id="-100123")
     return (
         patch("src.gate.engine.settings", settings),
         patch("src.gate.engine.SessionLocal", _mock_session_local(MagicMock())),
         patch("src.gate.engine.native_enable_with_path", AsyncMock(return_value=outcome)),
-        patch("src.gate.engine.get_pr_mergeable_state", AsyncMock(return_value=("clean", _ANALYZED_SHA))),
+        patch("src.gate.engine.get_pr_mergeable_state", state or AsyncMock(return_value=("clean", _ANALYZED_SHA))),
         patch("src.gate.engine.get_pr_base_ref", live),
         patch("src.gate.engine._get_ci_status_safe", AsyncMock(return_value=ci)),
         patch("src.gate.engine._enqueue_merge_retry", new_callable=AsyncMock),
@@ -640,6 +640,24 @@ async def test_an_armed_merge_is_disarmed_when_the_base_changed_meanwhile(retry_
     outcome = MergeOutcome(ok=True, reason=None, head_sha=_ANALYZED_SHA, path=path)
     seen = await _merge_with(
         {"pr_base_ref": "main"}, live=_lookup("main", later), outcome=outcome, retry_enabled=retry_enabled)
+    assert seen["disable"].await_count == int(disabled)
+    assert seen["log"].call_count == int(not disabled), "풀린 예약을 «머지 대기» 로 기록하면 안 된다"
+
+
+@pytest.mark.parametrize("retry_enabled", [True, False], ids=["retry", "legacy"])
+@pytest.mark.parametrize("result", [{"pr_base_ref": "main"}, {}], ids=["대상을 앎", "예전 분석"])
+@pytest.mark.parametrize("path, head, disabled", [
+    (PATH_NATIVE_ENABLE, "b" * 40, True), (PATH_NATIVE_ENABLE, _ANALYZED_SHA, False), (PATH_NATIVE_ENABLE, "", False),
+    (PATH_NATIVE_ENABLE, httpx.ConnectError("down"), False), (PATH_REST_FALLBACK, "b" * 40, False),
+], ids=["새 커밋", "그대로", "못 읽음", "조회 실패", "이미 머지됨"])
+async def test_an_armed_merge_is_disarmed_when_a_commit_came_meanwhile(retry_enabled, result, path, head, disabled):
+    """예약하는 사이 새 커밋이 오면 스스로 푼다 — 웹훅은 우리 기록이 아직 없어 풀지 못했다."""
+    after = head if isinstance(head, Exception) else ("clean", head)
+    before = [("clean", _ANALYZED_SHA)] if retry_enabled else []
+    seen = await _merge_with(
+        result, live=AsyncMock(return_value="main"), retry_enabled=retry_enabled,
+        outcome=MergeOutcome(ok=True, reason=None, head_sha=_ANALYZED_SHA, path=path),
+        state=AsyncMock(side_effect=[*before, after]))
     assert seen["disable"].await_count == int(disabled)
     assert seen["log"].call_count == int(not disabled), "풀린 예약을 «머지 대기» 로 기록하면 안 된다"
 
