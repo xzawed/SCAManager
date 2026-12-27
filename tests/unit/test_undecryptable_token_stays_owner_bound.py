@@ -121,10 +121,34 @@ def test_the_warning_says_the_owner_must_log_in_again(rotated):
     with patch.object(crypto_mod.logger, "warning") as warn:
         crypto_mod.decrypt_token(rotated)
     assert warn.call_count == 1
-    message = warn.call_args.args[0]
+    message = warn.call_args.args[0] % warn.call_args.args[1:]
     assert "owner must log in again" in message
     assert "app-wide token is not used" in message
     assert "returning as plaintext" not in message
+
+
+def test_a_railway_token_warning_names_its_own_remedy(rotated, db):
+    """🔴 Railway 토큰은 로그인으로 바뀌지 않는다 — 웹훅 경로의 경고는 설정 화면에서 다시 넣으라고 말한다.
+
+    A Railway token is only replaced on the settings page, so telling the owner to log in again is wrong.
+    """
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    import src.crypto as crypto_mod  # noqa: PLC0415
+    from src.main import app  # noqa: PLC0415
+    from src.models.repo_config import RepoConfig  # noqa: PLC0415
+    from src.webhook.providers import railway  # noqa: PLC0415
+
+    db.add(RepoConfig(repo_full_name=_REPO, railway_webhook_token="hook-token", railway_api_token=rotated,
+                      railway_deploy_alerts=False))
+    db.commit()
+    with patch.object(railway, "SessionLocal", return_value=nullcontext(db)), \
+            patch.object(crypto_mod.logger, "warning") as warn:
+        response = TestClient(app).post("/webhooks/railway/hook-token", json={})
+    assert response.status_code == 200, response.text
+    assert warn.call_count == 1
+    text = warn.call_args.args[0] % warn.call_args.args[1:]
+    assert "settings page" in text and "log in again" not in text, text
 
 
 @pytest.mark.parametrize("state", _STATES)

@@ -85,6 +85,11 @@ def get_diff_files(
     name_status_args = ("diff", "--cached", "--name-status") if staged else ("diff", "--name-status", base)
     result = _git(*name_status_args, check=False)
     lines = [ln for ln in result.stdout.strip().splitlines() if ln.strip()]
+    # 🔴 충돌이 남은 파일(`U`)은 index 에 스테이지 0 이 없다 — 빈 내용으로 읽으면 분석 없이 «문제 없음» 이 된다.
+    # An unmerged path has no stage 0; read as empty it would be reported clean without analysis.
+    unmerged = [ln.split("\t")[-1] for ln in lines if ln.startswith("U\t")] if staged else []
+    if unmerged:
+        raise GitError(f"unresolved conflicts (충돌을 해결하고 git add 한 뒤 다시 실행): {', '.join(unmerged)}")
 
     files: list[ChangedFile] = []
     for line in lines:

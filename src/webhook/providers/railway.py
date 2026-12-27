@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from src.config import settings
 from src.shared.secure_compare import secure_str_compare
 from src.shared.log_safety import sanitize_for_log
-from src.crypto import decrypt_token
+from src.crypto import RAILWAY_TOKEN_REMEDY, decrypt_token
 from src.database import WorkerSessionLocal as SessionLocal
 from src.models.user import User as UserModel
 from src.notifier.railway_issue import create_deploy_failure_issue
@@ -51,7 +51,7 @@ async def railway_webhook(  # pylint: disable=too-many-locals
         # 세션 종료 전 필요 값 추출 (lazy-load 금지 — CLAUDE.md 규약)
         repo_full_name = config.repo_full_name
         decrypted_api_token = (
-            decrypt_token(config.railway_api_token) if config.railway_api_token else None
+            decrypt_token(config.railway_api_token, RAILWAY_TOKEN_REMEDY) if config.railway_api_token else None
         )
 
         repo = repository_repo.find_by_full_name(db, repo_full_name)

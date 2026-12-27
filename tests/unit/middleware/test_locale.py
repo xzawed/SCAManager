@@ -136,3 +136,17 @@ async def test_lifespan_scope_passthrough(middleware):
     scope = _make_scope([], scope_type="lifespan")
     await middleware(scope, AsyncMock(), AsyncMock())
     assert "state" not in scope or "locale" not in scope.get("state", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("header", "expected"), [
+    (b"*, en", "en"),
+    (b"*;q=0.5, en;q=0.5", "en"),
+    (b"*, ko", "ko"),
+    (b"*, ja;q=0.5", "en"),  # 대조군 — q 가 다르면 `*` 가 먼저다 / control: a higher q still wins
+])
+async def test_an_explicit_language_wins_over_a_wildcard_of_the_same_weight(middleware, header, expected):
+    """🔴 `*` 가 앞에 적혀 있어도 q 가 같으면 직접 적은 언어를 고른다 — `*, en` 이 일본어 화면을 냈다."""
+    scope = _make_scope([(b"accept-language", header)])
+    await middleware(scope, AsyncMock(), AsyncMock())
+    assert scope["state"]["locale"] == expected
