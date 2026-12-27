@@ -118,6 +118,50 @@ def test_going_back_and_forward_does_not_bring_an_old_notice_back(seeded_page, b
     assert not page.locator(_NOTICE).is_visible(), "새로 실패한 요청이 없는데 안내가 다시 떴다"
 
 
+def _lose_the_connection(page, base_url):
+    """메뉴 링크를 연결 실패로 끝내 안내를 띄운다."""
+    page.route("**/dashboard*", lambda r: r.abort())
+    page.locator("nav a[href='/dashboard']").first.click()
+    page.wait_for_selector(_NOTICE, state="visible")
+    page.unroute("**/dashboard*")
+    assert page.url.rstrip("/") == base_url
+
+
+def test_a_page_restored_by_the_browser_does_not_show_an_old_notice(seeded_page, base_url):
+    """🔴 주소창으로 떠났다가 «뒤로» 오면 브라우저가 문서를 통째로 되살린다(bfcache) — 끝난 안내는 거둔다.
+
+    하네스의 브라우저는 bfcache 가 꺼져 있어, 되살릴 때 브라우저가 내는 이벤트로 잰다.
+    The harness browser disables bfcache, so the event the browser fires on restore is dispatched instead.
+    """
+    page = seeded_page
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    _lose_the_connection(page, base_url)
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: false}))")
+    assert page.locator(_NOTICE).is_visible(), "대조 — 되살린 화면이 아니면 그대로 둔다"
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+    assert not page.locator(_NOTICE).is_visible()
+
+
+def test_moving_to_an_entry_htmx_ignores_also_clears_the_notice(seeded_page, base_url):
+    """🔴 기록의 상태가 비워진 화면(저장 토스트가 주소를 정리한 뒤 등)으로 «앞으로» 가면 htmx 는 아무 일도 하지 않는다."""
+    page = seeded_page
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.locator("nav a[href='/dashboard']").first.click()
+    page.wait_for_url("**/dashboard*")
+    page.wait_for_load_state("networkidle")
+    page.evaluate("history.replaceState(null, '', location.href)")
+    page.go_back()
+    page.wait_for_url(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    _lose_the_connection(page, base_url)
+    page.go_forward()
+    page.wait_for_url("**/dashboard*")
+    page.wait_for_timeout(500)
+    assert not page.locator(_NOTICE).is_visible()
+
+
 def test_a_link_to_a_failing_page_opens_the_server_error_page(seeded_page, base_url):
     """링크가 500 을 받으면 메뉴 있는 오류 화면으로 간다 — 글자 한 줄이 아니다. 서버를 진짜로 실패시킨다."""
     page = seeded_page

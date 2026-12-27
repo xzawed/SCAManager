@@ -1438,7 +1438,7 @@
     // responses to a GET are opened by _boostPageGuard above, and fragments report their own failures.
     (function () {
       if (document._stayNoticeHandlers) {
-        Object.entries(document._stayNoticeHandlers).forEach(function (h) { document.removeEventListener(h[0], h[1]); });
+        document._stayNoticeHandlers.forEach(function (h) { h[0].removeEventListener(h[1], h[2]); });
       }
       function show(e, kind) {
         var box = document.getElementById('stayNotice'), d = e.detail || {};
@@ -1452,15 +1452,18 @@
         var box = document.getElementById('stayNotice');
         if (box) box.classList.add('hidden');
       }
-      document._stayNoticeHandlers = {
-        'htmx:beforeSend': function (e) { if (e.detail && e.detail.boosted) hide(); },
-        // 떠나는 화면의 사본에 남기지 않는다 — «뒤로» · «앞으로» 로 돌아왔을 때 끝난 실패의 안내가 다시 떴다.
-        // Keep it out of the history copy, or an old failure reappears on Back/Forward.
-        'htmx:beforeHistorySave': hide,
-        'htmx:responseError': function (e) { show(e, 'Response'); },
-        'htmx:sendError': function (e) { show(e, 'Connection'); }
-      };
-      Object.entries(document._stayNoticeHandlers).forEach(function (h) { document.addEventListener(h[0], h[1]); });
+      document._stayNoticeHandlers = [
+        [document, 'htmx:beforeSend', function (e) { if (e.detail && e.detail.boosted) hide(); }],
+        [document, 'htmx:responseError', function (e) { show(e, 'Response'); }],
+        [document, 'htmx:sendError', function (e) { show(e, 'Connection'); }],
+        // «뒤로» · «앞으로» 로 온 화면에 끝난 실패의 안내를 남기지 않는다 — ① htmx 가 저장하는 화면 사본 ② htmx 가
+        // 넘기는 기록(상태가 비워진 것) ③ 브라우저가 통째로 되살린 문서(bfcache).
+        // Back/Forward must not show an old failure: htmx's stored copy, entries htmx ignores, and bfcache restores.
+        [document, 'htmx:beforeHistorySave', hide],
+        [globalThis, 'popstate', hide],
+        [globalThis, 'pageshow', function (e) { if (e.persisted) hide(); }]
+      ];
+      document._stayNoticeHandlers.forEach(function (h) { h[0].addEventListener(h[1], h[2]); });
     })();
 
     // Chart.js 전역 애니메이션 기본값 (차트 라이브러리가 로드된 경우에만)
