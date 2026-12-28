@@ -843,6 +843,20 @@
   </nav>
   <!-- 네비게이션 로딩 프로그레스 바 / Navigation loading progress bar -->
   <div id="page-progress"></div>
+  {# 이동 · 저장이 실패해 화면이 그대로 남을 때의 안내. 글은 띄울 때 넣는다 — 그래야 화면 읽기 프로그램이 읽는다.
+     Shown when a failed navigation or save leaves the page as it was; the text is set on show so it is announced. #}
+  <div class="alert alert--danger stay-notice hidden" id="stayNotice" role="alert"
+       data-i18n-response-title="{{ 'errors.stay.response_title' | i18n_args(locale | default('ko')) }}"
+       data-i18n-response-desc="{{ 'errors.stay.response_desc' | i18n_args(locale | default('ko'), status='__STATUS__') }}"
+       data-i18n-connection-title="{{ 'errors.stay.connection_title' | i18n_args(locale | default('ko')) }}"
+       data-i18n-connection-desc="{{ 'errors.stay.connection_desc' | i18n_args(locale | default('ko')) }}">
+    <div class="alert__body">
+      <div class="alert__title"></div>
+      <div class="alert__msg"></div>
+    </div>
+    <button type="button" class="btn btn--ghost btn--sm" aria-label="{{ 'errors.stay.close_aria' | i18n_args(locale | default('ko')) }}"
+            onclick="document.getElementById('stayNotice').classList.add('hidden')">✕</button>
+  </div>
   <div class="container">{% block content %}{% endblock %}</div>
   {# 본문 쌓임 맥락(.container, z-index 1) 밖의 층 — 여기 둔 모달 배경은 sticky nav 까지 덮는다(회고 원장 R-11). body 안이라
      boost 교체 때 함께 바뀐다. A layer outside the body's stacking context: an overlay here covers the sticky nav too. #}
@@ -1416,6 +1430,40 @@
       }
       globalThis._progressPageShowHandler = function(e) { if (e.persisted) _resetProgress(); };
       globalThis.addEventListener('pageshow', globalThis._progressPageShowHandler);
+    })();
+
+    // 이동 · 저장(boost)이 실패해 화면이 그대로 남으면 안내를 띄우고, 다음 이동 · 저장을 시작하면 거둔다. GET 의 오류 응답은
+    // 위 _boostPageGuard 가 그 주소를 새로 열므로 여기 오지 않는다. 화면 일부만 채우는 요청은 그 자리에서 따로 알린다.
+    // When a boosted navigation or save fails and the page stays, show a notice; the next one clears it. Error
+    // responses to a GET are opened by _boostPageGuard above, and fragments report their own failures.
+    (function () {
+      if (document._stayNoticeHandlers) {
+        document._stayNoticeHandlers.forEach(function (h) { h[0].removeEventListener(h[1], h[2]); });
+      }
+      function show(e, kind) {
+        var box = document.getElementById('stayNotice'), d = e.detail || {};
+        if (!box || !d.boosted) return;
+        var status = (d.xhr && d.xhr.status) || '';
+        box.querySelector('.alert__title').textContent = box.dataset['i18n' + kind + 'Title'];
+        box.querySelector('.alert__msg').textContent = box.dataset['i18n' + kind + 'Desc'].replace('__STATUS__', status);
+        box.classList.remove('hidden');
+      }
+      function hide() {
+        var box = document.getElementById('stayNotice');
+        if (box) box.classList.add('hidden');
+      }
+      document._stayNoticeHandlers = [
+        [document, 'htmx:beforeSend', function (e) { if (e.detail && e.detail.boosted) hide(); }],
+        [document, 'htmx:responseError', function (e) { show(e, 'Response'); }],
+        [document, 'htmx:sendError', function (e) { show(e, 'Connection'); }],
+        // «뒤로» · «앞으로» 로 온 화면에 끝난 실패의 안내를 남기지 않는다 — ① htmx 가 저장하는 화면 사본 ② htmx 가
+        // 넘기는 기록(상태가 비워진 것) ③ 브라우저가 통째로 되살린 문서(bfcache).
+        // Back/Forward must not show an old failure: htmx's stored copy, entries htmx ignores, and bfcache restores.
+        [document, 'htmx:beforeHistorySave', hide],
+        [globalThis, 'popstate', hide],
+        [globalThis, 'pageshow', function (e) { if (e.persisted) hide(); }]
+      ];
+      document._stayNoticeHandlers.forEach(function (h) { h[0].addEventListener(h[1], h[2]); });
     })();
 
     // Chart.js 전역 애니메이션 기본값 (차트 라이브러리가 로드된 경우에만)

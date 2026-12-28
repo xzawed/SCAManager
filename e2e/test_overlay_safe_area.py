@@ -20,6 +20,7 @@ _SIGNED_IN = {
                     ("bottom", "right")),
     "#errorToast": ("/repos/add", _STATE_OPENERS[".toast"][1], ("top",)),
     "#saveToast": ("/repos/owner%2Ftestrepo/settings?saved=1", None, ("top",)),
+    "#stayNotice": (*_STATE_OPENERS["#stayNotice"], ("top", "left", "right")),
 }
 
 _BOX_JS = """async sel => {
