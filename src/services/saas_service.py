@@ -73,7 +73,7 @@ def tenant_inventory(db: Session) -> list[dict[str, Any]]:
 _RLS_MATRIX: tuple[dict[str, str], ...] = (
     {
         "table": "repositories",
-        "pattern": "user_id 직접 (legacy NULL 호환)",
+        "pattern": "user_id 직접 (소유자 없는 행은 숨김)",
         "since": "0026",
         "status": "applied",
     },
@@ -133,7 +133,7 @@ _RLS_MATRIX: tuple[dict[str, str], ...] = (
     },
     {
         "table": "issue_registrations",
-        "pattern": "repo_id 간접 1-hop (repositories.user_id 페어, legacy NULL 호환)",
+        "pattern": "repo_id 간접 1-hop (repositories.user_id 페어)",
         "since": "0037",
         "status": "applied",
     },
@@ -145,7 +145,7 @@ _RLS_MATRIX: tuple[dict[str, str], ...] = (
     },
     {
         "table": "analysis_attempts",
-        "pattern": "repo_id 간접 1-hop (repositories 페어, legacy NULL 호환)",
+        "pattern": "repo_id 간접 1-hop (repositories 페어)",
         "since": "0045",
         "status": "applied",
     },
