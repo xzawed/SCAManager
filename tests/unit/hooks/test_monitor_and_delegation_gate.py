@@ -27,6 +27,25 @@ _SCAN = _ROOT / "scripts" / "scan_publish.py"
 _PUBLISH_SCAN = re.compile(r"scan_publish", re.I)
 _SETTINGS = _ROOT / ".claude" / "settings.json"
 _AG = "mcp__plugin_antigravity-delegate_antigravity-delegate__"
+_GROK_PLAN = "mcp__plugin_grok_grok-build__grok_build_plan"
+
+
+@pytest.fixture()
+def clean(tmp_path):
+    """비밀 파일이 없는 작업 폴더 — 본보기 파일은 있어도 된다 / a working folder without secrets; a template is fine."""
+    folder = tmp_path / "worktree"
+    (folder / "src").mkdir(parents=True)
+    (folder / ".env.example").write_text("KEY=\n", encoding="utf-8")
+    return folder.as_posix()
+
+
+@pytest.fixture()
+def secret(tmp_path):
+    """하위 폴더에 `.env` 가 든 작업 폴더 / a working folder with a nested `.env`."""
+    folder = tmp_path / "checkout"
+    (folder / "app").mkdir(parents=True)
+    (folder / "app" / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    return folder.as_posix()
 
 
 def _decision(script, payload, *args):
@@ -50,8 +69,8 @@ def _settings():
 
 
 def test_the_credential_hook_is_wired_for_monitor_and_antigravity():
-    """🔴 matcher 가 Monitor 와 AntiGravity 위임 도구를 덮는다 — 판정이 맞아도 배선이 없으면 실행 횟수 0 이다."""
-    for tool in ("Monitor", _AG + "delegate_to_antigravity", _AG + "start_ag_task", _AG + "ag_session",
+    """🔴 matcher 가 Monitor 와 위임 도구(AntiGravity · Grok 계획)를 덮는다 — 판정이 맞아도 배선이 없으면 실행 횟수 0 이다."""
+    for tool in ("Monitor", _GROK_PLAN, _AG + "delegate_to_antigravity", _AG + "start_ag_task", _AG + "ag_session",
                  _AG + "ag_cli_admin"):
         commands = pretooluse_commands_for(_settings(), tool)
         assert any("block_credential_dump.py" in c for c in commands), f"{tool} 에 credential 훅 배선이 없다: {commands}"
@@ -137,8 +156,9 @@ _BASE_INPUT = {"title": "claim review", "instructions": "Review the diff and lis
 
 
 @pytest.mark.parametrize("tool", _RUNNERS)
-def test_an_antigravity_run_in_plan_mode_passes(tool):
-    assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": {**_BASE_INPUT, "agyMode": "plan"}}) is None
+def test_an_antigravity_run_in_plan_mode_passes(tool, clean):
+    tool_input = {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": tool_input}) is None
 
 
 @pytest.mark.parametrize("tool", _RUNNERS)
@@ -162,8 +182,9 @@ def test_an_antigravity_run_outside_plan_mode_is_denied(tool, extra):
     pytest.param({"action": "list"}, None, id="session-list"),
     pytest.param({"action": "close", "sessionId": "s1"}, None, id="session-close"),
 ])
-def test_an_antigravity_session_follows_the_same_rule(tool_input, expected):
-    assert _decision(_HOOK, {"tool_name": _AG + "ag_session", "tool_input": tool_input}) == expected, tool_input
+def test_an_antigravity_session_follows_the_same_rule(tool_input, expected, clean):
+    payload = {"tool_name": _AG + "ag_session", "tool_input": tool_input, "cwd": clean}
+    assert _decision(_HOOK, payload) == expected, tool_input
 
 
 @pytest.mark.parametrize(("action", "expected"), [
@@ -199,6 +220,62 @@ _AG_FUTURE_TOOLS = ["ag_swarm", "ag_goal", "ag_boost", "ag_browser"]
 def test_an_unknown_antigravity_tool_is_denied(tool):
     """🔴 플러그인이 새 도구를 더하면 셸을 도는지 모른다 — 계획 모드 인자가 있어도 막는 쪽이다(허용 목록이 닫혀 있다)."""
     assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": {"agyMode": "plan"}}) == "deny"
+
+
+# --- 4. 위임의 작업 폴더 — 계획 모드도 파일은 읽는다 --------------------------------------------------
+
+
+def _delegated(tool, tool_input, cwd):
+    return _decision(_HOOK, {"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
+
+
+@pytest.mark.parametrize(("tool", "folder_key"), [
+    pytest.param(_GROK_PLAN, "cwd", id="grok"),
+    pytest.param(_AG + "delegate_to_antigravity", "workspaceRoot", id="antigravity"),
+    pytest.param(_AG + "start_ag_task", "workspaceRoot", id="antigravity-task"),
+    pytest.param(_AG + "ag_session", "workspaceRoot", id="antigravity-session"),
+])
+def test_a_delegation_never_works_in_a_folder_with_a_secret_file(tool, folder_key, clean, secret):
+    """🔴 계획 모드 위임이 읽은 파일은 다른 회사 모델로 간다 — `.env` 가 든 폴더(하위까지)는 막고, 없는 폴더는 통과한다.
+    폴더를 주지 않으면 세션의 작업 폴더로 돈다고 보고 잰다. 못 재는 폴더는 막는 쪽이다."""
+    base = {"action": "start", "prompt": "review", "agyMode": "plan"}
+    assert _delegated(tool, {**base, folder_key: clean}, secret) is None
+    assert _delegated(tool, {**base, folder_key: secret}, clean) == "deny"
+    assert _delegated(tool, base, clean) is None
+    assert _delegated(tool, base, secret) == "deny"
+    for unmeasurable in (clean + "/missing", ["a"], 3):
+        assert _delegated(tool, {**base, folder_key: unmeasurable}, clean) == "deny", unmeasurable
+
+
+def test_a_relative_folder_is_read_from_the_session_folder(clean, secret):
+    """상대 경로는 세션의 작업 폴더에서 푼다."""
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": "../checkout"}, clean) == "deny"
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": "../worktree"}, secret) is None
+
+
+def test_antigravity_extra_folders_are_judged_too(clean, secret):
+    """🔴 더하는 폴더(`addDirs`)도 잰다. `project` 는 어느 폴더인지 알 수 없어 막는다."""
+    tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _delegated(tool, {**base, "addDirs": [clean]}, clean) is None
+    assert _delegated(tool, {**base, "addDirs": [clean, secret]}, clean) == "deny"
+    assert _delegated(tool, {**base, "addDirs": secret}, clean) == "deny"
+    assert _delegated(tool, {**base, "project": "demo"}, clean) == "deny"
+
+
+def test_the_folder_denial_says_what_to_do(secret):
+    """막힌 까닭과 다시 부르는 길을 알린다."""
+    payload = {"tool_name": _GROK_PLAN, "tool_input": {"prompt": "x", "cwd": secret}}
+    proc = subprocess.run([sys.executable, str(_HOOK)], input=json.dumps(payload).encode("utf-8"),
+                          capture_output=True, timeout=60, check=False, cwd=str(_ROOT))
+    reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert ".env" in reason and "워크트리" in reason
+
+
+def test_tools_that_run_local_code_outside_the_hooks_are_denied():
+    """🔴 셸 훅을 거치지 않고 로컬에서 코드를 돌리는 도구 둘은 금지 목록에 있다."""
+    denied = _settings()["permissions"]["deny"]
+    assert "mcp__ide__executeCode" in denied
+    assert "mcp__plugin_playwright_playwright__browser_run_code_unsafe" in denied
 
 
 def test_another_plugin_server_is_not_judged_here():

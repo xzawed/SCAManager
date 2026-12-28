@@ -23,9 +23,9 @@ The Railway MCP list_variables tool is denied by name.
 🔴 이 훅 밖의 길 — 파일 도구(Read · Grep · Glob)로 .env 꼴을 여는 길과 Grok 의 셸 위임(위임 · 검증 · CLI 도구)은
 `.claude/settings.json` 의 `permissions.deny` 가 막는다(원장 #1940 M08 · 시험 = `test_file_tool_dotenv_deny.py`).
 .env 꼴 이름을 넓히면 그 거부 목록도 같이 고친다 — 시험이 이 파일의 이름 판정과 대조한다. Monitor 도구는 이 훅이 Bash 처럼
-판정하고, AntiGravity 위임은 계획 모드 인자만 통과시킨다(`decide_delegation` · 원장 #1940 «정할 것» 7).
+판정하고, 위임(AntiGravity · Grok)은 .env 꼴이 없는 폴더의 계획 모드만 통과시킨다(`decide_delegation` · 원장 #1940 «정할 것» 7).
 Outside this hook: file-tool reads of .env-like names and Grok's shell-running tools are denied in settings; Monitor
-gets the Bash verdict here and AntiGravity delegation passes only in plan mode.
+gets the Bash verdict here and delegation passes only in plan mode, in a folder without a .env-like file.
 
 🔴 설계 원칙 — **대안 없는 차단은 훅을 무력화시킨다.** 차단 시 반드시 안전한 관용구를
 안내한다(이름만 → `cut -d= -f1`, 배포 설정 → `scripts/railway_config.py`). 그래야 다음 세션이 훅을
@@ -6292,35 +6292,64 @@ _AG_QUIET = frozenset({"get_ag_job", "cancel_ag_job", "list_ag_artifacts", "list
                        "check_ag_environment", "get_ag_usage", "ag_auth", "rollback_ag_task"})
 
 
-def decide_delegation(tool_name, tool_input):
-    """AntiGravity 위임 도구의 차단 사유 — 계획 모드 실행 · 읽기 · 셸 없는 도구 · 다른 서버면 None.
-    Why an AntiGravity call is denied; None for plan-mode runs, reads, shell-free tools and other servers."""
+# Grok 의 계획 모드 — 셸 · 편집은 Grok 이 거부하지만 파일은 읽는다. 나머지 Grok 실행 도구는 permissions.deny 가 막는다.
+# Grok's plan mode declines the shell and edits but still reads files; its other runners are in permissions.deny.
+_GROK_PLAN = "mcp__plugin_grok_grok-build__grok_build_plan"
+
+
+def _delegated_folder_reason(tool, folders, cwd):
+    """맡긴 모델이 읽을 폴더에 .env 꼴 파일이 있거나 잴 수 없으면 사유, 아니면 None — 읽은 파일은 다른 회사 모델로 간다.
+    주지 않은 폴더(None)는 세션의 작업 폴더로 본다.
+    Why a delegation may not work in these folders: a .env-like file inside, or a folder that cannot be measured."""
+    for folder in folders:
+        folder = cwd if folder is None else folder
+        path = os.path.join(cwd or "", folder) if isinstance(folder, str) else ""
+        found = _walk_dotenv(path, True) if os.path.isabs(path) and os.path.isdir(path) else None
+        if found is None:
+            return f"{tool} — 위임의 작업 폴더를 잴 수 없다"
+        if found:
+            return f"{tool} — 위임의 작업 폴더에 .env 꼴 파일이 있다"
+    return None
+
+
+def decide_delegation(tool_name, tool_input, cwd=None):
+    """위임 도구(AntiGravity · Grok 계획)의 차단 사유 — .env 가 없는 폴더의 계획 모드 실행 · 읽기 · 셸 없는 도구 · 다른
+    서버면 None. / Why a delegation is denied; None for plan-mode runs in a folder without a .env, reads, shell-free
+    tools and other servers."""
+    args = tool_input if isinstance(tool_input, dict) else {}
+    if tool_name == _GROK_PLAN:
+        return _delegated_folder_reason("Grok `grok_build_plan`", [args.get("cwd")], cwd)
     if not tool_name.startswith(_AG_PREFIX):
         return None
     tool = tool_name[len(_AG_PREFIX):]
-    args = tool_input if isinstance(tool_input, dict) else {}
     plan = args.get("agyMode") == "plan" and not args.get("dangerouslySkipPermissions")
-    if tool in _AG_RUNNERS:
-        return None if plan else f"AntiGravity `{tool}` — 계획 모드가 아닌 위임 실행"
+    if tool in _AG_RUNNERS or (tool == "ag_session" and args.get("action") not in _AG_SESSION_QUIET):
+        if not plan:
+            return f"AntiGravity `{tool}` — 계획 모드가 아닌 위임 실행"
+        extra = args.get("addDirs") or []
+        folders = [args.get("workspaceRoot"), *(extra if isinstance(extra, list) else [extra])]
+        # `project` 는 이름이라 어느 폴더인지 모른다 — 잴 수 없는 값으로 넘긴다 / a project name hides its folder
+        return _delegated_folder_reason(f"AntiGravity `{tool}`", folders + ([0] if args.get("project") else []), cwd)
     if tool == "ag_session":
-        return None if args.get("action") in _AG_SESSION_QUIET or plan else "AntiGravity `ag_session` — 계획 모드가 아닌 세션 실행"
+        return None
     if tool == "ag_cli_admin":
         return None if args.get("action") in _AG_ADMIN_READS else "AntiGravity `ag_cli_admin` — agy 설정 · 데몬 · 바이너리 변경"
     return None if tool in _AG_QUIET else f"AntiGravity `{tool}` — 셸을 도는지 모르는 도구(막는 쪽)"
 
 
 def _emit_delegation_deny(tool, reason):
-    """위임 실행 차단 출력 — 계획 모드로 다시 부르는 길을 늘 함께 알린다 / always with the plan-mode alternative."""
+    """위임 실행 차단 출력 — 다시 부르는 길(계획 모드 · 폴더)을 늘 함께 알린다 / always with the way to call it again."""
     _record_denial("delegation", reason.rpartition(" — ")[2], tool)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                f"[위임 실행] {tool} 차단 — 위임한 셸은 이 리포의 훅을 거치지 않는다 (원장 #1940 «정할 것» 7)\n\n"
+                f"[위임 실행] {tool} 차단 — 위임한 셸 · 파일 읽기는 이 리포의 훅을 거치지 않는다 (원장 #1940 «정할 것» 7)\n\n"
                 f"사유: {reason}\n\n"
-                "→ 검토는 계획 모드(`agyMode: \"plan\"`)로 다시 부른다 — 탐침은 결과로 받아 Claude 가 셸에서 돌린다"
-                "(docs/workflow/verify.md 6). agy 설정 · 데몬 · 갱신은 사용자가 직접 한다."
+                "→ 작업 폴더(`cwd` · `workspaceRoot`)는 .env 가 없는 워크트리의 절대 경로로 준다. AntiGravity 검토는 계획 모드"
+                "(`agyMode: \"plan\"`)로 부른다 — 탐침은 결과로 받아 Claude 가 셸에서 돌린다(docs/workflow/verify.md 6). "
+                "agy 설정 · 데몬 · 갱신은 사용자가 직접 한다."
             ),
         }
     }
@@ -6533,7 +6562,7 @@ def _judge(payload):
         if found is None and channels:
             _record_allowed(channels, command)
     else:
-        delegation = decide_delegation(tool, payload.get("tool_input"))
+        delegation = decide_delegation(tool, payload.get("tool_input"), payload.get("cwd"))
         if delegation:
             return _emit_delegation_deny(tool, delegation)
         production = decide_mcp_production_access(tool)
