@@ -76,9 +76,9 @@ RUN gem install rubocop-ast -v 1.36.2 --no-document --bindir /usr/bin \
  && install -m 0755 /tmp/golangci-lint-1.55.2-linux-amd64/golangci-lint /usr/bin/golangci-lint \
  && rm -rf /tmp/golangci-lint.tar.gz /tmp/golangci-lint-1.55.2-linux-amd64 \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
-    https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64 \
+    https://github.com/hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64 \
     -o /usr/bin/hadolint \
- && echo "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507  /usr/bin/hadolint" | sha256sum -c - \
+ && echo "f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3  /usr/bin/hadolint" | sha256sum -c - \
  && chmod +x /usr/bin/hadolint \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
     https://github.com/pinterest/ktlint/releases/download/1.8.0/ktlint \
@@ -86,9 +86,9 @@ RUN gem install rubocop-ast -v 1.36.2 --no-document --bindir /usr/bin \
  && echo "a3fd620207d5c40da6ca789b95e7f823c54e854b7fade7f613e91096a3706d75  /usr/bin/ktlint" | sha256sum -c - \
  && chmod +x /usr/bin/ktlint \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
-    https://github.com/terraform-linters/tflint/releases/download/v0.64.0/tflint_linux_amd64.zip \
+    https://github.com/terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip \
     -o /tmp/tflint.zip \
- && echo "cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d2ef954537  /tmp/tflint.zip" | sha256sum -c - \
+ && echo "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e  /tmp/tflint.zip" | sha256sum -c - \
  && unzip -o /tmp/tflint.zip -d /usr/bin/ \
  && chmod +x /usr/bin/tflint \
  && rm /tmp/tflint.zip \
