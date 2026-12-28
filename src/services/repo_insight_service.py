@@ -610,6 +610,25 @@ async def repo_insight_narrative(  # pylint: disable=too-many-arguments,too-many
     if not api_key:
         return {"text": "", "status": "no_api_key"}
 
+    # 같은 인사이트를 겹쳐 만들지 않는다 — 기다린 요청은 앞 요청이 남긴 캐시(실패면 부정 캐시)로 끝난다.
+    # Never generate the same insight twice at once; a waiting request ends on what the first one cached.
+    turn = ("repo", user_id, repo_id, days, language) if call_claude and user_id is not None else None
+    async with insight_cost_guard.generation_turn(db, turn):
+        return await _generate_repo_narrative(
+            db, repo_id, days, repo_full_name=repo_full_name, kpi=kpi, recurring=recurring, now=now,
+            api_key=api_key, user_id=user_id, language=language, call_claude=call_claude,
+        )
+
+
+async def _generate_repo_narrative(  # pylint: disable=too-many-arguments,too-many-locals
+    db: Session, repo_id: int, days: int, *, repo_full_name: str, kpi: dict[str, Any],
+    recurring: list[dict[str, Any]], now: datetime | None, api_key: str, user_id: int | None, language: str,
+    call_claude: bool,
+) -> dict[str, Any]:
+    """`repo_insight_narrative` 의 본체 — 캐시 · 한도를 보고, 필요하면 Claude 를 부른다(차례를 얻은 뒤).
+
+    The body of `repo_insight_narrative`: caches and caps first, then the Claude call, once it has its turn.
+    """
     # 🔴 aware 유지 (회고 P1-B) — 이 함수의 _now 는 컬럼 비교가 아니라 insight_narrative_cache_repo
     #   에만 전달된다. 캐시 repo 는 DB 읽기값을 aware 로 정규화해 비교하는 자체 규약이라 aware now 필요.
     #   (형제 함수들은 _fetch_analyses 로 Analysis.created_at[naive] 과 비교하므로 to_naive_utc 사용.)
