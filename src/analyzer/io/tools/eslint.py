@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess  # nosec B404
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -184,7 +185,7 @@ class _ESLintAnalyzer:
                 # every JS/TS file silently skipped (#1226 defect 5).
                 cwd=os.path.dirname(ctx.tmp_path),
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
         except subprocess.TimeoutExpired:
             ctx.timed_out = True

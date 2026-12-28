@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess  # nosec B404
@@ -15,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection
 from pathlib import Path
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -62,7 +62,9 @@ def _run_pylint(targets: list[str], disable: str, *options: str) -> subprocess.C
         ["pylint", *targets, *(options or ("--output-format=json",)), f"--disable={disable}"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        # 시간이 넘어 끊겨도 그때까지 낸 줄이 남게 한다 — 운영 이미지가 정한 값과 같다
+        # Unbuffered, as the production image sets it: lines printed before a timeout kill survive.
+        env=tool_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"),
     )
 
 
@@ -268,7 +270,7 @@ class _Flake8Analyzer:
             r = subprocess.run(  # nosec B603 B607
                 cmd,
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             issues = []
             for line in r.stdout.strip().splitlines():
@@ -339,7 +341,7 @@ class _BanditAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 ["bandit", "-f", "json", "-q", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             if not r.stdout.strip().startswith("{"):
                 raise _fail("bandit", ctx, r)

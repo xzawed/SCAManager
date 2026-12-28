@@ -16,7 +16,6 @@ import atexit
 import functools
 import json
 import logging
-import os
 import shutil
 import subprocess  # nosec B404
 import tempfile
@@ -25,6 +24,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -209,7 +209,7 @@ def _scan(targets: list[str], *options: str, per_rule: int = STATIC_ANALYSIS_TIM
         timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
         # 폴더로 되돌아가면 비-ASCII 가 든 YAML 을 읽는다 — 로캘 인코딩(예: cp949)이면 semgrep 이 죽는다(실측 Windows)
         # The folder fallback reads YAML with non-ASCII text; a non-UTF-8 locale encoding breaks semgrep.
-        env={**os.environ, "PYTHONUTF8": "1"},
+        env=tool_env(PYTHONUTF8="1"),
     )
 
 

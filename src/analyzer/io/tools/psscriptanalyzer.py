@@ -10,14 +10,13 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import os
 import shutil
 import subprocess  # nosec B404
 
 from src.analyzer.pure.registry import (
     AnalyzeContext, AnalysisIssue, Category, Severity, register,
 )
-from src.analyzer.io.tools._common import analysis_failed, empty_output_is_a_crash
+from src.analyzer.io.tools._common import analysis_failed, empty_output_is_a_crash, tool_env
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -51,7 +50,7 @@ def psscriptanalyzer_module_available() -> bool:
         r = subprocess.run(  # nosec B603 B607
             ["pwsh", "-NonInteractive", "-Command", _MODULE_PROBE],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+            timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         # 탐지 자체가 실패하면 켜지 않는다 — 모르면 끄는 쪽이다.
@@ -89,8 +88,6 @@ class _PSScriptAnalyzer:
         try:
             # 경로를 환경변수로 전달해 PowerShell 커맨드 문자열 인젝션 방지
             # Pass path via env var to prevent PowerShell command string injection
-            env = os.environ.copy()
-            env["PSSA_PATH"] = ctx.tmp_path
             r = subprocess.run(  # nosec B603 B607
                 [
                     "pwsh", "-NonInteractive", "-Command",
@@ -98,7 +95,7 @@ class _PSScriptAnalyzer:
                 ],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
-                env=env,
+                env=tool_env(PSSA_PATH=ctx.tmp_path),
             )
             raw = r.stdout.strip()
             # 🔴 깨끗한 입력의 출력은 `[]` 가 아니라 **빈 문자열**이다 — 실측:

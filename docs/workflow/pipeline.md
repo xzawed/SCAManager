@@ -35,7 +35,7 @@
 ## 분석기 추가
 
 1. `src/analyzer/io/tools/<도구>.py` 작성 — `name`·`category` + `supports(ctx)`·`is_enabled(ctx)`(`shutil.which`)·`run(ctx)`. 본보기 `src/analyzer/io/tools/eslint.py::did not produce JSON`.
-2. `run` 은 `subprocess.run(..., timeout=STATIC_ANALYSIS_TIMEOUT, check=False)`. `TimeoutExpired` 는 `ctx.timed_out = True` 후 `[]` 반환(예외 금지). 비-JSON stdout 과 도구가 실패로 쓰는 종료 코드는 JSON 이 와도 `RuntimeError`(`src/analyzer/io/tools/semgrep.py::if r.returncode != 0:`).
+2. `run` 은 `subprocess.run(..., timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env())`(도구가 환경변수를 더 요구하면 `src/analyzer/io/tools/_common.py::_TOOL_ENV_NAMES =` 에 이름을 더한다). `TimeoutExpired` 는 `ctx.timed_out = True` 후 `[]` 반환(예외 금지). 비-JSON stdout 과 도구가 실패로 쓰는 종료 코드는 JSON 이 와도 `RuntimeError`(`src/analyzer/io/tools/semgrep.py::if r.returncode != 0:`).
 3. 모듈 하단 `register(...)` + `static.py` 상단 import 1줄(로드 시 자동 등록).
 4. 조달한 바이너리는 `src/analyzer/io/static.py::PROVISIONED_ANALYZERS:` 에 등재. 등재분 부재 = 배포 회귀 → `incomplete` 차단, 미등재분 부재 = 미제공 → 가시화만.
    등재분이 바이너리는 있는데 그 파일을 못 돌아 분석기가 0개여도 `incomplete` — 단 그 파일을 보는 도구를 `disabled_tools` 로 하나라도 껐으면 올리지 않는다. 끈 도구 자체는 부재로도 세지 않는다.

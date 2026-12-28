@@ -18,7 +18,7 @@ import shutil
 import subprocess  # nosec B404
 
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
-from src.analyzer.io.tools._common import analysis_failed
+from src.analyzer.io.tools._common import analysis_failed, tool_env
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -315,7 +315,7 @@ class _SlitherAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 argv,
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             # 🔴 exit code 는 판별식이 **아니다** — 성공해도 0 이 아니다(실측: 같은 성공을
             #    두 호스트에서 재니 127 과 4294967295 로 **달랐다**. 값은 우연이고 불변식은

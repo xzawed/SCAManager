@@ -25,6 +25,7 @@ import subprocess  # nosec B404
 import threading
 from collections.abc import Iterable
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.io.static import analyzer_binary
 from src.analyzer.pure.registry import REGISTRY
 
@@ -72,7 +73,7 @@ def read_version(tool: str) -> str | None:
         # 인자는 which 가 찾은 경로와 고정 플래그뿐이다 / argv is the resolved path plus a fixed flag
         proc = subprocess.run(  # nosec B603
             [binary, "--version"], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=_PROBE_TIMEOUT, check=False,
+            errors="replace", timeout=_PROBE_TIMEOUT, check=False, env=tool_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
