@@ -61,7 +61,7 @@ jobs:
         # (`FileUpdater#updated_version_comment` 가 `comment.end_with?(previous_version)` 로 판정).
         # 설명을 뒤에 붙이면 재작성이 skip 돼 주석만 stale 로 남는다 — 그게 이 이슈의 원인이었다.
         # 🔴 Keep the comment ENDING with the version; dependabot only rewrites it in that shape.
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47  # v3.101.0
         with:
           path: ./
           base: ${{ github.event.pull_request.base.sha }}
@@ -83,7 +83,7 @@ jobs:
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
         # 핀 범위·주석 형식 규약은 위 PR 스텝 주석 참조 (#1239). 두 스텝은 항상 동일 SHA·동일 형식.
         # Pin scope and comment-shape rules: see the PR step above (#1239). Both steps stay in lockstep.
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47  # v3.101.0
         with:
           path: ./
           base: ${{ github.event.before }}
@@ -120,9 +120,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install flake8
-        # 버전 고정(requirements.txt 와 동일) + wheel-only — 재현성 + setup-script 실행 차단.
-        # Pinned (matches requirements.txt) + wheel-only — reproducible + blocks setup-script execution.
-        run: "pip install --only-binary=:all: flake8==7.3.0"
+        # 판은 requirements.txt 의 핀을 읽는다 — 베껴 두면 어긋난다. 핀이 없으면 빈 요구라 pip 가 실패한다. wheel 만 받는다.
+        # The version is read from requirements.txt (a copy drifts); a missing pin fails pip. Wheels only.
+        run: |
+          pip install --only-binary=:all: "$(grep '^flake8==' requirements.txt)"
 
       - name: Lint PR-changed tests/ for dead symbols (F401/F841)
         # 🔴 --isolated 필수 — setup.cfg per-file-ignore(tests/*:F401,F841)를 우회. 없으면 검사 무력화(false-pass).
@@ -682,7 +683,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       # gha 캐시 — 분석기·pip 레이어가 캐시되면 코드만 바뀐 PR 은 수십 초로 끝난다.
       # 🔴 `ignore-error=true` — 캐시 서비스 429·503 이 required check 를 red 로 만들지 않게.
@@ -690,7 +691,7 @@ jobs:
       # The gha cache keeps analyzer and pip layers warm; code-only PRs rebuild in seconds.
       # ignore-error swallows cache-export errors only; build and contract failures stay red.
       - name: Build image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           load: true
