@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from src.auth.session import CurrentUser, require_login
-from src.database import SessionLocal
+from src.database import SessionLocal, WorkerSessionLocal
 from src.github_client.repos import (
     commit_scamanager_files,
     create_webhook,
@@ -140,8 +140,8 @@ async def add_repo(  # pylint: disable=too-many-locals
         )
 
     def owner_state() -> tuple[bool, bool]:
-        """(등록돼 있나, 소유자가 있나). / (is registered, has an owner)."""
-        with SessionLocal() as db:
+        """(등록돼 있나, 소유자가 있나) — 남의 행도 봐야 하므로 worker 세션. / (registered, owned); sees every owner's rows."""
+        with WorkerSessionLocal() as db:
             existing = repository_repo.find_by_full_name(db, repo_full_name)
             return existing is not None, existing is not None and existing.user_id is not None
 
@@ -149,7 +149,7 @@ async def add_repo(  # pylint: disable=too-many-locals
         """소유자 없는 리포를 내 것으로 하고 DB 의 이름을 준다 — 그사이 남이 등록했으면 None(내 다른 탭이면 이름).
         Take ownership and return the name read back from the DB; None when someone else, not my other tab, got it.
         """
-        with SessionLocal() as db:
+        with WorkerSessionLocal() as db:
             # 확인과 저장을 한 문장으로 — 나누면 겹친 요청이 서로의 소유권을 덮어쓴다.
             # Check and write in one statement, so overlapping claims cannot overwrite each other.
             db.query(Repository).filter(
@@ -169,12 +169,10 @@ async def add_repo(  # pylint: disable=too-many-locals
     if owned:
         return already_registered
     if registered:
-        # 🔴 소유권 이전 전 GitHub 접근 검증 (WBS P1 — IDOR-인접 차단): user_id=NULL 미소유 리포를
-        # 폼 입력(repo_full_name)만으로 탈취하는 것을 막는다. 신규 repo 경로의 create_webhook(token)
-        # 암묵 검증과 대칭 — 접근 권한 없으면 403.
-        # Verify GitHub access before ownership transfer — blocks claiming an unowned repo via form alone.
-        # 🔴 try 범위는 이 호출 한 줄 — 아래 403 raise 를 감싸면 "권한 없음"이 502 로 삼켜진다.
-        # 🔴 Scope the try to this call only — wrapping the 403 below would mask it as a 502.
+        # 🔴 소유권은 그 저장소의 GitHub 관리 권한이 있어야 얻는다 — 읽기만 되는 사람이 남의 저장소를 가져가지 못한다.
+        # 새 리포는 웹훅 생성이 같은 권한을 요구한다. / Claiming needs admin rights; a new repo's webhook needs them too.
+        # 🔴 try 범위는 이 호출 한 줄 — 아래 거절까지 감싸면 "권한 없음"이 502 로 삼켜진다.
+        # 🔴 Scope the try to this call only — wrapping the refusal below would mask it as a 502.
         try:
             accessible = await list_user_repos(current_user.plaintext_token or "")
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
@@ -190,11 +188,8 @@ async def add_repo(  # pylint: disable=too-many-locals
                 status_code=502,
                 detail=get_text("errors.github_unavailable", locale),
             ) from exc
-        if repo_full_name not in {r.get("full_name") for r in accessible}:
-            raise HTTPException(
-                status_code=403,
-                detail=get_text("errors.repo_access_denied", locale),
-            )
+        if repo_full_name not in {r.get("full_name") for r in accessible if r.get("admin")}:
+            return RedirectResponse(url="/repos/add?error=admin_required", status_code=303)
         claimed_name = await run_in_threadpool(claim)
         if claimed_name is None:
             return already_registered

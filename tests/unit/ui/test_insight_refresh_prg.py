@@ -314,9 +314,9 @@ def test_no_refresh_does_not_redirect(db, owner, client_for, path):
 # ─── 기존 가드는 리다이렉트보다 앞이다 ───────────────────────────────────────
 
 
-@pytest.mark.parametrize("which, status", [("unclaimed", 403), ("unknown", 404), ("others", 404)])
+@pytest.mark.parametrize("which, status", [("unclaimed", 404), ("unknown", 404), ("others", 404)])
 def test_repo_guards_answer_before_any_redirect(db, owner, client_for, which, status):
-    """소유자 없는 리포 403 · 없는 리포/남의 리포 404 가 먼저다 — 303 도, 캐시 삭제도 없다."""
+    """소유자 없는 · 없는 · 남의 리포는 똑같이 404 가 먼저다 — 303 도, 캐시 삭제도 없다."""
     user_id, _ = owner
     other = User(github_id="prg-2", github_login="other", email="o@x.com", display_name="O")
     db.add(other)

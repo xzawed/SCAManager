@@ -52,46 +52,11 @@ router = APIRouter()
 # (single source, shared with the REST API repos.py).
 
 
-# 저장 시 SSRF 검증 대상 webhook 필드 — 모듈 상수로 올려 아래 `_NOTIFY_SECRET_FIELDS` 와
-# 대조 가능하게 한다(가드가 「쓰기에서 검증하는 URL 은 읽기에서 가려진다」를 강제한다).
-# Hoisted so a guard can assert every write-validated URL is also read-redacted.
+# 저장 시 SSRF 검증 대상 webhook 필드 / webhook fields validated against SSRF on save
 WEBHOOK_URL_FIELDS = (
     "n8n_webhook_url", "discord_webhook_url",
     "slack_webhook_url", "custom_webhook_url",
 )
-
-# 🔴 소유자 미등록(NULL-owner) 저장소에서 **값을 렌더하지 않는** 필드 단일 출처.
-#
-# `GET /repos/{n}/settings` 는 읽기라 NULL-owner 저장소에 대해 모든 인증 사용자에게 열려
-# 있다(의도된 설계 — `_helpers.py:78-80`, RLS 0026 이 `user_id IS NULL` 을 whitelist).
-# 그런데 아래 값들은 **bearer 자격증명**이다: webhook URL 을 아는 사람은 별도 인증 없이
-# 그 채널에 게시할 수 있고, `notify_chat_id` 는 Telegram 발송 대상, `email_recipients` 는
-# 수신자 PII 다. `type="password"` 는 화면 표시만 가릴 뿐 DOM 에 평문이 들어 있고 같은
-# 화면의 `toggleFieldMask` 버튼이 한 번의 클릭으로 벗긴다.
-#
-# 소유 저장소는 `get_accessible_repo` 가 타인을 404 로 막으므로(`_helpers.py:96`) 소유권으로
-# 분기하면 정확히 유출 경로만 닫히고 소유자의 편집 흐름은 보존된다. 같은 화면
-# `railway_webhook_url` 이 이미 그 분기를 쓴다 — 이 상수는 그 비대칭을 없앤다.
-#
-# Single source for fields whose values are withheld on unclaimed repos. The settings GET is a
-# read, so unclaimed repos are viewable by any authenticated user by design — but these values
-# are bearer credentials. Branching on ownership closes exactly the leak path.
-_NOTIFY_SECRET_FIELDS = ("notify_chat_id", "email_recipients", *WEBHOOK_URL_FIELDS)
-
-
-def renderable_secrets(config, *, claimed: bool) -> dict[str, str]:
-    """템플릿이 `value=` 로 쓸 알림 자격증명. 소유자 미등록이면 전부 빈 문자열.
-
-    🔴 템플릿이 `config.<필드>` 를 직접 읽지 않고 이 dict 만 보게 하는 것이 요점이다 —
-    새 비밀 필드가 생겼을 때 가려야 할 자리가 **한 곳**으로 모인다. 연결 상태 점
-    (`conn-dot`)은 `config` 를 그대로 보므로 「설정됨」 표시는 거짓이 되지 않는다.
-
-    Template reads only this dict, so a newly added secret has one place to be redacted.
-    """
-    if not claimed:
-        return {name: "" for name in _NOTIFY_SECRET_FIELDS}
-    return {name: getattr(config, name) or "" for name in _NOTIFY_SECRET_FIELDS}
-
 
 def _validate_webhook_urls(form, locale: str) -> None:
     """폼의 모든 webhook URL을 검증한다. 안전하지 않으면 HTTPException(400).
@@ -311,7 +276,6 @@ async def repo_settings(  # pylint: disable=too-many-positional-arguments,too-ma
     webhook_fail: int = 0,
     saved: int = 0,
     save_error: int = 0,
-    stale_form: int = 0,
 ):
     """리포 Gate·알림 설정 페이지를 렌더링한다."""
     def load():
@@ -323,34 +287,15 @@ async def repo_settings(  # pylint: disable=too-many-positional-arguments,too-ma
                 config_orm.railway_webhook_token if config_orm else None,
                 bool(config_orm and config_orm.railway_api_token),
                 repo.webhook_id,
-                repo.user_id is not None,
             )
 
     # 동기 DB 는 이벤트 루프 밖에서 — 이 파일의 다른 라우트도 같다. / Sync DB runs off the event loop, as in every route here.
-    config, railway_webhook_token, railway_api_token_set, repo_webhook_id, repo_is_claimed = (
-        await run_in_threadpool(load))
+    config, railway_webhook_token, railway_api_token_set, repo_webhook_id = await run_in_threadpool(load)
 
-    # 🔴 소유자 미등록(NULL-owner) 저장소에는 **살아있는 토큰을 절대 렌더하지 않는다**.
-    # 이 페이지는 읽기라 NULL-owner 에게도 열려 있는데(의도된 설계), 그 토큰이 곧
-    # `POST /webhooks/railway/{token}` 의 인증 수단이다 — 그 엔드포인트는 **세션이 없어**
-    # NULL-owner 쓰기 차단 가드가 물리적으로 붙지 않으므로(HMAC 아닌 DB 토큰 조회 인증),
-    # 유출 지점을 막는 것이 유일한 방어다. 같은 화면 `railway_api_token` 의 '****' 마스킹과 대칭.
-    # 소유 저장소는 `get_accessible_repo` 가 타인을 404 로 막으므로 소유자 본인만 본다 →
-    # 소유권으로 분기하면 정상 셋업 흐름(토큰 복사)은 그대로 보존된다.
-    # 🔴 Never render the live token for an unclaimed (NULL-owner) repo. This page is a read, so
-    # unclaimed repos are viewable by design — but the token IS the credential for
-    # `POST /webhooks/railway/{token}`, which has no session (DB-token auth, not HMAC), so the
-    # write-block guard cannot reach it. Sealing the leak is the only defence. Owned repos are
-    # already 404-gated to their owner, so branching on ownership preserves the setup flow.
     railway_webhook_url = ""
-    if railway_webhook_token and repo_is_claimed:
+    if railway_webhook_token:
         base = webhook_base_url(request)
         railway_webhook_url = f"{base}/webhooks/railway/{railway_webhook_token}"
-    # 토큰은 있으나 소유자가 없는 상태 — 템플릿이 "미설정(pending)" 대신 "소유권 확보 필요"로
-    # 안내하도록 구분한다(토큰이 실제로는 설정돼 있으므로 pending 은 거짓 안내).
-    # Distinguish "configured but unclaimed" so the template does not lie with a "pending" hint.
-    railway_webhook_unclaimed = bool(railway_webhook_token) and not repo_is_claimed
-
     # check_suite 이벤트 구독 여부 확인 — 없으면 재등록 배너 표시 (Phase 12)
     # Check whether check_suite is subscribed — show reinstall banner if missing (Phase 12)
     webhook_stale = await _detect_stale_webhook(
@@ -372,18 +317,12 @@ async def repo_settings(  # pylint: disable=too-many-positional-arguments,too-ma
 
     return templates.TemplateResponse(request, "settings.html", {
         "repo_name": repo_name, "config": config,
-        # 🔴 자격증명 값은 `config` 가 아니라 이것으로 렌더한다 (`renderable_secrets` docstring).
-        "secrets": renderable_secrets(config, claimed=repo_is_claimed),
-        "notify_secrets_hidden": not repo_is_claimed,
         "hook_ok": bool(hook_ok), "hook_fail": bool(hook_fail),
         "webhook_ok": bool(webhook_ok), "webhook_partial": bool(webhook_partial),
         "webhook_fail": bool(webhook_fail),
         "saved": bool(saved), "save_error": bool(save_error),
-        # 낡은 폼(소유권 확보 전 렌더)이 거절된 뒤의 안내 — 위 POST 분기 참조.
-        "stale_form": bool(stale_form),
         "current_user": current_user,
         "railway_webhook_url": railway_webhook_url,
-        "railway_webhook_unclaimed": railway_webhook_unclaimed,
         "railway_api_token_set": railway_api_token_set,
         "webhook_stale": webhook_stale,
         "onboarding_needed": onboarding_needed,
@@ -409,37 +348,9 @@ async def update_repo_settings(
     # SSRF 방어: webhook URL 사전 검증 — 내부 네트워크 요청 차단
     # SSRF defence: validate webhook URLs before saving — blocks internal network requests.
     _validate_webhook_urls(form, get_locale(request))
-    # 🔴 소유자 미등록 상태에서 렌더된 폼은 자격증명 칸이 **비어 있다**(renderable_secrets).
-    #    GET 이후 다른 탭에서 소유권을 확보하면 `require_write` 를 통과하므로, 그 낡은 폼이
-    #    저장된 webhook·chat_id·수신자를 전부 빈값으로 덮어쓴다. 표식을 보고 거절한다 —
-    #    사용자는 새로고침 후 실값이 담긴 폼으로 저장한다.
-    #    A form rendered while unclaimed carries blank credential fields; if ownership is
-    #    acquired between GET and POST it would pass require_write and wipe them.
-
     def save():
         with SessionLocal() as db:
-            repo = get_accessible_repo(
-                db, repo_name, current_user, require_write=True, locale=get_locale(request),
-            )
-            # 🔴 소유자 미등록 상태에서 렌더된 폼은 자격증명 칸이 **비어 있다**. GET 이후 다른
-            #    탭에서 소유권을 확보하면 위 `require_write` 를 통과하므로, 그 낡은 폼이 저장된
-            #    webhook·chat_id·수신자를 전부 빈값으로 덮어쓴다. 저장 **전에** 되돌린다.
-            #
-            # 🔴 409 가 아니라 303 이다 (2026-08-24): htmx 는 `200 <= status < 400` 만 swap 하고
-            #    이 리포에는 `htmx:responseError` 핸들러가 0건이라(실측), 409 는 화면에 아무것도
-            #    남기지 않았다 — 사용자는 저장됐다고 믿는다. 리다이렉트는 배너를 보여주고,
-            #    그 화면에는 소유권 확보 후의 **실값**이 있어 바로 다시 저장할 수 있다.
-            #
-            # 🔴 URL 은 **DB 가 돌려준 이름**을 `quote` 해서 만든다 — 경로 인자를 그대로 끼우면
-            #    검증 전 사용자 입력이 리다이렉트에 실린다(CodeQL py/url-redirection).
-            #    같은 파일의 다른 리다이렉트와 동일한 관용구다.
-            # Redirect (not 409) so the banner is actually seen; build the URL from the DB-validated
-            # name, never the raw path parameter.
-            if form.get("rendered_unclaimed"):
-                safe_name = quote(repo.full_name, safe="")
-                return RedirectResponse(
-                    url=f"/repos/{safe_name}/settings?stale_form=1", status_code=303
-                )
+            get_accessible_repo(db, repo_name, current_user)
             try:
                 upsert_repo_config(db, build_repo_config_from_form(db, repo_name, form))
                 # railway_webhook_token, railway_api_token — RepoConfigData 외부 관리
@@ -476,9 +387,7 @@ async def reinstall_hook(
     """기존 등록 리포에 .scamanager/ 파일을 재커밋한다."""
     def ensure_token() -> tuple[str, str]:
         with SessionLocal() as db:
-            repo = get_accessible_repo(
-                db, repo_name, current_user, require_write=True, locale=get_locale(request),
-            )
+            repo = get_accessible_repo(db, repo_name, current_user)
             config = repo_config_repo.find_by_full_name(db, repo.full_name)
             if config is None:
                 config = RepoConfig(
@@ -520,9 +429,7 @@ async def reinstall_webhook(  # pylint: disable=too-many-locals  # 3분기 보�
 ):
     """GitHub Webhook을 삭제하고 새 URL(HTTPS)로 재등록한다. 중복 웹훅도 모두 정리한다."""
     def writable_repo(db):
-        return get_accessible_repo(
-            db, repo_name, current_user, require_write=True, locale=get_locale(request),
-        )
+        return get_accessible_repo(db, repo_name, current_user)
 
     def check() -> str:
         with SessionLocal() as db:

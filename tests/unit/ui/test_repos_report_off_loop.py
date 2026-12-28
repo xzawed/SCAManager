@@ -112,7 +112,7 @@ async def test_selected_repo_report_runs_no_sql_on_the_event_loop_thread(world, 
 
 
 def test_the_report_keeps_the_ownership_rule(world, db):
-    """옮긴 도우미도 같은 소유 판정 — 내 리포 · 소유자 없는(레거시) 리포는 레포트, 남의 리포 · 없는 리포는 None."""
+    """옮긴 도우미도 같은 소유 판정 — 내 리포만 레포트, 남의 · 소유자 없는 · 없는 리포는 None."""
     mine = db.query(Repository).filter(Repository.full_name == _REPO).one()
     other = User(github_id=f"rr-{uuid.uuid4().hex[:8]}", github_login="other", email="o@x.com",
                  display_name="O")
@@ -126,6 +126,6 @@ def test_the_report_keeps_the_ownership_rule(world, db):
         return dashboard_route._build_repo_report(db, mine.user_id, name, 30)  # pylint: disable=protected-access
 
     assert report(_REPO)["repo_full_name"] == _REPO
-    assert report("legacy/unowned")["repo_full_name"] == "legacy/unowned"
+    assert report("legacy/unowned") is None
     assert report("someone-else/private") is None
     assert report("nobody/nothing") is None

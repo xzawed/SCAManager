@@ -79,6 +79,11 @@ def _parse_admin_emails(raw: str) -> set[str]:
     return {e.strip().lower() for e in (raw or "").split(",") if e.strip()}
 
 
+def is_admin(user: CurrentUser) -> bool:
+    """`SAAS_ADMIN_EMAILS` 에 있는 사용자인가 — 비어 있으면 아무도 아니다. / Whether the user is a listed admin."""
+    return (user.email or "").lower() in _parse_admin_emails(settings.saas_admin_emails)
+
+
 def require_admin(request: Request) -> CurrentUser:
     """SaaS admin 영역 접근 필수 의존성 (Cycle 79 PR 2 신설).
 
@@ -100,11 +105,10 @@ def require_admin(request: Request) -> CurrentUser:
 
     # Layer 3: admin email allow-list 검증
     # Layer 3: admin email allow-list check
-    allowed = _parse_admin_emails(settings.saas_admin_emails)
-    if not allowed:
+    if not _parse_admin_emails(settings.saas_admin_emails):
         # Allow-list 미설정 = 모든 사용자 차단 (silent open access 회피)
         # Allow-list unset = block all (avoid silent open access)
         raise HTTPException(status_code=503, detail="SAAS_ADMIN_EMAILS unset")
-    if (user.email or "").lower() not in allowed:
+    if not is_admin(user):
         raise HTTPException(status_code=403, detail="admin access required")
     return user

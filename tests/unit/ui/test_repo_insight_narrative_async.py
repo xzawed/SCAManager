@@ -308,20 +308,3 @@ def test_placeholder_carries_a_failure_state_for_network_errors(owner, client_fo
     assert "ri-narrative-failed" in box.group(0) and f"{_PAGE}?days=30&refresh=1" in box.group(0)
     script = page[box.end():box.end() + 2000]
     assert "htmx:responseError" in script and "htmx:sendError" in script, "조각 요청 실패를 받는 리스너가 없다"
-
-
-def test_unclaimed_repo_placeholder_failure_state_offers_no_refresh(owner, client_for, db):
-    """소유자 없는 리포 — 자리의 실패 대비에도 새로 고침 링크가 없다(`refresh=1` 은 403 — 라우트 가드와 같은 조건)."""
-    r = Repository(full_name="nobody/unclaimed", user_id=None)
-    db.add(r)
-    db.commit()
-    db.add(Analysis(repo_id=r.id, commit_sha=f"riu{uuid.uuid4().hex}", score=70, grade="C", result={},
-                    created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)))
-    db.commit()
-    with _Sdk(_reply(_TEXT)) as sdk:
-        page = client_for(owner).get("/repos/nobody/unclaimed/insights?days=30").text
-    assert sdk.factory.call_count == 0
-    box = _placeholder_box(page)
-    assert box, "소유자 없는 리포의 캐시 미스도 자리를 그려야 한다"
-    assert "ri-narrative-failed" in box.group(0)
-    assert "refresh=1" not in box.group(0), "소유자 없는 리포의 실패 대비에 403 이 날 새로 고침 링크가 있다"

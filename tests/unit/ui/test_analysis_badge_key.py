@@ -243,7 +243,7 @@ def _rendered_page():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-08-27T00:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     mock_db.query.return_value.filter.return_value.order_by.return_value.limit \

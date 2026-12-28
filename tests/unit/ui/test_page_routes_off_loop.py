@@ -62,11 +62,12 @@ def world(tmp_path, monkeypatch):
     event.listen(engine, "before_cursor_execute", on_sql)
     for module in (settings, add_repo, actions, webhook_helpers):
         monkeypatch.setattr(module, "SessionLocal", make)
+    monkeypatch.setattr(add_repo, "WorkerSessionLocal", make)
     hooks = [{"id": 7, "config": {"url": _HOOK_URL}}]
     for module, name, result in (
         (settings, "_detect_stale_webhook", False), (settings, "commit_scamanager_files", True),
         (settings, "list_webhooks", hooks), (settings, "delete_webhook", True), (settings, "create_webhook", 99),
-        (add_repo, "list_user_repos", [{"full_name": _UNOWNED}]), (add_repo, "create_webhook", 98),
+        (add_repo, "list_user_repos", [{"full_name": _UNOWNED, "admin": True}]), (add_repo, "create_webhook", 98),
         (add_repo, "commit_scamanager_files", True), (_helpers, "delete_webhook", True),
     ):
         monkeypatch.setattr(module, name, github(result))

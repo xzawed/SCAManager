@@ -36,13 +36,7 @@ def _make_db_ctx(repo_webhook_id=42):
     Create a mock DB context manager.
     """
     mock_db = MagicMock()
-    # get_accessible_repo → user_id=None(소유자 미등록) 리포는 **조회만** 모든 로그인 사용자에게
-    # 허용된다(의도된 설계). 이 파일은 GET settings 렌더만 검증하므로 그 계약에 부합한다.
-    # 쓰기(POST settings/delete 등)는 `require_write=True` 로 403 — `_helpers.get_accessible_repo`.
-    # get_accessible_repo → an unclaimed (user_id=None) repo is READ-accessible to any logged-in
-    # user by design. This file only renders GET settings, so it matches that contract; writes are
-    # 403 via `require_write=True`.
-    mock_repo = MagicMock(id=1, full_name="owner/repo", user_id=None, webhook_id=repo_webhook_id)
+    mock_repo = MagicMock(id=1, full_name="owner/repo", user_id=1, webhook_id=repo_webhook_id)
     mock_db.query.return_value.filter.return_value.first.return_value = mock_repo
 
     ctx = MagicMock()
@@ -119,7 +113,7 @@ def _settings_get_custom(
 
     config = RepoConfigData(repo_full_name="owner/repo", notify_chat_id=notify_chat_id)
     custom_user = UserModel(
-        id=99,
+        id=1,
         github_id="99999",
         github_login="customuser",
         github_access_token="gho_custom",

@@ -7,13 +7,11 @@
   <div class="ri-narrative-card">
     <div class="ri-narrative-title">🤖 {{ 'repo_insights.narrative_title' | i18n_args(locale | default('ko')) }}</div>
     <p class="ri-narrative-text">{{ narrative.text }}</p>
-    {# 소유자 없는 리포는 `refresh=1` 이 403 이다(라우트 가드) — 반드시 실패할 링크는 그리지 않는다. #}
-    {# An unclaimed repo 403s on refresh=1 (route guard), so no link that is bound to fail. #}
     {# 하루 상한(회고 원장 L17 P2-7) — 마지막 결과에 «오늘 한도» 줄, 새로 고침은 그리지 않는다(누르면 그 결과를 지운다). #}
     {# Daily cap: the latest result with a limit line and no refresh link (refreshing would delete it). #}
     {% if narrative.daily_limit %}
     <div class="ri-narrative-limit" style="text-align:right; margin-top:8px; font-size:11px; color:var(--text-2);">{{ 'repo_insights.narrative_daily_limit_stale' | i18n_args(locale | default('ko'), cap=narrative.daily_cap) }}</div>
-    {% elif repo.user_id is not none %}
+    {% else %}
     <div style="text-align:right; margin-top:8px;">
       <a href="/repos/{{ repo.full_name }}/insights?days={{ days }}&refresh=1"
          {# 🔴 WCAG 2.5.8 — 24×24. 11px 글자라 줄높이만으로는 15px 였다(실측). #}
@@ -30,9 +28,7 @@
   {# Narrative failed: a recent failure briefly blocks retries, so offer Refresh to get past it. #}
   <div class="ri-narrative-failed">
     <span>🤖 {{ 'repo_insights.narrative_failed' | i18n_args(locale | default('ko')) }}</span>
-    {% if repo.user_id is not none %}
     <a class="ri-narrative-failed__refresh" href="/repos/{{ repo.full_name }}/insights?days={{ days }}&refresh=1">↺ {{ 'repo_insights.refresh' | i18n_args(locale | default('ko')) }}</a>
-    {% endif %}
   </div>
   {% endif %}
 </div>

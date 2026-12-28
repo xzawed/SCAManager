@@ -9,18 +9,13 @@ Phase 3 PR 5 — Supabase RLS permission model (app filter + alembic policy pair
 The signature change verified by this PR (implementation pending — Red phase):
 
     def dashboard_kpi(db, days=7, *, now=None, user_id: int | None = None) -> dict:
-        # user_id 명시 시 Repository.user_id == user_id OR Repository.user_id IS NULL 필터
+        # user_id 명시 시 Repository.user_id == user_id 필터 — 소유자 없는 리포는 누구에게도 안 보인다
         # user_id None 시 모든 리포 (legacy / admin 호환)
-        # When user_id is given, filter Repository.user_id == user_id OR IS NULL.
+        # When user_id is given, filter Repository.user_id == user_id; ownerless repos show to nobody.
         # When user_id is None, query across all repos (legacy / admin compat).
 
 동일 패턴 적용 함수: dashboard_kpi, dashboard_trend, frequent_issues_v2,
 auto_merge_kpi, merge_failure_distribution, insight_narrative (async).
-
-기존 패턴 참조 (`src/ui/routes/overview.py:29`):
-Reference pattern (`src/ui/routes/overview.py:29`):
-
-    (Repository.user_id == current_user.id) | (Repository.user_id.is_(None))
 
 검증 시드 (각 테스트 동일):
 Common seed (per test):
@@ -31,8 +26,8 @@ Common seed (per test):
 
 호출 시나리오 3종 (각 테스트):
 3 invocation scenarios (per test):
-1. user_id=1 → user A repos (A1) + Legacy 만 보임 (count=2)
-2. user_id=2 → user B repos (B1) + Legacy 만 보임 (count=2)
+1. user_id=1 → user A repos (A1) 만 보임 (count=1)
+2. user_id=2 → user B repos (B1) 만 보임 (count=1)
 3. user_id=None → 모든 리포 보임 (count=3) — legacy/admin 호환
 
 ORM import 모듈 최상단 의무 — auto-memory pytest-fixture-lazy-orm-import-trap.md
@@ -192,13 +187,13 @@ def _make_merge_attempt(
 
 
 def test_dashboard_kpi_filters_by_user_id(db, seeded_users_and_repos):
-    """A.1 — dashboard_kpi(user_id=N) 호출 시 user N 의 리포 + legacy 만 집계.
+    """A.1 — dashboard_kpi(user_id=N) 호출 시 user N 의 리포만 집계.
 
-    A.1 — dashboard_kpi(user_id=N) aggregates only user N's repos + legacy.
+    A.1 — dashboard_kpi(user_id=N) aggregates only user N's repos.
 
     검증 시나리오:
-    - user_id=1 → Repo A1 + Legacy 분석만 카운트 (analysis_count.value == 2)
-    - user_id=2 → Repo B1 + Legacy 분석만 카운트 (analysis_count.value == 2)
+    - user_id=1 → Repo A1 분석만 카운트 (analysis_count.value == 1)
+    - user_id=2 → Repo B1 분석만 카운트 (analysis_count.value == 1)
     - user_id=None → 모든 리포 (== 3) — admin/legacy 호환
     """
     repos = seeded_users_and_repos
@@ -210,18 +205,16 @@ def test_dashboard_kpi_filters_by_user_id(db, seeded_users_and_repos):
 
     from src.services.dashboard_service import dashboard_kpi  # late import (TDD Red)
 
-    # user_id=1 → Repo A1 + Legacy
-    # user_id=1 → Repo A1 + Legacy only
+    # user_id=1 → Repo A1
     result_a = dashboard_kpi(db, days=7, user_id=repos["user_a"].id)
-    assert result_a["analysis_count"]["value"] == 2, (
-        f"user_id=1 시 Repo A1 + Legacy = 2 기대, 실제: {result_a['analysis_count']['value']}"
+    assert result_a["analysis_count"]["value"] == 1, (
+        f"user_id=1 시 Repo A1 = 1 기대, 실제: {result_a['analysis_count']['value']}"
     )
 
-    # user_id=2 → Repo B1 + Legacy
-    # user_id=2 → Repo B1 + Legacy only
+    # user_id=2 → Repo B1
     result_b = dashboard_kpi(db, days=7, user_id=repos["user_b"].id)
-    assert result_b["analysis_count"]["value"] == 2, (
-        f"user_id=2 시 Repo B1 + Legacy = 2 기대, 실제: {result_b['analysis_count']['value']}"
+    assert result_b["analysis_count"]["value"] == 1, (
+        f"user_id=2 시 Repo B1 = 1 기대, 실제: {result_b['analysis_count']['value']}"
     )
 
     # user_id=None → 모든 리포 (admin/legacy)
@@ -242,8 +235,8 @@ def test_dashboard_trend_filters_by_user_id(db, seeded_users_and_repos):
 
     검증 — 각 리포의 score 가 다르므로 평균이 user 별로 다르게 산출:
     - Repo A1 (user 1): score=90, Repo B1 (user 2): score=70, Legacy: score=80
-    - user_id=1 결과 평균 = (90+80)/2 = 85
-    - user_id=2 결과 평균 = (70+80)/2 = 75
+    - user_id=1 결과 평균 = 90
+    - user_id=2 결과 평균 = 70
     - user_id=None 평균 = (90+70+80)/3 ≈ 80
     """
     repos = seeded_users_and_repos
@@ -255,20 +248,18 @@ def test_dashboard_trend_filters_by_user_id(db, seeded_users_and_repos):
 
     from src.services.dashboard_service import dashboard_trend  # late import (TDD Red)
 
-    # user_id=1 → A1 (90) + Legacy (80) 만 → 1 또는 N 일자 항목 + count 합 = 2
-    # user_id=1 → A1 (90) + Legacy (80) only → count sum == 2
+    # user_id=1 → A1 (90) 만 → count 합 = 1 / count sum == 1
     result_a = dashboard_trend(db, days=7, user_id=repos["user_a"].id)
     total_count_a = sum(entry["count"] for entry in result_a)
-    assert total_count_a == 2, (
-        f"user_id=1 추세 count 합 = 2 기대, 실제: {total_count_a}"
+    assert total_count_a == 1, (
+        f"user_id=1 추세 count 합 = 1 기대, 실제: {total_count_a}"
     )
 
-    # user_id=2 → B1 (70) + Legacy (80) 만 → count 합 = 2
-    # user_id=2 → B1 (70) + Legacy (80) only → count sum == 2
+    # user_id=2 → B1 (70) 만 → count 합 = 1 / count sum == 1
     result_b = dashboard_trend(db, days=7, user_id=repos["user_b"].id)
     total_count_b = sum(entry["count"] for entry in result_b)
-    assert total_count_b == 2, (
-        f"user_id=2 추세 count 합 = 2 기대, 실제: {total_count_b}"
+    assert total_count_b == 1, (
+        f"user_id=2 추세 count 합 = 1 기대, 실제: {total_count_b}"
     )
 
     # user_id=None → 모든 리포 (count 합 = 3)
@@ -292,8 +283,8 @@ def test_frequent_issues_v2_filters_by_user_id(db, seeded_users_and_repos):
     - Repo A1: "issue-from-A"
     - Repo B1: "issue-from-B"
     - Repo Legacy: "issue-from-legacy"
-    - user_id=1 → "issue-from-A", "issue-from-legacy" 만
-    - user_id=2 → "issue-from-B", "issue-from-legacy" 만
+    - user_id=1 → "issue-from-A" 만
+    - user_id=2 → "issue-from-B" 만
     """
     repos = seeded_users_and_repos
     issue_a = {"issues": [{"message": "issue-from-A", "category": "code_quality",
@@ -308,20 +299,18 @@ def test_frequent_issues_v2_filters_by_user_id(db, seeded_users_and_repos):
 
     from src.services.dashboard_service import frequent_issues_v2  # late import
 
-    # user_id=1 → A 의 이슈 + legacy 만
-    # user_id=1 → user A's issues + legacy only
+    # user_id=1 → A 의 이슈만 / user A's issues only
     result_a = frequent_issues_v2(db, days=7, user_id=repos["user_a"].id)
     messages_a = {item["message"] for item in result_a}
-    assert messages_a == {"issue-from-A", "issue-from-legacy"}, (
-        f"user_id=1 메시지 셋 불일치 — 기대 {{A, legacy}}, 실제: {messages_a}"
+    assert messages_a == {"issue-from-A"}, (
+        f"user_id=1 메시지 셋 불일치 — 기대 {{A}}, 실제: {messages_a}"
     )
 
-    # user_id=2 → B 의 이슈 + legacy 만
-    # user_id=2 → user B's issues + legacy only
+    # user_id=2 → B 의 이슈만 / user B's issues only
     result_b = frequent_issues_v2(db, days=7, user_id=repos["user_b"].id)
     messages_b = {item["message"] for item in result_b}
-    assert messages_b == {"issue-from-B", "issue-from-legacy"}, (
-        f"user_id=2 메시지 셋 불일치 — 기대 {{B, legacy}}, 실제: {messages_b}"
+    assert messages_b == {"issue-from-B"}, (
+        f"user_id=2 메시지 셋 불일치 — 기대 {{B}}, 실제: {messages_b}"
     )
 
     # user_id=None → 전체 메시지 3종
@@ -342,8 +331,8 @@ def test_auto_merge_kpi_filters_by_user_id(db, seeded_users_and_repos):
     A.4 — auto_merge_kpi(user_id=N) aggregates only user N's MergeAttempts.
 
     검증 — 각 리포에 MergeAttempt 1건 seed (모두 success=False):
-    - user_id=1 → A1 + Legacy = 2 attempts
-    - user_id=2 → B1 + Legacy = 2 attempts
+    - user_id=1 → A1 = 1 attempt
+    - user_id=2 → B1 = 1 attempt
     - user_id=None → 3 attempts
     """
     repos = seeded_users_and_repos
@@ -358,18 +347,16 @@ def test_auto_merge_kpi_filters_by_user_id(db, seeded_users_and_repos):
 
     from src.services.dashboard_service import auto_merge_kpi  # late import
 
-    # user_id=1 → A1 + Legacy = 2 attempts
-    # user_id=1 → A1 + Legacy = 2 attempts
+    # user_id=1 → A1 = 1 attempt
     result_a = auto_merge_kpi(db, days=7, user_id=repos["user_a"].id)
-    assert result_a["total_attempts"] == 2, (
-        f"user_id=1 시도 = 2 기대, 실제: {result_a['total_attempts']}"
+    assert result_a["total_attempts"] == 1, (
+        f"user_id=1 시도 = 1 기대, 실제: {result_a['total_attempts']}"
     )
 
-    # user_id=2 → B1 + Legacy = 2 attempts
-    # user_id=2 → B1 + Legacy = 2 attempts
+    # user_id=2 → B1 = 1 attempt
     result_b = auto_merge_kpi(db, days=7, user_id=repos["user_b"].id)
-    assert result_b["total_attempts"] == 2, (
-        f"user_id=2 시도 = 2 기대, 실제: {result_b['total_attempts']}"
+    assert result_b["total_attempts"] == 1, (
+        f"user_id=2 시도 = 1 기대, 실제: {result_b['total_attempts']}"
     )
 
     # user_id=None → 전체 = 3 attempts
@@ -394,8 +381,8 @@ def test_merge_failure_distribution_filters_by_user_id(db, seeded_users_and_repo
     - Repo Legacy: failure_reason = "permission_denied"
 
     필터링 결과:
-    - user_id=1 → unstable_ci + permission_denied 만
-    - user_id=2 → branch_protection_blocked + permission_denied 만
+    - user_id=1 → unstable_ci 만
+    - user_id=2 → branch_protection_blocked 만
     """
     repos = seeded_users_and_repos
     a1 = _make_analysis(db, repos["repo_a1"].id)
@@ -410,20 +397,18 @@ def test_merge_failure_distribution_filters_by_user_id(db, seeded_users_and_repo
 
     from src.services.dashboard_service import merge_failure_distribution  # late import
 
-    # user_id=1 → unstable_ci + permission_denied
-    # user_id=1 → unstable_ci + permission_denied only
+    # user_id=1 → unstable_ci only
     result_a = merge_failure_distribution(db, days=7, user_id=repos["user_a"].id)
     reasons_a = {item["reason"] for item in result_a}
-    assert reasons_a == {"unstable_ci", "permission_denied"}, (
-        f"user_id=1 사유 셋 불일치 — 기대 {{unstable_ci, permission_denied}}, 실제: {reasons_a}"
+    assert reasons_a == {"unstable_ci"}, (
+        f"user_id=1 사유 셋 불일치 — 기대 {{unstable_ci}}, 실제: {reasons_a}"
     )
 
-    # user_id=2 → branch_protection_blocked + permission_denied
-    # user_id=2 → branch_protection_blocked + permission_denied only
+    # user_id=2 → branch_protection_blocked only
     result_b = merge_failure_distribution(db, days=7, user_id=repos["user_b"].id)
     reasons_b = {item["reason"] for item in result_b}
-    assert reasons_b == {"branch_protection_blocked", "permission_denied"}, (
-        f"user_id=2 사유 셋 불일치 — 기대 {{branch_protection_blocked, permission_denied}}, "
+    assert reasons_b == {"branch_protection_blocked"}, (
+        f"user_id=2 사유 셋 불일치 — 기대 {{branch_protection_blocked}}, "
         f"실제: {reasons_b}"
     )
 
@@ -493,8 +478,7 @@ async def test_insight_narrative_filters_by_user_id(db, seeded_users_and_repos):
     ):
         from src.services.dashboard_service import insight_narrative  # late import (TDD Red)
 
-        # user_id=1 → user A 컨텍스트 (A1 + Legacy)
-        # user_id=1 → user A context (A1 + Legacy)
+        # user_id=1 → user A 컨텍스트 (A1) / user A context
         result_a = await insight_narrative(
             db, days=7, user_id=repos["user_a"].id, api_key="sk-test"
         )
@@ -505,14 +489,13 @@ async def test_insight_narrative_filters_by_user_id(db, seeded_users_and_repos):
         f"user_id 인자 수용 실패 또는 graceful 분기 — status={result_a['status']!r}"
     )
 
-    # 데이터 2건 (A1 + Legacy) → no_data 아님 → success 기대
-    # Data exists (A1 + Legacy = 2 analyses) → not no_data → success expected
+    # 데이터 1건 (A1) → no_data 아님 → success 기대 / one analysis → success expected
     assert result_a["status"] == "success", (
-        f"user_id=1 데이터 2건 → success 기대, 실제: {result_a['status']!r}"
+        f"user_id=1 데이터 1건 → success 기대, 실제: {result_a['status']!r}"
     )
 
-    # Claude API 호출 시 user-격리된 컨텍스트 (A 평균 점수 = 85) 가 user_prompt 에 포함
-    # Claude API call should include user-isolated context (user A avg score = 85)
+    # Claude API 호출 시 user-격리된 컨텍스트 (A 평균 점수 = 90) 가 user_prompt 에 포함
+    # Claude API call should include user-isolated context (user A avg score = 90)
     fake_client.messages.create.assert_awaited_once()
     call_kwargs = fake_client.messages.create.call_args.kwargs
     user_prompt = call_kwargs["messages"][0]["content"]

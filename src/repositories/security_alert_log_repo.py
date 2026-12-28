@@ -19,18 +19,17 @@ def _apply_owner_filter(query, user_id: int | None):
     """🔴 user_id 기반 repo 소유권 격리 (1차 앱 필터 — cross-tenant 노출 차단, U0).
     Apply repo-ownership isolation by user_id (app-level 1st layer — blocks cross-tenant exposure).
 
-    user_id None → 미적용(admin/legacy). 명시 → repo 소유자 == user_id OR repo 소유자 NULL(legacy 호환).
+    user_id None → 미적용(admin/legacy). 명시 → repo 소유자 == user_id.
     dashboard_service._apply_analysis_user_filter 와 동일 의미론. alert 의 user_id 컬럼은 쓰는 곳이 없어
     늘 NULL 이라 repo_id→Repository.user_id 로 격리한다.
-    user_id None → no-op (admin/legacy). Otherwise repo owner == user_id OR owner NULL (legacy compat).
+    user_id None → no-op (admin/legacy). Otherwise repo owner == user_id.
     Mirrors _apply_analysis_user_filter; the alert.user_id column is never written, so isolate via
     repo_id → Repository.user_id.
     """
     if user_id is None:
         return query
     return query.join(Repository, SecurityAlertProcessLog.repo_id == Repository.id).filter(
-        (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-    )
+        Repository.user_id == user_id)
 
 
 def upsert_alert_log(

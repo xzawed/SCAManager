@@ -177,8 +177,8 @@ class TestFeedbackStatusOwnerFilter:
         assert result["recent_analysis"]["repo_full_name"] == "a/app", \
             "타 테넌트(B) private repo full_name 이 A 에게 노출됨 (IDOR-인접)"
 
-    def test_recent_includes_legacy_null_owner(self, db):
-        """legacy(user_id=NULL) 저장소는 노출 유지 — 6 형제 집계와 동일 컨벤션(== user OR IS NULL)."""
+    def test_recent_leaves_out_an_ownerless_repo(self, db):
+        """소유자 없는 저장소의 분석은 나오지 않는다 — 다른 집계와 같은 규칙(내 저장소만)."""
         from src.services.dashboard_service import feedback_status
 
         a = User(github_id=11, github_login="a2", email="a2@x.com", display_name="A2")
@@ -189,9 +189,8 @@ class TestFeedbackStatusOwnerFilter:
         db.commit()
         _make_analysis(db, repo_legacy.id, offset_hours=1)
 
-        result = feedback_status(db, user_id=a.id)
-        assert result["recent_analysis"] is not None
-        assert result["recent_analysis"]["repo_full_name"] == "legacy/repo"
+        assert feedback_status(db, user_id=a.id)["recent_analysis"] is None
+        assert feedback_status(db)["recent_analysis"]["repo_full_name"] == "legacy/repo"
 
     def test_count_owner_scoped(self, db):
         """🔴 count 도 owner 스코프 — 타 테넌트 피드백이 CTA show/hide 판정에 섞이지 않는다."""

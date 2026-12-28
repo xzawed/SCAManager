@@ -70,10 +70,8 @@ def _detect_initial_dashboard_mode(db: Session, user_id: int | None = None) -> s
         return "overview"
     count_q = select(func.count(Analysis.id))  # pylint: disable=not-callable
     if user_id is not None:
-        # PR 5 — Repository.user_id 기반 사용자별 분석 count (legacy NULL 호환)
-        count_q = count_q.join(Repository, Analysis.repo_id == Repository.id).where(
-            (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-        )
+        # PR 5 — Repository.user_id 기반 사용자별 분석 count
+        count_q = count_q.join(Repository, Analysis.repo_id == Repository.id).where(Repository.user_id == user_id)
     count = db.scalar(count_q) or 0
     if int(count) < _INSIGHT_AUTO_DEFAULT_THRESHOLD:
         return "overview"
@@ -143,7 +141,7 @@ def _build_repo_report(db: Session, user_id: int, repo_name: str, days: int) -> 
     Sync DB throughout, so the route calls it in a worker thread.
     """
     repo = repository_repo.find_by_full_name(db, repo_name)
-    if not repo or (repo.user_id is not None and repo.user_id != user_id):
+    if not repo or repo.user_id != user_id:
         return None
     now = datetime.now(_tz.utc)
     report_kpi = repo_kpi(db, repo.id, days, now=now)

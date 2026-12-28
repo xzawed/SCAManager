@@ -6,22 +6,24 @@ Shows landing page to unauthenticated visitors.
 """
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 
-from src.auth.session import CurrentUser, get_current_user
-from src.database import SessionLocal
+from src.auth.session import CurrentUser, get_current_user, is_admin
+from src.database import SessionLocal, WorkerSessionLocal
 from src.models.analysis import Analysis
 from src.models.repo_config import RepoConfig
-from src.models.repository import Repository
-from src.repositories import analysis_feedback_repo
+from src.repositories import analysis_feedback_repo, repository_repo
 from src.scorer.calculator import calculate_grade
 from src.shared.feature_kill_switch import is_disabled
 from src.ui._helpers import get_locale, templates
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -139,23 +141,24 @@ def overview(
             "error": error if error in _ALLOWED_ERRORS else None,
         })
     with SessionLocal() as db:
-        repos = db.query(Repository).filter(
-            (Repository.user_id == current_user.id) | (Repository.user_id.is_(None))
-        ).order_by(Repository.created_at.desc()).all()
-        # 🔴 소유자 미등록 저장소 카운트 — 이미 조회한 목록에서 세므로 추가 쿼리 0.
-        # 이 저장소들은 조회는 되지만 설정 변경·삭제가 403 이다(#1062). 운영자가 403 을
-        # 만나기 전에 인지하도록 배너로 표면화한다 (막지 않고 탐지 — #1060 과 같은 철학).
-        # 🔴 Count unclaimed repos from the already-fetched list (zero extra queries). They are
-        # readable but 403 on writes (#1062); surface them before the operator hits that 403.
-        unclaimed_count = sum(1 for r in repos if r.user_id is None)
+        repos = repository_repo.find_all_by_user(db, current_user.id)
         repo_data = _repo_cards(db, repos) if repos else []
 
         # Phase E.3-d — AI 점수 정합도 지표 (전역)
         calibration = analysis_feedback_repo.get_calibration_by_score_range(db)
+    # 소유자 없는 저장소는 분석이 멈춰 있다 — 관리자만 안다. / Repos without an owner are not analyzed; only admins see them.
+    unclaimed = []
+    if is_admin(current_user):
+        try:
+            with WorkerSessionLocal() as db:
+                unclaimed = repository_repo.unclaimed_names(db)
+        except SQLAlchemyError as exc:
+            # 안내가 없어도 첫 화면은 열린다 / the page opens without the notice
+            logger.warning("unclaimed repo notice skipped: %s", type(exc).__name__)
     return templates.TemplateResponse(request, "overview.html", {
         "repos": repo_data,
         "current_user": current_user,
         "calibration": calibration,
-        "unclaimed_count": unclaimed_count,
+        "unclaimed": unclaimed,
         "locale": get_locale(request),
     })

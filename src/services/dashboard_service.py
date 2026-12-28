@@ -74,16 +74,14 @@ def _apply_analysis_user_filter(query, user_id: int | None):
     Phase 3 PR 5 — apply Repository.user_id-based permission filter to Analysis queries.
 
     user_id is None → 필터 미적용 (admin / legacy 호환).
-    user_id 명시 → Repository.user_id == user_id OR Repository.user_id IS NULL (legacy 리포 호환).
+    user_id 명시 → 그 사용자의 리포만. 소유자 없는 리포는 누구의 화면에도 넣지 않는다.
 
     Pattern matches `src/ui/routes/overview.py:29` for app-level isolation.
     DB-level RLS policy (alembic 0026) provides 2nd layer for PG/Supabase environments.
     """
     if user_id is None:
         return query
-    return query.join(Repository, Analysis.repo_id == Repository.id).where(
-        (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-    )
+    return query.join(Repository, Analysis.repo_id == Repository.id).where(Repository.user_id == user_id)
 
 
 def _apply_merge_attempt_user_filter(query, user_id: int | None):
@@ -93,9 +91,7 @@ def _apply_merge_attempt_user_filter(query, user_id: int | None):
     """
     if user_id is None:
         return query
-    return query.join(Repository, MergeAttempt.repo_name == Repository.full_name).where(
-        (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-    )
+    return query.join(Repository, MergeAttempt.repo_name == Repository.full_name).where(Repository.user_id == user_id)
 
 
 def dashboard_kpi(  # pylint: disable=too-many-locals
@@ -107,7 +103,7 @@ def dashboard_kpi(  # pylint: disable=too-many-locals
 ) -> dict[str, Any]:
     """KPI 5 카드 데이터 — 현재 days 윈도우 + 직전 동일 days 윈도우 비교 (delta).
 
-    Phase 3 PR 5: `user_id` 명시 시 Repository.user_id 기반 격리 + legacy NULL 호환.
+    Phase 3 PR 5: `user_id` 명시 시 Repository.user_id 기반 격리.
     user_id=None (default) 시 모든 리포 (admin / 단위 테스트 호환).
     pylint too-many-locals — Phase 3 PR 5 user_id 필터 추가로 16/15. cur/prev/total
     3 윈도우 페어 (각 query + 결과) = 6 + delta calc + KPI 5 카드 빌더(C1 Phase 4 monthly_cost 추가) = 본 한도 자연.
@@ -140,9 +136,7 @@ def dashboard_kpi(  # pylint: disable=too-many-locals
     # Active repos total — by user_id
     total_q = select(func.count(Repository.id))  # pylint: disable=not-callable
     if user_id is not None:
-        total_q = total_q.where(
-            (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-        )
+        total_q = total_q.where(Repository.user_id == user_id)
     total_repos = db.scalar(total_q)
 
     return {
@@ -515,7 +509,7 @@ def feedback_status(db: Session, *, threshold: int = 10, user_id: int | None = N
         .limit(1)
     )
     if user_id is not None:
-        _owner = (Repository.user_id == user_id) | (Repository.user_id.is_(None))
+        _owner = Repository.user_id == user_id
         # count 는 AnalysisFeedback → Analysis → Repository 조인 후 owner 필터
         count_q = (
             count_q
@@ -638,13 +632,10 @@ def repo_insight_cards(  # pylint: disable=too-many-locals
     """
     _now = to_naive_utc(now or datetime.now(timezone.utc))
 
-    # 사용자 소유 리포 조회 (legacy NULL 포함)
-    # Fetch user-owned repos (legacy NULL user_id included)
+    # 사용자 소유 리포 조회 / Fetch user-owned repos
     repo_q = select(Repository)
     if user_id is not None:
-        repo_q = repo_q.where(
-            (Repository.user_id == user_id) | (Repository.user_id.is_(None))
-        )
+        repo_q = repo_q.where(Repository.user_id == user_id)
     repos = list(db.scalars(repo_q.limit(50)).all())
     if not repos:
         return []

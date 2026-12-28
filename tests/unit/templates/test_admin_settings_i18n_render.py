@@ -21,7 +21,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from src.i18n.filters import register_i18n_filters
 from src.i18n.loader import get_text
 from src.config import settings as app_settings
-from src.ui.routes.settings import _model_selector, renderable_secrets
+from src.ui.routes.settings import _model_selector
 
 
 def _render(template_name: str, **context) -> str:
@@ -324,17 +324,11 @@ class _Cfg:
 
 
 def _settings_ctx(**overrides) -> dict:
-    # 🔴 `secrets` 는 **프로덕션 함수로 파생**한다 — 손으로 dict 를 적으면 비밀 필드가
-    #    늘었을 때 이 fixture 만 낡아 「렌더는 되는데 실제와 다른 화면」을 재게 된다.
-    #    (아래 test_settings_ctx_covers_every_key_the_route_passes 가 키 누락 축을 본다.)
-    # Derived from the production helper so a newly added secret cannot desync this fixture.
     cfg = _Cfg()
     base = {
         "current_user": _FakeUser(),
         "repo_name": "owner/repo",
         "config": cfg,
-        "secrets": renderable_secrets(cfg, claimed=True),
-        "notify_secrets_hidden": False,
         "hook_ok": False,
         "hook_fail": False,
         # 웹훅 재설치 3분기 (#1504 R1) — CLI 훅 배너와 분리된 신호.
@@ -343,12 +337,10 @@ def _settings_ctx(**overrides) -> dict:
         "webhook_fail": False,
         "saved": False,
         "save_error": False,
-        "stale_form": False,
         "railway_webhook_url": None,
         # 🔴 아래 둘은 위 가드가 실측으로 찾아낸 **기존 드리프트**다 — 템플릿이 아직
         #    `{% if %}` 로만 써서 Undefined 가 falsy 로 통과하고 있었을 뿐이다.
-        "railway_webhook_unclaimed": False,
-        # 🔴 선택 상자도 **프로덕션 함수로 파생**한다(위 secrets 와 같은 까닭) / derived like `secrets`
+        # 🔴 선택 상자는 **프로덕션 함수로 파생**한다 — 손으로 적으면 이 fixture 만 낡는다 / derived from production code
         "model_selector": _model_selector(None),
         "default_review_model": app_settings.claude_review_model,
         "default_review_effort": app_settings.claude_call_effort,
