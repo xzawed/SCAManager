@@ -718,6 +718,7 @@
       "response_desc": "The server answered with an error ({status}). Your last change may not have been saved, so please check it and try again.",
       "connection_title": "Could not reach the server",
       "connection_desc": "Check your internet connection and try again. Your last change may not have been saved.",
+      "connection_link_desc": "Check your internet connection and try again.",
       "close_aria": "Dismiss this message"
     },
     "page": {
