@@ -117,6 +117,10 @@ def test_third_party_actions_are_pinned_to_a_commit():
 def test_the_lint_job_reads_the_flake8_pin_from_requirements():
     """CI 의 flake8 판을 따로 적지 않는다 — 베낀 판은 소리 없이 어긋난다 / no second copy of the flake8 pin."""
     pins = re.findall(r"(?m)^flake8==\S+$", (_ROOT / "requirements.txt").read_text(encoding="utf-8"))
+    runs = [step["run"] for wf in _WORKFLOWS.glob("*.y*ml")
+            for job in yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"].values()
+            for step in job.get("steps", []) if "run" in step]
+    assert len(runs) > 10 and [run for run in runs if re.search(r"flake8\s*[=~<>!]=\s*\d", run)] == []
     steps = yaml.safe_load((_WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-changed-tests"]["steps"]
     installs = [step["run"].strip() for step in steps if step.get("run", "").strip().startswith("pip install")]
     assert len(pins) == 1
