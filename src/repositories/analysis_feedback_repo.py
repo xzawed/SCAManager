@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from src.models.analysis import Analysis
 from src.models.analysis_feedback import AnalysisFeedback
+from src.models.repository import Repository
 
 # 점수 범위 정의 — grade 경계 기준 (F/D/C/B/A)
 _SCORE_RANGES: tuple[tuple[str, int, int], ...] = (
@@ -73,7 +74,7 @@ def find_by_analysis_and_user(
 
 
 def get_calibration_by_score_range(db: Session) -> dict[str, dict]:
-    """점수 범위별 thumbs up 비율 집계 — Claude 점수 vs 사람 판단 정합도 지표.
+    """점수 범위별 thumbs up 비율 집계 — Claude 점수 vs 사람 판단 정합도 지표. 소유자 없는 저장소는 뺀다.
 
     Returns:
         {
@@ -92,6 +93,8 @@ def get_calibration_by_score_range(db: Session) -> dict[str, dict]:
             func.count(AnalysisFeedback.id),  # pylint: disable=not-callable
         )
         .join(AnalysisFeedback, AnalysisFeedback.analysis_id == Analysis.id)
+        .join(Repository, Repository.id == Analysis.repo_id)
+        .filter(Repository.user_id.isnot(None))
         .group_by(Analysis.score, AnalysisFeedback.thumbs)
         .all()
     )

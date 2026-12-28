@@ -20,10 +20,11 @@ from src.config import settings
 from src.database import Base
 from src.main import app
 from src.models.analysis import Analysis
+from src.models.analysis_feedback import AnalysisFeedback
 from src.models.repo_config import RepoConfig
 from src.models.repository import Repository
 from src.models.user import User
-from src.repositories import repository_repo
+from src.repositories import analysis_feedback_repo, repository_repo
 from src.services import dashboard_service
 from src.ui.routes import actions, add_repo, dashboard, detail, overview, repo_insights
 from src.ui.routes import settings as settings_routes
@@ -109,6 +110,16 @@ def test_lists_and_totals_leave_it_out(world):
         assert [r.full_name for r in repository_repo.find_all_by_user(db, 1)] == [_MINE]
         kpi = dashboard_service.dashboard_kpi(db, 7, user_id=1)
     assert (kpi["analysis_count"]["value"], kpi["active_repos"]["total"]) == (1, 1)
+
+
+def test_the_feedback_table_leaves_it_out(world):
+    """첫 화면의 점수 정합도 표도 소유자 없는 저장소의 피드백은 세지 않는다. / nor does the score-feedback table."""
+    with world() as db:
+        db.add_all([AnalysisFeedback(analysis_id=1, user_id=1, thumbs=-1),
+                    AnalysisFeedback(analysis_id=2, user_id=1, thumbs=1)])
+        db.commit()
+        table = analysis_feedback_repo.get_calibration_by_score_range(db)
+    assert table["60-74"] == {"count": 1, "up_ratio": 0.0}
 
 
 @pytest.mark.parametrize(("admins", "shown"), [("me@x.test", True), ("someone@x.test", False), ("", False)])
