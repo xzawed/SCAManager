@@ -41,7 +41,8 @@ def _open_to_unowned(policies: list[tuple[str, str]]) -> set[str]:
 
 def _tables_that_let_unowned_repos_through() -> set[str]:
     """앞 마이그레이션이 만든 정책 가운데 «소유자 없음» 을 허용하는 테이블 — 손으로 적지 않는다. / read from the files."""
-    return _open_to_unowned(_policies([path.read_text(encoding="utf-8") for path in _VERSIONS.glob("00[0-4]*.py")]))
+    earlier = [path for path in _VERSIONS.glob("0*.py") if path.name[:4] < "0055"]
+    return _open_to_unowned(_policies([path.read_text(encoding="utf-8") for path in earlier]))
 
 
 def test_every_policy_that_let_unowned_repos_through_is_replaced(monkeypatch):

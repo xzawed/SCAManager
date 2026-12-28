@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
 from src.models.analysis import Analysis
@@ -63,9 +64,16 @@ def _seed_repo(db: Session, number: int, name: str, owner: int | None) -> None:
     ])
 
 
+def _policies_of(engine) -> list[tuple]:
+    with engine.connect() as conn:
+        return [tuple(row) for row in conn.execute(text(
+            "SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
+            "WHERE schemaname = 'public' ORDER BY tablename, policyname"))]
+
+
 @pytest.fixture(scope="module")
 def migrated():
-    """head 까지 올려 세 저장소를 심고 `(engine, alembic 실행기)` 를 준다. / upgrade, seed three repos."""
+    """head 까지 올려 세 저장소를 심고 `(engine, alembic 실행기, 0054 의 정책)` 을 준다. / upgrade, seed three repos."""
     from alembic import command
     from alembic.config import Config
 
@@ -78,6 +86,8 @@ def migrated():
         with engine.begin() as conn:
             conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
             conn.execute(text("CREATE SCHEMA public"))
+        command.upgrade(cfg, "0054")
+        before = _policies_of(engine)
         command.upgrade(cfg, "head")
         with Session(engine) as db:
             for uid, login in ((1, "me"), (2, "you")):
@@ -93,8 +103,8 @@ def migrated():
             conn.execute(text(f"DROP ROLE IF EXISTS {_ROLE}"))
             conn.execute(text(f"CREATE ROLE {_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
             conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {_ROLE}"))
-            conn.execute(text(f"GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO {_ROLE}"))
-        yield engine, lambda move, revision: getattr(command, move)(cfg, revision)
+            conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {_ROLE}"))
+        yield engine, lambda move, revision: getattr(command, move)(cfg, revision), before
         with engine.begin() as conn:
             conn.execute(text(f"DROP OWNED BY {_ROLE}"))
             conn.execute(text(f"DROP ROLE {_ROLE}"))
@@ -123,13 +133,31 @@ def test_only_the_owner_sees_the_rows_of_a_repo(migrated, user_id, repos):
 
 def test_the_previous_policies_showed_unowned_repos_and_the_way_back_works(migrated):
     """내리면 소유자 없는 저장소가 다시 보이고(= 이 시험이 차이를 잰다) 올리면 사라진다. / proves the probe can tell."""
-    engine, alembic = migrated
+    engine, alembic, before = migrated
     alembic("downgrade", "0054")
     try:
         assert _visible(engine, "1") == dict.fromkeys(_REPO_OF_ROW, {_MINE, _UNOWNED})
+        assert _policies_of(engine) == before
     finally:
         alembic("upgrade", "head")
     assert _visible(engine, "1") == dict.fromkeys(_REPO_OF_ROW, {_MINE})
+
+
+@pytest.mark.parametrize(("repo_id", "allowed"), [(1, True), (2, False), (3, False)], ids=["mine", "theirs", "unowned"])
+def test_writes_follow_the_same_rule(migrated, repo_id, allowed):
+    """내 저장소에는 쓰고, 남의 것과 소유자 없는 것에는 새 행도 고치기도 지우기도 안 된다. / writes obey it too."""
+    with migrated[0].connect() as conn:
+        _as_user(conn, "1")
+        changed = conn.execute(text("UPDATE analyses SET score = 5 WHERE repo_id = :r"), {"r": repo_id}).rowcount
+        deleted = conn.execute(text("DELETE FROM analysis_attempts WHERE repo_id = :r"), {"r": repo_id}).rowcount
+        assert (changed, deleted) == ((1, 1) if allowed else (0, 0))
+        with Session(bind=conn) as db:
+            db.add(Analysis(id=99, repo_id=repo_id, commit_sha="f" * 40))
+            if allowed:
+                db.flush()
+            else:
+                with pytest.raises(ProgrammingError, match="row-level security"):
+                    db.flush()
 
 
 def test_calls_that_belong_to_no_repo_stay_visible(migrated):
