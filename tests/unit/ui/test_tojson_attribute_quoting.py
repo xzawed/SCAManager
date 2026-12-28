@@ -119,8 +119,9 @@ def test_json_carrying_attributes_still_exist():
         assert f"{attr}={_SQ}" in detail, f"{attr} 가 홑따옴표 속성으로 존재하지 않는다"
     # `return confirm(…)` 만으로는 hx-boost 가 멈추지 않는다 — 동작은 e2e/test_settings_safety.py 가 잰다
     # `return confirm(…)` alone does not stop hx-boost; the behaviour is measured in the e2e test
-    assert settings.count(f"onsubmit={_SQ}if (!confirm(") == settings.count("onsubmit=") == 2, (
-        "settings 의 확인 창 2곳이 홑따옴표 onsubmit 으로 존재하지 않는다"
+    asks = settings.count('onsubmit="if (!confirm(this.dataset.confirm)) {')
+    assert asks == settings.count("onsubmit=") == settings.count("data-confirm=") == 2, (
+        "settings 의 확인 창 2곳이 data-confirm 문구와 함께 존재하지 않는다"
     )
 
 

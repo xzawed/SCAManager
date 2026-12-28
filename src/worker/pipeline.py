@@ -30,8 +30,6 @@ from src.models.analysis import Analysis
 from src.gate.engine import run_gate_check
 from src.gate.merge_reasons import BASE_CHANGED
 from src.config_manager.manager import get_repo_config
-# src.notifier 임포트 시 각 채널 모듈이 자동으로 REGISTRY 에 등록됨
-import src.notifier  # noqa: F401 — 자동 등록 트리거  # pylint: disable=unused-import
 from src.i18n.loader import get_text
 from src.notifier._language import resolve_notification_language
 from src.notifier.registry import NotifyContext, REGISTRY
@@ -79,7 +77,7 @@ class _AnalysisSaveParams:  # pylint: disable=too-many-instance-attributes
 
 # ---------------------------------------------------------------------------
 # Notifier 채널 구현체는 Phase S.3-E 이후 src/notifier/*.py 로 이관됨.
-# `import src.notifier` 가 모듈 로드 시 각 채널의 `register()` 를 트리거해
+# `src.notifier.…` 를 import 하면 패키지 `__init__` 이 먼저 돌며 각 채널의 `register()` 를 트리거해
 # REGISTRY 에 자동 등록된다. 새 채널 추가 시:
 #   1. src/notifier/<channel>.py 에 클래스 작성 + register() 호출
 #   2. src/notifier/__init__.py 에 `import src.notifier.<channel>` 1줄

@@ -51,7 +51,7 @@ def test_unchanged_rows_are_not_dimmed_by_alpha():
         "구분은 «약한 글자색» 으로 한다.")
 
     # 공허 방지 — 대체 수단이 «실제로» 쓰이고, 그 색이 검증된 토큰인지 본다.
-    assert 'class="pt-row-same"' in body, (
+    assert re.search(r"^\s*if \(!changed\) row\.className = 'pt-row-same';", code, re.M), (
         "변경 없는 행을 구분하는 수단이 없다 — 알파를 지우기만 하면 구분이 사라진다")
     rule = re.search(
         r"\.preset-table\s+tr\.pt-row-same\s+td\s*\{[^}]*color\s*:\s*var\(\s*(--[\w-]+)\s*\)",

@@ -231,6 +231,8 @@ def _interpret_merge_error(exc: httpx.HTTPStatusError) -> str:
     try:
         gh_msg = exc.response.json().get("message", "")
     except (ValueError, AttributeError):
+        # 본문이 JSON 객체가 아니면 메시지 없이 HTTP 코드로만 사유를 만든다.
+        # Not a JSON object: the reason falls back to the HTTP status alone.
         pass
     if is_unanswered(exc):
         return f"{merge_reasons.GITHUB_UNANSWERED}: HTTP {exc.response.status_code} {gh_msg}".rstrip()
