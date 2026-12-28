@@ -116,8 +116,12 @@ def test_the_config_keeps_the_scope_the_scores_were_built_on(tmp_path):
     linters = config["linters"]
     assert config["version"] == "2"
     assert set(linters["exclusions"]["presets"]) == {"comments", "std-error-handling", "common-false-positives", "legacy"}
-    assert linters["settings"]["staticcheck"]["checks"] == ["SA*", "S*", "-ST*"]
-    assert linters["settings"]["govet"]["disable"] == ["inline"]
+    assert linters["exclusions"]["generated"] == "lax"
+    checks = linters["settings"]["staticcheck"]["checks"]
+    assert checks[:3] == ["SA*", "S*", "-ST*"] and all(name.startswith("-") for name in checks[3:])
+    # 켤 것을 적는다 — 끌 것을 적으면 다음 판이 더한 점검이 말없이 켜진다 / an allow-list, so an upgrade adds nothing.
+    govet = linters["settings"]["govet"]
+    assert govet["disable-all"] is True and not {"inline", "hostport", "waitgroup", "stdversion"} & set(govet["enable"])
 
 
 def test_the_module_asks_for_the_go_the_image_has(tmp_path):

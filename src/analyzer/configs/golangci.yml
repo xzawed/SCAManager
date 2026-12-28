@@ -1,12 +1,24 @@
-# golangci-lint 2 설정 — v1 의 기본 점검 범위를 그대로 둔다. v2 는 v1 이 기본으로 걸러 주던 예외(`defer f.Close()` 의
-# 오류 확인 등)를 없애고 문체 규칙(ST · QF · govet 의 inline)을 새로 켠다. 그대로 쓰면 바뀌지 않은 코드의 점수가 내려간다.
-# Keeps v1's default scope: v2 dropped the default exclusions and turned style checks on.
+# golangci-lint 2 설정 — 점검 범위를 1.55 의 기본값으로 묶는다. v2 는 1.55 가 기본으로 걸러 주던 예외(`defer f.Close()` 의
+# 오류 확인 등)를 없애고 점검을 더 켠다. 그대로 쓰면 바뀌지 않은 코드의 점수가 내려간다.
+# govet 은 켤 것을 적는다 — 판을 올려도 점검이 말없이 늘지 않는다. staticcheck 에서 뺀 SA 여섯은 1.55 에 없던 것이다.
+# 폐기된 표준 API(SA1019)의 목록은 새 판의 것을 그대로 쓴다.
+# Keeps 1.55's default scope: v2 dropped the default exclusions and turned more checks on. govet is an allow-list,
+# so an upgrade adds nothing silently; the six excluded SA checks did not exist in 1.55.
 version: "2"
 linters:
   settings:
     govet:
-      disable: [inline]
+      disable-all: true
+      enable: [appends, asmdecl, assign, atomic, bools, buildtag, cgocall, composites, copylocks, defers, directive,
+               errorsas, framepointer, httpresponse, ifaceassert, loopclosure, lostcancel, nilfunc, printf, shift,
+               sigchanyzer, slog, stdmethods, stringintconv, structtag, testinggoroutine, tests, timeformat, unmarshal,
+               unreachable, unsafeptr, unusedresult]
     staticcheck:
-      checks: ["SA*", "S*", "-ST*"]
+      checks: ["SA*", "S*", "-ST*", "-SA1031", "-SA1032", "-SA4032", "-SA6006", "-SA9009", "-SA9010"]
   exclusions:
+    generated: lax
     presets: [comments, std-error-handling, common-false-positives, legacy]
+    rules:
+      # `go.mod` 의 판이 1.24 이상이면 켜지는 점검 — 저장소의 실제 Go 판을 모른다 / on from go 1.24, unknown here
+      - linters: [govet]
+        text: "^printf: non-constant format string"
