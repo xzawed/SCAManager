@@ -26,6 +26,7 @@ import shutil
 import subprocess  # nosec B404 — 로컬 분석기 실행
 import sys
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -108,7 +109,7 @@ def test_rubocop_emits_a_rule_id_on_a_dirty_ruby_file(tmp_path):
 def test_golangci_lint_runs_and_reports_structurally(tmp_path):
     """실 golangci-lint 가 Go 파일을 분석하고 **구조화 출력**을 낸다."""
     _require("golangci-lint")
-    (tmp_path / "go.mod").write_text("module x\n\ngo 1.21\n", encoding="utf-8")
+    (tmp_path / "go.mod").write_text("module x\n\ngo 1.27\n", encoding="utf-8")
     (tmp_path / "main.go").write_text(textwrap.dedent("""
         package main
 
@@ -119,7 +120,7 @@ def test_golangci_lint_runs_and_reports_structurally(tmp_path):
             fmt.Println("hi")
         }
     """).lstrip(), encoding="utf-8")
-    proc = _run(["golangci-lint", "run", "--out-format", "json", "./..."], tmp_path)
+    proc = _run(["golangci-lint", "run", "--output.json.path", "stdout", "--show-stats=false", "./..."], tmp_path)
     out = proc.stdout.strip()
     assert out.startswith("{"), (
         f"JSON 출력이 아니다 — 분석기가 돌지 않았다.\nstdout={out[:200]}\nstderr={proc.stderr[-300:]}"
@@ -940,10 +941,16 @@ def test_w2_golangci_an_ill_typed_file_shape_is_recorded(tmp_path):
 
 @pytest.mark.parametrize(("case", "source", "expected"), [
     ("used_elsewhere", "package tempmod\n\nfunc helper() int { return 1 }\n", []),
-    ("range_int", "package tempmod\n\nfunc Use() {\n\tfor range 3 {\n\t}\n}\n", None),
+    ("range_int", "package tempmod\n\nfunc Use() {\n\tfor range 3 {\n\t}\n}\n", []),
+    ("range_func", 'package tempmod\n\nimport "slices"\n\nfunc Use(m []int) (n int) {\n\tfor i := range slices.Values(m) {\n'
+                   "\t\tn += i\n\t}\n\treturn n\n}\n", []),
+    ("closed_file", 'package tempmod\n\nimport "os"\n\nfunc Use() {\n\tf, _ := os.Open("x")\n\tdefer f.Close()\n'
+                    '\tos.Remove("y")\n}\n', []),
+    ("style", 'package tempmod\n\nimport "errors"\n\nfunc Use() error {\n\treturn errors.New("Bad thing.")\n}\n', []),
+    ("newer_std", 'package tempmod\n\nimport "slices"\n\nvar _ = slices.NotInThisGoYet\n', None),
 ])
 def test_golangci_does_not_charge_a_lone_file_for_what_it_cannot_know(tmp_path, case, source, expected):
-    """다른 파일에서 쓸 함수는 깨끗하고, 도구보다 새 문법은 «못 읽음» 이다 — 어느 쪽도 감점이 아니다."""
+    """다른 파일에서 쓸 함수 · 새 문법 · 흔한 정리 코드는 깨끗하고, 이 Go 보다 새 이름은 «못 읽음» 이다 — 감점은 없다."""
     _require("golangci-lint")
     seen, verdict, exc = _w2_observe_go(tmp_path, source)
     _w2_record("golangci-lint", case, seen, verdict, exc)
@@ -951,6 +958,23 @@ def test_golangci_does_not_charge_a_lone_file_for_what_it_cannot_know(tmp_path, 
         assert isinstance(exc, FileNotReadable), "%r %r" % (verdict, exc)
     else:
         assert (verdict, exc) == (expected, None)
+
+
+def test_golangci_reads_every_file_when_analyses_overlap(tmp_path):
+    """🔴 겹쳐 돌아도 모두 읽는다 — 이 도구는 기본으로 두 번째 실행을 거절한다. / Overlapping runs all read their file."""
+    _require("golangci-lint")
+    adapter = _w2_adapter("golangci_lint", "_GolangciLintAnalyzer")
+
+    def analyze(number: int):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        source = _go_probe(with_undefined_symbol=False)
+        (folder / "probe.go").write_text(source, encoding="utf-8")
+        return adapter.run(AnalyzeContext(filename="probe.go", content=source, language="go", is_test=False,
+                                          tmp_path=str(folder / "probe.go")))
+
+    with ThreadPoolExecutor(3) as pool:
+        assert [len(found) for found in pool.map(analyze, range(6))] == [1] * 6
 
 
 # ── 못 읽은 파일을 «깨끗함» 으로 내지 않는다 — bandit · tflint ─────────────────

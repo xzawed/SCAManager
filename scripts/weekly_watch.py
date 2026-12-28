@@ -111,10 +111,12 @@ def engine_pins(dockerfile: str) -> list[Pin]:
     gem = re.search(r"gem install rubocop -v (\S+)", dockerfile)
     solc = re.search(r"solc-select install ((?:\d+\.\d+\.\d+ ?)+)", dockerfile)
     node = re.search(r"/node_(\d+)\.x", dockerfile)
-    if not (pins and gem and solc and node):
+    go = re.search(r"https://go\.dev/dl/go([\d.]+)\.linux-amd64", dockerfile)
+    if not (pins and gem and solc and node and go):
         raise ValueError("Dockerfile 에서 엔진 판을 읽지 못했다")
     newest = max(solc[1].split(), key=_numbers)
-    return [*pins, Pin("rubocop", gem[1], "gem"), Pin("solc", newest, "github:argotorg/solidity"), Pin("node", node[1], "node")]
+    return [*pins, Pin("rubocop", gem[1], "gem"), Pin("solc", newest, "github:argotorg/solidity"), Pin("node", node[1], "node"),
+            Pin("go", go[1], "go")]
 
 
 def _numbers(version: str) -> tuple[int, ...]:
@@ -126,6 +128,8 @@ def latest_version(pin: Pin) -> str:
     if pin.source == "node":
         schedule = fetch_json("https://raw.githubusercontent.com/nodejs/Release/main/schedule.json")
         return schedule[f"v{pin.version}"]["end"]
+    if pin.source == "go":
+        return fetch_json("https://go.dev/dl/?mode=json")[0]["version"].removeprefix("go")
     if pin.source == "gem":
         return fetch_json(f"https://rubygems.org/api/v1/versions/{pin.name}/latest.json")["version"]
     done = _gh(["api", f"repos/{pin.source.removeprefix('github:')}/releases/latest", "--jq", ".tag_name"])

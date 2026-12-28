@@ -5,7 +5,7 @@ golangci-lint 바이너리가 없으면 is_enabled() 가 False 를 반환해 조
 
 Go 특유의 요구사항: golangci-lint 는 Go 모듈(`go.mod`) 안에서만 동작한다. 단일
 `.go` 파일을 tmp_path 로 받으면 주변에 `go.mod` 가 없어 "no Go files" 오류가 난다.
-→ run() 내부에서 tmp_path 디렉토리에 최소 go.mod (`module tempmod\ngo 1.21\n`) 를
+→ run() 내부에서 tmp_path 디렉토리에 최소 go.mod (`module tempmod\ngo 1.27\n`) 를
 자동 생성한다 (존재하지 않을 때만).
 
 FromLinter 기준 severity / category 매핑:
@@ -31,8 +31,12 @@ logger = logging.getLogger(__name__)
 
 _SECURITY_LINTERS: frozenset[str] = frozenset({"gosec", "gas"})
 
-# golangci-lint 가 Go 모듈 없이는 동작 안 하므로 최소 go.mod 를 자동 생성한다.
-_MIN_GO_MOD = "module tempmod\n\ngo 1.21\n"
+# golangci-lint 가 Go 모듈 없이는 동작 안 하므로 최소 go.mod 를 자동 생성한다. 판은 이미지의 Go 와 같아야 한다 —
+# 높으면 아무 파일도 못 읽고, 낮으면 그 판보다 새로운 문법을 못 읽는다.
+# The version must equal the image's Go: higher reads nothing, lower rejects newer syntax.
+_MIN_GO_MOD = "module tempmod\n\ngo 1.27\n"
+
+_CONFIG = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "configs", "golangci.yml"))
 
 
 # Go 런타임이 죽으며 남기는 줄 — 줄 맨 앞에 온다. 오류 글 가운데 든 낱말은 세지 않는다.
@@ -49,12 +53,12 @@ def _died(r) -> bool:
     return r.returncode < 0 or r.returncode > _SHELL_SIGNAL_BASE or bool(_GO_RUNTIME_DEATH.search(r.stderr or ""))
 
 
-# 파일의 결함이 아닐 수 있는 typecheck 의 글(1.55.2 실측) — 이름이 같은 패키지의 다른 파일(`go:embed` 대상 포함)이나
-# 다른 패키지에 있거나(파일 하나만 떼어 분석한다), 도구(Go 1.21)가 모르는 range 문법이다(Go 1.22 부터). 문법 오류 ·
+# 파일의 결함이 아닐 수 있는 typecheck 의 글(1.55.2 · 2.16.0 실측) — 이름이 같은 패키지의 다른 파일(`go:embed` 대상 포함)이나
+# 다른 패키지에 있거나(파일 하나만 떼어 분석한다), 도구의 Go 가 모르는 range 문법이다. 문법 오류 ·
 # 안 쓴 변수는 들지 않는다. 표준 라이브러리 이름의 오타는 든다 — 이 Go 보다 새로운 표준 이름과 글이 같다.
-# typecheck messages that may not be the file's fault (measured on 1.55.2): the name lives in another file or package,
-# or the range syntax is newer than the tool (Go 1.22+). Syntax errors and unused variables do not match; a misspelled
-# standard name does, because a standard name newer than this Go reads the same.
+# typecheck messages that may not be the file's fault (measured on 1.55.2 and 2.16.0): the name lives in another file
+# or package, or the range syntax is newer than the tool's Go. Syntax errors and unused variables do not match; a
+# misspelled standard name does, because a standard name newer than this Go reads the same.
 _NOT_ITS_FAULT = re.compile(
     r"^undefined: |^cannot range over |^undefined array length |^could not import |^pattern .+: no matching files found"
     r"| undefined \(type .+ has no field or method |\(missing method ")
@@ -92,9 +96,12 @@ class _GolangciLintAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 # `unused` 는 묻지 않는다 — 다른 파일에서만 쓰는 이름이 떼어 본 파일에서는 늘 «쓰지 않음» 이다.
                 # Never ask `unused`: names used only in other files always look unused in a lone file.
-                ["golangci-lint", "run", "--disable", "unused", "--out-format", "json", ctx.tmp_path],
+                # 겹쳐 도는 분석을 거절하지 않게 한다 — 거절당한 파일은 조용히 «못 읽음» 이 된다.
+                # Without --allow-parallel-runners an overlapping run is refused and its file looks unreadable.
+                ["golangci-lint", "run", "--config", _CONFIG, "--disable", "unused", "--allow-parallel-runners",
+                 "--output.json.path", "stdout", "--show-stats=false", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(GOTOOLCHAIN="local"),
                 cwd=work_dir,
             )
             if _died(r):

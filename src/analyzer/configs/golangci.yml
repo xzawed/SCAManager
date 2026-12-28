@@ -1,0 +1,12 @@
+# golangci-lint 2 설정 — v1 의 기본 점검 범위를 그대로 둔다. v2 는 v1 이 기본으로 걸러 주던 예외(`defer f.Close()` 의
+# 오류 확인 등)를 없애고 문체 규칙(ST · QF · govet 의 inline)을 새로 켠다. 그대로 쓰면 바뀌지 않은 코드의 점수가 내려간다.
+# Keeps v1's default scope: v2 dropped the default exclusions and turned style checks on.
+version: "2"
+linters:
+  settings:
+    govet:
+      disable: [inline]
+    staticcheck:
+      checks: ["SA*", "S*", "-ST*"]
+  exclusions:
+    presets: [comments, std-error-handling, common-false-positives, legacy]

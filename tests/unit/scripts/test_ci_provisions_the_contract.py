@@ -145,7 +145,7 @@ def test_the_three_tools_this_issue_names_are_provisioned(tool):
 
 # 두 환경이 같은 값을 가져야 하는 핀 — 계약 도구 + 그 런타임(solc·node).
 # Pins both environments must share: contracted tools plus the runtimes they need.
-_PINNED = ("hadolint", "ktlint", "tflint", "rubocop", "rubocop-ast", "golangci-lint",
+_PINNED = ("hadolint", "ktlint", "tflint", "rubocop", "rubocop-ast", "golangci-lint", "go",
            "typescript", "eslint", "solc", "solc-default", "node")
 _RELEASE_PIN = re.compile(r"(hadolint|ktlint|tflint)/releases/download/([^/]+)/")
 
@@ -157,6 +157,8 @@ def _pins(text: str) -> dict:
     pins |= dict(re.findall(r"gem install (\S+) -v (\S+)", text))
     if (m := _GOLANGCI_RELEASE.search(text)):
         pins["golangci-lint"] = m.group(1)
+    if (m := re.search(r"https://go\.dev/dl/go([\d.]+)\.linux-amd64\.tar\.gz", text)):
+        pins["go"] = m.group(1)
     pins |= _npm_globals(text)
     # solc 는 판을 여럿 깐다 — 첫 판만 읽으면 뒤의 판이 두 환경에서 갈려도 초록이다. 전역 기본판은 따로 읽는다.
     # Every solc version on the install line, not just the first; the global default separately.
@@ -256,7 +258,7 @@ def test_every_global_npm_engine_is_the_version_the_lockfile_pins():
 #
 # 🔴 11-09 GitHub 504 동안 배포 빌드 3건이 `--retry 3`(≈7 초)으로 실패했고, 받은 바이너리는 아무것도 대조하지 않았다.
 # Release downloads retry for minutes and are sha256-checked with the same values in CI and the image.
-_RELEASE_DOWNLOAD = re.compile(r"https://github\.com/\S+/releases/download/\S+")
+_RELEASE_DOWNLOAD = re.compile(r"https://(?:github\.com/\S+/releases/download|go\.dev/dl)/\S+")
 _SHA256_CHECK = re.compile(r'echo "([0-9a-f]{64})  (\S+)" \| sha256sum -c -')
 _RETRY_FLAGS = ("--connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 "
                 "--retry-max-time 300")

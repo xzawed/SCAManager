@@ -504,11 +504,19 @@ jobs:
           # 릴리스 내려받기 = 운영 이미지(`Dockerfile`)와 같은 재시도 · 같은 sha256 — 값이 갈리면 단위 시험이 red.
           # Same retry flags and sha256 values as the Dockerfile; the contract test compares them.
           curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
-            https://github.com/golangci/golangci-lint/releases/download/v1.55.2/golangci-lint-1.55.2-linux-amd64.tar.gz \
+            https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz \
             -o /tmp/golangci-lint.tar.gz
-          echo "ca21c961a33be3bc15e4292dc40c98c8dcc5463a7b6768a3afc123761630c09c  /tmp/golangci-lint.tar.gz" | sha256sum -c -
+          echo "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  /tmp/golangci-lint.tar.gz" | sha256sum -c -
           tar -xzf /tmp/golangci-lint.tar.gz -C /tmp
-          sudo install -m 0755 /tmp/golangci-lint-1.55.2-linux-amd64/golangci-lint /usr/bin/golangci-lint
+          sudo install -m 0755 /tmp/golangci-lint-2.16.0-linux-amd64/golangci-lint /usr/bin/golangci-lint
+          # 러너에 깔린 Go 대신 운영과 같은 판 / the image's Go, not the runner's
+          curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
+            https://go.dev/dl/go1.27.5.linux-amd64.tar.gz \
+            -o /tmp/go.tar.gz
+          echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /tmp/go.tar.gz" | sha256sum -c -
+          sudo rm -rf /usr/local/go
+          sudo tar -xzf /tmp/go.tar.gz -C /usr/local
+          sudo ln -sf /usr/local/go/bin/go /usr/bin/go
           # 🔴 이 3종은 `latest` 였다 (2026-08-19 정정). 형제는 전부 핀인데 여기만 상류 릴리스가
           #    리포 변경 0줄로 파이프라인을 바꿀 수 있었고, CI 와 운영이 `latest` 를 **다른
           #    시점에** 해석해 조용히 갈렸다. 버전을 올릴 때는

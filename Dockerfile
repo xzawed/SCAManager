@@ -33,7 +33,7 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg unzip \
       python3.12 python3.12-venv python3.12-dev \
-      shellcheck cppcheck ruby-full golang-go build-essential libyaml-dev \
+      shellcheck cppcheck ruby-full build-essential libyaml-dev \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 10001 app
 
@@ -64,17 +64,26 @@ RUN mkdir -p /etc/apt/keyrings \
 # sha256 을 대조한다 — 11-09 GitHub 504 동안 배포 빌드 3건이 이 단계에서 실패했다(회고 원장 R-7). 체크섬 = 각 릴리스의
 # 공식 체크섬 파일(ktlint 는 서명만 있어 공식 주소에서 받은 파일의 값). 버전을 올리면 체크섬도 같은 커밋에서 바꾼다 —
 # `.github/workflows/ci.yml` 조달 step 과 같은 값이어야 한다(`tests/unit/scripts/test_ci_provisions_the_contract.py`).
+# Go 는 golangci-lint 가 파일을 읽을 때 부른다 — 배포판 것은 오래돼 새 문법을 못 읽어서 공식 판을 깐다. `minor` 를 올리면
+# `golangci_lint.py` 의 `go.mod` 판도 올린다(시험이 대조). golangci-lint 를 지은 Go 보다 높이지 않는다.
 # golangci-lint 는 설치 스크립트를 쓰지 않는다 — 그 안의 내려받기는 이 재시도 · 대조를 받지 않는다.
 # Release downloads retry for minutes and are sha256-checked; bump the checksum with the version.
 RUN gem install rubocop-ast -v 1.36.2 --no-document --bindir /usr/bin \
  && gem install rubocop -v 1.57.2 --no-document --bindir /usr/bin \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
-    https://github.com/golangci/golangci-lint/releases/download/v1.55.2/golangci-lint-1.55.2-linux-amd64.tar.gz \
+    https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz \
     -o /tmp/golangci-lint.tar.gz \
- && echo "ca21c961a33be3bc15e4292dc40c98c8dcc5463a7b6768a3afc123761630c09c  /tmp/golangci-lint.tar.gz" | sha256sum -c - \
+ && echo "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  /tmp/golangci-lint.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/golangci-lint.tar.gz -C /tmp \
- && install -m 0755 /tmp/golangci-lint-1.55.2-linux-amd64/golangci-lint /usr/bin/golangci-lint \
- && rm -rf /tmp/golangci-lint.tar.gz /tmp/golangci-lint-1.55.2-linux-amd64 \
+ && install -m 0755 /tmp/golangci-lint-2.16.0-linux-amd64/golangci-lint /usr/bin/golangci-lint \
+ && rm -rf /tmp/golangci-lint.tar.gz /tmp/golangci-lint-2.16.0-linux-amd64 \
+ && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
+    https://go.dev/dl/go1.27.5.linux-amd64.tar.gz \
+    -o /tmp/go.tar.gz \
+ && echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /tmp/go.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/go.tar.gz -C /usr/local \
+ && ln -s /usr/local/go/bin/go /usr/bin/go \
+ && rm /tmp/go.tar.gz \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
     https://github.com/hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64 \
     -o /usr/bin/hadolint \
