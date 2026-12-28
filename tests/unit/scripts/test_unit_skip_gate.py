@@ -115,7 +115,7 @@ def test_the_pg_job_fails_on_any_skip():
 
 
 @pytest.mark.parametrize(("body", "code"), [
-    ("pytest.skip('x')", 1), ("pass", 0), ("pytest.xfail('x')", 0), ("with subtests.test('a'):\n        pytest.skip('x')", 1),
+    ("pytest.skip('x')", 1), ("pass", 0), ("pytest.xfail('x')", 1), ("with subtests.test('a'):\n        pytest.skip('x')", 1),
 ])
 def test_no_skips_turns_a_skip_into_a_failure(tmp_path, body, code):
     """`--no-skips` 는 허용 목록을 보지 않는다 — 하나라도 skip 이면 세션이 실패한다."""
@@ -125,6 +125,23 @@ def test_no_skips_turns_a_skip_into_a_failure(tmp_path, body, code):
                            "--no-skips", "--rootdir", str(tmp_path), str(target)],
                           cwd=_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert done.returncode == code, done.stdout + done.stderr
+
+
+# witness-corpus: 실패를 초록으로 바꾸는 꼴 — 호출 · 표지(실패함) · 표지(통과함)
+_XFAILS = ["def test_x():\n    pytest.xfail('x')", "@pytest.mark.xfail(reason='x')\ndef test_x():\n    assert False",
+           "@pytest.mark.xfail(reason='x')\ndef test_x():\n    pass"]
+
+
+@pytest.mark.parametrize("flag", ["--strict-skips", "--no-skips"])
+@pytest.mark.parametrize("source", _XFAILS, ids=["call", "marked-fails", "marked-passes"])
+def test_an_expected_failure_does_not_slip_past_the_gate(tmp_path, flag, source):
+    """🔴 xfail 은 깨진 시험을 초록으로 만든다 — skip 과 똑같이 허용 목록에 적어야 지나간다."""
+    target = tmp_path / "test_sample.py"
+    target.write_text(f"import pytest\n\n\n{source}\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "tests.conftest",
+                           flag, "--rootdir", str(tmp_path), str(target)],
+                          cwd=_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    assert done.returncode == 1 and "test_sample.py::test_x" in done.stdout, done.stdout + done.stderr
 
 
 def test_every_entry_points_at_a_real_test():

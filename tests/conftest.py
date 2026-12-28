@@ -146,7 +146,7 @@ def _where(report, root: Path) -> str:
         except ValueError:
             path = str(path).replace("\\", "/")
         return f"{path}:{lineno}: {reason}"
-    return ""
+    return f"xfail: {report.wasxfail}" if hasattr(report, "wasxfail") else ""
 
 
 # 보고된 skip 전부 — `subtests` 안의 skip 은 기본 출력에서 stats 에 남지 않는다(`--no-skips` 만 쓴다)
@@ -155,7 +155,7 @@ _SKIPPED_REPORTS: list = []
 
 
 def pytest_runtest_logreport(report):
-    if report.skipped and not hasattr(report, "wasxfail"):
+    if report.skipped or hasattr(report, "wasxfail"):
         _SKIPPED_REPORTS.append(report)
 
 
@@ -170,7 +170,10 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001  # pylint: disabl
         return
     observed: dict[str, str] = {}
     root = Path(str(session.config.rootpath)).resolve()
-    for report in reporter.stats.get("skipped", []) + (_SKIPPED_REPORTS if no_skips else []):
+    # xfail 도 skip 과 같이 센다 — 깨진 시험을 초록으로 만들므로 목록에 없으면 red 다
+    # xfail counts like a skip: it turns a broken test green, so it needs an allowlist entry too
+    unverified = [r for kind in ("skipped", "xfailed", "xpassed") for r in reporter.stats.get(kind, [])]
+    for report in unverified + (_SKIPPED_REPORTS if no_skips else []):
         observed.setdefault(base_nodeid(report.nodeid), _where(report, root))
     collected = {base_nodeid(item.nodeid) for item in getattr(session, "items", [])}
     for msg in judge(observed, collected, set() if no_skips else read_allowlist()):
