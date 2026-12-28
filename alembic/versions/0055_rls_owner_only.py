@@ -8,9 +8,10 @@ Revises: 0054
 앞 정책들은 소유자가 없는 저장소를 모든 사용자에게 열어 두었다. 화면과 API 가 소유자만 보게 되었으므로 DB 도 같은 규칙으로
 맞춘다([WBS] #2053 A-4). 관리자에게 이름을 알리는 조회 · 등록 · 백그라운드 작업은 RLS 를 우회하는 worker 세션이 한다.
 
-- `claude_api_calls` 에서 사용자도 저장소도 없는 전역 호출은 전처럼 보인다.
+- `claude_api_calls` 에서 사용자도 저장소도 없는 전역 호출과 내가 부른 호출은 전처럼 보인다 — 하루 한도가 그 행을 센다.
 - 잠금 대기 상한은 0048 과 같다. 한 트랜잭션이라 정책이 비는 순간은 없다.
-Matches the owner-only rule of the screens and the API. Global calls (no user, no repo) stay visible.
+Matches the owner-only rule of the screens and the API. Global calls and the calls a user made stay visible
+(the daily cap counts them).
 """
 from alembic import op
 

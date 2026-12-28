@@ -39,7 +39,7 @@ _REPO_OF_ROW = {
     "gate_decisions": "SELECT analysis_id FROM gate_decisions",
     "merge_retry_queue": "SELECT pr_number FROM merge_retry_queue",
     "issue_registrations": "SELECT repo_id FROM issue_registrations",
-    "claude_api_calls": "SELECT repo_id FROM claude_api_calls WHERE repo_id IS NOT NULL",
+    "claude_api_calls": "SELECT repo_id FROM claude_api_calls WHERE repo_id IS NOT NULL AND user_id IS NULL",
     "analysis_attempts": "SELECT repo_id FROM analysis_attempts",
 }
 
@@ -87,6 +87,7 @@ def migrated():
             for number, (name, owner) in enumerate(((_MINE, 1), (_THEIRS, 2), (_UNOWNED, None)), start=1):
                 _seed_repo(db, number, name, owner)
             db.add(ClaudeApiCall(model="global"))
+            db.add(ClaudeApiCall(model="my-call-on-unowned", repo_id=3, user_id=1))
             db.commit()
         with engine.begin() as conn:
             conn.execute(text(f"DROP ROLE IF EXISTS {_ROLE}"))
@@ -136,6 +137,16 @@ def test_calls_that_belong_to_no_repo_stay_visible(migrated):
         _as_user(conn, "1")
         models = conn.execute(text("SELECT model FROM claude_api_calls WHERE repo_id IS NULL")).scalars().all()
     assert models == ["global"]
+
+
+@pytest.mark.parametrize(("user_id", "models"), [("1", ["my-call-on-unowned"]), ("2", []), ("", [])],
+                         ids=["me", "you", "anonymous"])
+def test_a_call_i_made_stays_mine_whatever_repo_it_was_about(migrated, user_id, models):
+    """내가 부른 호출은 저장소에 소유자가 없어도 내 기록이다 — 하루 한도와 비용이 이 행을 센다. / the daily cap counts it."""
+    with migrated[0].connect() as conn:
+        _as_user(conn, user_id)
+        seen = conn.execute(text("SELECT model FROM claude_api_calls WHERE user_id IS NOT NULL")).scalars().all()
+    assert seen == models
 
 
 def test_every_policy_that_named_unowned_repos_was_replaced(migrated):
