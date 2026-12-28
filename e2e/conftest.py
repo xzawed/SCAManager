@@ -2365,7 +2365,9 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
         fail(f"e2e skip allowlist 를 읽지 못했다 ({_SKIP_ALLOWLIST}) — 판정 불가라 red 다.")
         return
 
-    observed = {r.nodeid.replace("\\", "/") for r in reporter.stats.get("skipped", [])}
+    # xfail 도 skip 과 같이 센다 — 깨진 시험을 초록으로 만든다 / xfail counts like a skip: it turns a broken test green
+    observed = {r.nodeid.replace("\\", "/") for kind in ("skipped", "xfailed", "xpassed")
+                for r in reporter.stats.get(kind, [])}
     collected = {i.nodeid.replace("\\", "/") for i in getattr(session, "items", [])}
     unexpected = sorted(observed - allowed)
     # 🔴 stale 은 «이번에 수집된» 것만 본다 — `-k` 로 걸러진 항목까지 세면 부분 실행이

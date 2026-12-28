@@ -128,6 +128,17 @@ def test_an_unexpected_skip_is_still_red_inside_a_shard(suite):
     assert sorted(codes) == [0, 0, 1], codes
 
 
+@pytest.mark.parametrize("body", ["assert False", "pass"], ids=["fails", "passes"])
+def test_an_expected_failure_needs_an_allowlist_entry_too(suite, body):
+    """xfail 은 깨진 시험을 초록으로 만든다 — skip 과 같은 목록으로 막는다 / xfail goes through the same allowlist."""
+    (suite / "test_b.py").write_text(
+        f"import pytest\n\n@pytest.mark.xfail(reason='x')\ndef test_x():\n    {body}\n", encoding="utf-8")
+    proc = _pytest(suite, "--e2e-strict-skips")
+    assert proc.returncode == 1 and "test_b.py::test_x" in proc.stdout, proc.stdout
+    (suite / "SKIP_ALLOWLIST").write_text("test_a.py::test_skipped  # 사유\ntest_b.py::test_x  # 사유\n", encoding="utf-8")
+    assert _pytest(suite, "--e2e-strict-skips").returncode == 0
+
+
 # --- 3. CI 배선 ----------------------------------------------------------------------------
 
 

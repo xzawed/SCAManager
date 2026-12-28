@@ -1386,6 +1386,9 @@
           if (url.pathname === location.pathname && url.search === location.search) return;
         } catch (err) { return; }
         if (a.target === '_blank') return;
+        // 보조키 클릭은 새 탭 · 새 창이라 이 화면이 끝낼 일이 없다 — htmx 가 가로챈 것(defaultPrevented)만 이동이다.
+        // A modified click opens elsewhere, so nothing here would finish the bar; only one htmx took over navigates.
+        if ((e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) && !e.defaultPrevented) return;
         _startProgress();
       };
       document.addEventListener('click', document._progressClickHandler);
