@@ -145,17 +145,19 @@ async def add_repo(  # pylint: disable=too-many-locals
             existing = repository_repo.find_by_full_name(db, repo_full_name)
             return existing is not None, existing is not None and existing.user_id is not None
 
-    def claim() -> bool:
-        """소유자 없는 리포를 내 것으로 — GitHub 을 기다리는 동안 남이 먼저 등록했으면 False(내 다른 탭이면 True).
-        Take ownership of an unowned repo; False when someone else, not my other tab, registered it meanwhile.
+    def claim() -> str | None:
+        """소유자 없는 리포를 내 것으로 하고 DB 의 이름을 준다 — 그사이 남이 등록했으면 None(내 다른 탭이면 이름).
+        Take ownership and return the name read back from the DB; None when someone else, not my other tab, got it.
         """
         with SessionLocal() as db:
-            existing = repository_repo.find_by_full_name(db, repo_full_name)
-            if existing is None or existing.user_id not in (None, current_user.id):
-                return False
-            existing.user_id = current_user.id
+            # 확인과 저장을 한 문장으로 — 나누면 겹친 요청이 서로의 소유권을 덮어쓴다.
+            # Check and write in one statement, so overlapping claims cannot overwrite each other.
+            db.query(Repository).filter(
+                Repository.full_name == repo_full_name, Repository.user_id.is_(None),
+            ).update({"user_id": current_user.id}, synchronize_session=False)
             db.commit()
-            return True
+            existing = repository_repo.find_by_full_name(db, repo_full_name)
+            return existing.full_name if existing is not None and existing.user_id == current_user.id else None
 
     # 에러 코드만 URL 로 전달 → 템플릿이 코드→i18n 매핑 (한국어 URL 노출 제거)
     # Pass only error code in URL → template maps code→i18n (no hardcoded text in URL)
@@ -193,9 +195,10 @@ async def add_repo(  # pylint: disable=too-many-locals
                 status_code=403,
                 detail=get_text("errors.repo_access_denied", locale),
             )
-        if not await run_in_threadpool(claim):
+        claimed_name = await run_in_threadpool(claim)
+        if claimed_name is None:
             return already_registered
-        return RedirectResponse(url=f"/repos/{repo_full_name}", status_code=303)
+        return RedirectResponse(url=f"/repos/{claimed_name}", status_code=303)
 
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)

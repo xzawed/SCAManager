@@ -1600,6 +1600,9 @@ def test_add_repo_ownership_transfer_when_user_id_null():
 
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = existing
+    # 조건부 UPDATE 한 문장이 소유자를 적는다 / one conditional UPDATE writes the owner
+    mock_db.query.return_value.filter.return_value.update.side_effect = (
+        lambda values, **_: setattr(existing, "user_id", values["user_id"]))
 
     with patch("src.ui.routes.add_repo.list_user_repos", new_callable=AsyncMock,
                return_value=[{"full_name": "owner/legacy-repo"}]):

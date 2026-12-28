@@ -124,7 +124,7 @@ async def test_the_instruments_see_a_statement_on_the_loop_and_a_held_connection
     """대조 — 루프에서 돈 문장과 쥔 연결을 계기가 잡는다."""
     with world.make() as db:
         db.execute(text("SELECT 1"))
-        await settings.list_webhooks()
+        await settings.list_webhooks("t", _MINE)
     assert world.sql_threads == [threading.current_thread()] and world.held == [1]
 
 
@@ -216,3 +216,35 @@ async def test_two_first_writes_of_the_settings_row_both_succeed(world, name):
         row = db.query(RepoConfig).filter_by(repo_full_name=_MINE).one()
         assert row.hook_token == "theirs"
         assert row.pr_review_comment or name != "save"
+
+
+async def test_two_users_claiming_at_once_leave_one_owner(world):
+    """🔴 확인과 저장 사이에 다른 사용자가 등록을 마치면 덮어쓰지 않는다 — 확인과 저장이 한 문장이다."""
+    other = []
+
+    def the_other_user_commits_first(_conn, _cursor, statement, *_args):
+        if statement.startswith("UPDATE repositories") and not other:
+            other.append(statement)
+            with world.make() as db:
+                db.query(Repository).filter_by(full_name=_UNOWNED).update({"user_id": 2})
+                db.commit()
+
+    event.listen(world.engine, "before_cursor_execute", the_other_user_commits_first)
+    response = await _REQUESTS["claim"][0]()
+    assert other, "겹침이 만들어지지 않았다(공허)"
+    assert response.headers["location"] == "/repos/add?error=already_registered"
+    assert _repo(world, _UNOWNED).user_id == 2
+
+
+async def test_delete_leaves_a_repo_that_was_registered_again_meanwhile(world):
+    """🔴 GitHub 을 기다리는 동안 지우고 다시 등록한 리포는 지우지 않는다 — 지우겠다고 한 그 행이 아니다."""
+    def register_again():
+        with world.make() as db:
+            db.query(Repository).filter_by(full_name=_MINE).delete()
+            db.add(Repository(full_name=_MINE, user_id=1, webhook_id=8))
+            db.commit()
+
+    world.during = register_again
+    response = await _REQUESTS["delete"][0]()
+    assert response.status_code == 303
+    assert _repo(world, _MINE).webhook_id == 8

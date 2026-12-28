@@ -27,21 +27,22 @@ async def delete_repo(
             db, repo_name, current_user, require_write=True, locale=get_locale(request),
         )
 
-    def load() -> tuple[str, int | None]:
+    def load() -> tuple[int, str, int | None]:
         with SessionLocal() as db:
             repo = writable_repo(db)
-            return repo.full_name, repo.webhook_id
+            return repo.id, repo.full_name, repo.webhook_id
 
     def delete() -> None:
-        # GitHub 을 기다리는 동안 소유자가 바뀌었을 수 있다 — 권한을 다시 본다. 이미 지워졌으면 할 일이 없다.
-        # The owner may have changed while GitHub was answering, so check access again; already gone means done.
+        # GitHub 을 기다리는 동안 소유자가 바뀌었을 수 있다 — 권한을 다시 본다. 그 행이 이미 없으면 할 일이 없다.
+        # The owner may have changed while GitHub was answering, so check access again; that row being gone means done.
         with SessionLocal() as db:
-            if repository_repo.find_by_full_name(db, full_name) is not None:
+            current = repository_repo.find_by_full_name(db, full_name)
+            if current is not None and current.id == repo_id:
                 delete_repo_cascade(db, writable_repo(db))
 
     # 동기 DB 는 이벤트 루프 밖에서 돌고, GitHub 을 기다리는 동안 연결을 쥐지 않는다.
     # Sync DB runs off the event loop and no connection is held while awaiting GitHub.
-    full_name, webhook_id = await run_in_threadpool(load)
+    repo_id, full_name, webhook_id = await run_in_threadpool(load)
     await delete_repo_webhook(full_name, webhook_id, current_user.plaintext_token or "")
     await run_in_threadpool(delete)
     return RedirectResponse(url="/?deleted=1", status_code=303)
