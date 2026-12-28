@@ -24,11 +24,11 @@ push · 검토 · 판정식은 [verify.md](verify.md) 를 따른다.
    있으면 막고 종류 · 개수만 알린다. 본문은 앞선 호출(Write)에서 만들고 게시 명령에는 글자 경로를 준다. 변수는 큰따옴표로 감싸
    값을 받는 플래그 뒤나 api 경로 낱말 안에만 둔다 — 따옴표 밖 변수 · 명령 치환은 못 재서 막는다.
 5. 훅 밖의 길은 `.claude/settings.json` `permissions.deny` 가 막는다 — 파일 도구의 .env 꼴(작업 폴더 아래 `.env.*` 전체 ·
-   템플릿만 `!` 예외, 그 밖은 `//**/` 이름 목록), Grok 의 셸 도구, 이 리포가 쓰지 않는 외부 발송 도구(메일 · Drive · 캘린더
+   템플릿만 `!` 예외, 그 밖은 `//**/` 이름 목록), Grok 의 셸 도구, 로컬에서 코드를 돌리는 MCP 도구 둘, 이 리포가 쓰지 않는 외부 발송 도구(메일 · Drive · 캘린더
    쓰기). Read 거부는 Grep · Glob 과 이름을 적은 셸의 cat · grep · ls
    에도 걸려, 남는 값 없는 확인은 `test -f .env` 다(이름 · 개수는 사용자 `!`). .env 꼴 이름을 넓히면 훅 `_is_dotenv_name` 과
-   거부 목록을 같이 고친다 — 시험이 둘을 대조한다. Monitor 는 Bash 와 같은 판정을, AntiGravity 위임은 계획 모드 인자만
-   통과를 받는다(credential 훅 · 모르는 AntiGravity 도구는 막는 쪽).
+   거부 목록을 같이 고친다 — 시험이 둘을 대조한다. Monitor 는 Bash 와 같은 판정을 받고, 위임(AntiGravity ·
+   Grok)은 .env 꼴이 없는 폴더의 계획 모드만 통과한다(credential 훅 · 모르는 AntiGravity 도구 · 못 재는 폴더는 막는 쪽).
 6. settings.json 을 바꾼 PR 은 머지 뒤 주 체크아웃을 당기고, 실행되지 않는 미끼 한 번으로 훅 matcher · `permissions.deny`
    가 살아 있는 세션의 다음 호출부터 바뀌었는지 확인한다. 머지 관문 · 세션 시작 점검이 파일마다 잰 것만 같은 함수로
    알린다(`scripts/check_hook_surface_fresh.py::def after_merge_notes`).

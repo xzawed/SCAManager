@@ -27,6 +27,25 @@ _SCAN = _ROOT / "scripts" / "scan_publish.py"
 _PUBLISH_SCAN = re.compile(r"scan_publish", re.I)
 _SETTINGS = _ROOT / ".claude" / "settings.json"
 _AG = "mcp__plugin_antigravity-delegate_antigravity-delegate__"
+_GROK_PLAN = "mcp__plugin_grok_grok-build__grok_build_plan"
+
+
+@pytest.fixture()
+def clean(tmp_path):
+    """비밀 파일이 없는 작업 폴더 — 본보기 파일은 있어도 된다 / a working folder without secrets; a template is fine."""
+    folder = tmp_path / "worktree"
+    (folder / "src").mkdir(parents=True)
+    (folder / ".env.example").write_text("KEY=\n", encoding="utf-8")
+    return folder.as_posix()
+
+
+@pytest.fixture()
+def secret(tmp_path):
+    """하위 폴더에 `.env` 가 든 작업 폴더 / a working folder with a nested `.env`."""
+    folder = tmp_path / "checkout"
+    (folder / "app").mkdir(parents=True)
+    (folder / "app" / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    return folder.as_posix()
 
 
 def _decision(script, payload, *args):
@@ -50,8 +69,8 @@ def _settings():
 
 
 def test_the_credential_hook_is_wired_for_monitor_and_antigravity():
-    """🔴 matcher 가 Monitor 와 AntiGravity 위임 도구를 덮는다 — 판정이 맞아도 배선이 없으면 실행 횟수 0 이다."""
-    for tool in ("Monitor", _AG + "delegate_to_antigravity", _AG + "start_ag_task", _AG + "ag_session",
+    """🔴 matcher 가 Monitor 와 위임 도구(AntiGravity · Grok 계획)를 덮는다 — 판정이 맞아도 배선이 없으면 실행 횟수 0 이다."""
+    for tool in ("Monitor", _GROK_PLAN, _AG + "delegate_to_antigravity", _AG + "start_ag_task", _AG + "ag_session",
                  _AG + "ag_cli_admin"):
         commands = pretooluse_commands_for(_settings(), tool)
         assert any("block_credential_dump.py" in c for c in commands), f"{tool} 에 credential 훅 배선이 없다: {commands}"
@@ -137,8 +156,9 @@ _BASE_INPUT = {"title": "claim review", "instructions": "Review the diff and lis
 
 
 @pytest.mark.parametrize("tool", _RUNNERS)
-def test_an_antigravity_run_in_plan_mode_passes(tool):
-    assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": {**_BASE_INPUT, "agyMode": "plan"}}) is None
+def test_an_antigravity_run_in_plan_mode_passes(tool, clean):
+    tool_input = {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": tool_input}) is None
 
 
 @pytest.mark.parametrize("tool", _RUNNERS)
@@ -156,14 +176,15 @@ def test_an_antigravity_run_outside_plan_mode_is_denied(tool, extra):
 
 @pytest.mark.parametrize(("tool_input", "expected"), [
     pytest.param({"action": "start", "prompt": "x", "agyMode": "plan"}, None, id="session-start-plan"),
-    pytest.param({"action": "send", "sessionId": "s1", "prompt": "x", "agyMode": "plan"}, None, id="session-send-plan"),
+    pytest.param({"action": "send", "sessionId": "s1", "prompt": "x", "agyMode": "plan"}, "deny", id="session-send-unknown-folder"),
     pytest.param({"action": "start", "prompt": "x"}, "deny", id="session-start-default-mode"),
     pytest.param({"action": "send", "sessionId": "s1", "prompt": "x"}, "deny", id="session-send-without-mode"),
     pytest.param({"action": "list"}, None, id="session-list"),
     pytest.param({"action": "close", "sessionId": "s1"}, None, id="session-close"),
 ])
-def test_an_antigravity_session_follows_the_same_rule(tool_input, expected):
-    assert _decision(_HOOK, {"tool_name": _AG + "ag_session", "tool_input": tool_input}) == expected, tool_input
+def test_an_antigravity_session_follows_the_same_rule(tool_input, expected, clean):
+    payload = {"tool_name": _AG + "ag_session", "tool_input": {**tool_input, "workspaceRoot": clean}, "cwd": clean}
+    assert _decision(_HOOK, payload) == expected, tool_input
 
 
 @pytest.mark.parametrize(("action", "expected"), [
@@ -199,6 +220,136 @@ _AG_FUTURE_TOOLS = ["ag_swarm", "ag_goal", "ag_boost", "ag_browser"]
 def test_an_unknown_antigravity_tool_is_denied(tool):
     """🔴 플러그인이 새 도구를 더하면 셸을 도는지 모른다 — 계획 모드 인자가 있어도 막는 쪽이다(허용 목록이 닫혀 있다)."""
     assert _decision(_HOOK, {"tool_name": _AG + tool, "tool_input": {"agyMode": "plan"}}) == "deny"
+
+
+# --- 4. 위임의 작업 폴더 — 계획 모드도 파일은 읽는다 --------------------------------------------------
+
+
+def _delegated(tool, tool_input, cwd):
+    return _decision(_HOOK, {"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
+
+
+@pytest.mark.parametrize(("tool", "folder_key"), [
+    pytest.param(_GROK_PLAN, "cwd", id="grok"),
+    pytest.param(_AG + "delegate_to_antigravity", "workspaceRoot", id="antigravity"),
+    pytest.param(_AG + "start_ag_task", "workspaceRoot", id="antigravity-task"),
+    pytest.param(_AG + "ag_session", "workspaceRoot", id="antigravity-session"),
+])
+def test_a_delegation_never_works_in_a_folder_with_a_secret_file(tool, folder_key, clean, secret):
+    """🔴 계획 모드 위임이 읽은 파일은 다른 회사 모델로 간다 — `.env` 가 든 폴더(하위까지)는 막고, 없는 폴더는 통과한다.
+    폴더를 빠뜨리거나 상대 경로로 주면 도구 서버가 제 폴더에서 돈다(세션이 옮겨 간 폴더가 아니다) — 막는다."""
+    base = {"action": "start", "prompt": "review", "agyMode": "plan"}
+    assert _delegated(tool, {**base, folder_key: clean}, secret) is None
+    assert _delegated(tool, {**base, folder_key: secret}, clean) == "deny"
+    assert _delegated(tool, base, clean) == "deny"
+    for unmeasurable in (clean + "/missing", ".", "src", "", None, ["a"], 3):
+        assert _delegated(tool, {**base, folder_key: unmeasurable}, clean) == "deny", unmeasurable
+
+
+def test_antigravity_extra_folders_are_judged_too(clean, secret):
+    """🔴 더하는 폴더(`addDirs`)도 잰다. 절대 경로가 아니면 막는다."""
+    tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _delegated(tool, {**base, "addDirs": [clean]}, clean) is None
+    assert _delegated(tool, {**base, "addDirs": [clean, secret]}, clean) == "deny"
+    for odd in (secret, ["src"], [clean, 3]):
+        assert _delegated(tool, {**base, "addDirs": odd}, clean) == "deny", odd
+
+
+# witness-corpus: 플러그인이 받지만 훅의 허용 목록에 없는 인자 — 도구 스키마에서 왔다. 마지막은 아직 없는 이름이다
+_AG_ODD_ARGUMENTS = ["project", "newProject", "remoteAgent", "settings", "conversationId", "continueConversation",
+                     "modeOverride", "isolateWorktree", "notYetInvented"]
+
+
+@pytest.mark.parametrize("name", _AG_ODD_ARGUMENTS)
+def test_an_antigravity_argument_the_hook_does_not_know_is_denied(name, clean):
+    """🔴 아는 인자만 통과한다 — 도는 폴더를 바꾸거나 가리는 인자를 하나씩 세면 빠뜨린다. 꺼 둔 값(false)은 상관없다."""
+    tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _delegated(tool, {**base, name: "x"}, clean) == "deny"
+    assert _delegated(tool, {**base, name: False}, clean) is None
+
+
+def test_the_review_call_we_really_use_passes(clean):
+    """대조군 — 세션 기록에 남은 검토 호출의 인자 여덟은 그대로 통과한다."""
+    call = {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean, "effort": "high", "timeoutSec": 900,
+            "jsonSchema": "{}"}
+    assert _delegated(_AG + "start_ag_task", call, clean) is None
+
+
+def test_a_subfolder_is_judged_from_its_repository_root(tmp_path, clean, secret):
+    """🔴 리포의 하위 폴더를 주면 리포 뿌리부터 잰다 — 뿌리의 `.env` 도 한 칸 위일 뿐이다. 리포가 아니면 그 폴더만 잰다."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    src = (root / "src").as_posix()
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": src}, clean) is None
+    (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")  # 워크트리의 .git 은 파일이다 / a worktree's .git
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": src}, clean) == "deny"
+
+
+def test_the_given_folder_is_judged_even_where_the_root_walk_skips(tmp_path, clean):
+    """🔴 뿌리에서 훑을 때 건너뛰는 폴더(`node_modules` 등)를 직접 주면 그 폴더도 잰다 — 뿌리만 재면 놓친다."""
+    root = tmp_path / "repo"
+    package = root / "node_modules" / "pkg"
+    package.mkdir(parents=True)
+    (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": package.as_posix()}, clean) is None
+    (package / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": package.as_posix()}, clean) == "deny"
+
+
+@pytest.fixture()
+def history(tmp_path, monkeypatch):
+    """Grok 실행 기록이 든 가짜 홈 — 줄을 적는 함수를 준다 / a fake home holding Grok's run history."""
+    home = tmp_path / "home"
+    (home / ".grok-build").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+
+    def write(*rows):
+        lines = [row if isinstance(row, str) else json.dumps(row) for row in rows]
+        (home / ".grok-build" / "history.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return write
+
+
+def test_a_resumed_grok_session_is_judged_where_it_really_runs(history, clean, secret):
+    """🔴 이어가기는 이번 `cwd` 가 아니라 세션이 시작된 폴더에서 돈다 — 실행 기록에서 그 폴더를 찾아 잰다.
+    기록에 없거나 기록을 못 읽으면 막는다."""
+    def resumed(session):
+        return _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "resume": session}, clean)
+
+    assert resumed("s-clean") == "deny", "실행 기록이 없는데 통과했다"
+    history({"sessionId": "s-clean", "cwd": clean}, {"sessionId": "s-secret", "cwd": secret},
+            "{잘린 줄", "[1]",
+            {"sessionId": "s-moved", "cwd": clean, "resumedCwd": secret},
+            {"sessionId": "s-tree", "cwd": secret, "worktreePath": clean},
+            {"sessionId": "s-gone", "cwd": clean + "/removed"}, {"sessionId": "s-blank"})
+    assert resumed("s-clean") is None
+    assert resumed("s-tree") is None, "격리 워크트리에서 돈 세션은 그 워크트리로 잰다"
+    for session in ("s-secret", "s-moved", "s-gone", "s-blank", "s-unknown", ["s-clean"]):
+        assert resumed(session) == "deny", session
+
+
+def test_continuing_an_unnamed_session_is_denied(history, clean):
+    """어느 세션을 잇는지 이름이 없으면 도는 폴더를 알 수 없다 — 막는다."""
+    history({"sessionId": "s-clean", "cwd": clean})
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": True}, clean) == "deny"
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": False}, clean) is None
+
+
+def test_the_folder_denial_says_what_to_do(secret):
+    """막힌 까닭과 다시 부르는 길을 알린다."""
+    payload = {"tool_name": _GROK_PLAN, "tool_input": {"prompt": "x", "cwd": secret}}
+    proc = subprocess.run([sys.executable, str(_HOOK)], input=json.dumps(payload).encode("utf-8"),
+                          capture_output=True, timeout=60, check=False, cwd=str(_ROOT))
+    reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert ".env" in reason and "워크트리" in reason
+
+
+def test_tools_that_run_local_code_outside_the_hooks_are_denied():
+    """🔴 셸 훅을 거치지 않고 로컬에서 코드를 돌리는 도구 둘은 금지 목록에 있다."""
+    denied = _settings()["permissions"]["deny"]
+    assert "mcp__ide__executeCode" in denied
+    assert "mcp__plugin_playwright_playwright__browser_run_code_unsafe" in denied
 
 
 def test_another_plugin_server_is_not_judged_here():

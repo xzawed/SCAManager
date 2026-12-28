@@ -40,6 +40,8 @@
       "mcp__plugin_grok_grok-build__grok_build_delegate",
       "mcp__plugin_grok_grok-build__grok_build_verify",
       "mcp__plugin_grok_grok-build__grok_cli",
+      "mcp__ide__executeCode",
+      "mcp__plugin_playwright_playwright__browser_run_code_unsafe",
       "mcp__plugin_small-business_gmail__send_message",
       "mcp__plugin_small-business_gmail__forward",
       "mcp__plugin_small-business_gmail__reply",
@@ -102,7 +104,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Monitor|mcp__.*[Rr]ailway.*|mcp__.*[Ss]upabase.*|mcp__plugin_antigravity-delegate_antigravity-delegate__.*",
+        "matcher": "Bash|PowerShell|Monitor|mcp__.*[Rr]ailway.*|mcp__.*[Ss]upabase.*|mcp__plugin_antigravity-delegate_antigravity-delegate__.*|mcp__plugin_grok_grok-build__grok_build_plan",
         "hooks": [
           {
             "type": "command",
