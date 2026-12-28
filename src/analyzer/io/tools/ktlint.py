@@ -11,6 +11,7 @@ import logging
 import shutil
 import subprocess  # nosec B404
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.pure.registry import (
     AnalyzeContext, AnalysisIssue, Category, Severity, register,
 )
@@ -94,7 +95,7 @@ class _KtlintAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 ["ktlint", "--reporter=json", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             # 🔴 로그 프리앰블을 걷어낸다 — `startswith("[")` 는 ktlint 1.8.0 에서
             #    자동수정 가능한 위반이 있을 때마다 분석을 0건으로 만들었다

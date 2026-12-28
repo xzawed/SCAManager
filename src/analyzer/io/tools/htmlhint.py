@@ -11,6 +11,7 @@ import logging
 import shutil
 import subprocess  # nosec B404
 
+from src.analyzer.io.tools._common import tool_env
 from src.analyzer.pure.registry import (
     AnalyzeContext, AnalysisIssue, Category, Severity, register,
 )
@@ -48,7 +49,7 @@ class _HtmlhintAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 ["htmlhint", "--format=json", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             raw = r.stdout.strip()
             # JSON 배열이 아닌 경우('[' 미시작) 빈 목록 반환

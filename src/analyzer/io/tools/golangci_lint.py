@@ -24,7 +24,7 @@ import subprocess  # nosec B404
 from src.analyzer.pure.registry import (
     AnalyzeContext, AnalysisIssue, Category, FileNotReadable, Severity, register,
 )
-from src.analyzer.io.tools._common import ERR_EXCERPT, analysis_failed, empty_output_is_a_crash
+from src.analyzer.io.tools._common import ERR_EXCERPT, analysis_failed, empty_output_is_a_crash, tool_env
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ class _GolangciLintAnalyzer:
                 # Never ask `unused`: names used only in other files always look unused in a lone file.
                 ["golangci-lint", "run", "--disable", "unused", "--out-format", "json", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
                 cwd=work_dir,
             )
             if _died(r):

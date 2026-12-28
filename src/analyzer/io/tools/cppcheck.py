@@ -13,7 +13,7 @@ import subprocess  # nosec B404
 
 from defusedxml import ElementTree as ET  # pylint: disable=import-error
 
-from src.analyzer.io.tools._common import analysis_failed
+from src.analyzer.io.tools._common import analysis_failed, tool_env
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -53,7 +53,7 @@ class _CppCheckAnalyzer:
                     ctx.tmp_path,
                 ],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             # 🔴 **성공하면 항상 봉투를 낸다** — 그래서 빈 stderr 가 판별식이다.
             #    CI 실바이너리 실측(cppcheck 2.13.0, #1580 `W2-SHAPE`):

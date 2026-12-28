@@ -17,7 +17,7 @@ import tempfile
 from src.analyzer.pure.registry import (
     AnalyzeContext, AnalysisIssue, Category, Severity, register,
 )
-from src.analyzer.io.tools._common import analysis_failed
+from src.analyzer.io.tools._common import analysis_failed, tool_env
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ class _ClippyAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 ["cargo", "clippy", "--message-format=json", "--quiet"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
                 cwd=tmp_dir,
             )
             # 🔴 exit code 는 판별식이 **아니다** — 실측(clippy 0.1.97, 임시 cargo 프로젝트):

@@ -23,7 +23,28 @@ Shared adapter helper: turn an analysis failure into an exception.
 """
 from __future__ import annotations
 
+import os
+
 ERR_EXCERPT = 200
+
+# 도구에 넘기는 환경변수의 이름 — 찾고(PATH) 읽고 쓰는(홈 · 캐시 · 임시 폴더) 데 필요한 것과 로캘뿐이다. 앱의 설정은
+# 여기 없으므로 넘어가지 않는다. 도구가 새 값을 요구하면 이 목록에 이름을 더한다. 끝의 두 줄은 개발용 Windows 의 것이다.
+# Names passed to tools: lookup, home, caches, temp and locale. App settings are absent, so they never get through.
+_TOOL_ENV_NAMES = frozenset({
+    "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", "VIRTUAL_ENV",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE", "GOLANGCI_LINT_CACHE",
+    "CARGO_HOME", "RUSTUP_HOME", "JAVA_HOME",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "PROGRAMDATA", "PROGRAMFILES", "PSMODULEPATH",
+})
+
+
+def tool_env(**extra: str) -> dict[str, str]:
+    """분석 도구에 넘길 환경 — 위 이름만 담은 사본에 `extra` 를 더한다.
+
+    Environment for an analyzer tool: a copy holding only the names above, plus `extra`.
+    """
+    return {name: value for name, value in os.environ.items() if name.upper() in _TOOL_ENV_NAMES} | extra
 
 
 def analysis_failed(tool: str, ctx, r, reason: str = "did not produce parsable output"):

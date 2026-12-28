@@ -10,7 +10,7 @@ import logging
 import shutil
 import subprocess  # nosec B404
 
-from src.analyzer.io.tools._common import analysis_failed, empty_output_is_a_crash
+from src.analyzer.io.tools._common import analysis_failed, empty_output_is_a_crash, tool_env
 from src.analyzer.pure.registry import AnalyzeContext, AnalysisIssue, Category, Severity, register
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -37,7 +37,7 @@ class _ShellCheckAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 ["shellcheck", "-f", "json", ctx.tmp_path],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
+                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
             )
             # 🔴 **stdout 모양은 판별식이 될 수 없다** — CI 실바이너리 실측
             #    (#1580 `W2-SHAPE`): 없는 경로에서 exit=2 인데 stdout 은 `[]` 로
