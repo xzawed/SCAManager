@@ -22,3 +22,6 @@ linters:
       # `go.mod` 의 판이 1.24 이상이면 켜지는 점검 — 저장소의 실제 Go 판을 모른다 / on from go 1.24, unknown here
       - linters: [govet]
         text: "^printf: non-constant format string"
+      # 1.55 의 errcheck 는 `fmt` 전체를 봐줬다 — 프리셋은 출력 함수만 덮는다 / 1.55 ignored all of fmt, not just printing
+      - linters: [errcheck]
+        text: "^Error return value of `fmt\\."
