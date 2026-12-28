@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from src.auth.session import CurrentUser, require_login
@@ -102,6 +103,16 @@ def _validate_webhook_urls(form, locale: str) -> None:
                 status_code=400,
                 detail=get_text("errors.invalid_url", locale, field=field),
             )
+
+
+async def _write_config(write):
+    """설정 행을 쓰는 함수를 루프 밖에서 돌린다 — 겹친 요청이 행을 먼저 만들어 INSERT 가 지면 한 번 다시 한다.
+    Run a settings-row write off the loop; retry once when an overlapping request created the row first.
+    """
+    try:
+        return await run_in_threadpool(write)
+    except IntegrityError:
+        return await run_in_threadpool(write)
 
 
 async def _detect_stale_webhook(
@@ -452,7 +463,7 @@ async def update_repo_settings(
                 )
         return RedirectResponse(url=f"/repos/{repo_name}/settings?saved=1", status_code=303)
 
-    return await run_in_threadpool(save)
+    return await _write_config(save)
 
 
 @router.post("/repos/{repo_name:path}/reinstall-hook")
@@ -481,7 +492,7 @@ async def reinstall_hook(
             # Commit expires the row; read the name while the session is open (reading it later is a 500).
             return repo.full_name, config.hook_token
 
-    full_name, hook_token = await run_in_threadpool(ensure_token)
+    full_name, hook_token = await _write_config(ensure_token)
     server_url = webhook_base_url(request)
     ok = await commit_scamanager_files(
         current_user.plaintext_token or "",

@@ -178,3 +178,41 @@ async def test_deliveries_are_checked_with_the_new_secret_right_away(world, name
     assert webhook_helpers.get_webhook_secret(full_name) == stored
     world.sql_threads.clear()
     assert webhook_helpers.get_webhook_secret(_UNOWNED) == other and not world.sql_threads, "다른 리포의 캐시까지 비웠다"
+
+
+@pytest.mark.parametrize("name, location", [("claim", f"/repos/{_UNOWNED}"), ("delete", "/?deleted=1")])
+async def test_my_own_overlapping_request_is_not_an_error(world, name, location):
+    """🔴 탭 두 개에서 같은 등록 · 삭제를 겹쳐 보내면 늦은 쪽도 성공이다 — 원하던 결과가 이미 됐다."""
+    def the_other_tab_finishes():
+        with world.make() as db:
+            if name == "claim":
+                db.query(Repository).filter_by(full_name=_UNOWNED).update({"user_id": 1})
+            else:
+                db.query(Repository).filter_by(full_name=_MINE).delete()
+            db.commit()
+
+    world.during = the_other_tab_finishes
+    response = await _REQUESTS[name][0]()
+    assert (response.status_code, response.headers.get("location")) == (303, location)
+
+
+@pytest.mark.parametrize("name", ["save", "reinstall-hook"])
+async def test_two_first_writes_of_the_settings_row_both_succeed(world, name):
+    """🔴 설정 행이 없는 리포에 두 요청이 겹쳐 행을 만들면, 진 쪽은 다시 읽어 저장한다(500 이 아니다)."""
+    lost = []
+
+    def the_other_tab_inserts_first(_conn, _cursor, statement, *_args):
+        if statement.startswith("INSERT INTO repo_configs") and not lost:
+            lost.append(statement)
+            with world.make() as db:
+                db.add(RepoConfig(repo_full_name=_MINE, hook_token="theirs"))
+                db.commit()
+
+    event.listen(world.engine, "before_cursor_execute", the_other_tab_inserts_first)
+    response = await _REQUESTS[name][0]()
+    assert lost, "겹침이 만들어지지 않았다(공허)"
+    assert response.status_code == 303 and "error" not in response.headers["location"]
+    with world.make() as db:
+        row = db.query(RepoConfig).filter_by(repo_full_name=_MINE).one()
+        assert row.hook_token == "theirs"
+        assert row.pr_review_comment or name != "save"

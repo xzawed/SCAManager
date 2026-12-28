@@ -146,12 +146,12 @@ async def add_repo(  # pylint: disable=too-many-locals
             return existing is not None, existing is not None and existing.user_id is not None
 
     def claim() -> bool:
-        """소유자 없는 리포를 내 것으로 — GitHub 을 기다리는 동안 남이 먼저 등록했으면 False.
-        Take ownership of an unowned repo; False when someone else registered it while GitHub was answering.
+        """소유자 없는 리포를 내 것으로 — GitHub 을 기다리는 동안 남이 먼저 등록했으면 False(내 다른 탭이면 True).
+        Take ownership of an unowned repo; False when someone else, not my other tab, registered it meanwhile.
         """
         with SessionLocal() as db:
             existing = repository_repo.find_by_full_name(db, repo_full_name)
-            if existing is None or existing.user_id is not None:
+            if existing is None or existing.user_id not in (None, current_user.id):
                 return False
             existing.user_id = current_user.id
             db.commit()
