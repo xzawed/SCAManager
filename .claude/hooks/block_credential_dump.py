@@ -6287,6 +6287,9 @@ def decide_mcp_production_access(tool_name):
 _AG_PREFIX = "mcp__plugin_antigravity-delegate_antigravity-delegate__"
 _AG_RUNNERS = frozenset({"delegate_to_antigravity", "start_ag_task"})
 _AG_SESSION_QUIET = frozenset({"list", "close"})
+# 어느 폴더에서 도는지를 가리는 인자 — 프로젝트 이름 · 이어 보내는 세션 · 원격 에이전트 · 설정 덮어쓰기.
+# Arguments that hide which folder a run works in: a project name, a running session, a remote agent, settings overrides.
+_AG_FOLDER_HIDERS = ("project", "sessionId", "remoteAgent", "settings")
 _AG_ADMIN_READS = frozenset({"mcp_list", "remote_status", "changelog"})
 _AG_QUIET = frozenset({"get_ag_job", "cancel_ag_job", "list_ag_artifacts", "list_ag_capabilities",
                        "check_ag_environment", "get_ag_usage", "ag_auth", "rollback_ag_task"})
@@ -6297,6 +6300,38 @@ _AG_QUIET = frozenset({"get_ag_job", "cancel_ag_job", "list_ag_artifacts", "list
 _GROK_PLAN = "mcp__plugin_grok_grok-build__grok_build_plan"
 
 
+_UNMEASURED = 0  # 어느 폴더에서 도는지 모르는 위임 — 잴 수 없는 값 / a delegation whose folder is unknown
+
+
+def _repo_root(path):
+    """그 폴더가 든 리포의 뿌리(.git 이 있는 가장 가까운 위쪽) — 리포가 아니면 그 폴더 / nearest folder with .git."""
+    here = path
+    while not os.path.exists(os.path.join(here, ".git")):
+        parent = os.path.dirname(here)
+        if parent == here:
+            return path
+        here = parent
+    return here
+
+
+def _grok_session_folders(session):
+    """이어갈 Grok 세션이 돈 폴더들 — 이어가기는 이번 cwd 가 아니라 거기서 돈다. 실행 기록에 없으면 잴 수 없는 값.
+    Folders a resumed Grok session ran in (a resume ignores the given cwd), or the unmeasured mark when unrecorded."""
+    folders = []
+    try:
+        with open(os.path.expanduser("~/.grok-build/history.jsonl"), encoding="utf-8", errors="replace") as rows:
+            for line in rows:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("sessionId") == session:
+                    folders.append(row.get("resumedCwd") or row.get("worktreePath") or row.get("cwd") or _UNMEASURED)
+    except OSError:
+        pass  # 기록을 못 읽으면 모르는 세션이다 — 아래에서 잴 수 없는 값이 된다 / unreadable history: unmeasured below
+    return folders or [_UNMEASURED]
+
+
 def _delegated_folder_reason(tool, folders, cwd):
     """맡긴 모델이 읽을 폴더에 .env 꼴 파일이 있거나 잴 수 없으면 사유, 아니면 None — 읽은 파일은 다른 회사 모델로 간다.
     주지 않은 폴더(None)는 세션의 작업 폴더로 본다.
@@ -6304,7 +6339,13 @@ def _delegated_folder_reason(tool, folders, cwd):
     for folder in folders:
         folder = cwd if folder is None else folder
         path = os.path.join(cwd or "", folder) if isinstance(folder, str) else ""
-        found = _walk_dotenv(path, True) if os.path.isabs(path) and os.path.isdir(path) else None
+        found = None
+        if os.path.isabs(path) and os.path.isdir(path):
+            # 준 폴더와 리포 뿌리를 둘 다 잰다 — 뿌리의 순회는 건너뛰는 폴더 안을 보지 않는다. 링크는 실제 자리로 푼다.
+            # Both the given folder and its repo root: the root walk skips some folders. Links resolve first.
+            path = os.path.realpath(path)
+            walks = [_walk_dotenv(place, True) for place in dict.fromkeys((path, _repo_root(path)))]
+            found = None if None in walks else sum(walks, [])
         if found is None:
             return f"{tool} — 위임의 작업 폴더를 잴 수 없다"
         if found:
@@ -6318,7 +6359,12 @@ def decide_delegation(tool_name, tool_input, cwd=None):
     tools and other servers."""
     args = tool_input if isinstance(tool_input, dict) else {}
     if tool_name == _GROK_PLAN:
-        return _delegated_folder_reason("Grok `grok_build_plan`", [args.get("cwd")], cwd)
+        folders = [args.get("cwd")]
+        if args.get("resume"):
+            folders += _grok_session_folders(args["resume"])
+        if args.get("continue"):
+            folders.append(_UNMEASURED)
+        return _delegated_folder_reason("Grok `grok_build_plan`", folders, cwd)
     if not tool_name.startswith(_AG_PREFIX):
         return None
     tool = tool_name[len(_AG_PREFIX):]
@@ -6328,8 +6374,9 @@ def decide_delegation(tool_name, tool_input, cwd=None):
             return f"AntiGravity `{tool}` — 계획 모드가 아닌 위임 실행"
         extra = args.get("addDirs") or []
         folders = [args.get("workspaceRoot"), *(extra if isinstance(extra, list) else [extra])]
-        # `project` 는 이름이라 어느 폴더인지 모른다 — 잴 수 없는 값으로 넘긴다 / a project name hides its folder
-        return _delegated_folder_reason(f"AntiGravity `{tool}`", folders + ([0] if args.get("project") else []), cwd)
+        if any(args.get(key) for key in _AG_FOLDER_HIDERS):
+            folders.append(_UNMEASURED)
+        return _delegated_folder_reason(f"AntiGravity `{tool}`", folders, cwd)
     if tool == "ag_session":
         return None
     if tool == "ag_cli_admin":
@@ -6348,7 +6395,8 @@ def _emit_delegation_deny(tool, reason):
                 f"[위임 실행] {tool} 차단 — 위임한 셸 · 파일 읽기는 이 리포의 훅을 거치지 않는다 (원장 #1940 «정할 것» 7)\n\n"
                 f"사유: {reason}\n\n"
                 "→ 작업 폴더(`cwd` · `workspaceRoot`)는 .env 가 없는 워크트리의 절대 경로로 준다. AntiGravity 검토는 계획 모드"
-                "(`agyMode: \"plan\"`)로 부른다 — 탐침은 결과로 받아 Claude 가 셸에서 돌린다(docs/workflow/verify.md 6). "
+                "(`agyMode: \"plan\"`)로 부른다. 도는 폴더를 알 수 없는 이어가기는 새 호출로 바꾼다. "
+                "탐침은 결과로 받아 Claude 가 셸에서 돌린다(docs/workflow/verify.md 6). "
                 "agy 설정 · 데몬 · 갱신은 사용자가 직접 한다."
             ),
         }

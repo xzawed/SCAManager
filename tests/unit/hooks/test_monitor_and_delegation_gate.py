@@ -176,7 +176,7 @@ def test_an_antigravity_run_outside_plan_mode_is_denied(tool, extra):
 
 @pytest.mark.parametrize(("tool_input", "expected"), [
     pytest.param({"action": "start", "prompt": "x", "agyMode": "plan"}, None, id="session-start-plan"),
-    pytest.param({"action": "send", "sessionId": "s1", "prompt": "x", "agyMode": "plan"}, None, id="session-send-plan"),
+    pytest.param({"action": "send", "sessionId": "s1", "prompt": "x", "agyMode": "plan"}, "deny", id="session-send-unknown-folder"),
     pytest.param({"action": "start", "prompt": "x"}, "deny", id="session-start-default-mode"),
     pytest.param({"action": "send", "sessionId": "s1", "prompt": "x"}, "deny", id="session-send-without-mode"),
     pytest.param({"action": "list"}, None, id="session-list"),
@@ -254,12 +254,74 @@ def test_a_relative_folder_is_read_from_the_session_folder(clean, secret):
 
 
 def test_antigravity_extra_folders_are_judged_too(clean, secret):
-    """🔴 더하는 폴더(`addDirs`)도 잰다. `project` 는 어느 폴더인지 알 수 없어 막는다."""
+    """🔴 더하는 폴더(`addDirs`)도 잰다. 폴더를 가리는 인자가 있으면 어디서 도는지 알 수 없어 막는다."""
     tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
     assert _delegated(tool, {**base, "addDirs": [clean]}, clean) is None
     assert _delegated(tool, {**base, "addDirs": [clean, secret]}, clean) == "deny"
     assert _delegated(tool, {**base, "addDirs": secret}, clean) == "deny"
-    assert _delegated(tool, {**base, "project": "demo"}, clean) == "deny"
+    for hidden in ({"project": "demo"}, {"remoteAgent": "agent-1"}, {"settings": {"key": "value"}}):
+        assert _delegated(tool, {**base, **hidden}, clean) == "deny", hidden
+
+
+def test_a_subfolder_is_judged_from_its_repository_root(tmp_path, clean, secret):
+    """🔴 리포의 하위 폴더를 주면 리포 뿌리부터 잰다 — 뿌리의 `.env` 도 한 칸 위일 뿐이다. 리포가 아니면 그 폴더만 잰다."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    src = (root / "src").as_posix()
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": src}, clean) is None
+    (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")  # 워크트리의 .git 은 파일이다 / a worktree's .git
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": src}, clean) == "deny"
+
+
+def test_the_given_folder_is_judged_even_where_the_root_walk_skips(tmp_path, clean):
+    """🔴 뿌리에서 훑을 때 건너뛰는 폴더(`node_modules` 등)를 직접 주면 그 폴더도 잰다 — 뿌리만 재면 놓친다."""
+    root = tmp_path / "repo"
+    package = root / "node_modules" / "pkg"
+    package.mkdir(parents=True)
+    (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": package.as_posix()}, clean) is None
+    (package / ".env").write_text("KEY=placeholder\n", encoding="utf-8")
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": package.as_posix()}, clean) == "deny"
+
+
+@pytest.fixture()
+def history(tmp_path, monkeypatch):
+    """Grok 실행 기록이 든 가짜 홈 — 줄을 적는 함수를 준다 / a fake home holding Grok's run history."""
+    home = tmp_path / "home"
+    (home / ".grok-build").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+
+    def write(*rows):
+        lines = [row if isinstance(row, str) else json.dumps(row) for row in rows]
+        (home / ".grok-build" / "history.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return write
+
+
+def test_a_resumed_grok_session_is_judged_where_it_really_runs(history, clean, secret):
+    """🔴 이어가기는 이번 `cwd` 가 아니라 세션이 시작된 폴더에서 돈다 — 실행 기록에서 그 폴더를 찾아 잰다.
+    기록에 없거나 기록을 못 읽으면 막는다."""
+    def resumed(session):
+        return _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "resume": session}, clean)
+
+    assert resumed("s-clean") == "deny", "실행 기록이 없는데 통과했다"
+    history({"sessionId": "s-clean", "cwd": clean}, {"sessionId": "s-secret", "cwd": secret},
+            "{잘린 줄", "[1]",
+            {"sessionId": "s-moved", "cwd": clean, "resumedCwd": secret},
+            {"sessionId": "s-tree", "cwd": secret, "worktreePath": clean},
+            {"sessionId": "s-gone", "cwd": clean + "/removed"}, {"sessionId": "s-blank"})
+    assert resumed("s-clean") is None
+    assert resumed("s-tree") is None, "격리 워크트리에서 돈 세션은 그 워크트리로 잰다"
+    for session in ("s-secret", "s-moved", "s-gone", "s-blank", "s-unknown", ["s-clean"]):
+        assert resumed(session) == "deny", session
+
+
+def test_continuing_an_unnamed_session_is_denied(history, clean):
+    """어느 세션을 잇는지 이름이 없으면 도는 폴더를 알 수 없다 — 막는다."""
+    history({"sessionId": "s-clean", "cwd": clean})
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": True}, clean) == "deny"
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": False}, clean) is None
 
 
 def test_the_folder_denial_says_what_to_do(secret):
