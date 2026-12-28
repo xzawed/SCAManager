@@ -183,7 +183,7 @@ def test_an_antigravity_run_outside_plan_mode_is_denied(tool, extra):
     pytest.param({"action": "close", "sessionId": "s1"}, None, id="session-close"),
 ])
 def test_an_antigravity_session_follows_the_same_rule(tool_input, expected, clean):
-    payload = {"tool_name": _AG + "ag_session", "tool_input": tool_input, "cwd": clean}
+    payload = {"tool_name": _AG + "ag_session", "tool_input": {**tool_input, "workspaceRoot": clean}, "cwd": clean}
     assert _decision(_HOOK, payload) == expected, tool_input
 
 
@@ -237,30 +237,42 @@ def _delegated(tool, tool_input, cwd):
 ])
 def test_a_delegation_never_works_in_a_folder_with_a_secret_file(tool, folder_key, clean, secret):
     """🔴 계획 모드 위임이 읽은 파일은 다른 회사 모델로 간다 — `.env` 가 든 폴더(하위까지)는 막고, 없는 폴더는 통과한다.
-    폴더를 주지 않으면 세션의 작업 폴더로 돈다고 보고 잰다. 못 재는 폴더는 막는 쪽이다."""
+    폴더를 빠뜨리거나 상대 경로로 주면 도구 서버가 제 폴더에서 돈다(세션이 옮겨 간 폴더가 아니다) — 막는다."""
     base = {"action": "start", "prompt": "review", "agyMode": "plan"}
     assert _delegated(tool, {**base, folder_key: clean}, secret) is None
     assert _delegated(tool, {**base, folder_key: secret}, clean) == "deny"
-    assert _delegated(tool, base, clean) is None
-    assert _delegated(tool, base, secret) == "deny"
-    for unmeasurable in (clean + "/missing", ["a"], 3):
+    assert _delegated(tool, base, clean) == "deny"
+    for unmeasurable in (clean + "/missing", ".", "src", "", None, ["a"], 3):
         assert _delegated(tool, {**base, folder_key: unmeasurable}, clean) == "deny", unmeasurable
 
 
-def test_a_relative_folder_is_read_from_the_session_folder(clean, secret):
-    """상대 경로는 세션의 작업 폴더에서 푼다."""
-    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": "../checkout"}, clean) == "deny"
-    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": "../worktree"}, secret) is None
-
-
 def test_antigravity_extra_folders_are_judged_too(clean, secret):
-    """🔴 더하는 폴더(`addDirs`)도 잰다. 폴더를 가리는 인자가 있으면 어디서 도는지 알 수 없어 막는다."""
+    """🔴 더하는 폴더(`addDirs`)도 잰다. 절대 경로가 아니면 막는다."""
     tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
     assert _delegated(tool, {**base, "addDirs": [clean]}, clean) is None
     assert _delegated(tool, {**base, "addDirs": [clean, secret]}, clean) == "deny"
-    assert _delegated(tool, {**base, "addDirs": secret}, clean) == "deny"
-    for hidden in ({"project": "demo"}, {"remoteAgent": "agent-1"}, {"settings": {"key": "value"}}):
-        assert _delegated(tool, {**base, **hidden}, clean) == "deny", hidden
+    for odd in (secret, ["src"], [clean, 3]):
+        assert _delegated(tool, {**base, "addDirs": odd}, clean) == "deny", odd
+
+
+# witness-corpus: 플러그인이 받지만 훅의 허용 목록에 없는 인자 — 도구 스키마에서 왔다. 마지막은 아직 없는 이름이다
+_AG_ODD_ARGUMENTS = ["project", "newProject", "remoteAgent", "settings", "conversationId", "continueConversation",
+                     "modeOverride", "isolateWorktree", "notYetInvented"]
+
+
+@pytest.mark.parametrize("name", _AG_ODD_ARGUMENTS)
+def test_an_antigravity_argument_the_hook_does_not_know_is_denied(name, clean):
+    """🔴 아는 인자만 통과한다 — 도는 폴더를 바꾸거나 가리는 인자를 하나씩 세면 빠뜨린다. 꺼 둔 값(false)은 상관없다."""
+    tool, base = _AG + "start_ag_task", {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean}
+    assert _delegated(tool, {**base, name: "x"}, clean) == "deny"
+    assert _delegated(tool, {**base, name: False}, clean) is None
+
+
+def test_the_review_call_we_really_use_passes(clean):
+    """대조군 — 세션 기록에 남은 검토 호출의 인자 여덟은 그대로 통과한다."""
+    call = {**_BASE_INPUT, "agyMode": "plan", "workspaceRoot": clean, "effort": "high", "timeoutSec": 900,
+            "jsonSchema": "{}"}
+    assert _delegated(_AG + "start_ag_task", call, clean) is None
 
 
 def test_a_subfolder_is_judged_from_its_repository_root(tmp_path, clean, secret):
