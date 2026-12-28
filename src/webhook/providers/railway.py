@@ -10,12 +10,11 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from src.config import settings
 from src.shared.secure_compare import secure_str_compare
 from src.shared.log_safety import sanitize_for_log
+from src.shared.repo_token import owner_token
 from src.crypto import RAILWAY_REMEDY, decrypt_token
 from src.database import WorkerSessionLocal as SessionLocal
-from src.models.user import User as UserModel
 from src.notifier.railway_issue import create_deploy_failure_issue
 from src.railway_client.logs import RailwayLogFetchError, fetch_deployment_logs
 from src.railway_client.models import RailwayDeployEvent
@@ -55,11 +54,7 @@ async def railway_webhook(  # pylint: disable=too-many-locals
         )
 
         repo = repository_repo.find_by_full_name(db, repo_full_name)
-        github_token = settings.github_token or ""
-        if repo and repo.user_id:
-            user = db.query(UserModel).filter(UserModel.id == repo.user_id).first()
-            if user:
-                github_token = user.plaintext_token or github_token
+        github_token = owner_token(repo)
 
         # 세션 종료 전 알림 언어 해소 — Issue 제목/본문 i18n (사이클 153)
         # Resolve notification language before session closes — Issue title/body i18n
@@ -82,6 +77,11 @@ async def railway_webhook(  # pylint: disable=too-many-locals
 
     event = parse_railway_payload(body)
     if event is None:
+        return {"status": "ignored"}
+
+    if github_token is None:
+        logger.warning("Railway 빌드 실패 이슈를 만들지 않는다 — 소유자의 토큰이 없다: %s (no owner token)",
+                       sanitize_for_log(repo_full_name))
         return {"status": "ignored"}
 
     background_tasks.add_task(

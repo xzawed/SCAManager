@@ -33,6 +33,7 @@ from src.repositories import (
 )
 from src.shared.secure_compare import secure_str_compare
 from src.shared.log_safety import sanitize_for_log
+from src.shared.repo_token import owner_token
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,16 @@ def _parse_gate_callback(data: str) -> "tuple[str, int, str] | None":
         logger.warning("Telegram gate callback: invalid token for analysis_id=%d", analysis_id)
         return None
     return decision, analysis_id, callback_token
+
+
+async def _tell_owner_login_needed(db, chat_id, repo_name: str, analysis_id: int) -> None:
+    """소유자의 토큰이 없어 결정을 처리하지 못했다고 누른 채팅에 알린다. / Tell the chat why the press did nothing."""
+    logger.warning("handle_gate_callback: no owner token (analysis %d)", analysis_id)
+    if chat_id is None:
+        return
+    language = resolve_notification_language(db, config=get_repo_config(db, repo_name))
+    text = get_text("notifier.gate.callback_owner_login_needed", language)
+    await _post_message_guarded(settings.telegram_bot_token, chat_id, {"text": text, "parse_mode": "HTML"})
 
 
 async def handle_gate_callback(  # pylint: disable=too-many-locals
@@ -135,6 +146,12 @@ async def handle_gate_callback(  # pylint: disable=too-many-locals
                     analysis_id,
                 )
                 return
+            # 결정을 잡기 전에 본다 — 다시 로그인한 뒤 같은 버튼을 누르면 된다.
+            # Checked before the decision is claimed, so the same button works after logging in again.
+            github_token = owner_token(repo)
+            if github_token is None:
+                await _tell_owner_login_needed(db, chat_id, repo.full_name, analysis_id)
+                return
             # 🔴 리플레이 가드 (#11): 부수효과(GitHub 리뷰·결정 뒤집기·auto-merge) 전에 결정을
             # 원자적으로 claim 한다 — UNIQUE(analysis_id) INSERT 로 first-writer-wins. 이미 결정됐거나
             # 동시 리플레이(더블클릭/Telegram 재전송) 패자는 IntegrityError→False 로 부수효과를 skip.
@@ -174,11 +191,6 @@ async def handle_gate_callback(  # pylint: disable=too-many-locals
                 # "not posted" — the review may in fact be live.
                 await _notify_replay_blocked(db, chat_id, analysis_id)
                 return
-            github_token = (
-                repo.owner.plaintext_token
-                if repo.owner and repo.owner.plaintext_token
-                else settings.github_token
-            )
             # GitHub PR Review body 는 리포 협업자 전체에게 영구 노출 — 발신 언어 i18n (사이클 154 P0)
             # The PR Review body is permanently visible to all collaborators — i18n it (Cycle 154 P0)
             config = get_repo_config(db, repo.full_name)

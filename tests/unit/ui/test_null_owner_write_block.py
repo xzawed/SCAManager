@@ -5,11 +5,10 @@ NULL-owner repository write block (IDOR) — 3-axis symmetric guard for UI route
 배경 / Background:
     `src/ui/_helpers.py::get_accessible_repo` 는 `repo.user_id is not None` 일 때만
     소유권을 검사한다 → `user_id IS NULL` 저장소는 **모든 인증 세션**을 통과한다.
-    NULL-owner 행은 `src/worker/pipeline.py:425` 가 미등록 저장소 웹훅마다 계속 생성한다.
+    NULL-owner 행은 사용자를 지우면 생긴다(`ondelete="SET NULL"`).
 
     get_accessible_repo only checks ownership when `repo.user_id is not None`, so
-    NULL-owner repos pass for *any* authenticated session. Such rows keep being
-    created by the webhook path for unregistered repositories.
+    NULL-owner repos pass for *any* authenticated session. Such rows appear when a user is deleted.
 
 승인된 계약 / Approved contract:
     - 쓰기 = 403 차단 (`require_write=True`)

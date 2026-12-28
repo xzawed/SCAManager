@@ -94,8 +94,7 @@ def get_accessible_repo(
     Return a repo the logged-in user may access; 404 when missing or not theirs.
 
     🔴 `require_write=True` 는 **쓰기 라우트 전용** — `user_id IS NULL`(소유자 미등록) 리포에
-    403 을 던진다. NULL-owner 리포는 `worker/pipeline.py:425` 가 미등록 저장소 웹훅마다 계속
-    만들고, `models/repository.py:18` 의 `ondelete="SET NULL"` 로 사용자 삭제 시에도 생긴다.
+    403 을 던진다. NULL-owner 리포는 사용자를 지우면 생긴다(`models/repository.py` 의 `ondelete="SET NULL"`).
     이 리포는 **모든 인증 사용자에게 보이므로**(0026 RLS 가 `user_id IS NULL` 을 명시적으로
     whitelist — 조회 노출은 의도된 설계) 쓰기까지 열어두면 아무나 타인 리포의 알림 채널을
     탈취하고 auto_merge 를 강제할 수 있다.

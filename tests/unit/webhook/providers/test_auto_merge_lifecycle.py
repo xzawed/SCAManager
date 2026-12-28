@@ -276,7 +276,7 @@ async def test_native_auto_merge_is_cancelled_only_when_we_armed_it(state, cance
     armed = [MagicMock(state=state)] if state == "enabled_pending_merge" else []
     with patch.object(gh, "SessionLocal"), \
             patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=armed), \
-            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "_owner_token", return_value="t"), \
             patch.object(gh, "disable_native_auto_merge", new=AsyncMock(return_value=True)) as disable:
         await gh._cancel_native_auto_merge("owner/repo", 42)
     assert disable.await_count == int(cancelled)
@@ -307,7 +307,7 @@ async def test_a_redelivered_push_keeps_the_merge_armed_for_that_commit(analysed
     with patch.object(gh, "SessionLocal"), \
             patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock(analysis_id=3)]), \
             patch.object(gh.analysis_repo, "find_by_id", return_value=analysis), \
-            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "_owner_token", return_value="t"), \
             patch.object(gh, "disable_native_auto_merge", new=AsyncMock(return_value=True)) as disable:
         await gh._cancel_native_auto_merge("owner/repo", 42, "a" * 40)
     assert disable.await_count == int(cancelled)
@@ -319,9 +319,24 @@ async def test_a_failed_cancel_does_not_stop_the_reanalysis():
 
     with patch.object(gh, "SessionLocal"), \
             patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock()]), \
-            patch.object(gh.repository_repo, "find_by_full_name", return_value=None), \
+            patch.object(gh, "_owner_token", return_value="t"), \
             patch.object(gh, "disable_native_auto_merge", new=AsyncMock(side_effect=ValueError("not json"))):
         await gh._cancel_native_auto_merge("owner/repo", 42)
+
+
+async def test_without_an_owner_token_github_is_not_called(caplog):
+    """소유자의 토큰이 없으면 예약 취소도 옛 승인 걷기도 GitHub 을 부르지 않고, 못 했다고 남긴다."""
+    from src.webhook.providers import github as gh
+
+    with patch.object(gh, "SessionLocal"), \
+            patch.object(gh.merge_attempt_repo, "list_armed_for_pr", return_value=[MagicMock()]), \
+            patch.object(gh, "_owner_token", return_value=None), \
+            patch.object(gh, "disable_native_auto_merge", new=AsyncMock()) as disable, \
+            patch.object(gh, "find_app_approvals", new=AsyncMock()) as find:
+        await gh._cancel_native_auto_merge("owner/repo", 42)
+        await gh._lift_stale_approvals("owner/repo", 42, None)
+    assert (disable.await_count, find.await_count) == (0, 0)
+    assert "could not cancel" in caplog.text and "approvals not checked" in caplog.text
 
 
 async def test_every_armed_record_is_closed_when_github_disables_it():

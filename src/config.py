@@ -62,7 +62,6 @@ class Settings(BaseSettings):
     """Centralised configuration — all values read from environment / .env file."""
     database_url: str
     github_webhook_secret: str = ""   # 레거시 리포 fallback (optional)
-    github_token: str = ""            # 레거시 리포 fallback (optional)
     telegram_bot_token: str
     telegram_chat_id: str
     telegram_webhook_secret: str = ""  # Telegram setWebhook secret_token — 설정 시 헤더 검증

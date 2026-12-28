@@ -22,6 +22,7 @@ from src.github_client.diff import ChangedFile
 from src.models.analysis import Analysis
 from src.models.analysis_attempt import AnalysisAttempt
 from src.models.repository import Repository
+from src.models.user import User
 from src.repositories import analysis_attempt_repo
 from src.scorer.calculator import ScoreResult
 
@@ -74,7 +75,8 @@ def world(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     make = sessionmaker(bind=engine)
     with make() as db:
-        db.add(Repository(full_name=_REPO))
+        owner = User(github_id="7", github_login="o", email="o@x.test", display_name="o", github_access_token="ghp_test")
+        db.add(Repository(full_name=_REPO, owner=owner))
         db.commit()
     w = _World(make)
     score = ScoreResult(total=78, grade="B", code_quality_score=22, security_score=18, breakdown={

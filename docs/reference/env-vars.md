@@ -26,7 +26,6 @@
 |`GITHUB_CLIENT_ID`|
 |`GITHUB_CLIENT_SECRET`|
 |`GITHUB_WEBHOOK_SECRET`||리포별 없으면 HMAC fallback · 불일치·빈 값 401 · 예시 문자열=기동 차단|
-|`GITHUB_TOKEN`||OAuth 없을 때 fallback|
 |`TOKEN_ENCRYPTION_KEY`||Fernet 키 · 미설정·무효=평문 저장|
 |`STRICT_TOKEN_ENCRYPTION`|false|true=운영에서 키 없음·무효면 기동 차단|
 |`STRICT_MIGRATION`|false|true=마이그레이션 실패 차단|

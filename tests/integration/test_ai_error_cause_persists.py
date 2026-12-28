@@ -29,6 +29,7 @@ from sqlalchemy.pool import StaticPool
 from src.database import Base, FailoverSessionFactory
 from src.github_client.diff import ChangedFile
 from src.models.analysis import Analysis
+from tests.integration._repos import registered
 
 _PUSH = {
     "repository": {"full_name": "owner/repo"},
@@ -64,6 +65,7 @@ def real_db():
     #    fail-safe 로 조용히 삼켜져 그 구간이 이 테스트에서 dead 가 된다.
     with patch("src.worker.pipeline.SessionLocal", factory), \
          patch("src.database.WorkerSessionLocal", factory):
+        registered(factory, _PUSH["repository"]["full_name"])
         yield factory
 
 

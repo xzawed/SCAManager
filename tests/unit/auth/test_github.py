@@ -47,6 +47,15 @@ def test_logout_clears_session_and_redirects():
     assert r.headers["location"] == "/"
 
 
+def test_logout_does_not_touch_the_stored_token():
+    """로그아웃은 DB 를 부르지 않는다 — 저장된 토큰으로 그 사용자의 저장소를 계속 분석한다."""
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("logout opened a database session")
+
+    with patch("src.database.SessionLocal", refuse), patch("src.auth.github.WorkerSessionLocal", refuse):
+        assert client.post("/auth/logout", follow_redirects=False).status_code == 302
+
+
 def test_logout_with_htmx_returns_hx_redirect():
     """HTMX 요청(HX-Request 헤더)이면 200 + HX-Redirect: / 를 반환한다.
     HTMX request (HX-Request header) returns 200 + HX-Redirect: / for full page reload.
@@ -56,98 +65,6 @@ def test_logout_with_htmx_returns_hx_redirect():
     r = client.post("/auth/logout", follow_redirects=False, headers={"HX-Request": "true"})
     assert r.status_code == 200
     assert r.headers.get("HX-Redirect") == "/"
-
-
-def test_logout_with_user_id_deletes_token_from_db():
-    """user_id 가 세션에 있을 때 logout → DB에서 github_access_token 삭제 후 / 리다이렉트.
-    When user_id exists in session, logout deletes github_access_token from DB and redirects to /.
-    """
-    import json
-    import base64
-    import itsdangerous
-
-    # SESSION_SECRET 과 동일한 값으로 Starlette SessionMiddleware 가 사용하는 서명 쿠키 생성
-    # Create a signed session cookie using the same SESSION_SECRET as SessionMiddleware.
-    secret = os.environ["SESSION_SECRET"]
-    signer = itsdangerous.TimestampSigner(secret)
-    session_payload = base64.b64encode(json.dumps({"user_id": 42}).encode()).decode()
-    signed = signer.sign(session_payload).decode()
-
-    mock_db = MagicMock()
-
-    with patch("src.auth.github.SessionLocal") as mock_sl:
-        mock_sl.return_value.__enter__.return_value = mock_db
-        r = client.post(
-            "/auth/logout",
-            follow_redirects=False,
-            cookies={"session": signed},
-        )
-
-    assert r.status_code == 302
-    assert r.headers["location"] == "/"
-    # DB execute (UPDATE users SET github_access_token=NULL) 와 commit 이 호출되어야 한다
-    # DB execute (UPDATE users SET github_access_token=NULL) and commit must be called.
-    assert mock_db.execute.called
-    assert mock_db.commit.called
-    # execute 인자가 UPDATE users ... github_access_token=None 인지 검증
-    # Verify execute arg is UPDATE users ... github_access_token=None
-    import sqlalchemy
-    call_args = mock_db.execute.call_args
-    stmt = call_args[0][0]  # 첫 번째 positional arg / First positional arg
-    assert isinstance(stmt, sqlalchemy.sql.dml.Update), (
-        "execute() 의 첫 인자가 SQLAlchemy Update 구문이 아니다 / "
-        "First arg of execute() is not a SQLAlchemy Update statement"
-    )
-    # stmt._values 키: Column 객체 — 이름으로 검증
-    # stmt._values keys are Column objects — verify by name
-    col_names = [col.key for col in stmt._values]
-    assert "github_access_token" in col_names, (
-        f"UPDATE 구문에 github_access_token 컬럼이 없다 / "
-        f"UPDATE statement missing github_access_token column. Found: {col_names}"
-    )
-    # None 값 검증 — BindParameter.value 또는 value 속성 확인
-    # Verify None value via BindParameter
-    bind_param = stmt._values[next(c for c in stmt._values if c.key == "github_access_token")]
-    assert bind_param.value is None, (
-        f"github_access_token 이 None 으로 설정되지 않았다 (실제값: {bind_param.value!r}) / "
-        f"github_access_token not set to None (actual: {bind_param.value!r})"
-    )
-
-
-def test_logout_htmx_with_user_id_deletes_token_and_returns_hx_redirect():
-    """HTMX 요청 + user_id 세션 존재 시 DB token 삭제 AND 200 + HX-Redirect: / 반환.
-    HTMX request with user_id in session must delete DB token AND return 200 + HX-Redirect: /.
-    두 동작이 동시에 수행되는지 콤보 검증.
-    Combo test: both DB deletion and HX-Redirect must happen together.
-    """
-    import json
-    import base64
-    import itsdangerous
-
-    secret = os.environ["SESSION_SECRET"]
-    signer = itsdangerous.TimestampSigner(secret)
-    session_payload = base64.b64encode(json.dumps({"user_id": 99}).encode()).decode()
-    signed = signer.sign(session_payload).decode()
-
-    mock_db = MagicMock()
-
-    with patch("src.auth.github.SessionLocal") as mock_sl:
-        mock_sl.return_value.__enter__.return_value = mock_db
-        r = client.post(
-            "/auth/logout",
-            follow_redirects=False,
-            headers={"HX-Request": "true"},
-            cookies={"session": signed},
-        )
-
-    # HX-Redirect 응답 검증
-    # HX-Redirect response verification
-    assert r.status_code == 200
-    assert r.headers.get("HX-Redirect") == "/"
-    # DB token 삭제도 수행되어야 한다
-    # DB token deletion must also be performed
-    assert mock_db.execute.called
-    assert mock_db.commit.called
 
 
 def test_callback_creates_new_user_and_redirects():

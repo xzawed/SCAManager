@@ -241,7 +241,7 @@ class TestProcessPendingRetries:
     async def test_no_token_row_at_max_attempts_abandons_not_loops(self, db_session):
         """🔴 P1-11 (종합감사): 토큰 없는 행이 max_attempts 도달 시 무한 release 루프가 아니라 abandon.
 
-        소유자 GitHub 연결 해제 + 전역 토큰 없음 → 매 사이클 no_token release 로 return 하면
+        소유자의 토큰이 없음 → 매 사이클 no_token release 로 return 하면
         max_attempts cap 에 영영 도달 못 해 30초 간격 무한 재시도. cap 을 토큰 조회 前으로 올려
         no_token 행도 소진 시 abandon. (수정 되돌리면 released=1·abandoned=0 으로 fail — 뮤테이션 실증.)
         """

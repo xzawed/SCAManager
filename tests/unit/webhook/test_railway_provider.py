@@ -47,12 +47,12 @@ def _ctx(db_mock):
     return ctx
 
 
-def _db_with_config(config_mock):
-    """RepoConfig query → config_mock, Repository/User queries → None."""
+def _db_with_config(config_mock, token=None):
+    """RepoConfig query → config_mock, Repository query → 소유자가 `token` 을 가진 저장소(없으면 None)."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.side_effect = [
         config_mock,
-        None,  # Repository (user_id 없음 → github_token=settings fallback)
+        MagicMock(owner=MagicMock(plaintext_token=token)) if token else None,
     ]
     return mock_db
 
@@ -89,9 +89,18 @@ def test_success_status_returns_200_ignored():
     assert resp.json()["status"] == "ignored"
 
 
+def test_build_failed_without_an_owner_token_opens_no_issue():
+    """소유자의 토큰이 없으면 이슈를 만들지 않는다 — 다른 토큰으로 대신하지 않는다."""
+    mock_db = _db_with_config(_mock_config())
+    with patch("src.webhook.providers.railway.SessionLocal", return_value=_ctx(mock_db)):
+        with patch("src.webhook.providers.railway._handle_railway_deploy_failure", new_callable=AsyncMock) as handle:
+            resp = client.post(f"/webhooks/railway/{_TOKEN}", content=_PAYLOAD)
+    assert (resp.status_code, resp.json()["status"], handle.await_count) == (200, "ignored", 0)
+
+
 def test_build_failed_returns_202_accepted():
     """빌드 실패 이벤트는 202 accepted 를 반환해야 한다."""
-    mock_db = _db_with_config(_mock_config())
+    mock_db = _db_with_config(_mock_config(), token="ghp_owner")
     with patch("src.webhook.providers.railway.SessionLocal", return_value=_ctx(mock_db)):
         with patch("src.webhook.providers.railway._handle_railway_deploy_failure", new_callable=AsyncMock):
             resp = client.post(f"/webhooks/railway/{_TOKEN}", content=_PAYLOAD)

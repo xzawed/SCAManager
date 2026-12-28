@@ -6,8 +6,10 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from html import escape
 
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from github import GithubException
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.database import WorkerSessionLocal as SessionLocal
@@ -30,11 +32,15 @@ from src.gate.merge_reasons import BASE_CHANGED
 from src.config_manager.manager import get_repo_config
 # src.notifier 임포트 시 각 채널 모듈이 자동으로 REGISTRY 에 등록됨
 import src.notifier  # noqa: F401 — 자동 등록 트리거  # pylint: disable=unused-import
+from src.i18n.loader import get_text
+from src.notifier._language import resolve_notification_language
 from src.notifier.registry import NotifyContext, REGISTRY
+from src.notifier.telegram import telegram_post_message
 from src.repositories import (
     analysis_attempt_repo, analysis_repo, gate_decision_repo, merge_retry_repo, repository_repo,
 )
 from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared import repo_token
 from src.shared.off_loop import run_blocking
 
 logger = logging.getLogger(__name__)
@@ -632,49 +638,28 @@ def _yields_to(analysis: Analysis, pr_number: int | None, base_changed: bool = F
     )
 
 
+class _OwnerLoginNeeded(Exception):
+    """소유자의 GitHub 토큰이 없거나 GitHub 이 받지 않는다 — 다시 로그인해야 분석한다. / The owner must log in again."""
+
+
 def _ensure_repo(
     db: Session, repo_name: str, commit_sha: str, pr_number: int | None = None, base_changed: bool = False,
 ) -> tuple[Repository, str] | None:
-    """리포를 조회·등록하고 owner token을 결정한다. SHA 중복이면 None을 반환한다.
+    """등록된 저장소와 그 소유자의 토큰. 소유자가 없거나 이미 분석한 커밋이면 None(분석하지 않는다).
 
+    소유자가 있는데 토큰이 없으면 `_OwnerLoginNeeded` 를 낸다.
     🔴 예외: 기존 Analysis 가 이 이벤트보다 좁게 봤으면(`_yields_to`) 중복으로 보지 않고 분석을 진행시킨다 —
     `_save_and_gate` 가 그 행을 제자리 교체한다.
+    The registered repo with its owner's token; None without an owner or for an already analyzed commit.
+    Raises `_OwnerLoginNeeded` when the owner has no token.
     """
-    owner_token: str = settings.github_token
     repo = repository_repo.find_by_full_name(db, repo_name)
-    if not repo:
-        try:
-            repo = repository_repo.save_new(
-                db, Repository(full_name=repo_name, telegram_chat_id=settings.telegram_chat_id)
-            )
-            db.commit()
-            # 🔴 소유자 없이 생성된다 (user_id 미지정) — 미등록 저장소의 웹훅이 도착했다는 뜻.
-            # 이 저장소는 설정 변경·삭제가 403 으로 차단되고(#1062), 모든 로그인 사용자에게
-            # 조회 노출된다. 운영자가 그 사실을 **403 을 만나기 전에** 알아야 하므로 경고를 남긴다.
-            # 막지 않고 탐지 가능하게 만든다 — analysis_attempts(#1060) 와 같은 철학.
-            # 🔴 Created without an owner (no user_id) — a webhook arrived for an unregistered repo.
-            # Such a repo is read-visible to every logged-in user and 403s on writes (#1062), so the
-            # operator must learn about it before hitting that 403. Detect, don't block.
-            logger.warning(
-                "소유자 미등록 저장소 생성 — 미등록 웹훅 수신: %s. "
-                "설정 변경·삭제가 차단됩니다. /repos/add 에서 등록해 소유권을 확보하세요. "
-                "Created repository without an owner (webhook from an unregistered repo): %s. "
-                "Writes are blocked; claim it via /repos/add.",
-                sanitize_for_log(repo_name), sanitize_for_log(repo_name),
-            )
-        except IntegrityError:
-            # 동시 webhook race — 다른 워커가 같은 repo 를 먼저 INSERT (full_name unique 위반).
-            # rollback 후 재조회로 복구해 uncaught IntegrityError 의 워커 abort 를 방지한다.
-            # Concurrent webhook race — another worker INSERTed the same repo first (full_name unique).
-            # Recover via rollback + re-fetch to prevent an uncaught IntegrityError from aborting the worker.
-            db.rollback()
-            repo = repository_repo.find_by_full_name(db, repo_name)
-            if repo is None:
-                # 재조회도 None = unique-race 가 아닌 진짜 오류 → 전파 (복구로 삼키지 않음)
-                # Re-fetch is None too = a genuine error, not the unique-race → propagate (don't swallow)
-                raise
-    if repo.owner and repo.owner.plaintext_token:
-        owner_token = repo.owner.plaintext_token
+    if repo is None or repo.user_id is None:
+        logger.warning(
+            "소유자가 없는 저장소라 분석하지 않는다 — /repos/add 에서 등록하면 다음 이벤트부터 분석한다: %s "
+            "(not analyzed: no registered owner)", sanitize_for_log(repo_name),
+        )
+        return None
     existing = analysis_repo.find_by_sha(db, commit_sha, repo.id)
     if existing is not None and not _yields_to(existing, pr_number, base_changed):
         if pr_number is not None and existing.pr_number != pr_number:
@@ -688,7 +673,25 @@ def _ensure_repo(
         return None
     if existing is not None:
         logger.info("Commit %s has only a narrower analysis — running a full one to supersede it", commit_sha)
-    return repo, owner_token
+    token = repo_token.owner_token(repo)
+    if token is None:
+        raise _OwnerLoginNeeded
+    return repo, token
+
+
+async def _tell_owner_to_log_in(repo_name: str) -> None:
+    """분석하지 못한 까닭을 그 저장소의 Telegram 채팅으로 알린다 — 실패해도 예외를 내지 않는다.
+    Tell the repo's Telegram chat why nothing was analyzed; never raises.
+    """
+    try:
+        with SessionLocal() as db:
+            config = get_repo_config(db, repo_name)
+            language = resolve_notification_language(db, config=config)
+        chat_id = config.notify_chat_id or settings.telegram_chat_id
+        text = get_text("notifier.gate.owner_login_needed", language, repo=escape(repo_name))
+        await telegram_post_message(settings.telegram_bot_token, chat_id, {"text": text, "parse_mode": "HTML"})
+    except (*HTTPX_SEND_ERRORS, SQLAlchemyError, KeyError, ValueError) as exc:
+        logger.warning("owner login notice failed: %s", type(exc).__name__)
 
 
 def _claim_and_supersede(
@@ -1182,7 +1185,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     # 기다리기 전에 남긴 흔적도 지운다. / Clear a before-wait breadcrumb too.
                     _clear_trace_of_analyzed_commit(repo_name, commit_sha, pr_number, trace_event)
                     return
-                _ensured_repo, owner_token = ensure_result
+                _ensured_repo, github_token = ensure_result
                 # C1 T3.2 — Anthropic 비용 귀속용 repo id. 세션이 아직 열려있는 동안(이 with
                 # 블록 내부) 스칼라만 추출 — 세션 종료 후 접근 시 lazy-load 위험 회피.
                 # `_ensure_repo`는 commit 후 반환하므로 id는 항상 확보됨 — None 전달은 이론적 방어(fail-safe).
@@ -1220,7 +1223,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 # asyncio.to_thread keeps other BackgroundTasks responsive.
                 try:
                     files = await asyncio.to_thread(
-                        _collect_files, event, owner_token, repo_name, commit_sha, pr_number,
+                        _collect_files, event, github_token, repo_name, commit_sha, pr_number,
                     )
                 except CommitNotFoundError:
                     # 강제 push 등으로 커밋이 사라졌다 — 잃은 분석이 아니라 볼 것이 없는 push 다.
@@ -1228,6 +1231,11 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     logger.warning("GitHub 에 커밋이 없어 분석을 건너뛴다: %s @ %s", repo_log, sanitize_for_log(commit_sha))
                     _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
                     return
+                except GithubException as exc:
+                    if exc.status != 401:
+                        raise
+                    # 토큰은 있어도 GitHub 이 받지 않는다(앱 연결 해제 등). / GitHub no longer accepts the token.
+                    raise _OwnerLoginNeeded from exc
                 ctx["file_count"] = len(files)
 
             if not files:
@@ -1314,7 +1322,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     commit_sha=commit_sha,
                     commit_message=commit_message,
                     pr_number=pr_number,
-                    owner_token=owner_token,
+                    owner_token=github_token,
                     analysis_results=analysis_results,
                     ai_review=ai_review,
                     score_result=score_result,
@@ -1357,7 +1365,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     repo_name=repo_name,
                     commit_sha=commit_sha,
                     pr_number=pr_number,
-                    owner_token=owner_token,
+                    owner_token=github_token,
                     score_result=score_result,
                     analysis_results=analysis_results,
                     ai_review=ai_review,
@@ -1371,6 +1379,11 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
             # 흔적은 위(영속화 직후)에서 이미 지웠다(#21) — 여기서 재삭제하지 않는다.
             # The breadcrumb was already cleared right after persistence (#21); nothing to do here.
 
+    except _OwnerLoginNeeded:
+        # 세션을 닫은 뒤에 알린다 — 전송을 기다리는 동안 연결을 쥐지 않는다. / Told after the session is closed.
+        logger.warning("소유자의 GitHub 토큰이 없거나 거절돼 분석하지 않는다: %s (owner must log in)", repo_log)
+        _clear_trace_of_analyzed_commit(repo_name, commit_sha, pr_number, trace_event)
+        await _tell_owner_to_log_in(repo_name)
     except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         # 🔴 여기서 _finish_attempt 를 호출하지 않는다 — 남은 행이 곧 "분석이 실패했다"는
         # 증거다. 로그는 아무도 안 읽지만 orphan 행은 조회된다.

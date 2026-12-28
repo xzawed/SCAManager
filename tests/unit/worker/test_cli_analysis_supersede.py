@@ -38,6 +38,7 @@ from sqlalchemy.orm import sessionmaker
 from src.database import Base
 from src.models.analysis import Analysis
 from src.models.repository import Repository
+from src.models.user import User
 from src.worker.pipeline import _ensure_repo, _is_cli_only, _yields_to
 
 
@@ -53,7 +54,8 @@ def db_session():
 
 
 def _repo(db) -> Repository:
-    repo = Repository(full_name="owner/repo")
+    owner = User(github_id="7", github_login="o", email="o@x.test", display_name="o", github_access_token="ghp_test")
+    repo = Repository(full_name="owner/repo", owner=owner)
     db.add(repo)
     db.flush()
     return repo

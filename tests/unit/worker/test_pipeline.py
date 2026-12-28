@@ -43,7 +43,6 @@ def mock_deps():
         from src.analyzer.io.ai_review import AiReviewResult
         from src.config_manager.manager import RepoConfigData
 
-        mock_settings.github_token = "ghp_test"
         mock_settings.telegram_bot_token = "123:ABC"
         mock_settings.telegram_chat_id = "-100123"
         mock_settings.anthropic_api_key = "sk-test"
@@ -64,10 +63,10 @@ def mock_deps():
         )
 
         mock_db = MagicMock()
-        mock_repo = MagicMock(id=1)
-        # 기본 동작: 1차 조회 None (생성) → 2차 조회 mock_repo (발견). 중복 없음.
-        # 각 테스트에서 mock_deps["find_repo"].side_effect 등으로 override.
-        mock_find_repo.side_effect = [None, mock_repo]
+        # 등록된 저장소 — 소유자가 있고 그 토큰으로 GitHub 을 부른다. / A registered repo whose owner has a token.
+        mock_repo = MagicMock(id=1, user_id=1)
+        mock_repo.owner.plaintext_token = "ghp_test"
+        mock_find_repo.return_value = mock_repo
         mock_find_analysis.return_value = None
         mock_get_config.return_value = RepoConfigData(repo_full_name="owner/repo")
 
@@ -98,13 +97,13 @@ async def test_push_event_calls_full_pipeline(mock_deps):
     mock_deps["ai"].assert_called_once()
     mock_deps["score"].assert_called_once()
     mock_deps["telegram"].assert_called_once()
-    # repo 생성 + begin_attempt + analysis 저장 + finish_attempt.
+    # begin_attempt + analysis 저장 + finish_attempt.
     # mock SessionLocal() 은 모든 `with SessionLocal() as db` 에 동일 객체를 반환하므로
     # _finish_attempt 의 독립 세션 commit 도 이 카운터에 합산된다 (0045 소실 탐지 페어).
-    # repo creation + begin_attempt + analysis save + finish_attempt.
+    # begin_attempt + analysis save + finish_attempt.
     # The mocked SessionLocal() returns the same object for every `with SessionLocal() as db`,
     # so _finish_attempt's independent-session commit also lands on this counter (0045 pair).
-    assert mock_deps["db"].commit.call_count == 4
+    assert mock_deps["db"].commit.call_count == 3
 
 
 async def test_pr_event_calls_full_pipeline(mock_deps):
@@ -195,35 +194,6 @@ async def test_concurrent_insert_race_skips_duplicate_notify(mock_deps):
     # 중복 알림 차단 — result_dict=None 으로 notify 스킵
     # Duplicate notification blocked — notify skipped via result_dict=None
     mock_deps["telegram"].assert_not_called()
-
-
-async def test_no_python_files_still_creates_repository(mock_deps):
-    """Even when no Python files changed, the Repository should be created in DB."""
-    mock_deps["push"].return_value = []
-    from src.worker.pipeline import run_analysis_pipeline
-    await run_analysis_pipeline("push", PUSH_DATA)
-
-    # Repository should have been added and committed even though pipeline was skipped
-    from src.models.repository import Repository
-    add_calls = mock_deps["db"].add.call_args_list
-    added_repos = [c[0][0] for c in add_calls if isinstance(c[0][0], Repository)]
-    assert len(added_repos) == 1
-    assert added_repos[0].full_name == "owner/repo"
-    mock_deps["db"].commit.assert_called()
-
-
-async def test_repo_created_even_when_api_fails(mock_deps):
-    """GitHub API 호출 실패 시에도 Repository는 DB에 생성되어야 한다."""
-    mock_deps["push"].side_effect = Exception("GitHub API error")
-    from src.worker.pipeline import run_analysis_pipeline
-    await run_analysis_pipeline("push", PUSH_DATA)
-
-    from src.models.repository import Repository
-    add_calls = mock_deps["db"].add.call_args_list
-    added_repos = [c[0][0] for c in add_calls if isinstance(c[0][0], Repository)]
-    assert len(added_repos) == 1
-    assert added_repos[0].full_name == "owner/repo"
-    mock_deps["db"].commit.assert_called()
 
 
 async def test_duplicate_commit_is_skipped(mock_deps):
@@ -317,19 +287,6 @@ async def test_pipeline_passes_repo_id_to_review_code(mock_deps):
     await run_analysis_pipeline("push", PUSH_DATA)
 
     assert mock_deps["ai"].call_args.kwargs["repo_id"] == 1
-
-
-async def test_pipeline_passes_repo_id_none_when_repo_newly_created(mock_deps):
-    """신규 리포 생성 경로에서는 repo_id 확보가 불가하면 None 전달(fail-safe — 오류 아님).
-    On the newly-created-repo path, when repo_id can't be captured, None is passed
-    (fail-safe — not an error)."""
-    from src.worker.pipeline import run_analysis_pipeline
-
-    # 기본 fixture 동작: 1차 조회 None(신규 생성) — 회귀 가드
-    # Default fixture behavior: 1st lookup returns None (new repo created) — regression guard
-    await run_analysis_pipeline("push", PUSH_DATA)
-
-    assert mock_deps["ai"].call_args.kwargs["repo_id"] is None
 
 
 async def test_db_result_stores_ai_summary(mock_deps):
@@ -446,7 +403,7 @@ async def test_pipeline_skips_gate_for_push(mock_deps):
 
 @pytest.mark.asyncio
 async def test_pipeline_uses_owner_github_token():
-    """리포 owner의 github_access_token이 있으면 settings.github_token 대신 사용한다."""
+    """리포 owner의 github_access_token이 있으면 그것으로 GitHub 을 부른다."""
     from unittest.mock import MagicMock, patch
     from src.models.user import User
     from src.models.repository import Repository
@@ -481,47 +438,6 @@ async def test_pipeline_uses_owner_github_token():
     # Verify the owner token was used.
     mock_get_files.assert_called_once()
     assert mock_get_files.call_args[0][0] == "gho_owner_token"
-
-
-@pytest.mark.asyncio
-async def test_pipeline_falls_back_to_settings_token_when_no_owner():
-    """owner나 github_access_token이 없으면 settings.github_token을 사용한다."""
-    from unittest.mock import MagicMock, patch
-    from src.models.repository import Repository
-
-    repo = MagicMock(spec=Repository)
-    repo.id = 20
-    repo.full_name = "owner/legacy-repo"
-    repo.owner = None  # 소유자 없는 레거시 리포
-
-    mock_db = MagicMock()
-    mock_db.__enter__ = MagicMock(return_value=mock_db)
-    mock_db.__exit__ = MagicMock(return_value=None)
-
-    event_data = {
-        "repository": {"full_name": "owner/legacy-repo"},
-        "after": "def456",
-        "commits": [{"message": "fix: legacy"}],
-    }
-
-    # settings.github_token 을 직접 mock — conftest 의 GITHUB_TOKEN 환경변수가
-    # 빈 문자열로 이미 export 된 환경에서는 setdefault 가 작동 안 함.
-    # PR B-2 (2026-05-02): 환경 의존성 제거.
-    from src.worker.pipeline import run_analysis_pipeline
-    with (
-        patch("src.worker.pipeline.settings") as mock_settings,
-        patch("src.worker.pipeline.SessionLocal", return_value=mock_db),
-        patch("src.worker.pipeline.repository_repo.find_by_full_name", return_value=repo),
-        patch("src.worker.pipeline.analysis_repo.find_by_sha", return_value=None),
-        patch("src.worker.pipeline.get_push_files", return_value=[]) as mock_get_files,
-    ):
-        mock_settings.github_token = "ghp_test"
-        mock_settings.telegram_chat_id = ""  # _ensure_repo path 에서 사용
-        mock_settings.anthropic_api_key = ""
-        await run_analysis_pipeline("push", event_data)
-
-    mock_get_files.assert_called_once()
-    assert mock_get_files.call_args[0][0] == "ghp_test"  # mock 으로 주입한 token
 
 
 async def test_pr_body_included_in_commit_message(mock_deps):
@@ -864,7 +780,6 @@ async def test_sha_duplicate_skips_before_review_code(mock_deps):
     """
     # 첫 번째 세션: repo 없음 → 생성, analysis 조회 시 existing 감지 (파일 fetch 전 조기 종료)
     existing_analysis = MagicMock()
-    mock_deps["find_repo"].side_effect = [None, mock_deps["mock_repo"]]
     mock_deps["find_analysis"].return_value = existing_analysis
 
     from src.worker.pipeline import run_analysis_pipeline
@@ -877,7 +792,6 @@ async def test_sha_duplicate_skips_before_review_code(mock_deps):
 async def test_sha_duplicate_skips_before_file_fetch(mock_deps):
     """중복 SHA가 감지되면 get_push_files / get_pr_files가 호출되지 않아야 한다."""
     existing_analysis = MagicMock()
-    mock_deps["find_repo"].side_effect = [None, mock_deps["mock_repo"]]
     mock_deps["find_analysis"].return_value = existing_analysis
 
     from src.worker.pipeline import run_analysis_pipeline
@@ -1534,103 +1448,6 @@ def test_is_blank_sha_classifies_zero_and_empty(sha, expected_blank):
 # The upcoming fix wraps save_new+commit in try/except IntegrityError — on IntegrityError it
 # rolls back and re-queries find_by_full_name to recover the row another worker created.
 # ---------------------------------------------------------------------------
-
-
-def test_ensure_repo_recovers_from_concurrent_insert_race():
-    """동시 INSERT race 로 commit 이 IntegrityError 면 rollback 후 재조회한 repo 로 복구해야 한다.
-    On a concurrent-INSERT IntegrityError at commit, must roll back and recover via re-fetch.
-
-    현재 구현(_ensure_repo 가 IntegrityError 를 잡지 않음)에서는 db.commit() 의
-    IntegrityError 가 그대로 전파되어 (mock_existing, "ghp_test") 반환 단언 도달 전에
-    호출 자체가 raise → 테스트가 에러로 실패 = Red.
-    With the current impl (no try/except), the commit IntegrityError propagates and the call
-    raises before the (mock_existing, "ghp_test") assertion is reached → test errors out = Red.
-    """
-    from src.worker.pipeline import _ensure_repo  # pylint: disable=import-outside-toplevel
-    from sqlalchemy.exc import IntegrityError  # pylint: disable=import-outside-toplevel
-
-    # db.commit() 이 unique 제약 위반으로 IntegrityError 를 던지도록 mock
-    # Mock db.commit() to raise IntegrityError on the unique-constraint violation
-    mock_db = MagicMock()
-    mock_db.commit.side_effect = IntegrityError(
-        "INSERT repositories", {}, Exception("duplicate key full_name")
-    )
-
-    # 다른 워커가 이미 만든 repo (재조회로 복구되는 대상)
-    # The repo another worker already created (recovered via re-fetch)
-    mock_existing = MagicMock(id=5)
-    mock_existing.owner = None  # owner_token 분기 skip → owner_token 은 "ghp_test" 유지
-    #                            # skip owner_token branch → owner_token stays "ghp_test"
-
-    with (
-        # 1차 None → save_new 진입 / 2차 mock_existing → race 복구 재조회
-        # 1st None → enters save_new / 2nd mock_existing → race-recovery re-fetch
-        patch(
-            "src.worker.pipeline.repository_repo.find_by_full_name",
-            side_effect=[None, mock_existing],
-        ) as mock_find_repo,
-        patch(
-            "src.worker.pipeline.repository_repo.save_new",
-            return_value=MagicMock(),
-        ),
-        # 중복 분석 없음 → None 반환 끝까지 진행
-        # No duplicate analysis → returns None, proceeds to the end
-        patch("src.worker.pipeline.analysis_repo.find_by_sha", return_value=None),
-        patch("src.worker.pipeline.settings") as mock_settings,
-    ):
-        mock_settings.github_token = "ghp_test"
-        mock_settings.telegram_chat_id = "-100"
-
-        # 핵심(Red): 예외 없이 (mock_existing, "ghp_test") 반환해야 한다
-        # Core (Red): must return (mock_existing, "ghp_test") without raising
-        result = _ensure_repo(mock_db, "owner/repo", "sha123")
-
-    assert result == (mock_existing, "ghp_test")
-    mock_db.rollback.assert_called_once()  # IntegrityError 시 정확히 1회 rollback
-    assert mock_find_repo.call_count == 2  # 최초 조회 + race 복구 재조회
-
-
-def test_ensure_repo_reraises_when_refetch_also_none():
-    """재조회도 None 이면 (unique race 가 아닌 진짜 오류) IntegrityError 를 그대로 전파해야 한다.
-    If the re-fetch is also None (a real error, not a unique race), must re-raise IntegrityError.
-
-    현재 구현도 commit 시점에서 IntegrityError 를 raise 하나, rollback 미호출 + 재조회 경로
-    부재 — 구현 후엔 rollback → 재조회 None → re-raise 경로가 핵심 검증 대상이다.
-    The current impl already raises at commit, but without rollback or the re-fetch path; after
-    the fix the rollback → re-fetch-None → re-raise path is the behavior under test.
-    """
-    from src.worker.pipeline import _ensure_repo  # pylint: disable=import-outside-toplevel
-    from sqlalchemy.exc import IntegrityError  # pylint: disable=import-outside-toplevel
-
-    mock_db = MagicMock()
-    mock_db.commit.side_effect = IntegrityError(
-        "INSERT repositories", {}, Exception("duplicate key full_name")
-    )
-
-    with (
-        # 1차 None → save_new 진입 / 2차도 None → unique race 아님 → 진짜 오류 전파
-        # 1st None → enters save_new / 2nd also None → not a unique race → propagate real error
-        patch(
-            "src.worker.pipeline.repository_repo.find_by_full_name",
-            side_effect=[None, None],
-        ) as mock_find_repo,
-        patch(
-            "src.worker.pipeline.repository_repo.save_new",
-            return_value=MagicMock(),
-        ),
-        patch("src.worker.pipeline.analysis_repo.find_by_sha", return_value=None),
-        patch("src.worker.pipeline.settings") as mock_settings,
-    ):
-        mock_settings.github_token = "ghp_test"
-        mock_settings.telegram_chat_id = "-100"
-
-        with pytest.raises(IntegrityError):
-            _ensure_repo(mock_db, "owner/repo", "sha123")
-
-    # bare commit raise 와 구별되게 rollback → 재조회 → re-raise 경로를 봉인한다 (review 수렴 지적).
-    # Seal the rollback → re-fetch → re-raise path distinctly from a bare commit raise (converged review note).
-    mock_db.rollback.assert_called_once()
-    assert mock_find_repo.call_count == 2
 
 
 async def test_repo_config_fetch_failure_is_logged_at_warning(mock_deps, caplog):

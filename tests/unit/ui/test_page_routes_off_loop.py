@@ -16,7 +16,6 @@ import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import QueuePool
 
-from src.auth import github as auth_github
 from src.auth.session import CurrentUser, require_login
 from src.database import Base, FailoverSessionFactory
 from src.main import app
@@ -61,7 +60,7 @@ def world(tmp_path, monkeypatch):
         return call
 
     event.listen(engine, "before_cursor_execute", on_sql)
-    for module in (settings, add_repo, actions, auth_github, webhook_helpers):
+    for module in (settings, add_repo, actions, webhook_helpers):
         monkeypatch.setattr(module, "SessionLocal", make)
     hooks = [{"id": 7, "config": {"url": _HOOK_URL}}]
     for module, name, result in (
@@ -83,10 +82,6 @@ async def _send(method: str, url: str, data: dict | None = None) -> httpx.Respon
         return await client.request(method, url, data=data)
 
 
-async def _logout() -> httpx.Response:
-    return await auth_github.logout(SimpleNamespace(session={"user_id": 1}, headers={}))
-
-
 def _repo(world, name: str) -> Repository | None:
     with world.make() as db:
         return db.query(Repository).filter_by(full_name=name).one_or_none()
@@ -103,7 +98,6 @@ _REQUESTS = {
     "add-new": (lambda: _send("POST", "/repos/add", {"repo_full_name": "me/new"}), 303, True),
     "claim": (lambda: _send("POST", "/repos/add", {"repo_full_name": _UNOWNED}), 303, True),
     "repo-list": (lambda: _send("GET", "/api/github/repos"), 200, True),
-    "logout": (_logout, 302, False),
 }
 
 
@@ -134,14 +128,12 @@ async def test_the_page_routes_still_write_what_they_wrote(world):
     await _REQUESTS["reinstall-webhook"][0]()
     await _REQUESTS["add-new"][0]()
     await _REQUESTS["save"][0]()
-    await _REQUESTS["logout"][0]()
     assert _repo(world, _UNOWNED).user_id == 1
     mine, new = _repo(world, _MINE), _repo(world, "me/new")
     assert mine.webhook_id == 99 and mine.webhook_secret != "old"
     assert (new.user_id, new.webhook_id) == (1, 98)
     with world.make() as db:
         assert db.query(RepoConfig).filter_by(repo_full_name=_MINE).one().railway_webhook_token
-        assert db.get(User, 1).github_access_token is None
     await _REQUESTS["delete"][0]()
     assert _repo(world, _MINE) is None
 

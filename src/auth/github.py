@@ -5,14 +5,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from sqlalchemy import update
-from starlette.concurrency import run_in_threadpool
 
 from src.config import settings
 from src.crypto import encrypt_token
-# SessionLocal = 웹 RLS 경로(logout 등 본인 행). WorkerSessionLocal = 시스템 컨텍스트(OAuth 콜백 upsert).
-# SessionLocal = web RLS path (logout etc., own row). WorkerSessionLocal = system context (OAuth callback upsert).
-from src.database import SessionLocal, WorkerSessionLocal
+# WorkerSessionLocal = 시스템 컨텍스트(OAuth 콜백 upsert).
+# WorkerSessionLocal = system context (OAuth callback upsert).
+from src.database import WorkerSessionLocal
 from src.models.user import User
 from src.repositories import user_repo
 
@@ -86,13 +84,13 @@ async def auth_callback(request: Request):
         # (RLS #2 Phase 4) users self-RLS(0029) 가 find_by_github_id SELECT 와 신규 User INSERT 를
         # 모두 차단해 전원 로그인 장애가 발생한다. 사용자 식별 자체를 위한 시스템 컨텍스트 작업이므로
         # WorkerSessionLocal(BYPASSRLS worker role) 로 RLS 를 우회한다. DATABASE_URL_WORKER 미설정 시
-        # WorkerSessionLocal is SessionLocal — 현행 동작과 완전 동일. (logout 은 세션이 있어 SessionLocal 유지)
+        # WorkerSessionLocal is SessionLocal — 현행 동작과 완전 동일.
         # At callback time there is no session["user_id"] yet (app.user_id=''), so after the
         # non-BYPASSRLS app-role switch (RLS #2 Phase 4) the users self-RLS (0029) would block both the
         # find_by_github_id SELECT and the new-User INSERT, locking every user out. This is a
         # system-context identity-provisioning step, so it goes through WorkerSessionLocal (the BYPASSRLS
         # worker role). With DATABASE_URL_WORKER unset, WorkerSessionLocal is SessionLocal (behavior
-        # unchanged). logout keeps SessionLocal since it runs within the user's session.
+        # unchanged).
         with WorkerSessionLocal() as db:
             user = user_repo.find_by_github_id(db, github_id)
             if not user:
@@ -140,18 +138,8 @@ async def logout(request: Request):
     HTMX hx-boost 요청은 HX-Redirect 헤더로 전체 페이지 재로드 — landing.html 독립 <head> CSS 보존.
     Redirect to /. HTMX requests use HX-Redirect for full reload so landing.html <head> CSS applies.
     """
-    user_id = request.session.get("user_id")
-    if user_id:
-        # 로그아웃 시 github_access_token 삭제 — 토큰 무기한 잔존 방지
-        # Clear github_access_token on logout — prevent stale credential retention
-        def clear_token() -> None:
-            with SessionLocal() as db:
-                db.execute(
-                    update(User).where(User.id == user_id).values(github_access_token=None)
-                )
-                db.commit()
-
-        await run_in_threadpool(clear_token)
+    # 토큰은 지우지 않는다 — 그 사용자의 저장소를 계속 분석하는 데 쓴다. 끊으려면 GitHub 의 앱 연결을 푼다.
+    # The token stays: the user's repositories keep being analyzed with it. Revoke it in GitHub's settings.
     request.session.clear()
     if request.headers.get("HX-Request"):
         # hx-boost body-swap 대신 window.location 전체 재로드 유도

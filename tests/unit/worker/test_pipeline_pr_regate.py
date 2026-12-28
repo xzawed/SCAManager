@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 # DB Base 및 ORM 모델 import (conftest.py가 환경변수 주입 후 실행)
 from src.database import Base
 from src.models.repository import Repository
+from src.models.user import User
 from src.models.analysis import Analysis
 from src.scorer.calculator import ScoreResult
 from src.analyzer.io.ai_review import AiReviewResult
@@ -39,7 +40,8 @@ def sqlite_db():
 @pytest.fixture
 def base_repo(sqlite_db):
     """owner/testrepo Repository를 SQLite DB에 미리 등록해 반환한다."""
-    repo = Repository(full_name="owner/testrepo", telegram_chat_id="-100test")
+    owner = User(github_id="7", github_login="o", email="o@x.test", display_name="o", github_access_token="ghp_test")
+    repo = Repository(full_name="owner/testrepo", telegram_chat_id="-100test", owner=owner)
     sqlite_db.add(repo)
     sqlite_db.commit()
     sqlite_db.refresh(repo)
@@ -128,7 +130,6 @@ async def _run(db, event, data, *, files, score, ai, during_review=None):
         patch("src.worker.pipeline.settings") as mock_settings,
         patch("src.worker.pipeline._run_static_analysis", new_callable=AsyncMock, return_value=[]),
     ):
-        mock_settings.github_token = "ghp_test"
         mock_settings.telegram_chat_id = "-100test"
         mock_settings.anthropic_api_key = "sk-test"
         from src.worker.pipeline import run_analysis_pipeline
@@ -292,7 +293,6 @@ async def test_scenario_b_new_sha_pr_event_creates_analysis_and_calls_gate(
         patch("src.worker.pipeline._run_static_analysis",
               new_callable=AsyncMock, return_value=[]),
     ):
-        mock_settings.github_token = "ghp_test"
         mock_settings.telegram_bot_token = "123:ABC"
         mock_settings.telegram_chat_id = "-100test"
         mock_settings.anthropic_api_key = "sk-test"
@@ -363,7 +363,6 @@ async def test_scenario_c_same_sha_same_pr_number_skips_gate(
         patch("src.worker.pipeline._run_static_analysis",
               new_callable=AsyncMock, return_value=[]),
     ):
-        mock_settings.github_token = "ghp_test"
         mock_settings.telegram_bot_token = "123:ABC"
         mock_settings.telegram_chat_id = "-100test"
         mock_settings.anthropic_api_key = "sk-test"

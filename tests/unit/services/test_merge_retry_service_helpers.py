@@ -38,6 +38,7 @@ from src.database import Base
 from src.models.analysis import Analysis
 from src.models.merge_retry import MergeRetryQueue
 from src.models.repository import Repository
+from src.models.user import User
 from src.services.merge_retry_service import (
     _create_failure_issue_safe,
     _get_ci_status_safe,
@@ -101,56 +102,22 @@ def _make_cfg(notify_chat_id=None, auto_merge_issue_on_failure=False) -> MagicMo
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def test_resolve_token_returns_user_token_when_present(db_session):
-    """repo 의 owner.plaintext_token 가 있으면 그 토큰을 사용."""
-    user_mock = MagicMock()
-    user_mock.plaintext_token = "ghp_user_token"
-
-    repo = Repository(full_name="owner/repo", user_id=42)
-    db_session.add(repo)
+@pytest.mark.parametrize(("token", "expected"), [("ghp_user_token", "ghp_user_token"), ("", None), (None, None)])
+def test_resolve_token_is_the_owners_or_none(db_session, monkeypatch, token, expected):
+    """소유자의 토큰만 쓴다 — 서버의 GITHUB_TOKEN 이 있어도 대신하지 않는다. / Only the owner's token is used."""
+    monkeypatch.setenv("GITHUB_TOKEN", "server-wide")
+    owner = User(github_id="7", github_login="o", email="o@x.test", display_name="o", github_access_token=token)
+    db_session.add(Repository(full_name="owner/repo", owner=owner))
     db_session.commit()
-
-    with patch("src.services.merge_retry_service.user_repo.find_by_id", return_value=user_mock):
-        token = _resolve_github_token(db_session, "owner/repo")
-
-    assert token == "ghp_user_token"
+    assert _resolve_github_token(db_session, "owner/repo") == expected
 
 
-def test_resolve_token_falls_back_to_settings_when_user_id_none(db_session):
-    """repo.user_id 가 None 이면 settings.github_token 사용."""
-    repo = Repository(full_name="owner/repo", user_id=None)
-    db_session.add(repo)
+def test_resolve_token_is_none_without_an_owner_or_a_repo(db_session):
+    """소유자나 저장소가 없으면 None. / None without an owner or a repo."""
+    db_session.add(Repository(full_name="owner/repo", user_id=None))
     db_session.commit()
-
-    with patch("src.services.merge_retry_service.settings") as mock_settings:
-        mock_settings.github_token = "ghp_settings_token"
-        token = _resolve_github_token(db_session, "owner/repo")
-    assert token == "ghp_settings_token"
-
-
-def test_resolve_token_falls_back_when_user_token_empty(db_session):
-    """user.plaintext_token 가 빈 문자열이면 settings 로 fallback."""
-    user_mock = MagicMock()
-    user_mock.plaintext_token = ""  # 만료/미설정
-
-    repo = Repository(full_name="owner/repo", user_id=42)
-    db_session.add(repo)
-    db_session.commit()
-
-    with patch("src.services.merge_retry_service.user_repo.find_by_id", return_value=user_mock), \
-         patch("src.services.merge_retry_service.settings") as mock_settings:
-        mock_settings.github_token = "ghp_settings_token"
-        token = _resolve_github_token(db_session, "owner/repo")
-
-    assert token == "ghp_settings_token"
-
-
-def test_resolve_token_returns_none_when_repo_missing_and_no_settings(db_session):
-    """repo 미존재 + settings.github_token 빈 문자열 → None."""
-    with patch("src.services.merge_retry_service.settings") as mock_settings:
-        mock_settings.github_token = ""
-        token = _resolve_github_token(db_session, "ghost/repo")
-    assert token is None
+    assert _resolve_github_token(db_session, "owner/repo") is None
+    assert _resolve_github_token(db_session, "ghost/repo") is None
 
 
 # ──────────────────────────────────────────────────────────────────────────

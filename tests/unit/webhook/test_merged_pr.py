@@ -50,7 +50,7 @@ def patch_settings(monkeypatch):
     """모든 테스트에서 환경변수와 settings mock을 자동 적용한다."""
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
-    monkeypatch.setenv("GITHUB_TOKEN", "ghp_test")
+    monkeypatch.setattr("src.webhook.providers.github._owner_token", lambda _repo: "ghp_owner")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:ABC")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100123")
 
@@ -145,7 +145,6 @@ def _post_merged(payload: bytes):
          patch("src.webhook.providers.github.close_issue", new_callable=AsyncMock) as mock_close:
         mhs.github_webhook_secret = SECRET
         ms.github_webhook_secret = SECRET
-        ms.github_token = "ghp_test"
         resp = client.post(
             "/webhooks/github", content=payload,
             headers={"X-Hub-Signature-256": _sign(payload), "X-GitHub-Event": "pull_request"},
