@@ -13,6 +13,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.auth.session import CurrentUser, require_login
 from src.config import settings
 from src.database import Base
 from src.main import app
@@ -55,6 +56,7 @@ def test_the_list_reaches_every_kind_of_api_route():
     paths = {path for _, path in _operations()}
     assert {"/api/repos/{repo_name}", "/api/repos/{repo_name}/stats", "/api/internal/cron/weekly", "/api/hook/result",
             "/api/admin/operations", "/api/issues/register", "/api/webhook/telegram"} <= paths
+    assert {"/admin/rls-audit", "/api/admin/rls-audit"} <= set(_admin_pages())
     assert set(_INPUT) <= set(_operations()), "사라진 라우트의 입력이 남았다"
 
 
@@ -73,3 +75,18 @@ def test_the_right_key_is_not_refused(client, path, monkeypatch):
     monkeypatch.setattr("src.api.internal_cron.run_weekly_reports", done)
     method = "POST" if "cron" in path else "GET"
     assert _ask(client, method, path, headers={"X-API-Key": _KEY}).status_code not in (401, 403)
+
+
+def _admin_pages() -> list[str]:
+    return sorted(path for path, item in app.openapi()["paths"].items()
+                  if re.match(r"(/api)?/admin/", path) and "get" in item)
+
+
+@pytest.mark.parametrize("path", _admin_pages())
+def test_a_signed_in_user_who_is_not_an_admin_is_refused(client, monkeypatch, path):
+    """로그인만으로 관리자 화면이 열리지 않는다 — `require_admin` 이 `require_login` 으로 약해지면 red 다."""
+    member = CurrentUser(id=2, github_login="member", email="member@example.com", display_name="M", plaintext_token="x")
+    monkeypatch.setattr("src.auth.session.require_login", lambda request: member)
+    monkeypatch.setitem(app.dependency_overrides, require_login, lambda: member)
+    monkeypatch.setattr(settings, "saas_admin_emails", "admin@example.com")
+    assert client.get(path).status_code == 403
