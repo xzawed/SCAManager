@@ -94,7 +94,7 @@ def test_every_release_download_in_the_dockerfile_is_watched():
     text = (_ROOT / "Dockerfile").read_text(encoding="utf-8")
     pins = watch.engine_pins(text)
     assert text.count("/releases/download/") == sum(p.source.startswith("github:") and p.name != "solc" for p in pins) > 0
-    assert {"rubocop", "solc", "node"} <= {p.name for p in pins}
+    assert {"rubocop", "solc", "node", "go"} <= {p.name for p in pins}
 
 
 def test_an_engine_behind_the_latest_is_reported_and_an_equal_one_is_not():
