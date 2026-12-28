@@ -25,12 +25,11 @@ op.execute("ALTER TABLE t FORCE ROW LEVEL SECURITY;")
 op.execute("""
 CREATE POLICY t_user_isolation ON t FOR ALL
 USING (repo_id IN (SELECT id FROM repositories
-  WHERE user_id IS NULL
-     OR user_id = NULLIF(current_setting('app.user_id', true), '')::integer));
+  WHERE user_id = NULLIF(current_setting('app.user_id', true), '')::integer));
 """)
 ```
 
-`user_id IS NULL` 절을 빼면 legacy 행이 조회에서 사라진다. FORCE 를 빼면 bijection 가드가 fail 한다. downgrade 는 `DROP POLICY IF EXISTS`.
+소유자 없는 저장소는 화면 · API · RLS 모두 숨긴다 — `user_id IS NULL` 을 허용하지 않는다. FORCE 를 빼면 bijection 가드가 fail 한다. downgrade 는 `DROP POLICY IF EXISTS`.
 
 ## 저장소 계층
 
