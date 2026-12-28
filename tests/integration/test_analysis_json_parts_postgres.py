@@ -10,14 +10,14 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import event, select
 from sqlalchemy.exc import DataError
-from sqlalchemy.orm import Session
 
-from src.database import Base
+from src.database import Base, FailoverSessionFactory, _set_rls_user_id_per_query
 from src.models.analysis import Analysis
 from src.models.repository import Repository
 from src.services import dashboard_service
+from src.shared.rls_context import reset_rls_user_id, set_rls_user_id
 from src.ui.routes.detail import _load_repo_analyses
 
 _PG_URL = os.environ.get("DATABASE_URL_TEST_POSTGRES", "")
@@ -29,11 +29,16 @@ _ISSUE = {"message": "same", "category": "security", "severity": "HIGH", "langua
 
 @pytest.fixture(name="db", params=["a\x00b", "\ud83d"], ids=["nul", "lone-surrogate"])
 def _db(request):
-    engine = create_engine(_PG_URL)
+    """앱의 웹 엔진과 같은 세션 — 쿼리마다 RLS 사용자를 심는 리스너까지 건다(실패한 트랜잭션에서는 그것도 실패한다).
+    A session like the app's web engine, including the listener that sets the RLS user before every statement.
+    """
+    factory = FailoverSessionFactory(_PG_URL)
+    engine = factory._primary_engine  # pylint: disable=protected-access
+    event.listen(engine, "before_cursor_execute", _set_rls_user_id_per_query)
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    with Session(engine) as session:
+    with factory() as session:
         session.add(Repository(id=1, full_name="o/r"))
         session.flush()
         for n, summary in enumerate(("ok", request.param)):
@@ -61,3 +66,16 @@ def test_the_dashboard_aggregates_still_count_every_analysis(db):
 def test_the_repository_history_still_lists_every_analysis(db):
     """🔴 리포 이력도 같다 — 그 행의 출처(source)까지 그대로 보인다."""
     assert [row["source"] for row in _load_repo_analyses(db, 1)] == ["cli", "cli"]
+
+
+def test_the_rls_user_is_still_set_after_the_fallback(db):
+    """🔴 되돌린 뒤의 쿼리도 요청한 사용자로 돈다 — 통째로 읽는 길이 행 격리를 벗어나지 않는다."""
+    token = set_rls_user_id(7)
+    try:
+        assert len(_load_repo_analyses(db, 1)) == 2
+        # 드라이버에 바로 묻는다 — 리스너가 이 물음 앞에서 다시 심는 것을 피한다. / Ask the driver directly, bypassing the listener.
+        with db.connection().connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('app.user_id', true)")
+            assert cursor.fetchone() == ("7",)
+    finally:
+        reset_rls_user_id(token)

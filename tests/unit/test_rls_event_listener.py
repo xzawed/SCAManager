@@ -105,6 +105,26 @@ def test_listener_emits_empty_on_postgresql_no_user(mock_pg_conn, mock_cursor):
 
 
 # ---------------------------------------------------------------------------
+# savepoint 로 되돌리기 — 실패한 트랜잭션에서 돌 수 있는 유일한 문장이라 그 앞에 아무것도 끼우지 않는다
+# Rolling back to a savepoint: the only statement a failed transaction accepts, so nothing goes before it
+# ---------------------------------------------------------------------------
+def test_listener_adds_nothing_before_a_rollback_to_savepoint(mock_pg_conn, mock_cursor):
+    set_rls_user_id(42)
+    _set_rls_user_id_per_query(
+        mock_pg_conn, mock_cursor, "ROLLBACK TO SAVEPOINT sa_savepoint_1", {}, None, False
+    )
+    mock_cursor.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("statement", ["SAVEPOINT sa_savepoint_1", "RELEASE SAVEPOINT sa_savepoint_1",
+                                       "SELECT 'ROLLBACK TO SAVEPOINT x' FROM analyses"])
+def test_listener_still_sets_the_user_before_every_other_statement(mock_pg_conn, mock_cursor, statement):
+    set_rls_user_id(42)
+    _set_rls_user_id_per_query(mock_pg_conn, mock_cursor, statement, {}, None, False)
+    mock_cursor.execute.assert_called_once_with("SET LOCAL app.user_id = %s", ("42",))
+
+
+# ---------------------------------------------------------------------------
 # B.4 — get_rls_user_id() 가 예외 raise 해도 listener 는 graceful (query 차단 X)
 # B.4 — listener stays graceful when get_rls_user_id() raises (no query break)
 # ---------------------------------------------------------------------------

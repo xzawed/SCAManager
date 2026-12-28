@@ -6,6 +6,7 @@
 
 tests/integration/test_analysis_json_parts_postgres.py::test_the_dashboard_aggregates_still_count_every_analysis  # pg 잡
 tests/integration/test_analysis_json_parts_postgres.py::test_the_repository_history_still_lists_every_analysis  # pg 잡
+tests/integration/test_analysis_json_parts_postgres.py::test_the_rls_user_is_still_set_after_the_fallback  # pg 잡
 tests/integration/test_analysis_json_parts_postgres.py::test_the_stored_result_really_breaks_the_extraction  # pg 잡
 tests/integration/test_db_heartbeat_postgres.py::test_probe_holds_no_snapshot_between_statements  # pg 잡
 tests/integration/test_db_heartbeat_postgres.py::test_probe_takes_no_lock_on_application_tables  # pg 잡

@@ -276,6 +276,10 @@ def _set_rls_user_id_per_query(  # pylint: disable=too-many-arguments,too-many-p
     """
     if not is_postgresql(conn):
         return
+    # 🔴 실패한 트랜잭션은 이 문장만 받는다 — 앞에 SET LOCAL 을 끼우면 되돌리기까지 실패한다. 행을 읽지 않고, 다음
+    #    문장 앞에서 다시 심는다. / A failed transaction accepts only this statement; the next one sets the user again.
+    if statement.startswith("ROLLBACK TO SAVEPOINT"):
+        return
     try:
         user_id = get_rls_user_id()
     except Exception:  # pylint: disable=broad-exception-caught  # noqa: BLE001
