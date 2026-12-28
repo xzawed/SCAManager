@@ -202,13 +202,12 @@
     </div>
   </div>
 
-  {# 🔴 소유자 미등록 저장소 안내 — 조회는 되지만 설정 변경·삭제가 403 이다(#1062).
-     운영자가 403 을 만나기 전에 원인(웹훅 자동 생성)과 조치(/repos/add 재등록)를 알도록 표면화.
-     🔴 Unclaimed repos are readable but 403 on writes — surface the cause and the fix up front. #}
-  {% if unclaimed_count %}
+  {# 소유자 없는 저장소 — 관리자에게만 온다. 분석이 멈춰 있고, 등록하면 다시 분석한다.
+     Repos without an owner, sent to admins only: not analyzed until someone registers them. #}
+  {% if unclaimed %}
   <div class="ov-unclaimed-banner" role="status">
     <span class="ov-unclaimed-icon" aria-hidden="true">⚠️</span>
-    <span>{{ 'overview.unclaimed_banner' | i18n_args(locale | default('ko'), count=unclaimed_count) }}</span>
+    <span>{{ 'overview.unclaimed_banner' | i18n_args(locale | default('ko'), count=unclaimed | length, names=unclaimed[:5] | join(', ') ~ (' …' if unclaimed | length > 5 else '')) }}</span>
     <a href="/repos/add" class="btn btn--sm">{{ 'overview.unclaimed_cta' | i18n_args(locale | default('ko')) }}</a>
   </div>
   {% endif %}

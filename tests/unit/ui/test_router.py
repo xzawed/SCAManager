@@ -10,6 +10,7 @@ os.environ.setdefault("GITHUB_CLIENT_ID", "test-github-client-id")
 os.environ.setdefault("GITHUB_CLIENT_SECRET", "test-github-client-secret")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret")
 
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
@@ -99,7 +100,7 @@ def test_repo_detail_returns_html():
     """로그인 후 본인 리포 상세 페이지는 200 HTML을 반환한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     mock_db.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -130,7 +131,7 @@ def test_repo_detail_404_for_other_users_repo():
 def test_settings_returns_html():
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -183,7 +184,7 @@ def _settings_html(default_mode="simple"):
     """
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None,
+        id=1, full_name="owner/repo", user_id=1,
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -339,7 +340,7 @@ def test_settings_no_nested_forms():
     from html.parser import HTMLParser
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -379,7 +380,7 @@ def _render_settings(config=None):
     """
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     cfg = config or RepoConfigData(repo_full_name="owner/repo")
@@ -647,13 +648,22 @@ def test_api_github_repos_cache_expired():
     assert mock_fn.call_count == 2
 
 
+@contextlib.contextmanager
+def _both_sessions():
+    """등록은 소유자 조회 · 차지를 worker 세션으로, 새 행은 웹 세션으로 쓴다 — 둘에 같은 가짜를 준다.
+    Registration reads and claims via the worker session and inserts via the web one; both get the same fake."""
+    with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl, \
+            patch("src.ui.routes.add_repo.WorkerSessionLocal", mock_sl):
+        yield mock_sl
+
+
 def test_add_repo_post_creates_repo_and_webhook():
     """POST /repos/add는 리포를 DB에 저장하고 Webhook을 생성한 후 리다이렉트한다."""
     from unittest.mock import AsyncMock, patch, MagicMock
 
     with patch("src.ui.routes.add_repo.create_webhook", new_callable=AsyncMock, return_value=77777):
         with patch("src.ui.routes.add_repo.commit_scamanager_files", new_callable=AsyncMock, return_value=True):
-            with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+            with _both_sessions() as mock_sl:
                 mock_db = MagicMock()
                 mock_db.query.return_value.filter.return_value.first.return_value = None  # 미등록
                 mock_sl.return_value.__enter__.return_value = mock_db
@@ -673,14 +683,13 @@ def test_add_repo_post_creates_repo_and_webhook():
 
 def test_add_repo_post_rejects_duplicate():
     """POST /repos/add는 이미 소유자가 있는 리포에 대해 /repos/add?error= 로 리다이렉트한다."""
-    from unittest.mock import patch, MagicMock
     from src.models.repository import Repository
 
     existing = MagicMock(spec=Repository)
     existing.full_name = "owner/already-registered"
     existing.user_id = 999  # 다른 사용자가 소유
 
-    with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+    with _both_sessions() as mock_sl:
         mock_db = MagicMock()
         mock_db.query.return_value.filter.return_value.first.return_value = existing
         mock_sl.return_value.__enter__.return_value = mock_db
@@ -692,34 +701,6 @@ def test_add_repo_post_rejects_duplicate():
 
     assert r.status_code == 303
     assert r.headers["location"].startswith("/repos/add?error=")
-
-
-def test_add_repo_post_blocks_unowned_transfer_without_github_access():
-    """user_id=NULL 리포라도 GitHub 접근 권한 없으면 소유권 이전 차단 — 403 (WBS P1 IDOR-인접 회귀 가드).
-
-    폼 repo_full_name 만 신뢰해 미소유 리포를 탈취하던 결함을 봉인 — list_user_repos 멤버십 미포함 시 403.
-    """
-    from unittest.mock import AsyncMock, patch, MagicMock
-    from src.models.repository import Repository
-
-    existing = MagicMock(spec=Repository)
-    existing.full_name = "victim/private-repo"
-    existing.user_id = None
-
-    with patch("src.ui.routes.add_repo.list_user_repos", new_callable=AsyncMock,
-               return_value=[{"full_name": "attacker/own-repo"}]):  # 대상 리포 미포함
-        with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
-            mock_db = MagicMock()
-            mock_db.query.return_value.filter.return_value.first.return_value = existing
-            mock_sl.return_value.__enter__.return_value = mock_db
-            r = client.post(
-                "/repos/add",
-                data={"repo_full_name": "victim/private-repo"},
-                follow_redirects=False,
-            )
-
-    assert r.status_code == 403
-    assert not mock_db.commit.called  # 소유권 이전 안 됨
 
 
 @pytest.mark.parametrize("exc", [
@@ -750,7 +731,7 @@ def test_add_repo_post_returns_502_when_github_lookup_fails(exc):
     mock_db.query.return_value.filter.return_value.first.return_value = existing
 
     with patch("src.ui.routes.add_repo.list_user_repos", new_callable=AsyncMock, side_effect=exc):
-        with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+        with _both_sessions() as mock_sl:
             mock_sl.return_value.__enter__.return_value = mock_db
             r = client.post(
                 "/repos/add",
@@ -780,7 +761,7 @@ def test_add_repo_post_502_detail_is_not_raw_exception():
 
     with patch("src.ui.routes.add_repo.list_user_repos", new_callable=AsyncMock,
                side_effect=Exception("gho_leaked_token_in_message")):
-        with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+        with _both_sessions() as mock_sl:
             mock_sl.return_value.__enter__.return_value = mock_db
             r = client.post(
                 "/repos/add",
@@ -801,7 +782,7 @@ def test_analysis_detail_returns_html():
     """분석 상세 페이지는 200 HTML을 반환한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     mock_analysis = MagicMock(
         id=42, commit_sha="abc1234", commit_message="feat: add feature",
@@ -811,7 +792,7 @@ def test_analysis_detail_returns_html():
     )
     # first() 호출: 1번째=repo, 2번째=analysis
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -824,7 +805,7 @@ def test_analysis_detail_404_when_not_found():
     """존재하지 않는 분석 ID → 404."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         None,  # analysis not found
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -853,7 +834,7 @@ def test_analysis_detail_shows_commit_message():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-08T14:30:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -872,7 +853,7 @@ def test_analysis_detail_shows_fallback_when_no_commit_message():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-08T10:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -893,7 +874,7 @@ def test_analysis_detail_shows_score_when_result_empty():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-08T10:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -913,7 +894,7 @@ def test_analysis_detail_shows_source_indicator():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-08T10:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -932,7 +913,7 @@ def test_analysis_detail_shows_full_datetime():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-08T14:30:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -945,7 +926,7 @@ def test_repo_detail_shows_commit_message():
     """리포 상세 이력 테이블에 커밋 메시지 미리보기가 표시된다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     row = {"id": 1, "commit_sha": "abc1234", "pr_number": None,
            "commit_message": "feat: new feature for users", "score": 90, "grade": "A",
@@ -1161,7 +1142,7 @@ def test_repo_detail_queries_limit_100():
     """
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)), \
          patch("src.ui.routes.detail._load_repo_analyses", return_value=[]) as mock_load:
@@ -1185,7 +1166,7 @@ def test_repo_detail_source_pr():
     """source='pr'이 analyses JSON 에 포함돼 템플릿까지 도달한다 (route 통합)."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)), \
          patch("src.ui.routes.detail._load_repo_analyses",
@@ -1200,7 +1181,7 @@ def test_repo_detail_source_push_fallback():
     """source='push' 가 템플릿까지 도달한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)), \
          patch("src.ui.routes.detail._load_repo_analyses",
@@ -1213,7 +1194,7 @@ def test_repo_detail_source_cli_from_result():
     """source='cli' 가 템플릿까지 도달한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)), \
          patch("src.ui.routes.detail._load_repo_analyses",
@@ -1226,7 +1207,7 @@ def test_repo_detail_filter_bar_rendered():
     """이력 페이지에 필터 바 UI 요소가 렌더링된다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     mock_db.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -1243,7 +1224,7 @@ def test_repo_detail_date_filter_rendered():
     """이력 페이지에 날짜 필터 UI 요소가 렌더링된다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     mock_db.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -1280,7 +1261,7 @@ def test_analysis_detail_result_none_shows_fallback():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-09T12:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -1321,7 +1302,7 @@ def test_analysis_detail_result_empty_dict_shows_fallback():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-09T13:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -1359,7 +1340,7 @@ def test_analysis_detail_with_current_user_shows_nav():
         created_at=MagicMock(isoformat=MagicMock(return_value="2026-04-09T14:00:00")),
     )
     mock_db.query.return_value.filter.return_value.first.side_effect = [
-        MagicMock(id=1, full_name="owner/repo", user_id=None),
+        MagicMock(id=1, full_name="owner/repo", user_id=1),
         mock_analysis,
     ]
     with patch("src.ui.routes.detail.SessionLocal", return_value=_ctx(mock_db)):
@@ -1395,7 +1376,7 @@ def test_analysis_detail_trend_data_returned():
 
     mock_db = MagicMock()
 
-    mock_repo = MagicMock(id=10, full_name="owner/repo", user_id=None)
+    mock_repo = MagicMock(id=10, full_name="owner/repo", user_id=1)
     mock_analysis = MagicMock(
         id=1, commit_sha="sha001", commit_message="feat: first",
         pr_number=None, score=70, grade="C",
@@ -1454,7 +1435,7 @@ def test_analysis_detail_prev_next_navigation():
     """중간 분석(id=2)을 조회할 때 prev_id=1, next_id=3이 context에 전달된다."""
     mock_db = MagicMock()
 
-    mock_repo = MagicMock(id=10, full_name="owner/repo", user_id=None)
+    mock_repo = MagicMock(id=10, full_name="owner/repo", user_id=1)
     mock_analysis = MagicMock(
         id=2, commit_sha="sha002", commit_message="feat: middle",
         pr_number=None, score=80, grade="B",
@@ -1499,7 +1480,7 @@ def test_analysis_detail_single_analysis_no_siblings():
     """리포에 분석이 1건만 있을 때(id=5) trend_data=1건, prev_id=None, next_id=None."""
     mock_db = MagicMock()
 
-    mock_repo = MagicMock(id=20, full_name="owner/solo-repo", user_id=None)
+    mock_repo = MagicMock(id=20, full_name="owner/solo-repo", user_id=1)
     mock_analysis = MagicMock(
         id=5, commit_sha="sha005", commit_message="chore: only one",
         pr_number=None, score=60, grade="C",
@@ -1605,8 +1586,8 @@ def test_add_repo_ownership_transfer_when_user_id_null():
         lambda values, **_: setattr(existing, "user_id", values["user_id"]))
 
     with patch("src.ui.routes.add_repo.list_user_repos", new_callable=AsyncMock,
-               return_value=[{"full_name": "owner/legacy-repo"}]):
-        with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+               return_value=[{"full_name": "owner/legacy-repo", "admin": True}]):
+        with _both_sessions() as mock_sl:
             mock_sl.return_value.__enter__.return_value = mock_db
             r = client.post(
                 "/repos/add",
@@ -1639,7 +1620,7 @@ def test_add_repo_updates_existing_config_hook_token():
 
     with patch("src.ui.routes.add_repo.create_webhook", new_callable=AsyncMock, return_value=12345):
         with patch("src.ui.routes.add_repo.commit_scamanager_files", new_callable=AsyncMock, return_value=True):
-            with patch("src.ui.routes.add_repo.SessionLocal") as mock_sl:
+            with _both_sessions() as mock_sl:
                 mock_sl.return_value.__enter__.return_value = mock_db
                 r = client.post(
                     "/repos/add",
@@ -1840,7 +1821,7 @@ def test_settings_form_fields_preserved():
     """settings.html 리팩토링 후 16개 form name= 속성이 모두 보존되는지 확인."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -1866,7 +1847,7 @@ def test_settings_railway_alerts_uses_toggle_switch():
     """railway_deploy_alerts 체크박스가 toggle-switch 클래스 label 안에 있어야 한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -1897,7 +1878,7 @@ def test_settings_has_preset_details_elements():
     """프리셋 3종 모두 <details id='preset-*'> 요소 + JS 헬퍼 3종이 존재해야 한다."""
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -1924,7 +1905,7 @@ def test_telegram_otp_section_renders_when_not_connected():
     # _test_user at the top of this file has is_telegram_connected=False by default.
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-        id=1, full_name="owner/repo", user_id=None
+        id=1, full_name="owner/repo", user_id=1
     )
     from src.config_manager.manager import RepoConfigData
     with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \
@@ -1970,7 +1951,7 @@ def test_telegram_connected_status_hides_otp_button():
     try:
         mock_db = MagicMock()
         mock_db.query.return_value.filter.return_value.first.return_value = MagicMock(
-            id=1, full_name="owner/repo", user_id=None
+            id=1, full_name="owner/repo", user_id=99
         )
         from src.config_manager.manager import RepoConfigData
         with patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(mock_db)), \

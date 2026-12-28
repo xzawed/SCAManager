@@ -37,7 +37,6 @@ def _sessions():
                     display_name="O"))
         db.add(Repository(id=1, full_name="o/owned", user_id=OWNER_ID))
         db.add(Repository(id=2, full_name="o/other", user_id=OWNER_ID))
-        db.add(Repository(id=3, full_name="o/ownerless", user_id=None))
         db.commit()
     yield maker
     engine.dispose()
@@ -100,14 +99,6 @@ def test_only_this_repos_reviews_of_this_month_count(sessions):
     html = _page(sessions, "owned")
     assert "$0.0800" in html
     assert "8,000" in html
-
-
-def test_an_ownerless_repo_still_shows_its_cost(sessions):
-    """소유자 없는 리포(모든 사용자가 본다)도 같은 원천으로 센다."""
-    with sessions() as db:
-        _call(db, 0.06, 6_000, repo_id=3)
-        db.commit()
-    assert "$0.0600" in _page(sessions, "ownerless")
 
 
 _UNKNOWN = "claude-sonnet-99"

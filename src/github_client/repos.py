@@ -81,6 +81,7 @@ async def list_user_repos(token: str) -> list[dict]:
                 "full_name": r["full_name"],
                 "private": r["private"],
                 "description": r.get("description") or "",
+                "admin": (r.get("permissions") or {}).get("admin") is True,
             }
             for r in page
         )

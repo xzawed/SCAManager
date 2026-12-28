@@ -1965,8 +1965,7 @@ _FOCUS_PATHS = ["/dashboard", "/repos/owner/testrepo",
                 "/repos/owner/testrepo/settings", "/repos/owner/testrepo/insights",
                 "/repos/add", "/",
                 "/dashboard?mode=repos", "/dashboard?mode=security",
-                "/repos/owner%2Fgatedrepo/settings",
-                "/repos/owner%2Funclaimedrepo/settings"]
+                "/repos/owner%2Fgatedrepo/settings"]
 
 
 def _walk_tab_stops(page, path: str, failures: list[str]) -> list[dict]:
@@ -1993,7 +1992,7 @@ def _walk_tab_stops(page, path: str, failures: list[str]) -> list[dict]:
 
 @pytest.mark.parametrize("viewport", sorted(_FOCUS_VIEWPORTS))
 def test_every_tab_stop_shows_an_indicator_that_meets_3to1(
-        seeded_page, base_url, seeded_analysis, gated_settings_repo, unclaimed_repo, viewport):
+        seeded_page, base_url, seeded_analysis, gated_settings_repo, viewport):
     """🔴 Tab 으로 닿는 곳마다 «표시가 있어야» 하고 그 표시는 3:1 이상이어야 한다 — 그리고
     누를 수 있어 보이는 것은 전부 Tab 으로 닿아야 한다.
 
@@ -2004,10 +2003,6 @@ def test_every_tab_stop_shows_an_indicator_that_meets_3to1(
 
     🔴 이 스윕이 포커스 표시의 **유일한 실효 관측자**다. 단위 가드
     (`tests/unit/ui/test_focus_indicator.py`)는 «파일에 대체 표시가 있는가» 를 본다.
-
-    🔴 두 픽스처(`gated_settings_repo`·`unclaimed_repo`)를 여기서 요청하므로 시드가 이 파일
-    앞쪽으로 당겨진다 — 뒤의 below-the-fold 스윕이 `/dashboard` 에서 `active_repos.total` 을 더
-    큰 값으로 본다(건수를 단언하지 않아 통과는 유지된다. Grok `01a09491`).
 
     Walk each screen with real Tab presses: every stop needs a 3:1 indicator, and everything that
     looks pressable must be a stop. Runs per viewport; themes are swapped in-page per stop.
@@ -2451,13 +2446,13 @@ _TARGET_AUDIT_JS = _TARGET_AUDIT_JS.replace("__CTRL__", _TARGET_CTRL_SEL)
 #    `?mode=insight` 가 없어서, 프로브가 거기서 잡은 15~20px 링크를 가드가 못 봤다
 #    (Grok `01a0899b`). 화면이 아니라 «상태» 를 적는다.
 #    🔴 «화면» 만이 아니라 «설정 상태» 도 목록이다. 같은 설정 URL 이라도 게이트가 닫힌
-#    리포와 열린 리포는 컨트롤 수가 다르고(실측 35 vs 38), 미청구 리포는 저장 버튼이 없다.
+#    리포와 열린 리포는 컨트롤 수가 다르다(실측 35 vs 38).
 #    `/` 와 `/dashboard`(overview)는 아예 목록 밖이라 24px 축을 한 번도 받지 않았다.
 _TARGET_PATHS = ["/admin/tenants", "/admin/rls-audit", "/admin/operations",
                  "/repos/owner%2Ftestrepo/insights", "/repos/owner%2Ftestrepo/settings",
                  "/dashboard?mode=insight", "/dashboard?mode=security", "/dashboard?mode=repos",
                  "/", "/dashboard",
-                 "/repos/owner%2Fgatedrepo/settings", "/repos/owner%2Funclaimedrepo/settings"]
+                 "/repos/owner%2Fgatedrepo/settings"]
 
 
 def _assert_advanced_controls_were_measured(page, audit) -> None:
@@ -2500,7 +2495,7 @@ def _assert_advanced_controls_were_measured(page, audit) -> None:
 
 @pytest.mark.parametrize("path", _TARGET_PATHS)
 def test_every_control_meets_the_24px_target_on_mobile(
-        admin_page, base_url, gated_settings_repo, unclaimed_repo, path):
+        admin_page, base_url, gated_settings_repo, path):
     """🔴 375px 에서 컨트롤이 24×24 미만이면 손가락으로 정확히 누를 수 없다 (SC 2.5.8 AA).
 
     실측(수정 전): `.admin-link`·`.admin-ops-link` 22px · `.ri-back-link` 21px ·
@@ -2508,12 +2503,6 @@ def test_every_control_meets_the_24px_target_on_mobile(
 
     🔴 예외는 «세어» 남긴다. 문장 안 링크와 range 입력은 규범상 제외지만, 그 수가 0이 되면
     판정이 조용히 넓어진 것이므로 그것도 알아야 한다.
-
-    🔴 두 픽스처는 세션 스코프라 **첫 파라미터(`/admin/tenants`)에서 시드된다** — 종전에는
-    이 파일 뒤쪽에서야 만들어지던 리포가 이제 여기서 생겨, 그 사이의 AA 스윕
-    (`/dashboard`·`?mode=repos`·overview)이 리포 카드 한 장과 `active_repos.total` 2→3 을
-    더 본다. 건수를 단언하는 시험이 없어 통과는 유지되지만 «부작용 없음» 은 사실이 아니다
-    (Grok `01a0945f` 가 내 주장을 REFUTED).
 
     Controls below 24x24 cannot be hit reliably; exemptions are counted, not hidden.
     """
@@ -3181,19 +3170,11 @@ def test_token_text_meets_aa_for_overview_with_merge_history(
                       for b in bad[:10]))
 
 
-# ── E-7. «소유자 미등록» 저장소 — 설정 화면의 팔 넷 + `/` 의 경고 배너 ────────
+# ── E-7. 설정 화면의 안내 글자(`--text-desc`) + 관리자 첫 화면의 «소유자 없음» 배너 ────────
 #
-# `repo_is_claimed = repo.user_id is not None`(`settings.py:243`) 한 플래그가 설정 화면의
-# 팔 셋을 동시에 뒤집는다: 자격증명 가림(`renderable_secrets`) · 안내 힌트(`:1024`) ·
-# 저장 버튼 숨김(`:1204` 거짓 팔). 네 번째는 `railway_webhook_unclaimed`(`:1327-1335`) 로,
-# **토큰이 설정돼 있을 때만** 열린다. e2e 의 두 리포는 전부 청구돼 있어 이 상태는 한 번도
-# 렌더된 적이 없었다.
-#
-# 🔴 이 시드는 `/` 에 «미청구» 배너(`overview.html:210-215`)도 띄운다. 그 배너 글자는
-#    `--text-1` 이고 바탕은 `color-mix(in srgb, var(--warning) 12%, transparent)` 다 —
-#    **이 스윕의 토큰 목록에도, 다른 어떤 가드의 바탕 목록에도 없던 조합**이다.
-#    그래서 아래 두 번째 시험이 배너 «안» 만 `--text-1` 로 잰다(감사 JS 는 같은 것을 쓰고
-#    토큰 이름과 순회 범위만 바꾼다 — `_ACCENT_TEXT_AUDIT_JS` 와 같은 관용구).
+# 배너 글자는 `--text-1` 이고 바탕은 `color-mix(in srgb, var(--warning) 12%, transparent)` 다 — 이 스윕의
+# 토큰 목록에도, 다른 가드의 바탕 목록에도 없는 조합이라 배너 «안» 만 `--text-1` 로 잰다.
+# The settings hint text (`--text-desc`) and the admins' ownerless banner (`--text-1` on a warning wash).
 
 _TOKEN_LIST_LINE = "for (const name of ['--text-2','--text-3'])"
 _TOKEN_VALUE_LINE = "    const c = parse(bodyCs.getPropertyValue(name));"
@@ -3232,114 +3213,29 @@ _BANNER_TEXT1_AUDIT_JS = _derive_audit(
     (_SCAN_LINE, "document.querySelectorAll('.ov-unclaimed-banner, .ov-unclaimed-banner *')"))
 
 
-def _assert_unclaimed_settings_was_rendered(page, expected_hints: dict) -> None:
-    """🔴 측정이 «끝난 뒤» 미청구 팔 넷이 실제로 그려졌는지 되짚는다.
-
-    red 로 만드는 뮤테이션: 시드에서 `user_id` 를 채우면 넷이 한꺼번에 닫히고,
-    토큰만 비우면 railway 팔이 «미설정» 문구로 바뀐다(둘 다 red).
-    """
-    res = page.evaluate("""() => {
-        const eff = n => { let a = 1;
-            for (let x = n; x; x = x.parentElement) {
-                const o = parseFloat(getComputedStyle(x).opacity);
-                if (!isNaN(o)) a *= o; }
-            return a; };
-        const probe = document.createElement('span');
-        document.body.appendChild(probe);
-        const val = n => { probe.style.color = 'var(' + n + ')';
-                           return getComputedStyle(probe).color; };
-        // 설정 화면의 안내 글자는 `--text-desc`(color-mix) 다 — `--text-2/3` 이 아니다.
-        const tokens = [val('--text-desc')];
-        probe.remove();
-        const hint = document.querySelector('.field-hint[role="status"]');
-        return {
-            renderedUnclaimed: document.querySelectorAll('input[name="rendered_unclaimed"]').length,
-            hintText: hint ? hint.textContent.trim() : null,
-            hintColor: hint ? getComputedStyle(hint).color : null,
-            hintOpacity: hint ? +eff(hint).toFixed(3) : null,
-            tokens: tokens,
-            saveBtn: document.querySelectorAll('#saveBtn').length,
-            railwayUrlInput: document.querySelectorAll('#railway-webhook-url').length,
-            // 🔴 «설정돼 있는데 가려진다» 를 확인한다 — 시드는 `notify_chat_id` 를 채웠다.
-            filledSecrets: Array.from(document.querySelectorAll('input[name^="notify_"]'))
-                .filter(e => e.value).map(e => e.name),
-            hints: Array.from(document.querySelectorAll('.field-hint'))
-                .map(e => e.textContent.trim()),
-        };
-    }""")
-    assert res["renderedUnclaimed"] == 1, (
-        f"`rendered_unclaimed` 히든 입력이 {res['renderedUnclaimed']}개 — "
-        "미청구 팔이 안 열렸다(리포가 청구된 상태다). 재지 못한 것이지 통과가 아니다")
-    assert res["hintText"], "`.field-hint[role=status]` 안내가 없다 — 미청구 팔이 닫힌 채다"
-    assert res["saveBtn"] == 0, (
-        "저장 버튼이 있다 — 미청구 저장소의 POST 는 403 이라 버튼이 없어야 한다"
-        "(`settings.html:1204` 거짓 팔)")
-    assert res["railwayUrlInput"] == 0, (
-        "미청구 저장소에 railway webhook URL 이 노출됐다 — 세션 없는 엔드포인트의 "
-        "인증 수단이 평문으로 나가면 안 된다")
-    assert not res["filledSecrets"], (
-        f"미청구인데 자격증명 값이 렌더됐다: {res['filledSecrets']} — "
-        "`renderable_secrets(..., claimed=False)` 가 가려야 한다")
-    # 🔴 부분문자열이 아니라 **정본 문자열 자체**와 대조한다(카탈로그에서 읽어 온다).
-    assert expected_hints["unclaimed"] in res["hints"], (
-        "railway «청구 필요» 안내가 화면에 없다 — 토큰이 없어 «미설정» 팔로 갔을 수 있다")
-    assert expected_hints["pending"] not in res["hints"], (
-        "railway «미설정(pending)» 안내가 떴다 — 토큰이 설정돼 있으므로 거짓 안내다")
-    assert res["hintColor"] in res["tokens"], (
-        f"안내 글자가 {res['hintColor']} — `--text-desc` {res['tokens']} 가 아니라서 "
-        "이 스윕이 세지 않는다. 열어도 «안 재고» 초록이 된다")
-    assert res["hintOpacity"] is not None and res["hintOpacity"] >= 0.99, (
-        f"안내 글자의 유효 opacity 가 {res['hintOpacity']} — 감사가 건너뛴다")
-
-
 @pytest.mark.parametrize("theme", ["dark", "light", "pastel", "catppuccin"])
-def test_token_text_meets_aa_for_an_unclaimed_repo_settings(
-        seeded_page, base_url, unclaimed_repo, theme):
-    """🔴 «소유자 미등록» 설정 화면의 글자가 AA 를 넘는가."""
-    from urllib.parse import quote  # noqa: PLC0415
-
-    from src.i18n.loader import get_text  # noqa: PLC0415
-
+def test_settings_hint_text_meets_aa(seeded_page, base_url, theme):
+    """🔴 설정 화면의 안내 · 설명 글자(`--text-desc`)가 AA 를 넘는가 — 이 축은 여기서만 잰다."""
     seeded_page.set_viewport_size(_WIDE_VIEWPORT)
-    seeded_page.goto(f"{base_url}/repos/{quote(unclaimed_repo, safe='')}/settings")
+    seeded_page.goto(f"{base_url}/repos/owner%2Ftestrepo/settings")
     assert "localhost" in seeded_page.url, (
         f"{seeded_page.url[:60]} 로 나갔다 — 남의 페이지를 잰다")
     apply_theme(seeded_page, theme)
-    # 🔴 설정은 «간단 모드» 가 기본이라 고급 카드가 접혀 있다 — railway 블록이 그 안이다.
+    # 🔴 설정은 «간단 모드» 가 기본이라 고급 카드가 접혀 있다.
     seeded_page.evaluate("() => { document.body.setAttribute('data-settings-mode', 'advanced');"
                          " document.querySelectorAll('details').forEach(d => d.open = true); }")
     seeded_page.add_style_tag(content="*,*::before,*::after{transition:none !important}")
     seeded_page.wait_for_timeout(350)
     _reveal_all(seeded_page)
 
-    total, bad, desc_seen = 0, [], 0
-    for js, names in ((_ALL_TEXT_AUDIT_JS, ("--text-2", "--text-3")),
-                      (_ACCENT_TEXT_AUDIT_JS, ("--accent-text",)),
-                      (_DESC_TEXT_AUDIT_JS, ("--text-desc",))):
-        res = seeded_page.evaluate(js)
-        assert not res.get("error"), res.get("error")
-        seen = sum(res["seen"][n] for n in names)
-        if names == ("--text-desc",):
-            desc_seen = seen
-        total += seen
-        bad += res["bad"]
-
-    # 🔴 `--text-desc` 는 이번에 «처음» 재는 축이다 — 0건이면 파생이 깨진 것이지 통과가 아니다.
-    assert desc_seen > 0, (
+    res = seeded_page.evaluate(_DESC_TEXT_AUDIT_JS)
+    assert not res.get("error"), res.get("error")
+    seen, bad = res["seen"]["--text-desc"], res["bad"]
+    assert seen > 0, (
         f"[{theme}] `--text-desc` 글자를 하나도 찾지 못했다 — 설정 화면의 안내·설명 글자가 "
         "전부 그 토큰인데 0건이면 계기가 고장난 것이다(파생 감사의 토큰 해석 확인)")
-
-    # 화면이 쓰는 로케일 그대로 정본 문자열을 뽑는다 — 'en' 을 손으로 적지 않는다.
-    locale = seeded_page.evaluate("() => document.documentElement.lang") or "ko"
-    _assert_unclaimed_settings_was_rendered(seeded_page, {
-        "unclaimed": get_text("settings_page.inbound.railway_webhook_unclaimed", locale),
-        "pending": get_text("settings_page.inbound.railway_webhook_pending", locale),
-    })
-    assert total > 0, (
-        f"[{theme}] 미청구 설정 화면에서 토큰 글자를 하나도 찾지 못했다 — "
-        "재지 못한 것이지 통과한 것이 아니다")
     assert not bad, (
-        f"[{theme}] 미청구 설정 화면 글자 {len(bad)}건이 AA 미달 (관측 {total}건):\n  "
+        f"[{theme}] 설정 화면 안내 글자 {len(bad)}건이 AA 미달 (관측 {seen}건):\n  "
         + "\n  ".join(f"{b['ratio']} < {b['need']} cls={b['cls']!r} {b['text']!r}"
                       for b in bad[:10]))
 
@@ -3353,6 +3249,8 @@ def test_the_unclaimed_banner_text_meets_aa_on_its_warning_wash(
     `color-mix(in srgb, var(--warning) 12%, transparent)` 로 깔고(`overview.html:55`)
     그 위에 `--text-1` 을 얹는다 — 앞선 두 스윕은 `--text-2`·`--text-3`·`--accent-text`
     만 세므로 이 글자는 열려 있어도 관측 밖이었다.
+
+    그 저장소는 배너의 이름으로만 나오고 카드는 없다.
 
     red 로 만드는 뮤테이션: 배너 바탕을 `var(--warning)` 100% 로 바꾸면
     (진한 주황 위 밝은 글자) 네 테마 중 여럿이 미달로 잡힌다.
@@ -3369,8 +3267,11 @@ def test_the_unclaimed_banner_text_meets_aa_on_its_warning_wash(
     banners = seeded_page.evaluate(
         "() => document.querySelectorAll('.ov-unclaimed-banner').length")
     assert banners == 1, (
-        f"미청구 배너가 {banners}개 — 시드가 열지 못했다(`unclaimed_count` 가 0이다). "
+        f"소유자 없음 배너가 {banners}개 — 시드가 열지 못했거나 관리자로 보지 않는다. "
         "재지 못한 것이지 통과한 것이 아니다")
+
+    assert unclaimed_repo in seeded_page.locator(".ov-unclaimed-banner").inner_text()
+    assert seeded_page.locator(f'a.repo-card[href="/repos/{unclaimed_repo}"]').count() == 0
 
     res = seeded_page.evaluate(_BANNER_TEXT1_AUDIT_JS)
     assert not res.get("error"), res.get("error")
@@ -4539,7 +4440,6 @@ _SETTINGS_FLAG_KEY = {
     "hook_ok": "settings_page.inbound.hook_ok",
     "hook_fail": "settings_page.inbound.hook_fail",
 }
-_STALE_FORM_KEY = "errors.stale_unclaimed_form"
 
 _HOOK_ALERT_JS = r"""() => [...document.querySelectorAll('.hook-alert')]
     .filter(el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}))
@@ -4631,21 +4531,6 @@ def test_token_text_meets_aa_on_settings_prg_banners(
             seeded_page.evaluate(_HOOK_ALERT_JS), flag, texts)
         assert not missing, f"[{theme}] {flag}:\n  " + "\n  ".join(missing)
         measure(f"settings/{flag}")
-
-    # 낡은 폼 경고 — `.adv-only` 밖이라 모드와 무관하다.
-    from src.i18n.loader import get_text  # noqa: PLC0415
-
-    visit("stale_form=1")
-    locale = seeded_page.evaluate("() => document.documentElement.lang") or "ko"
-    stale = _strip_tags(get_text(_STALE_FORM_KEY, locale))
-    shown = seeded_page.evaluate("""() => {
-        const el = document.getElementById('staleFormBanner');
-        return el && el.checkVisibility({opacityProperty: true, visibilityProperty: true})
-            ? el.innerText.trim() : null;
-    }""")
-    assert shown and stale in shown, (
-        f"[{theme}] 낡은 폼 경고가 없다 {str(shown)[:70]!r}")
-    measure("settings/stale_form")
 
     # 🔴 반드시 «무시돼야» 하는 쪽 — 파라미터가 없으면 배너도 경고도 없다.
     visit("")
@@ -4850,9 +4735,6 @@ def test_token_text_meets_aa_on_configured_settings(
 # 🔴 사용자 **둘**이 필요하다(Grok `01a09ea7`). `repo_count == 0` 이면 빈 상태 화면이
 #    먼저 잡아 그 아래 지표 블록이 **아예 안 그려진다** — 「리포는 있고 분석은 없는」
 #    사용자라야 `last_analysis_at`·`avg_score` 의 «없음» 팔에 닿는다.
-# 🔴 `:525`(`total_repos > 0` 의 거짓 팔)는 **이 스위트에서 열 수 없다** — 리포 목록은
-#    `user_id == me OR IS NULL` 이라 `owner/unclaimedrepo` 가 늘 보이고, 그 픽스처는
-#    세션 공유 DB 에 남는다. 죽은 코드는 아니다(리포가 정말 0 인 배포에서는 나온다).
 
 
 # 🔴 `:909` 는 **라벨이 아니라 값**만 바뀐다 — 평균 라벨은 늘 그려지고 값이 점수 또는
@@ -5677,7 +5559,7 @@ _AUTO_MERGE_KPI_JS = r"""Array.from(document.querySelectorAll('.kpi.dash-kpi')).
 # ── E-24. 기록이 쌓인 뒤의 팔 · 오류 화면 (#1639 W12 «중간» · 분기 프로브 main `25ad2665`) ──────────
 #
 # 같은 틀에 다른 글자·토큰이 들어가는 팔이다 — 위와 같은 측정을 돈다. {이름: (주소, 사용자 (id, 로그인) 또는
-# None(사용자 1), 그 팔이 그려졌는지 되짚는 식)}. 주소의 `{unclaimed_repo}` 는 그 픽스처가 채운다.
+# None(사용자 1), 그 팔이 그려졌는지 되짚는 식)}.
 # 🔴 오류 화면(403·404)은 처리기가 `get_current_user` 를 «직접» 부른다 — 의존성 override 가 안 타서, 로그인한 사용자의
 #    404 는 진짜 세션 쿠키로만 열린다. 이 표의 시험은 그래서 모두 `admin_page`(사용자 1 쿠키)로 돈다.
 _HISTORY_ARMS = {
@@ -5700,9 +5582,9 @@ _HISTORY_ARMS = {
                    return !!d && d.checkVisibility()
                        && {json.dumps(_catalog_texts('dashboard.delta.attempts_no_change'))}
                             .includes(d.textContent.trim()); }}"""),
-    # `error.html` 의 `{% if status_code == 403 %}` 참(제목 · 본문 두 곳) — 소유자 없는 리포의 `refresh=1`.
+    # `error.html` 의 `{% if status_code == 403 %}` 참(제목 · 본문 두 곳) — 관리자가 아닌 사용자의 관리자 화면.
     "forbidden-page-403": (
-        "/repos/{unclaimed_repo}/insights?refresh=1", None,
+        "/admin/tenants", None,
         """() => document.querySelector('.error-page__code')?.textContent.trim() === '403'
                  && !!document.querySelector('.error-page__title')?.checkVisibility()"""),
     # `error.html` 의 `{% if current_user %}` 참 — 로그인한 사용자의 404 에만 «대시보드로» 버튼이 붙는다.
@@ -5726,14 +5608,16 @@ def _e2e_db_path() -> str:
 @pytest.mark.parametrize("arm", sorted(_HISTORY_ARMS))
 @pytest.mark.parametrize("theme", ["dark", "light", "pastel", "catppuccin"])
 def test_all_text_meets_aa_in_arms_after_history_builds_up(
-        admin_page, base_url, fresh_user, settled_users, unclaimed_repo, theme, arm):
+        admin_page, base_url, fresh_user, settled_users, monkeypatch, theme, arm):
     """🔴 기록이 쌓인 뒤에만 열리는 팔의 글자도 AA 를 넘어야 한다 — e2e 가 한 번도 안 그린 팔이다.
 
     이번 달 비용 · auto-merge 증감 ▲ · 변화 없음 · 403 화면 · 로그인한 사용자의 404.
     분기 프로브(main `25ad2665`)가 이 팔들을 미관측으로 셌다.
     """
     path, user, opened = _HISTORY_ARMS[arm]
-    url = f"{base_url}{path.format(unclaimed_repo=unclaimed_repo.replace('/', '%2F'))}"
+    url = f"{base_url}{path}"
+    if arm == "forbidden-page-403":
+        monkeypatch.setattr("src.config.settings.saas_admin_emails", "someone-else@test.com")
     if arm in _ARM_PREPARE:
         _ARM_PREPARE[arm](_e2e_db_path())
     with contextlib.ExitStack() as stack:
@@ -5856,16 +5740,12 @@ def test_all_text_meets_aa_in_arms_rarely_seen(
 
 # ── E-20. 리포 인사이트 서술 — 카드·실패 줄과 «새로 고침» 링크 (#1639 W12 · repo_insights.html) ──
 #
-# 분기 프로브(`e2e/branchprobe.py`, 2026-11-02 전체 e2e)에서 양쪽 팔이 다 미관측인 노드는 둘뿐이었다 —
-# 서술 카드 안과 실패 줄 안의 `{% if repo.user_id is not none %}`(새로 고침 링크). 서술은 키가 있어야
-# 깨어나는데 e2e 에는 키가 없어서, 바깥 갈래(서술 카드 · 실패 줄)부터 한 번도 그려진 적이 없다.
+# 서술은 키가 있어야 깨어나는데 e2e 에는 키가 없다.
 # 연다: 키 창(`insight_key_window`) + 쓰기 경로가 만드는 캐시 행(`repo_narrative_state`).
-# 🔴 링크가 지키는 계약은 라우트에 있다 — 소유자 없는 리포의 `refresh=1` 은 403 이다. 그래서 링크의
-#    유무를 «그 주소를 라우트가 받는가» 와 맞댄다. 템플릿 조건과 라우트 가드가 갈라지면 red 다.
+# 🔴 새로 고침 링크의 주소를 라우트가 실제로 받는지(PRG 303) 함께 본다.
 # 🔴 호출은 0 이어야 한다 — 캐시가 빗나가면 루프백 호출이 실패해 실패 줄이 «다른 길로» 열린다.
 #    `claude_api_calls` 행 수가 그대로인지 본다.
-# Opens the narrative card and failure line (never drawn in e2e: no key) for an owned and an
-# unclaimed repo; the Refresh link must exist exactly where the route accepts refresh=1.
+# Opens the narrative card and failure line (never drawn in e2e: no key) and follows their Refresh link.
 
 _NARRATIVE_PROBE_JS = r"""() => {
     const shown = el => !!el && el.checkVisibility(
@@ -5875,7 +5755,7 @@ _NARRATIVE_PROBE_JS = r"""() => {
     const text = card && card.querySelector('.ri-narrative-text');
     const line = failed && failed.querySelector('span');
     // 🔴 보이는 것만 모으지 않는다 — 숨긴 채 DOM 에 남긴 링크(`hidden` · `opacity:0`)도 세야
-    //    «소유자 없는 리포엔 조작 요소 0» 이 성립한다(Grok `fda02d50` 1차 반례).
+    //    «조작 요소는 링크 하나» 가 성립한다(Grok `fda02d50` 1차 반례).
     // 🔴 선택자 목록으로 «조작 요소» 를 열거하지 않는다 — 바깥 form 을 가리키는
     //    `<input type=submit form=…>` 가 목록을 빠져나갔다(같은 세션 2차 반례). 포커스 순서에
     //    들 수 있는 것(`tabIndex >= 0`)과 클릭으로 무언가를 하는 마크업을 «전부» 센다.
@@ -5900,17 +5780,17 @@ _NARRATIVE_PROBE_JS = r"""() => {
 }"""
 
 
-def _narrative_failures(probe, *, state, owned, link) -> list[str]:
-    r"""서술 자리가 시드한 상태를 그렸고, 새로 고침 링크가 소유 리포에만 있는가.
+def _narrative_failures(probe, *, state, link) -> list[str]:
+    r"""서술 자리가 시드한 상태를 그렸고, 조작 요소가 새로 고침 링크 하나뿐인가.
 
     🔴 계기를 믿기 전에 뒤집는다(verify.md 4). 소스를 열기 전에 적은 두 목록:
       claimed = {성공이면 카드 + 시드한 서술 «그대로» · 실패면 실패 줄 + 정본 문구 «그대로» ·
-                 소유 리포에만 그 주소의 보이는 링크 하나 · 소유자 없는 리포엔 조작 요소 0}
+                 그 주소의 보이는 링크 하나}
       cheap   = {페이지가 200 으로 떴다 · 서술 자리에 무엇이든 있다 · 링크가 어딘가 보인다}
     - claimed\cheap(반드시 잡혀야) = 상태별 «카드 / 실패 줄» 의 배타 + 글자 완전 일치 +
       서술 자리의 조작 요소 «집합»(숨긴 것까지).
     - cheap\claimed(반드시 무시돼야) = 자리의 존재 · 보이는 링크의 존재.
-    두 리포(소유 · 소유자 없음)와 두 상태가 서로의 대조군이다.
+    두 상태가 서로의 대조군이다.
     """
     from src.i18n.loader import get_text  # noqa: PLC0415
 
@@ -5927,21 +5807,20 @@ def _narrative_failures(probe, *, state, owned, link) -> list[str]:
             bad.append(f"실패 줄이 아니다 card={probe['card']} failed={probe['failed']}")
         elif probe["line"] != f"🤖 {want}":
             bad.append(f"실패 문구가 정본과 다르다 {probe['line']!r} — 정본 {want!r}")
-    want_controls = [{"tag": "a", "href": link, "shown": True}] if owned else []
+    want_controls = [{"tag": "a", "href": link, "shown": True}]
     if probe["controls"] != want_controls:
         bad.append(f"서술 자리의 조작 요소가 {probe['controls']!r} — 기대 {want_controls!r}"
-                   f"({'소유' if owned else '소유자 없는'} 리포 · 숨긴 요소도 센다)")
+                   "(숨긴 요소도 센다)")
     return bad
 
 
 @pytest.mark.parametrize("theme", ["dark", "light", "pastel", "catppuccin"])
-def test_repo_narrative_offers_refresh_only_where_the_route_accepts_it(
-        seeded_page, base_url, unclaimed_repo, theme):
-    """🔴 서술 카드·실패 줄이 시드한 그대로 그려지고, 새로 고침 링크는 라우트가 받는 리포에만 있다.
+def test_repo_narrative_offers_a_refresh_the_route_accepts(seeded_page, base_url, theme):
+    """🔴 서술 카드·실패 줄이 시드한 그대로 그려지고, 새로 고침 링크는 라우트가 받는 주소다.
 
     그 화면의 토큰 글자가 AA 를 넘는지도 잰다 — 이 두 자리는 대비 스윕에 한 번도 안 들어왔다.
-    The narrative card and failure line render as seeded, Refresh appears only where the route
-    accepts it, and their token text meets AA.
+    The narrative card and failure line render as seeded, their Refresh link is one the route
+    accepts, and their token text meets AA.
     """
     from urllib.parse import quote  # noqa: PLC0415
 
@@ -5950,48 +5829,44 @@ def test_repo_narrative_offers_refresh_only_where_the_route_accepts_it(
     ])
     seeded_page.set_viewport_size(_WIDE_VIEWPORT)
     calls_before = claude_api_call_count()
-    for full_name, owned in (("owner/testrepo", True), (unclaimed_repo, False)):
-        for state in ("success", "failed"):
-            with insight_key_window(), repo_narrative_state(full_name, state) as days:
-                seeded_page.goto(
-                    f"{base_url}/repos/{quote(full_name, safe='')}/insights?days={days}")
-                assert "localhost" in seeded_page.url, (
-                    f"{seeded_page.url[:60]} 로 나갔다 — 남의 페이지를 잰다")
-                apply_theme(seeded_page, theme)
-                seeded_page.add_style_tag(
-                    content="*,*::before,*::after{transition:none !important}")
-                seeded_page.wait_for_timeout(200)
-                _reveal_all(seeded_page)
+    full_name = "owner/testrepo"
+    for state in ("success", "failed"):
+        with insight_key_window(), repo_narrative_state(full_name, state) as days:
+            seeded_page.goto(
+                f"{base_url}/repos/{quote(full_name, safe='')}/insights?days={days}")
+            assert "localhost" in seeded_page.url, (
+                f"{seeded_page.url[:60]} 로 나갔다 — 남의 페이지를 잰다")
+            apply_theme(seeded_page, theme)
+            seeded_page.add_style_tag(
+                content="*,*::before,*::after{transition:none !important}")
+            seeded_page.wait_for_timeout(200)
+            _reveal_all(seeded_page)
 
-                where = f"{full_name}:{state}"
-                link = f"/repos/{full_name}/insights?days={days}&refresh=1"
-                missing = _narrative_failures(seeded_page.evaluate(_NARRATIVE_PROBE_JS),
-                                              state=state, owned=owned, link=link)
-                assert not missing, f"[{theme}] {where}:\n  " + "\n  ".join(missing)
+            where = f"{full_name}:{state}"
+            link = f"/repos/{full_name}/insights?days={days}&refresh=1"
+            missing = _narrative_failures(seeded_page.evaluate(_NARRATIVE_PROBE_JS),
+                                          state=state, link=link)
+            assert not missing, f"[{theme}] {where}:\n  " + "\n  ".join(missing)
 
-                total, bad = 0, []
-                for js, names in ((_ALL_TEXT_AUDIT_JS, ("--text-2", "--text-3")),
-                                  (_ACCENT_TEXT_AUDIT_JS, ("--accent-text",))):
-                    res = seeded_page.evaluate(js)
-                    assert not res.get("error"), res.get("error")
-                    total += sum(res["seen"][n] for n in names)
-                    bad += res["bad"]
-                _assert_body_contributed(seeded_page, axis=theme, where=where,
-                                         selector=".ri-narrative-card *, .ri-narrative-failed *",
-                                         colors=["--text-2"])
-                assert not bad, (
-                    f"[{theme}] {where} 글자 {len(bad)}건이 AA 미달 (관측 {total}건):\n  "
-                    + "\n  ".join(f"{b['ratio']} < {b['need']} cls={b['cls']!r} {b['text']!r}"
-                                  for b in bad[:10]))
+            total, bad = 0, []
+            for js, names in ((_ALL_TEXT_AUDIT_JS, ("--text-2", "--text-3")),
+                              (_ACCENT_TEXT_AUDIT_JS, ("--accent-text",))):
+                res = seeded_page.evaluate(js)
+                assert not res.get("error"), res.get("error")
+                total += sum(res["seen"][n] for n in names)
+                bad += res["bad"]
+            _assert_body_contributed(seeded_page, axis=theme, where=where,
+                                     selector=".ri-narrative-card *, .ri-narrative-failed *",
+                                     colors=["--text-2"])
+            assert not bad, (
+                f"[{theme}] {where} 글자 {len(bad)}건이 AA 미달 (관측 {total}건):\n  "
+                + "\n  ".join(f"{b['ratio']} < {b['need']} cls={b['cls']!r} {b['text']!r}"
+                              for b in bad[:10]))
 
-                # 🔴 링크의 유무 = 라우트가 그 주소를 받는가. 리다이렉트를 따라가지 않는다 — 따라가면
-                #    캐시를 지운 뒤 재생성 호출이 나간다. 받으면 PRG 303, 소유자 없는 리포는 403.
-                #    «403 이 아니면 받음» 으로 두지 않는다 — 로그인 리다이렉트도 그렇게 읽힌다.
-                # Link presence must equal the route accepting refresh=1: PRG 303 vs 403, exactly.
-                status = seeded_page.request.get(f"{base_url}{link}", max_redirects=0).status
-                assert status == (303 if owned else 403), (
-                    f"[{theme}] {where}: refresh=1 이 {status} 인데 링크는 "
-                    f"{'있다' if owned else '없다'} — 템플릿 조건과 라우트 가드가 갈라졌다")
+            # 🔴 리다이렉트를 따라가지 않는다 — 따라가면 캐시를 지운 뒤 재생성 호출이 나간다.
+            # Do not follow the PRG 303: following it would regenerate the narrative.
+            status = seeded_page.request.get(f"{base_url}{link}", max_redirects=0).status
+            assert status == 303, f"[{theme}] {where}: 링크는 있는데 refresh=1 이 {status} 다"
     assert claude_api_call_count() == calls_before, (
         f"[{theme}] 서술 시험이 Claude 를 불렀다({calls_before} → {claude_api_call_count()}행) — "
         "캐시가 빗나가 실패 줄이 «다른 길로» 열렸을 수 있다")

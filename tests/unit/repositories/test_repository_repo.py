@@ -172,16 +172,17 @@ def test_find_all_by_user_returns_owned_repos(db_session):
     assert full_names == {"alice/repo1", "alice/repo2"}
 
 
-def test_find_all_by_user_returns_shared_repos(db_session):
-    """user_id=NULL 공유 리포가 포함된다.
-    Repos with user_id=NULL (shared) are included.
+def test_an_ownerless_repo_is_nobodys_and_only_named_for_admins(db_session):
+    """소유자 없는 저장소는 누구의 목록에도 없고, 관리자 안내용 이름 목록에만 있다.
+    An ownerless repo is in nobody's list; only the admins' name list has it.
     """
     user = _seed_user(db_session, "2", "bob")
-    db_session.add(Repository(full_name="shared/repo", user_id=None))
+    db_session.add_all([Repository(full_name="z/unowned", user_id=None), Repository(full_name="a/unowned", user_id=None),
+                        Repository(full_name="bob/repo", user_id=user.id)])
     db_session.commit()
 
-    result = repository_repo.find_all_by_user(db_session, user.id)
-    assert any(r.full_name == "shared/repo" for r in result)
+    assert [r.full_name for r in repository_repo.find_all_by_user(db_session, user.id)] == ["bob/repo"]
+    assert repository_repo.unclaimed_names(db_session) == ["a/unowned", "z/unowned"]
 
 
 def test_find_all_by_user_excludes_other_user_repos(db_session):

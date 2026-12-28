@@ -203,7 +203,7 @@
     "no_recorded_score": "記録されたスコアなし",
     "no_recorded_score_hint": "スコアが保存されていない分析（AIレビュー失敗）のみです",
     "ai_review_off": "AIレビューオフ",
-    "unclaimed_banner": "所有者が登録されていないリポジトリが {count} 件あります — Webhook から自動作成されたもので、設定変更・削除ができません。",
+    "unclaimed_banner": "所有者が登録されておらず、分析が止まっているリポジトリが {count} 件あります: {names}。この案内は管理者にだけ表示されます。GitHub の管理者権限を持つ人が登録すると、次のイベントから分析します。",
     "unclaimed_cta": "登録して所有権を取得",
     "table": {
       "repository": "リポジトリ",
@@ -252,6 +252,7 @@
     "error_prefix": "エラー: ",
     "api_error_prefix": "APIエラー: ",
     "error_already_registered": "既に他のユーザーが登録したリポジトリです",
+    "error_admin_required": "このリポジトリを登録するには GitHub の管理者権限(admin)が必要です。権限のあるアカウントでログインしているか確認してください。",
     "submit": "Webhook生成 + リポ追加"
   },
   "repo_detail": {
@@ -567,7 +568,6 @@
       "section_automation": "自動化連携 (発信)",
       "n8n_label": "n8n Webhook",
       "mask_aria": "値を表示/非表示",
-      "unclaimed_hidden": "このリポジトリには登録された所有者がいないため、通知チャネルの保存値は表示されません。「リポジトリ追加」から所有権を取得すると表示されます。",
       "channel_configured": "設定済み",
       "channel_not_configured": "未設定"
     },
@@ -591,8 +591,7 @@
       "railway_token_hint": "Railway ダッシュボード → Account Settings → Tokens で発行。変更しない場合はそのまま残してください。",
       "section_railway_webhook": "Railway Webhook URL",
       "railway_webhook_hint": "Railway Project Settings → Webhooks に上記 URL を追加してください。",
-      "railway_webhook_pending": "設定保存後 Railway Webhook URL が自動生成されます。",
-      "railway_webhook_unclaimed": "Webhook URL は設定済みですが、このリポジトリに所有者が登録されていないため表示しません。「リポジトリ追加」から登録して所有権を取得すると表示されます。"
+      "railway_webhook_pending": "設定保存後 Railway Webhook URL が自動生成されます。"
     },
     "danger": {
       "header": "危険ゾーン",
@@ -705,14 +704,11 @@
     "github_api_error": "GitHub APIエラー",
     "invalid_url": "無効なURL: {field}。内部ネットワークアドレスは使用できません。",
     "repo_name_required": "リポジトリ名が必要です",
-    "repo_access_denied": "このリポジトリへのGitHubアクセス権限がありません",
     "github_unavailable": "GitHubに接続できず、権限を確認できませんでした。しばらくしてからもう一度お試しください。",
     "hook_token_required": "トークンが必要です",
     "hook_invalid_repo_or_token": "未登録のリポジトリまたは無効なトークン",
     "hook_invalid_token": "無効なトークン",
     "hook_repo_not_found": "リポジトリが見つかりません",
-    "repo_unclaimed": "このリポジトリはSCAManagerに所有者が登録されていません(Webhookから自動作成されました)。設定を変更するには「リポジトリ追加」から登録して所有権を取得してください。",
-    "stale_unclaimed_form": "この画面はリポジトリに所有者がいない状態で開かれたため、通知チャネルの値が空でした。保存すると既存の値が消えるため保存しませんでした。以下は現在の保存値です。確認して再度保存してください。",
     "stay": {
       "response_title": "リクエストを処理できませんでした",
       "response_desc": "サーバーがエラー（{status}）を返しました。直前の変更は保存されていない可能性があるため、確認してからもう一度お試しください。",

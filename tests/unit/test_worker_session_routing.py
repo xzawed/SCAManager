@@ -120,6 +120,9 @@ _WEB_DB_MODULES = _WEB_API_MODULES + [
 #    cross-tenant 집계(User/Repository/Analysis/MergeAttempt/ClaudeApiCall) → worker(BYPASSRLS) 의무 (Phase 4 admin
 #    세션 RLS under-report 방어). rls-audit(rls_coverage_summary)는 **현재 connection 의 BYPASSRLS 여부
 #    진단**이라 반드시 웹 app role 세션으로 실행돼야 정확 → bare 유지(worker 로 돌리면 항상 우회=오진단).
+#  - src/ui/routes/add_repo.py · overview.py: 소유자 없는 저장소는 아무의 것도 아니라 웹 세션으로는 다루지 않는다 —
+#    등록할 때의 소유자 조회 · 차지와 관리자 안내만 worker, 나머지(내 저장소)는 bare.
+#    Ownerless repos belong to nobody: only the ownership check/claim and the admins' notice use the worker session.
 # Hybrid modules — permitted to import BOTH bare SessionLocal (web RLS path) and WorkerSessionLocal
 # (system context). Within one module some routes run under a user session (web RLS), others are
 # sessionless cross-tenant (system context):
@@ -131,6 +134,8 @@ _WEB_DB_MODULES = _WEB_API_MODULES + [
 _HYBRID_DB_MODULES = [
     "src/api/admin.py",
     "src/ui/routes/admin.py",
+    "src/ui/routes/add_repo.py",
+    "src/ui/routes/overview.py",
     "src/services/db_heartbeat_service.py",
 ]
 
