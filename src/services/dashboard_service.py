@@ -27,6 +27,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -42,7 +43,6 @@ from src.gate import _merge_attempt_states as _states
 from src.models.merge_attempt import MergeAttempt
 from src.models.repository import Repository
 from src.scorer.calculator import calculate_grade
-from src.scorer.reliability import score_is_unreliable
 from src.shared.anthropic_caching import last_text_block, build_cached_system_param
 from src.shared.claude_metrics import (
     ANTHROPIC_PAGE_DEADLINE_SECONDS, ANTHROPIC_RETRY_AFTER_CAP_PAGE_SECONDS, aclose_anthropic_client,
@@ -52,7 +52,7 @@ from src.shared.feature_kill_switch import is_disabled
 from src.shared.claude_call import CallOutcome, Unfinished, create_json_message, record_response
 from src import constants
 from src.services import insight_cost_guard
-from src.repositories import insight_narrative_cache_repo
+from src.repositories import analysis_repo, insight_narrative_cache_repo
 from src.shared.lang_names import LANG_NAMES
 from src.shared.time_utils import to_naive_utc
 
@@ -60,6 +60,12 @@ logger = logging.getLogger(__name__)
 
 
 # ─── KPI ──────────────────────────────────────────────────────────────────
+
+
+def _rows_with_issues(db: Session, query_for: Callable[[Any], Any]) -> list[Any]:
+    """`query_for(이슈 열)` 의 행들 — 이슈 열은 `_issue_dicts` 로 읽는다. / Rows of the query; read the column with `_issue_dicts`."""
+    return analysis_repo.rows_with_result_part(
+        db, Analysis.result["issues"], lambda column: query_for(column.label("issues")))
 
 
 def _apply_analysis_user_filter(query, user_id: int | None):
@@ -123,20 +129,12 @@ def dashboard_kpi(  # pylint: disable=too-many-locals
 
     # 현재 + 직전 윈도우 분석 (delta 비교용) + user_id 권한 필터
     # Pull current and previous window analyses (for delta) + user_id permission filter
-    # P0-I: score/repo_id/result 3 컬럼만 선택 — result JSON blob 전체 ORM 로드 방지
-    # P0-I: select only 3 columns — avoids loading the full result JSON blob as ORM objects
-    cur_q = (
-        select(Analysis.score, Analysis.repo_id, Analysis.result)
-        .where(Analysis.created_at >= cur_since)
-        .where(Analysis.created_at <= _now)
-    )
-    prev_q = (
-        select(Analysis.score, Analysis.repo_id, Analysis.result)
-        .where(Analysis.created_at >= prev_since)
-        .where(Analysis.created_at < cur_since)
-    )
-    cur_analyses = list(db.execute(_apply_analysis_user_filter(cur_q, user_id)).all())
-    prev_analyses = list(db.execute(_apply_analysis_user_filter(prev_q, user_id)).all())
+    def window(*bounds):
+        return lambda issues: _apply_analysis_user_filter(
+            select(Analysis.score, Analysis.repo_id, Analysis.score_unreliable, issues).where(*bounds), user_id)
+
+    cur_analyses = _rows_with_issues(db, window(Analysis.created_at >= cur_since, Analysis.created_at <= _now))
+    prev_analyses = _rows_with_issues(db, window(Analysis.created_at >= prev_since, Analysis.created_at < cur_since))
 
     # 활성 리포 total — user_id 기준
     # Active repos total — by user_id
@@ -178,32 +176,26 @@ def _kpi_cost(db: Session, user_id: int | None, now: datetime) -> dict[str, Any]
     return {"value": s["total_usd"], "delta": s["delta_usd"], "by_model": s["by_model"]}
 
 
-def _analysis_result(row: Any) -> dict | None:
-    """Row/ORM 에서 result dict 를 꺼낸다 (없으면 None).
-    Extract the result dict from a Row or ORM object (None when absent).
+def _issue_dicts(issues: Any) -> list[dict]:
+    """이슈 목록(또는 그것을 담은 결과 전체)에서 dict 만 — 목록이 없으면 빈 목록.
+    Dict items of an issue list, or of the whole result holding one; empty when there is no list.
     """
-    result = getattr(row, "result", None)
-    return result if isinstance(result, dict) else None
+    if isinstance(issues, dict):
+        issues = issues.get("issues")
+    return [issue for issue in issues if isinstance(issue, dict)] if isinstance(issues, list) else []
 
 
 def _reliable_scores(rows: list[Any]) -> list[float]:
-    """검증된 점수만 — score 가 있고 `score_is_unreliable(result)` 가 아닌 행.
-    Verified scores only — non-NULL score and not score_is_unreliable(result).
+    """검증된 점수만 — score 가 있고 저장할 때 판정해 둔 `score_unreliable` 이 참이 아닌 행(인사이트 화면과 같은 기준).
+    Verified scores only: a score, and the write-time `score_unreliable` verdict is not true (as on the insights page).
     """
-    out: list[float] = []
-    for row in rows:
-        if row.score is None:
-            continue
-        if score_is_unreliable(_analysis_result(row)):
-            continue
-        out.append(float(row.score))
-    return out
+    return [float(row.score) for row in rows if row.score is not None and row.score_unreliable is not True]
 
 
 def _kpi_avg(cur: list[Any], prev: list[Any]) -> dict[str, Any]:
     """평균 점수 + 등급 + delta 카드 빌더 (R46: 신뢰 불가 점수 제외 + 제외 건수 공개).
 
-    cur/prev 는 (score, repo_id, result) Row 또는 Analysis ORM 객체 모두 허용.
+    cur/prev 는 `score` · `score_unreliable` 을 가진 행이다.
     R46: verified scores only; expose how many scored rows were excluded as unreliable.
     """
     cur_scored_total = sum(1 for a in cur if a.score is not None)
@@ -247,7 +239,7 @@ def _kpi_active_repos(
 
 
 def _count_high_security(analyses: list[Any]) -> int:
-    """Analysis.result['issues'] JSON 중 category=security AND severity=HIGH/ERROR 카운트.
+    """행의 `issues`(결과 JSON 의 이슈 목록) 중 category=security AND severity=HIGH/ERROR 카운트.
 
     Count security issues with HIGH or ERROR severity from Analysis.result['issues'] JSON.
 
@@ -262,10 +254,7 @@ def _count_high_security(analyses: list[Any]) -> int:
     """
     total = 0
     for a in analyses:
-        result = a.result or {}
-        for issue in result.get("issues", []):
-            if not isinstance(issue, dict):
-                continue
+        for issue in _issue_dicts(a.issues):
             # severity 이중 표현 허용: bandit 파서가 "HIGH" → Severity.ERROR="error" 변환 저장
             # Accept dual forms: bandit parser converts issue_severity="HIGH" → stored as "error"
             sev = issue.get("severity", "").upper()
@@ -293,21 +282,20 @@ def dashboard_trend(
     _now = to_naive_utc(now or datetime.now(timezone.utc))
     since = _now - timedelta(days=days)
 
-    # R46: score + result + created_at — 신뢰 불가 점수는 일자 평균에서 제외.
-    # R46: score + result + created_at — exclude unreliable scores from daily averages.
+    # R46: 신뢰 불가 점수는 일자 평균에서 제외 — 저장할 때 판정해 둔 열로 거르고 결과 JSON 은 읽지 않는다.
+    # R46: exclude unreliable scores from daily averages by the write-time column; the result JSON is not read.
     base = (
-        select(Analysis.score, Analysis.result, Analysis.created_at)
+        select(Analysis.score, Analysis.created_at)
         .where(Analysis.created_at >= since)
         .where(Analysis.score.isnot(None))
+        .where(Analysis.score_unreliable.isnot(True))
         .order_by(Analysis.created_at.asc())
     )
     rows = db.execute(_apply_analysis_user_filter(base, user_id)).all()
 
     # Python-side 날짜별 그룹화 — SQLite/PG 날짜 함수 불일치 회피
     daily: dict[str, list[float]] = {}
-    for score, result, created_at in rows:
-        if score_is_unreliable(result if isinstance(result, dict) else None):
-            continue
+    for score, created_at in rows:
         date_str = created_at.strftime("%Y-%m-%d") if created_at else ""
         if date_str:
             daily.setdefault(date_str, []).append(float(score))
@@ -342,21 +330,14 @@ def frequent_issues_v2(  # pylint: disable=too-many-locals
     _now = to_naive_utc(now or datetime.now(timezone.utc))
     since = _now - timedelta(days=days)
 
-    base = (
-        select(Analysis)
-        .where(Analysis.created_at >= since)
-        .where(Analysis.result.isnot(None))
-    )
-    analyses = db.scalars(_apply_analysis_user_filter(base, user_id)).all()
+    rows = _rows_with_issues(db, lambda issues: _apply_analysis_user_filter(
+        select(issues).where(Analysis.created_at >= since).where(Analysis.result.isnot(None)), user_id))
 
     # message 키로 카운트 + 첫 번째 발견 시점의 category/language/tool 저장
     counter: dict[str, int] = {}
     meta: dict[str, dict[str, str]] = {}
-    for a in analyses:
-        result = a.result or {}
-        for issue in result.get("issues", []):
-            if not isinstance(issue, dict):
-                continue
+    for (issues,) in rows:
+        for issue in _issue_dicts(issues):
             key = issue.get("message") or issue.get("code")
             if not key:
                 continue
@@ -570,13 +551,13 @@ def _latest_per_repo(
     per_repo: int,
     *,
     end_inclusive: bool = False,
-) -> dict[int, list[Analysis]]:
-    """리포마다 기간 안 최신 `per_repo` 건(최신순) — 쿼리 한 번, 순위는 리포 안에서만 매긴다.
+) -> dict[int, list[Any]]:
+    """리포마다 기간 안 최신 `per_repo` 건의 이슈 목록(최신순) — 쿼리 한 번, 순위는 리포 안에서만 매긴다.
 
     🔴 모든 리포를 한꺼번에 최신순으로 «리포 수 × 상한» 건 자르면 바쁜 리포가 한도를 채워
     조용한 리포의 카드가 사라지거나 값이 바뀐다. 리포 안 순위라야 인사이트 페이지
     (`src/services/repo_insight_service.py::def _fetch_analyses`)와 같은 행이다 — 시각이 겹칠 때만 다를 수 있다.
-    Each repo's newest `per_repo` analyses in the window, newest first, in one query. Ranking within
+    The issue lists of each repo's newest `per_repo` analyses in the window, newest first, in one query. Ranking within
     each repo keeps a busy repo from filling a shared LIMIT and hiding or changing a quiet repo's card.
     """
     end_filter = (Analysis.created_at <= end) if end_inclusive else (Analysis.created_at < end)
@@ -592,14 +573,15 @@ def _latest_per_repo(
         .where(Analysis.result.isnot(None))
         .subquery()
     )
-    by_repo: dict[int, list[Analysis]] = {}
-    for a in db.scalars(
-        select(Analysis)
+    by_repo: dict[int, list[Any]] = {}
+    for repo_id, issues in _rows_with_issues(
+        db,
+        lambda column: select(Analysis.repo_id, column)
         .join(ranked, Analysis.id == ranked.c.id)
         .where(ranked.c.rank <= per_repo)
-        .order_by(Analysis.created_at.desc(), Analysis.id.desc())
+        .order_by(Analysis.created_at.desc(), Analysis.id.desc()),
     ):
-        by_repo.setdefault(a.repo_id, []).append(a)
+        by_repo.setdefault(repo_id, []).append(issues)
     return by_repo
 
 
@@ -615,10 +597,8 @@ def _build_repo_card(repo, cur: list, cur_scores, prev_scores) -> dict[str, Any]
     # 이슈 빈도 카운트 → count >= 2 만 recurring 집계 (1회성 이슈 제외)
     # Count issue frequency → only issues appearing >= 2 times are "recurring"
     issue_counter: dict[str, int] = {}
-    for a in cur:
-        for issue in (a.result or {}).get("issues", []):
-            if not isinstance(issue, dict):
-                continue
+    for issues in cur:
+        for issue in _issue_dicts(issues):
             key = issue.get("message") or issue.get("code")
             if key:
                 issue_counter[key] = issue_counter.get(key, 0) + 1
@@ -1366,20 +1346,15 @@ def dashboard_usage(
     )
     recent_analyses = db.scalar(recent_analyses_q) or 0
 
-    # R46: 신뢰 불가 점수 제외 — SQL AVG 단독은 result 마커를 못 본다.
-    # R46: exclude unreliable scores — bare SQL AVG cannot see result markers.
-    avg_rows = db.execute(
-        select(Analysis.score, Analysis.result)
+    # R46: 신뢰 불가 점수 제외 — 저장할 때 판정해 둔 열로 거른다. / R46: excluded by the write-time column.
+    reliable = [float(score) for score in db.scalars(
+        select(Analysis.score)
         .join(Repository, Analysis.repo_id == Repository.id)
         .where(Repository.user_id == user_id)
         .where(Analysis.created_at >= since)
         .where(Analysis.score.isnot(None))
-    ).all()
-    reliable = [
-        float(r.score)
-        for r in avg_rows
-        if not score_is_unreliable(r.result if isinstance(r.result, dict) else None)
-    ]
+        .where(Analysis.score_unreliable.isnot(True))
+    )]
     avg_score_value = round(sum(reliable) / len(reliable), 1) if reliable else None
 
     last_analysis_q = (

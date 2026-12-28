@@ -24,6 +24,7 @@ from src.models.claude_api_call import ClaudeApiCall  # noqa: F401  C1 Phase 4 �
 from src.models.repository import Repository
 from src.models.user import User
 from src.repositories import claude_api_cost_repo
+from src.scorer.reliability import score_is_unreliable
 
 # 🔴 CodeQL py/unused-import(#540) 봉인 — side-effect import(claude_api_calls 테이블 등록) 실참조.
 # `# noqa: F401` 은 flake8 전용이라 CodeQL py/unused-import(별도 룰)는 명시 참조로만 'used' 처리된다
@@ -88,6 +89,7 @@ def _make_analysis(
         score=score,
         grade="B",
         result=result,
+        score_unreliable=score_is_unreliable(result),  # 저장 경로처럼 / as the write paths do
         created_at=created,
     )
     db.add(a)

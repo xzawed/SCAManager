@@ -24,7 +24,8 @@ os.environ.setdefault("TELEGRAM_CHAT_ID", "1")
 os.environ.setdefault("ANTHROPIC_API_KEY", "")
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import sessionmaker
 
 from src.database import Base
@@ -126,3 +127,17 @@ def test_default_limit_is_100(db):
     """
     import inspect  # pylint: disable=import-outside-toplevel
     assert inspect.signature(_load_repo_analyses).parameters["limit"].default == 100
+
+
+def test_source_survives_a_result_the_database_cannot_extract_from(db):
+    """🔴 데이터베이스가 `source` 를 꺼내지 못해도 이력은 같은 값을 보인다(실제 오류는 *_postgres 시험이 잰다).
+    The history shows the same source when the database cannot extract it (the real error is in the *_postgres test).
+    """
+    repo_id = _seed(db, result={"source": "cli"})
+
+    @event.listens_for(db.get_bind(), "before_cursor_execute")
+    def refuse(_conn, _cursor, statement, params, *_rest):
+        if "JSON_EXTRACT" in statement:
+            raise DataError(statement, params, ValueError("unsupported Unicode escape sequence"))
+
+    assert [row["source"] for row in _load_repo_analyses(db, repo_id)] == ["cli"]
