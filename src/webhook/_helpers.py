@@ -1,6 +1,6 @@
 """Webhook 공용 헬퍼 — per-repo secret 조회 + TTL 캐시.
 
-`src/webhook/providers/github.py::_get_webhook_secret` 에서 사용.
+`src/webhook/providers/github.py::github_webhook` 이 읽고, 비밀값을 바꾸는 화면 라우트가 캐시를 버린다.
 tests/conftest.py 가 매 테스트마다 캐시를 클리어 (autouse).
 """
 from __future__ import annotations
@@ -39,6 +39,14 @@ def _store_secret(full_name: str, secret: str, now: float) -> None:
                 soonest = min(_webhook_secret_cache, key=lambda k: _webhook_secret_cache[k][1])
                 del _webhook_secret_cache[soonest]
         _webhook_secret_cache[full_name] = (secret, now + WEBHOOK_SECRET_CACHE_TTL)
+
+
+def forget_webhook_secret(full_name: str) -> None:
+    """비밀값을 바꾼 리포의 캐시를 버린다 — 남기면 TTL 동안 새 웹훅의 배달이 옛 값으로 검증돼 401 이다.
+    Drop the cached secret after it changed; otherwise the new hook's deliveries fail verification until the TTL.
+    """
+    with _cache_lock:
+        _webhook_secret_cache.pop(full_name, None)
 
 
 def get_webhook_secret(full_name: str) -> str:

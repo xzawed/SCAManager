@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from src.auth.session import CurrentUser, require_login
 from src.database import SessionLocal
@@ -29,6 +30,7 @@ from src.ui._helpers import (
     templates,
     webhook_base_url,
 )
+from src.webhook._helpers import forget_webhook_secret
 
 router = APIRouter()
 
@@ -110,12 +112,15 @@ async def github_repos_list(
             ) from exc
         _store_user_repos(current_user.id, all_repos, now)
 
-    with SessionLocal() as db:
-        existing_names = {
-            r.full_name for r in db.query(Repository).filter(
-                Repository.user_id == current_user.id
-            ).all()
-        }
+    def registered_names() -> set[str]:
+        with SessionLocal() as db:
+            return {
+                r.full_name for r in db.query(Repository).filter(
+                    Repository.user_id == current_user.id
+                ).all()
+            }
+
+    existing_names = await run_in_threadpool(registered_names)
     return [r for r in all_repos if r["full_name"] not in existing_names]
 
 
@@ -134,45 +139,63 @@ async def add_repo(  # pylint: disable=too-many-locals
             detail=get_text("errors.repo_name_required", locale),
         )
 
-    with SessionLocal() as db:
-        existing = repository_repo.find_by_full_name(db, repo_full_name)
-        if existing:
-            if existing.user_id is not None:
-                # 에러 코드만 URL 로 전달 → 템플릿이 코드→i18n 매핑 (한국어 URL 노출 제거)
-                # Pass only error code in URL → template maps code→i18n (no hardcoded text in URL)
-                return RedirectResponse(
-                    url="/repos/add?error=already_registered",
-                    status_code=303,
-                )
-            # 🔴 소유권 이전 전 GitHub 접근 검증 (WBS P1 — IDOR-인접 차단): user_id=NULL 미소유 리포를
-            # 폼 입력(repo_full_name)만으로 탈취하는 것을 막는다. 신규 repo 경로의 create_webhook(token)
-            # 암묵 검증과 대칭 — 접근 권한 없으면 403.
-            # Verify GitHub access before ownership transfer — blocks claiming an unowned repo via form alone.
-            # 🔴 try 범위는 이 호출 한 줄 — 아래 403 raise 를 감싸면 "권한 없음"이 502 로 삼켜진다.
-            # 🔴 Scope the try to this call only — wrapping the 403 below would mask it as a 502.
-            try:
-                accessible = await list_user_repos(current_user.plaintext_token or "")
-            except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
-                # GitHub 상류 장애(401/403/429/timeout)는 서버 버그가 아니므로 500 이 아닌 502.
-                # 🔴 원시 예외 문구는 토큰이 섞일 수 있어 응답에 절대 노출하지 않는다.
-                # GitHub upstream failure is not a server bug → 502, not 500.
-                # 🔴 Never surface the raw exception — it can embed the token.
-                logger.warning(
-                    "add_repo: GitHub 리포 목록 조회 실패 (%s): %s",
-                    sanitize_for_log(repo_full_name), type(exc).__name__,
-                )
-                raise HTTPException(
-                    status_code=502,
-                    detail=get_text("errors.github_unavailable", locale),
-                ) from exc
-            if repo_full_name not in {r.get("full_name") for r in accessible}:
-                raise HTTPException(
-                    status_code=403,
-                    detail=get_text("errors.repo_access_denied", locale),
-                )
+    def owner_state() -> tuple[bool, bool]:
+        """(등록돼 있나, 소유자가 있나). / (is registered, has an owner)."""
+        with SessionLocal() as db:
+            existing = repository_repo.find_by_full_name(db, repo_full_name)
+            return existing is not None, existing is not None and existing.user_id is not None
+
+    def claim() -> bool:
+        """소유자 없는 리포를 내 것으로 — GitHub 을 기다리는 동안 남이 먼저 등록했으면 False.
+        Take ownership of an unowned repo; False when someone else registered it while GitHub was answering.
+        """
+        with SessionLocal() as db:
+            existing = repository_repo.find_by_full_name(db, repo_full_name)
+            if existing is None or existing.user_id is not None:
+                return False
             existing.user_id = current_user.id
             db.commit()
-            return RedirectResponse(url=f"/repos/{repo_full_name}", status_code=303)
+            return True
+
+    # 에러 코드만 URL 로 전달 → 템플릿이 코드→i18n 매핑 (한국어 URL 노출 제거)
+    # Pass only error code in URL → template maps code→i18n (no hardcoded text in URL)
+    already_registered = RedirectResponse(url="/repos/add?error=already_registered", status_code=303)
+
+    # 동기 DB 는 이벤트 루프 밖에서 돌고, GitHub 을 기다리는 동안 연결을 쥐지 않는다.
+    # Sync DB runs off the event loop and no connection is held while awaiting GitHub.
+    registered, owned = await run_in_threadpool(owner_state)
+    if owned:
+        return already_registered
+    if registered:
+        # 🔴 소유권 이전 전 GitHub 접근 검증 (WBS P1 — IDOR-인접 차단): user_id=NULL 미소유 리포를
+        # 폼 입력(repo_full_name)만으로 탈취하는 것을 막는다. 신규 repo 경로의 create_webhook(token)
+        # 암묵 검증과 대칭 — 접근 권한 없으면 403.
+        # Verify GitHub access before ownership transfer — blocks claiming an unowned repo via form alone.
+        # 🔴 try 범위는 이 호출 한 줄 — 아래 403 raise 를 감싸면 "권한 없음"이 502 로 삼켜진다.
+        # 🔴 Scope the try to this call only — wrapping the 403 below would mask it as a 502.
+        try:
+            accessible = await list_user_repos(current_user.plaintext_token or "")
+        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+            # GitHub 상류 장애(401/403/429/timeout)는 서버 버그가 아니므로 500 이 아닌 502.
+            # 🔴 원시 예외 문구는 토큰이 섞일 수 있어 응답에 절대 노출하지 않는다.
+            # GitHub upstream failure is not a server bug → 502, not 500.
+            # 🔴 Never surface the raw exception — it can embed the token.
+            logger.warning(
+                "add_repo: GitHub 리포 목록 조회 실패 (%s): %s",
+                sanitize_for_log(repo_full_name), type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=get_text("errors.github_unavailable", locale),
+            ) from exc
+        if repo_full_name not in {r.get("full_name") for r in accessible}:
+            raise HTTPException(
+                status_code=403,
+                detail=get_text("errors.repo_access_denied", locale),
+            )
+        if not await run_in_threadpool(claim):
+            return already_registered
+        return RedirectResponse(url=f"/repos/{repo_full_name}", status_code=303)
 
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)
@@ -184,30 +207,34 @@ async def add_repo(  # pylint: disable=too-many-locals
         webhook_secret,
     )
 
-    with SessionLocal() as db:
-        repo = Repository(
-            full_name=repo_full_name,
-            user_id=current_user.id,
-            webhook_secret=webhook_secret,
-            webhook_id=webhook_id,
-        )
-        db.add(repo)
-        db.commit()
+    def store() -> str:
+        with SessionLocal() as db:
+            repo = Repository(
+                full_name=repo_full_name,
+                user_id=current_user.id,
+                webhook_secret=webhook_secret,
+                webhook_id=webhook_id,
+            )
+            db.add(repo)
+            db.commit()
+            forget_webhook_secret(repo_full_name)
 
-        config = repo_config_repo.find_by_full_name(db, repo_full_name)
-        if config is None:
-            config = RepoConfig(repo_full_name=repo_full_name, hook_token=hook_token)
-            db.add(config)
-        else:
-            config.hook_token = hook_token
-        db.commit()
+            config = repo_config_repo.find_by_full_name(db, repo_full_name)
+            if config is None:
+                config = RepoConfig(repo_full_name=repo_full_name, hook_token=hook_token)
+                db.add(config)
+            else:
+                config.hook_token = hook_token
+            db.commit()
 
-        # 🔴 리다이렉트에 쓸 이름은 **DB 에서 읽는다** — 폼 값을 그대로 넣으면
-        #    CodeQL py/url-redirection 이다. `fullmatch` 형태 검증만으로는 taint 가
-        #    끊기지 않았다(실측: sanitizer 추가 후에도 재발). `settings.py:299` 가
-        #    같은 이유로 `repo.full_name` 을 쓴다.
-        # Read the name back from the DB: a regex check did not clear the taint.
-        persisted_repo_name = repo.full_name
+            # 🔴 리다이렉트에 쓸 이름은 **DB 에서 읽는다** — 폼 값을 그대로 넣으면
+            #    CodeQL py/url-redirection 이다. `fullmatch` 형태 검증만으로는 taint 가
+            #    끊기지 않았다(실측: sanitizer 추가 후에도 재발). `settings.py:299` 가
+            #    같은 이유로 `repo.full_name` 을 쓴다.
+            # Read the name back from the DB: a regex check did not clear the taint.
+            return repo.full_name
+
+    persisted_repo_name = await run_in_threadpool(store)
 
     server_url = webhook_base_url(request)
     # 🔴 반환값을 **무시하지 않는다** (2026-08-21 전수 감사 · Grok claim-review `01a024b5` K2).
