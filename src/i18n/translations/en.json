@@ -911,6 +911,8 @@
       "manual_reject_body": "❌ Rejected by @{decided_by}",
       "approval_lifted": "The pull request's commits or base branch changed after this approval; lifting it.",
       "callback_head_moved": "⚠️ The commits or base branch changed after analysis — the approval review was <b>not posted</b>.",
+      "owner_login_needed": "🔑 <b>{repo}</b> was not analyzed: the owner's GitHub sign-in is missing or no longer valid. Sign in to SCAManager again and the next event will be analyzed.",
+      "callback_owner_login_needed": "🔑 No review was posted: the owner's GitHub sign-in is missing. Sign in to SCAManager again, then press this button again.",
       "callback_failed": "⚠️ An error occurred while processing the approval — the review was <b>not posted</b>.",
       "callback_posted_then_failed": "⚠️ The GitHub review was posted, but an error occurred afterwards during auto-merge. The review is live — please do not press again; check the merge state on GitHub.",
       "callback_already_decided": "ℹ️ This PR has <b>already been decided</b> — pressing again has no effect. If you do not see the review on GitHub, please approve it manually.",

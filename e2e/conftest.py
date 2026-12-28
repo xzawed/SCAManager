@@ -4,8 +4,6 @@ tests/ conftest.py와 분리되어 asyncio_mode=auto 없이 실행됨.
 """
 import asyncio
 import contextlib
-import hashlib
-import hmac
 import json
 import os
 import re
@@ -349,12 +347,6 @@ def page(browser_instance, base_url):  # noqa: F811
 # ── Test data seeding ────────────────────────────────────────────────────
 
 
-def _build_sig(payload: str, secret: str) -> str:
-    return "sha256=" + hmac.new(  # type: ignore[attr-defined]
-        secret.encode(), payload.encode(), hashlib.sha256
-    ).hexdigest()
-
-
 def _seed_user(db_path: str) -> None:
     """E2E 테스트용 User를 DB에 직접 삽입한다."""
     from sqlalchemy import create_engine, text
@@ -377,42 +369,20 @@ def _seed_user(db_path: str) -> None:
     engine.dispose()
 
 
-def _seed_repo(base_url: str, db_path: str) -> None:
-    """Push Webhook을 시뮬레이션해 Repository를 DB에 등록하고, E2E 사용자에게 소유권을 부여한다."""
-    payload = json.dumps({
-        "ref": "refs/heads/main",
-        "after": "abc1234567890abc1234567890abc1234567890ab",
-        "repository": {"full_name": "owner/testrepo"},
-        "head_commit": {
-            "id": "abc1234567890abc1234567890abc1234567890ab",
-            "message": "feat: e2e test seed commit",
-        },
-        "commits": [],
-    })
-    sig = _build_sig(payload, "e2e-test-secret")
-    try:
-        requests.post(
-            f"{base_url}/webhooks/github",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "X-GitHub-Event": "push",
-                "X-Hub-Signature-256": sig,
-            },
-            timeout=5,
-        )
-    except Exception:
-        pass
-    time.sleep(0.3)
+def _seed_repo(db_path: str) -> None:
+    """`owner/testrepo` 를 E2E 사용자의 저장소로 등록한다 — 웹훅은 저장소를 만들지 않는다.
+    Register `owner/testrepo` for the E2E user; a webhook never creates a repo.
+    """
+    from sqlalchemy import create_engine  # noqa: PLC0415
+    from sqlalchemy.orm import Session  # noqa: PLC0415
 
-    # Webhook으로 생성된 repo의 user_id를 E2E 테스트 사용자로 업데이트
-    from sqlalchemy import create_engine, text
+    from src.models.repository import Repository  # noqa: PLC0415
+
     engine = create_engine(f"sqlite:///{db_path}")
-    with engine.connect() as conn:
-        conn.execute(text(
-            "UPDATE repositories SET user_id=:uid WHERE full_name=:fn"
-        ), {"uid": _E2E_USER_ID, "fn": "owner/testrepo"})
-        conn.commit()
+    with Session(engine) as db:
+        if db.query(Repository).filter_by(full_name="owner/testrepo").first() is None:
+            db.add(Repository(full_name="owner/testrepo", user_id=_E2E_USER_ID))
+            db.commit()
     engine.dispose()
 
 
@@ -427,7 +397,7 @@ def seeded_page(browser_instance, live_server, tmp_path_factory):
     # 간단히: 같은 tmpdir 패턴으로 추정하는 대신, 환경변수에서 읽음
     # Simplified: read from the environment variable instead of guessing the tmpdir pattern.
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     context = browser_instance.new_context(base_url=live_server)
     pg = context.new_page()
     js_errors: list[str] = []
@@ -850,7 +820,7 @@ def _seed_merge_history(db_path: str, analysis_id: int) -> dict[str, int]:
 def security_alerts(live_server):
     """보안 알림이 있는 상태 — `?mode=security` 가 4카드 그리드를 그린다."""
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     return _seed_security_alerts(db_path)
 
 
@@ -2181,7 +2151,7 @@ def absence_analysis(live_server, gated_settings_repo):
 def gated_settings_repo(live_server):
     """`auto_merge=True`·`approve_mode='semi-auto'` 인 리포 — 숨은 게이트 블록이 열린다."""
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     return _seed_gated_repo(db_path)
 
 
@@ -2189,7 +2159,7 @@ def gated_settings_repo(live_server):
 def graded_analyses(live_server):
     """등급 A~F 분석을 심고 {등급: id} 를 돌려준다."""
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     return _seed_graded_analyses(db_path)
 
 
@@ -2199,7 +2169,7 @@ def seeded_analysis(live_server):
     Seeds owner/testrepo repo and Analysis record; returns analysis_id (session-scoped).
     """
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     return _seed_analysis(db_path)
 
 
@@ -2248,7 +2218,7 @@ def _seed_paginated_history(db_path: str, count: int = 25, base: str = "now") ->
 def paginated_history(live_server):
     """owner/testrepo 에 페이지 버튼이 그려지는 분석 이력(25건) — 재렌더·hover 시험이 공유한다."""
     db_path = os.environ.get("DATABASE_URL", "").replace("sqlite:///", "")
-    _seed_repo(live_server, db_path)
+    _seed_repo(db_path)
     return _seed_paginated_history(db_path)
 
 

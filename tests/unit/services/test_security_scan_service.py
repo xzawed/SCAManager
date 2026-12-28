@@ -1,6 +1,10 @@
 """Cycle 73 F1 — security_scan_service 단위 테스트 (kill-switch + GHAS graceful + token resolve)."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
 from src.services import security_scan_service
 
 
@@ -33,18 +37,11 @@ def test_resolve_token_user_first(monkeypatch):
     assert token == "user_pat_xxx"
 
 
-def test_resolve_token_global_fallback(monkeypatch):
-    """user 부재 시 GITHUB_TOKEN 환경변수 fallback."""
-    monkeypatch.setenv("GITHUB_TOKEN", "global_pat_yyy")
-    token = security_scan_service._resolve_token(None)  # noqa: SLF001
-    assert token == "global_pat_yyy"
-
-
-def test_resolve_token_none_when_both_missing(monkeypatch):
-    """user + 환경변수 모두 부재 시 None — 호출 측에서 skip."""
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    token = security_scan_service._resolve_token(None)  # noqa: SLF001
-    assert token is None
+@pytest.mark.parametrize("user", [None, MagicMock(plaintext_token=None), MagicMock(plaintext_token="")])
+def test_resolve_token_without_an_owner_token_is_none(monkeypatch, user):
+    """소유자의 토큰이 없으면 None — 서버의 GITHUB_TOKEN 으로 대신하지 않는다. / Never the server-wide token."""
+    monkeypatch.setenv("GITHUB_TOKEN", "server-wide")
+    assert security_scan_service._resolve_token(user) is None  # noqa: SLF001
 
 
 def test_alert_metadata_code_scanning():
@@ -70,8 +67,6 @@ def test_alert_metadata_secret_scanning():
 
 
 # ── async 영역 추가 (CI fix-up — patch coverage 80%+) ──
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 
 class _FakeResp:
@@ -227,7 +222,7 @@ async def test_scan_all_repos_rollback_on_repo_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_scan_all_repos_resolves_owner_token(monkeypatch):
     """🔴 P1-4 (Grok REAL): scan_all_repos 가 repo 소유자를 resolve 해 scan_repo_alerts(user=owner)
-    로 전달 — 소유자 private 리포가 전역 토큰만으로 403 silent skip 되지 않도록(정책 14).
+    로 전달 — 소유자 private 리포가 조용히 건너뛰어지지 않도록(정책 14).
 
     값 단언: mock 호출 사실이 아니라 실제 전달된 user 가 resolve 된 owner.
     """
@@ -248,7 +243,7 @@ async def test_scan_all_repos_resolves_owner_token(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scan_all_repos_null_owner_passes_user_none(monkeypatch):
-    """소유자 없는(user_id=None) legacy 리포는 owner resolve 없이 user=None (전역 토큰 fallback)."""
+    """소유자 없는(user_id=None) 리포는 owner 를 찾지 않고 user=None 으로 넘긴다."""
     monkeypatch.delenv("SECURITY_AUTO_PROCESS_DISABLED", raising=False)
     fake_db = MagicMock()
     repo = MagicMock(full_name="legacy/repo", id=1, user_id=None)
@@ -261,19 +256,6 @@ async def test_scan_all_repos_null_owner_passes_user_none(monkeypatch):
         await security_scan_service.scan_all_repos(fake_db)
     mock_find.assert_not_called()
     assert mock_scan.await_args.kwargs["user"] is None
-
-
-def test_resolve_token_user_plaintext_none_falls_back_to_env(monkeypatch):
-    """user.plaintext_token=None 이어도 GITHUB_TOKEN 환경변수 fallback 보장.
-    Falls back to GITHUB_TOKEN env when user.plaintext_token is None, even if github_access_token exists."""
-    class _U:
-        # 암호화된 blob 은 있으나 복호화 결과가 None 인 경우
-        # Encrypted blob exists but decryption result is None
-        github_access_token = "encrypted_blob"
-        plaintext_token = None
-    monkeypatch.setenv("GITHUB_TOKEN", "fallback_global_pat")
-    token = security_scan_service._resolve_token(_U())  # noqa: SLF001
-    assert token == "fallback_global_pat"
 
 
 # ── scan_repo_alerts 처리 본체 봉인 (Theme B S4) ───────────────────────────

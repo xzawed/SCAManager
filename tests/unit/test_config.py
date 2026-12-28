@@ -840,11 +840,10 @@ def test_other_webhook_secrets_still_start(value):
 
 
 def test_env_example_ships_no_github_credential_value():
-    """템플릿은 GitHub 자격 두 칸을 빈 값으로 싣는다 — 칸이 사라져도 red."""
+    """템플릿은 GitHub 웹훅 비밀 칸을 빈 값으로 싣는다 — 칸이 사라져도 red. 서버 공용 토큰 칸은 없다."""
     values = _active_env_assignments(_ENV_EXAMPLE)
-    assert {name: values.get(name) for name in ("GITHUB_WEBHOOK_SECRET", "GITHUB_TOKEN")} == {
-        "GITHUB_WEBHOOK_SECRET": "", "GITHUB_TOKEN": "",
-    }
+    assert values.get("GITHUB_WEBHOOK_SECRET") == ""
+    assert "GITHUB_TOKEN" not in values
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ TDD Red Phase: RLS Phase 2 — dedicated background DB session split (Option A) 
   - RLS listener (_set_rls_user_id_per_query) — 분리 worker engine 미등록 가드
   - background 모듈 18개 (scripts/backfill 포함) import alias 전환
     + 웹 모듈 WorkerSessionLocal 미사용 정적 가드
-    + hybrid 모듈 1개 (src/auth/github.py — OAuth 콜백 upsert 만 worker 세션, RLS #2 Phase 4)
+    + hybrid 모듈(웹 · worker 세션을 둘 다 쓰는 곳) 계약
 
 구현 전이므로 신규 기능 테스트는 실패(Red)해야 정상이다.
 Most tests must fail (Red) until the implementation lands.
@@ -100,7 +100,6 @@ _SYSTEM_API_MODULES = [
 # or WEB — unlisted imports automatically fail the inventory test (pairs with db.md rule).
 _WEB_DB_MODULES = _WEB_API_MODULES + [
     "src/auth/session.py",
-    "src/auth/github.py",
     "src/ui/routes/dashboard.py",
     "src/ui/routes/actions.py",
     "src/ui/routes/settings.py",
@@ -117,8 +116,6 @@ _WEB_DB_MODULES = _WEB_API_MODULES + [
 #    목적이라 둘 다 쓴다. 설정만 읽고 앱 테이블은 건드리지 않으므로 RLS 가 결과를 바꾸지 않는다 — 회고 원장 L02.
 #    It probes the connection state of BOTH pools; it reads settings only, so RLS cannot change its result.
 # 같은 모듈 안에서 일부 경로는 사용자 세션(웹 RLS), 일부는 세션 없는 cross-tenant(시스템 컨텍스트)이다.
-#  - src/auth/github.py: auth_callback(콜백 시점 session 부재 → users self-RLS 차단)만 worker,
-#    logout(세션 존재 → 본인 행)은 bare.
 #  - src/api/admin.py · src/ui/routes/admin.py: tenants(tenant_inventory)·operations(operations_kpi)는
 #    cross-tenant 집계(User/Repository/Analysis/MergeAttempt/ClaudeApiCall) → worker(BYPASSRLS) 의무 (Phase 4 admin
 #    세션 RLS under-report 방어). rls-audit(rls_coverage_summary)는 **현재 connection 의 BYPASSRLS 여부
@@ -126,19 +123,20 @@ _WEB_DB_MODULES = _WEB_API_MODULES + [
 # Hybrid modules — permitted to import BOTH bare SessionLocal (web RLS path) and WorkerSessionLocal
 # (system context). Within one module some routes run under a user session (web RLS), others are
 # sessionless cross-tenant (system context):
-#  - src/auth/github.py: only auth_callback (no session at callback → users self-RLS blocks) uses
-#    worker; logout (session present → own row) stays bare.
 #  - src/api/admin.py · src/ui/routes/admin.py: tenants/operations are cross-tenant aggregates → worker
 #    (BYPASSRLS) to avoid Phase 4 admin-session-RLS under-report; rls-audit diagnoses the CURRENT
 #    connection's BYPASSRLS status, so it must run as the web app role (worker would always report
 #    bypass = misdiagnosis) → stays bare.
 # 절차: docs/runbooks/rls-role-separation.md §Phase 4.
 _HYBRID_DB_MODULES = [
-    "src/auth/github.py",
     "src/api/admin.py",
     "src/ui/routes/admin.py",
     "src/services/db_heartbeat_service.py",
 ]
+
+# OAuth 콜백은 세션이 생기기 전이라 users self-RLS 에 막힌다 — worker 세션만 쓴다(웹 세션은 쓰지 않는다).
+# The OAuth callback runs before a session exists, so it uses the worker session only.
+_WORKER_ONLY_AUTH_MODULES = ["src/auth/github.py"]
 
 # WorkerSessionLocal alias(`as SessionLocal`) 경유 의무 모듈 전체 = background + 시스템 컨텍스트 API.
 # 양쪽 모두 사용자 세션이 없어 RLS 우회(BYPASSRLS)가 필요하며 라우팅 메커니즘이 동일하다.
@@ -419,15 +417,13 @@ class TestWebModulesDoNotUseWorkerSession:
 
     def test_web_modules_do_not_mention_worker_session_local(self):
         # 웹 모듈 소스에 WorkerSessionLocal 문자열이 존재하면 안 된다 (RLS 적용 경로 보존)
-        # — 단 hybrid 모듈(_HYBRID_DB_MODULES, src/auth/github.py)은 명시 예외:
-        #   OAuth 콜백 upsert 의 시스템 컨텍스트 worker 세션 사용이 의도된 설계다.
+        # — 단 hybrid 모듈(_HYBRID_DB_MODULES)과 OAuth 콜백(_WORKER_ONLY_AUTH_MODULES)은 의도된 예외다.
         # Web module sources must not contain the WorkerSessionLocal string (keeps RLS path intact)
-        # — except hybrid modules (_HYBRID_DB_MODULES, src/auth/github.py) where the OAuth callback's
-        #   system-context worker session is intentional.
+        # — except the hybrid modules and the OAuth callback, where the worker session is intentional.
         violations = []
         for path in self._web_module_paths():
             rel = path.relative_to(_REPO_ROOT).as_posix()
-            if rel in _HYBRID_DB_MODULES:
+            if rel in _HYBRID_DB_MODULES + _WORKER_ONLY_AUTH_MODULES:
                 continue
             if "WorkerSessionLocal" in path.read_text(encoding="utf-8"):
                 violations.append(rel)
@@ -500,11 +496,10 @@ class TestSessionFactoryInventory:
             rel for rel, bindings in self._inventory().items()
             if any(name == "WorkerSessionLocal" for name, _ in bindings)
         }
-        # hybrid 모듈(_HYBRID_DB_MODULES, src/auth/github.py)도 WorkerSessionLocal 을 import 한다 —
-        # 단 alias(`as SessionLocal`) 없이 자체 이름으로 (콜백 upsert 전용). expected 에 포함.
-        # Hybrid modules also import WorkerSessionLocal (under its own name, callback-upsert only) —
-        # include them in the expected set.
-        expected = {m for m in _WORKER_ALIAS_MODULES if m.startswith("src/")} | set(_HYBRID_DB_MODULES)
+        # hybrid 모듈과 OAuth 콜백도 WorkerSessionLocal 을 import 한다 — alias 없이 자체 이름으로.
+        # Hybrid modules and the OAuth callback also import WorkerSessionLocal, under its own name.
+        expected = ({m for m in _WORKER_ALIAS_MODULES if m.startswith("src/")}
+                    | set(_HYBRID_DB_MODULES) | set(_WORKER_ONLY_AUTH_MODULES))
         assert importers == expected, (
             "WorkerSessionLocal import 파일 집합이 _WORKER_ALIAS_MODULES(src 부분집합) + _HYBRID 와 불일치 — "
             f"누락/잉여: {importers ^ expected} / "
@@ -622,21 +617,14 @@ class TestNoDatabaseModuleObjectImport:
 
 
 # ---------------------------------------------------------------------------
-# 테스트 10: hybrid 모듈 계약 가드 — auth/github.py 는 두 세션 팩토리를 모두 import
-# Test 10: hybrid module contract guard — auth/github.py imports both session factories
-#          (RLS #2 Phase 4 P1 blocker — OAuth 콜백 upsert 만 worker 세션 경유)
+# 테스트 10: hybrid 모듈 계약 가드 — 두 세션 팩토리를 모두, 각자의 이름으로 import
+# Test 10: hybrid module contract guard — both session factories, each under its own name
 # ---------------------------------------------------------------------------
 
-class TestHybridAuthModuleContract:
-    """hybrid 모듈(src/auth/github.py)이 bare SessionLocal + WorkerSessionLocal 을 모두 import 하고
-    WorkerSessionLocal 을 alias 없이 자체 이름으로 가져오는지 검증한다.
-    Verifies the hybrid module (src/auth/github.py) imports both bare SessionLocal and
-    WorkerSessionLocal, with WorkerSessionLocal under its own (non-aliased) name.
-
-    logout(웹 RLS 경로) 은 bare SessionLocal, OAuth 콜백 upsert(시스템 컨텍스트) 는
-    WorkerSessionLocal 를 써야 한다 — 한쪽 import 가 사라지면 둘 중 한 경로가 깨진다.
-    logout (web RLS path) needs bare SessionLocal; the OAuth callback upsert (system context)
-    needs WorkerSessionLocal — dropping either import breaks one of the two paths.
+class TestHybridModuleContract:
+    """hybrid 모듈은 웹 RLS 경로에 bare SessionLocal, 시스템 컨텍스트에 alias 없는 WorkerSessionLocal 을 쓴다.
+    한쪽 import 가 사라지거나 alias 로 합쳐지면 둘 중 한 경로가 다른 세션으로 돈다.
+    A hybrid module keeps both factories under their own names; losing or aliasing one misroutes a path.
     """
 
     @pytest.mark.parametrize("rel_path", _HYBRID_DB_MODULES)
@@ -645,23 +633,22 @@ class TestHybridAuthModuleContract:
         # The hybrid module must import both bare SessionLocal and non-aliased WorkerSessionLocal
         bindings = _db_import_bindings(_read_source(rel_path))
         assert ("SessionLocal", None) in bindings, (
-            f"{rel_path}: bare `from src.database import SessionLocal` 가 없습니다 (logout 웹 RLS 경로) / "
-            "missing bare SessionLocal import (logout web RLS path)"
+            f"{rel_path}: bare `from src.database import SessionLocal` 가 없습니다 (웹 RLS 경로) / "
+            "missing bare SessionLocal import (web RLS path)"
         )
         assert ("WorkerSessionLocal", None) in bindings, (
             f"{rel_path}: `from src.database import WorkerSessionLocal` (alias 없음) 가 없습니다 "
-            "(OAuth 콜백 upsert worker 세션) / missing non-aliased WorkerSessionLocal import "
-            "(OAuth callback upsert worker session)"
+            "(시스템 컨텍스트) / missing non-aliased WorkerSessionLocal import (system context)"
         )
 
     @pytest.mark.parametrize("rel_path", _HYBRID_DB_MODULES)
     def test_hybrid_module_does_not_alias_worker_as_session(self, rel_path):
-        # WorkerSessionLocal 을 `as SessionLocal` 로 alias 하면 logout 의 웹 RLS 경로가 worker 로
+        # WorkerSessionLocal 을 `as SessionLocal` 로 alias 하면 웹 RLS 경로가 worker 로
         # 잘못 라우팅된다 — alias 금지 (background 모듈과 달리 hybrid 는 두 심볼 구분 유지 의무)
-        # Aliasing WorkerSessionLocal as SessionLocal would misroute logout's web RLS path to the
+        # Aliasing WorkerSessionLocal as SessionLocal would misroute the web RLS path to the
         # worker — banned (unlike background modules, the hybrid must keep the two symbols distinct)
         bindings = _db_import_bindings(_read_source(rel_path))
         assert ("WorkerSessionLocal", "SessionLocal") not in bindings, (
-            f"{rel_path}: WorkerSessionLocal 을 `as SessionLocal` 로 alias 금지 (logout 오라우팅 위험) / "
-            "must not alias WorkerSessionLocal as SessionLocal (would misroute logout)"
+            f"{rel_path}: WorkerSessionLocal 을 `as SessionLocal` 로 alias 금지 (웹 경로 오라우팅 위험) / "
+            "must not alias WorkerSessionLocal as SessionLocal (would misroute the web path)"
         )

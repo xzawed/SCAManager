@@ -911,6 +911,8 @@
       "manual_reject_body": "❌ 반려 by @{decided_by}",
       "approval_lifted": "승인한 뒤 PR 의 커밋이나 대상 브랜치가 바뀌어 이 승인을 걷습니다.",
       "callback_head_moved": "⚠️ 분석 이후 PR 의 커밋이나 대상 브랜치가 바뀌어 승인 리뷰가 <b>게시되지 않았습니다</b> (미게시).",
+      "owner_login_needed": "🔑 <b>{repo}</b> 을(를) 분석하지 못했습니다. 소유자의 GitHub 로그인 정보가 없거나 더는 유효하지 않습니다. SCAManager 에 다시 로그인하면 다음 이벤트부터 분석합니다.",
+      "callback_owner_login_needed": "🔑 소유자의 GitHub 로그인 정보가 없어 리뷰를 게시하지 않았습니다. SCAManager 에 다시 로그인한 뒤 이 버튼을 다시 누르세요.",
       "callback_failed": "⚠️ 승인 처리 중 오류가 발생해 리뷰가 <b>게시되지 않았습니다</b> (미게시).",
       "callback_posted_then_failed": "⚠️ GitHub 리뷰는 게시됐지만, 그 뒤 자동 머지 처리 중 오류가 발생했습니다. 리뷰는 그대로 있으니 다시 누르지 마세요 — 머지 상태는 GitHub 에서 확인해 주세요.",
       "callback_already_decided": "ℹ️ 이 PR 은 <b>이미 결정 처리</b>됐습니다 — 다시 눌러도 반영되지 않습니다. GitHub 에 리뷰가 보이지 않으면 수동으로 승인해 주세요.",

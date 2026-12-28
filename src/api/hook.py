@@ -57,6 +57,12 @@ def _resolve_hook_locale(db, repo_name: str) -> str:
     return settings.default_locale
 
 
+def _owned_repo(db, repo_name: str) -> Repository | None:
+    """소유자가 있는 저장소만 — 없으면 분석을 받지 않는다. / The repo only when it has an owner; others are not analyzed."""
+    repo = db.query(Repository).filter(Repository.full_name == repo_name).first()
+    return repo if repo is not None and repo.user_id is not None else None
+
+
 def _coerce_raw_score(raw: Any, max_val: int, default: int) -> tuple[int, bool]:
     """raw 점수를 [0, max_val] 정수로 안전 클램프. 비숫자 타입/값은 default 로 폴백.
     Safely clamp a raw score to [0, max_val]; fall back to default on non-numeric type/value.
@@ -117,7 +123,7 @@ def verify_hook(
     """pre-push 훅이 Repo 등록 여부를 확인하는 엔드포인트.
 
     hook_token 일치 → 200 {"status": "active"}
-    불일치 또는 미등록 → 404
+    불일치 · 미등록 · 소유자 없음 → 404
 
     토큰 전달 방식 (우선순위 순):
     Token delivery methods (in priority order):
@@ -151,6 +157,9 @@ def verify_hook(
                 status_code=404,
                 detail=get_text("errors.hook_invalid_repo_or_token", locale),
             )
+        if _owned_repo(db, repo) is None:
+            raise HTTPException(
+                status_code=404, detail=get_text("errors.hook_repo_not_found", _resolve_hook_locale(db, repo)))
 
     return {"status": "active"}
 
@@ -208,10 +217,7 @@ def save_hook_result(  # pylint: disable=unused-argument,too-many-locals
                 detail=get_text("errors.hook_invalid_token", locale),
             )
 
-        repo = db.query(Repository).filter(
-            Repository.full_name == body.repo
-        ).first()
-
+        repo = _owned_repo(db, body.repo)
         if repo is None:
             locale = _resolve_hook_locale(db, body.repo)
             raise HTTPException(

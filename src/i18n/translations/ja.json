@@ -911,6 +911,8 @@
       "manual_reject_body": "❌ 却下 by @{decided_by}",
       "approval_lifted": "承認後に PR のコミットまたは対象ブランチが変わったため、この承認を取り下げます。",
       "callback_head_moved": "⚠️ 分析後にコミットまたは対象ブランチが変わったため、承認レビューは<b>投稿されませんでした</b>。",
+      "owner_login_needed": "🔑 <b>{repo}</b> を分析できませんでした。所有者の GitHub ログイン情報がないか、無効になっています。SCAManager に再ログインすると、次のイベントから分析します。",
+      "callback_owner_login_needed": "🔑 所有者の GitHub ログイン情報がないため、レビューを投稿しませんでした。SCAManager に再ログインしてから、このボタンをもう一度押してください。",
       "callback_failed": "⚠️ 承認処理中にエラーが発生し、レビューは<b>投稿されませんでした</b>。",
       "callback_posted_then_failed": "⚠️ GitHub レビューは投稿されましたが、その後の自動マージ処理でエラーが発生しました。レビューは残っていますので再度押さないでください — マージ状態は GitHub でご確認ください。",
       "callback_already_decided": "ℹ️ この PR は<b>すでに決定済み</b>です — 再度押しても反映されません。GitHub にレビューが見当たらない場合は手動で承認してください。",

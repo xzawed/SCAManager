@@ -30,6 +30,7 @@ from src.repositories import analysis_repo, merge_attempt_repo, merge_retry_repo
 from src.shared.http_client import HTTPX_SEND_ERRORS
 from src.services.merge_retry_service import process_pending_retries
 from src.shared.log_safety import sanitize_for_log
+from src.shared.repo_token import owner_token
 from src.shared.off_loop import run_blocking
 from src.webhook._helpers import get_webhook_secret
 from src.webhook.loop_guard import (
@@ -130,19 +131,14 @@ async def _handle_merged_pr_event(data: dict, background_tasks: BackgroundTasks)
     return {"status": "accepted"}
 
 
-def _owner_token(repo_name: str) -> str:
-    """리포 소유자의 토큰 — 없거나 조회에 실패하면 전역 토큰.
-    The repo owner's token, or the global one when absent or the lookup fails.
-    """
-    token: str | None = None
+def _owner_token(repo_name: str) -> str | None:
+    """리포 소유자의 토큰 — 없거나 조회에 실패하면 None. / The repo owner's token; None when absent or unreadable."""
     try:
         with SessionLocal() as db:
-            repo = repository_repo.find_by_full_name(db, repo_name)
-            if repo and repo.owner:
-                token = repo.owner.plaintext_token
+            return owner_token(repository_repo.find_by_full_name(db, repo_name))
     except (SQLAlchemyError, KeyError, AttributeError) as exc:
         logger.warning("owner token lookup failed for %s: %s", sanitize_for_log(repo_name), exc)
-    return token or settings.github_token
+        return None
 
 
 async def _cancel_native_auto_merge(repo_name: str, pr_number: int, new_sha: str | None = None) -> None:
@@ -169,7 +165,8 @@ async def _cancel_native_auto_merge(repo_name: str, pr_number: int, new_sha: str
     if not armed:
         return
     try:
-        cancelled = await disable_native_auto_merge(_owner_token(repo_name), repo_name, pr_number)
+        token = _owner_token(repo_name)
+        cancelled = token is not None and await disable_native_auto_merge(token, repo_name, pr_number)
     except Exception:  # pylint: disable=broad-exception-caught  # 새면 뒤에 선 재분석이 돌지 않는다 / would drop the reanalysis
         logger.exception("PR change: cancelling GitHub auto-merge raised (pr=%d)", pr_number)
         cancelled = False
@@ -189,6 +186,10 @@ async def _lift_stale_approvals(repo_name: str, pr_number: int, new_sha: str | N
     """
     try:
         token = _owner_token(repo_name)
+        if token is None:
+            logger.warning("earlier approvals not checked — no owner token (repo=%s, pr=%d)",
+                           sanitize_for_log(repo_name), pr_number)
+            return
         stale = await find_app_approvals(token, repo_name, pr_number, except_sha=new_sha)
         if not stale:
             return

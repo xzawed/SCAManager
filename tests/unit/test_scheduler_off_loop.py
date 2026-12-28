@@ -162,9 +162,17 @@ _ROLLS_BACK = frozenset({"checkout", "reset", "rollback"})
 # ─── 시나리오 — job 마다 DB 경로를 실제로 태운다 ─────────────────────────────────
 
 
-def _seed_retry_rows(db) -> dict[int, int]:
+def _owner(db, token: str | None = "gho_owner") -> int:
+    """GitHub 에 로그인해 둔 소유자 — 작업은 소유자의 토큰으로만 돈다. / A logged-in owner; jobs run on that token only."""
+    owner = User(github_id="77", github_login="own", email="o@x.com", display_name="O", github_access_token=token)
+    db.add(owner)
+    db.commit()
+    return owner.id
+
+
+def _seed_retry_rows(db, token: str | None = "gho_owner") -> dict[int, int]:
     """분기마다 PR 하나 — {pr_number: queue row id}."""
-    repo = Repository(full_name=_REPO)
+    repo = Repository(full_name=_REPO, user_id=_owner(db, token))
     db.add(repo)
     db.add(RepoConfig(repo_full_name=_REPO, auto_merge=True, merge_threshold=75,
                       notify_chat_id="-100cfg", auto_merge_issue_on_failure=True))
@@ -278,11 +286,10 @@ async def test_retry_job_every_branch_runs_its_db_work_off_the_loop(world, monke
     assert {"pr_data", "merge_pr", "ci_status", "telegram", "issue"} <= called, called
 
 
-async def test_retry_job_without_a_token_releases_off_the_loop(world, monkeypatch):
-    """토큰이 없는 행 — 소유자·전역 토큰 조회와 해제가 루프 밖에서."""
+async def test_retry_job_without_a_token_releases_off_the_loop(world):
+    """토큰이 없는 행 — 소유자 토큰 조회와 해제가 루프 밖에서."""
     with world.factory() as db:
-        _seed_retry_rows(db)
-    monkeypatch.setattr(merge_retry_service.settings, "github_token", "")
+        _seed_retry_rows(db, token=None)
     world.reset_records()
 
     await _run("retry-pending-merges")
@@ -397,11 +404,10 @@ async def test_retention_job_runs_its_db_work_off_the_loop(world):
 
 async def test_scan_security_job_runs_its_db_work_off_the_loop(world, monkeypatch):
     with world.factory() as db:
-        owner = User(github_id=77, github_login="own", email="o@x.com", display_name="O")
-        db.add(owner)
-        db.commit()
-        db.add(Repository(full_name=_REPO, user_id=owner.id))
-        db.add(Repository(full_name="offloop/legacy"))
+        owner_id = _owner(db)
+        db.add(Repository(full_name=_REPO, user_id=owner_id))
+        db.add(Repository(full_name="offloop/second", user_id=owner_id))
+        db.add(Repository(full_name="offloop/unowned"))  # 소유자가 없으면 스캔하지 않는다 / never scanned
         db.commit()
 
     def alerts(_token, _repo, kind):
@@ -445,7 +451,7 @@ async def test_report_job_failure_rolls_back_off_the_loop(world, monkeypatch, na
 async def test_scan_security_failure_rolls_back_off_the_loop(world, monkeypatch, failure):
     """fetch 가 새면 리포 단위, upsert 가 실패하면 alert 단위로 롤백한다 — 둘 다 루프 밖에서."""
     with world.factory() as db:
-        db.add(Repository(full_name=_REPO))
+        db.add(Repository(full_name=_REPO, user_id=_owner(db)))
         db.commit()
     alerts = [{"number": 1, "rule": {"id": "py/a", "severity": "error"}}]
     if failure == "fetch":

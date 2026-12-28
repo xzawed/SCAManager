@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -49,20 +48,11 @@ def is_kill_switch_active() -> bool:
 
 
 def _resolve_token(user) -> str | None:
-    """사용자 토큰 우선 + 전역 fallback (`merge_retry_service._resolve_github_token` 패턴).
-
-    User token first + global fallback (merge_retry_service._resolve_github_token pattern).
-    """
-    if user is not None:
-        try:
-            # plaintext_token 직접 체크 — None 이면 env fallback 진행
-            # Check plaintext_token directly — fall through to env if None
-            token = user.plaintext_token
-            if token:
-                return token
-        except Exception:  # pylint: disable=broad-except  # noqa: BLE001
-            return None
-    return os.environ.get("GITHUB_TOKEN") or None
+    """소유자의 토큰 — 없으면 None 이고 그 저장소는 건너뛴다. / The owner's token, or None to skip the repo."""
+    try:
+        return (user.plaintext_token or None) if user is not None else None
+    except Exception:  # pylint: disable=broad-except  # noqa: BLE001
+        return None
 
 
 # alert 페이지네이션 안전 상한 (종합감사 P2) — 2000 alert / infinite-loop 가드. 초과 시 WARNING.
@@ -305,12 +295,8 @@ async def scan_all_repos(db: Session) -> dict[str, int]:
     for repo, repo_name in targets:
         totals["repos"] += 1
         try:
-            # 🔴 소유자 토큰 우선 — 전역 GITHUB_TOKEN 만 쓰면 소유자 private 리포는 403/404 →
-            #   silent skip 으로 그 리포의 Code/Secret Scanning alert 가 영영 표면화되지 않는다
-            #   (정책 14 무력화, 종합감사 P1-4·Grok REAL). merge_retry._resolve_github_token 대칭 —
-            #   _resolve_token(user) 가 owner 토큰 우선 + 전역 fallback 이므로 owner 만 넘기면 된다.
-            # Resolve the repo owner so scan_repo_alerts uses the owner's token first (global fallback).
-            #   Without it, an owner's private repo 403/404-skips and its scanning alerts never surface.
+            # 🔴 소유자를 넘겨야 그 토큰으로 읽는다 — 넘기지 않으면 이 저장소의 경보는 영영 보이지 않는다.
+            # The owner supplies the token; without it this repo's scanning alerts never surface.
             owner = await run_blocking(_find_owner, db, repo)
             counts = await scan_repo_alerts(db, repo, user=owner)
             totals["code_scanning"] += counts["code_scanning"]

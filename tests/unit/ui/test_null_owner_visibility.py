@@ -1,17 +1,14 @@
-"""NULL-owner 저장소 가시화 — 생성 시 경고 로그 + 개요 배너.
+"""NULL-owner 저장소 가시화 — 이벤트가 올 때의 경고 로그 + 개요 배너.
 
-Surface unclaimed (NULL-owner) repositories — creation warning + overview banner.
+Surface unclaimed (NULL-owner) repositories — warning on each event + overview banner.
 
 ## 왜 필요한가
 
 `#1062` 는 NULL-owner 저장소의 **쓰기를 차단**했지만 **모집단이 줄지는 않는다** —
-`worker/pipeline.py::_ensure_repo` 가 미등록 저장소 웹훅마다 계속 만들고,
-`models/repository.py` 의 `ondelete="SET NULL"` 로 계정 삭제 시에도 생긴다.
+`models/repository.py` 의 `ondelete="SET NULL"` 로 계정을 지우면 생긴다. 이런 저장소는 분석하지 않는다.
 
 차단만 하고 알리지 않으면 운영자는 **설정을 저장하려다 403 을 만나고 나서야** 이 상태를
-알게 된다. 그 시점엔 원인(웹훅으로 자동 생성됨)도, 해결책(`/repos/add` 재등록)도 모른다.
-
-**막지 않고 탐지 가능하게 만든다** — `#1060`(analysis_attempts) 과 같은 철학.
+알게 된다. 그 시점엔 원인도, 해결책(`/repos/add` 재등록)도 모른다.
 """
 import logging
 from unittest.mock import MagicMock, patch
@@ -41,23 +38,20 @@ def _ctx(db):
 # 1. 생성 시점 경고 로그 — 운영자가 Railway 로그에서 즉시 발견
 # ---------------------------------------------------------------------------
 
-def test_ensure_repo_warns_when_creating_null_owner_repo(caplog):
-    """🔴 미등록 저장소 웹훅으로 NULL-owner 가 생성되면 WARNING + 조치 안내를 남긴다.
+def test_ensure_repo_warns_for_an_unregistered_repo(caplog):
+    """🔴 미등록 저장소의 웹훅은 분석하지 않고 WARNING + 등록 방법을 남긴다.
 
-    이 로그가 없으면 운영자는 저장소가 소유자 없이 생겼다는 사실 자체를 모른다.
+    이 로그가 없으면 운영자는 왜 분석이 없는지 모른다.
     """
     from src.worker import pipeline  # pylint: disable=import-outside-toplevel
 
     db = MagicMock()
-    # find_by_full_name → None (미등록) 이어야 생성 분기로 간다
     with (
         patch("src.worker.pipeline.repository_repo.find_by_full_name", return_value=None),
-        patch("src.worker.pipeline.repository_repo.save_new") as mock_save,
         patch("src.worker.pipeline.analysis_repo.find_by_sha", return_value=None),
         caplog.at_level(logging.WARNING, logger="src.worker"),
     ):
-        mock_save.return_value = MagicMock(id=1, full_name="owner/unregistered", user_id=None)
-        pipeline._ensure_repo(db, "owner/unregistered", "abc1234")  # pylint: disable=protected-access
+        assert pipeline._ensure_repo(db, "owner/unregistered", "abc1234") is None  # pylint: disable=protected-access
 
     # getMessage() 가 args 보간을 표준 방식으로 처리한다 (수동 % 포맷은 placeholder 수 불일치 시 깨짐)
     # getMessage() interpolates args the standard way (manual % breaks on placeholder mismatch)
@@ -71,7 +65,7 @@ def test_ensure_repo_does_not_warn_for_existing_repo(caplog):
     from src.worker import pipeline  # pylint: disable=import-outside-toplevel
 
     db = MagicMock()
-    existing = MagicMock(id=1, full_name="owner/registered", user_id=1, owner=None)
+    existing = MagicMock(id=1, full_name="owner/registered", user_id=1)
     with (
         patch("src.worker.pipeline.repository_repo.find_by_full_name", return_value=existing),
         patch("src.worker.pipeline.analysis_repo.find_by_sha", return_value=None),

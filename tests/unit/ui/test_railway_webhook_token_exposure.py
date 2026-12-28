@@ -14,10 +14,6 @@
 `settings.py` 가 살아있는 토큰으로 URL 을 조립해 템플릿이 `value=` 로 평문 렌더했다.
 (같은 화면의 `railway_api_token` 은 `'****'` 로 마스킹되는데 **비대칭**이었다.)
 
-체인: 비소유자 → `GET /repos/victim/app/settings` (NULL-owner 라 통과) → 토큰 획득 →
-`POST /webhooks/railway/{token}` → 세션 없음 → `railway.py:66-70` 이 NULL-owner 라 else 분기 →
-**서버 전역 `settings.github_token`** 으로 피해자 저장소에 GitHub Issue 생성.
-
 ## 소유 저장소는 왜 안전한가
 
 `get_accessible_repo` 가 타인 소유 저장소를 404 로 막으므로, 소유자 본인만 자기 토큰을 본다.

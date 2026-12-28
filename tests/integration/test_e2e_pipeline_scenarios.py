@@ -29,6 +29,7 @@ from src.github_client.diff import ChangedFile
 from src.main import app
 from src.models.analysis import Analysis
 from src.models.repository import Repository
+from tests.integration._repos import registered
 
 SECRET = "test_secret"  # tests/conftest.py 와 일치
 
@@ -162,7 +163,7 @@ def mock_deps(monkeypatch):
 
 def test_pr_closed_action_does_not_run_pipeline(integration_db, mock_deps):
     """PR closed action → 파이프라인 미실행, run_gate_check 미호출."""
-    repo = "owner/repo-closed"
+    repo = registered(integration_db, "owner/repo-closed")
     payload = _pr_payload(repo, "sha_x", 1, action="closed")
 
     client = TestClient(app)
@@ -179,7 +180,7 @@ def test_pr_closed_action_does_not_run_pipeline(integration_db, mock_deps):
 
 def test_pr_labeled_action_ignored(integration_db, mock_deps):
     """PR labeled (PR_HANDLED_ACTIONS 외) → 무시."""
-    repo = "owner/repo-labeled"
+    repo = registered(integration_db, "owner/repo-labeled")
     payload = _pr_payload(repo, "sha_y", 2, action="labeled")
 
     client = TestClient(app)
@@ -191,7 +192,7 @@ def test_pr_labeled_action_ignored(integration_db, mock_deps):
 
 def test_pr_reopened_action_runs_pipeline(integration_db, mock_deps):
     """PR reopened action → 정상 파이프라인 실행."""
-    repo = "owner/repo-reopen"
+    repo = registered(integration_db, "owner/repo-reopen")
     payload = _pr_payload(repo, "sha_re", 3, action="reopened")
 
     client = TestClient(app)
@@ -218,7 +219,7 @@ def test_unknown_event_type_ignored(integration_db, mock_deps):
 
 def test_push_with_empty_commits_graceful(integration_db, mock_deps):
     """push 이벤트의 commits=[] + head_commit={} (메시지 없음) → graceful 진행."""
-    repo = "owner/repo-empty-commits"
+    repo = registered(integration_db, "owner/repo-empty-commits")
     payload = {
         "repository": {"full_name": repo},
         "after": "sha_empty",
@@ -243,7 +244,7 @@ def test_push_with_empty_commits_graceful(integration_db, mock_deps):
 
 def test_unknown_bot_sender_skipped(integration_db, mock_deps):
     """sender.type=Bot 이고 화이트리스트 외 → 파이프라인 미실행."""
-    repo = "owner/repo-unknown-bot"
+    repo = registered(integration_db, "owner/repo-unknown-bot")
     payload = _push_payload(
         repo, "sha_bot", sender_login="evil-bot[bot]", sender_type="Bot",
     )
@@ -261,7 +262,7 @@ def test_unknown_bot_sender_skipped(integration_db, mock_deps):
 
 def test_skip_ci_marker_in_commit_skips_pipeline(integration_db, mock_deps):
     """commit 메시지에 [skip ci] 마커 → 파이프라인 미실행."""
-    repo = "owner/repo-skipci"
+    repo = registered(integration_db, "owner/repo-skipci")
     payload = _push_payload(
         repo, "sha_skipci", commit_message="chore: deps [skip ci]",
     )
@@ -273,7 +274,7 @@ def test_skip_ci_marker_in_commit_skips_pipeline(integration_db, mock_deps):
 
 def test_skip_marker_skip_sca_variant_skipped(integration_db, mock_deps):
     """[skip-sca] 변형 마커도 skip 으로 인식."""
-    repo = "owner/repo-skip-sca"
+    repo = registered(integration_db, "owner/repo-skip-sca")
     payload = _push_payload(
         repo, "sha_skipsca", commit_message="docs: typo fix [skip-sca]",
     )
@@ -285,7 +286,7 @@ def test_skip_marker_skip_sca_variant_skipped(integration_db, mock_deps):
 
 def test_human_sender_passes_loop_guard(integration_db, mock_deps):
     """sender.type=User → loop guard 통과 → Analysis 생성 (push 는 gate 미호출)."""
-    repo = "owner/repo-human"
+    repo = registered(integration_db, "owner/repo-human")
     payload = _push_payload(repo, "sha_human", sender_login="alice", sender_type="User")
 
     client = TestClient(app)
@@ -308,7 +309,7 @@ def test_human_sender_passes_loop_guard(integration_db, mock_deps):
 
 def test_pr_author_login_persisted_to_analysis(integration_db, mock_deps):
     """PR 이벤트의 pull_request.user.login → Analysis.author_login 저장."""
-    repo = "owner/repo-author-pr"
+    repo = registered(integration_db, "owner/repo-author-pr")
     payload = _pr_payload(repo, "sha_pr_a", 10, user_login="charlie")
 
     client = TestClient(app)
@@ -325,7 +326,7 @@ def test_pr_author_login_persisted_to_analysis(integration_db, mock_deps):
 
 def test_push_author_login_persisted(integration_db, mock_deps):
     """push 이벤트의 head_commit.author.username → Analysis.author_login."""
-    repo = "owner/repo-author-push"
+    repo = registered(integration_db, "owner/repo-author-push")
     payload = _push_payload(repo, "sha_push_a", author_username="bob")
 
     client = TestClient(app)
@@ -342,7 +343,7 @@ def test_push_author_login_persisted(integration_db, mock_deps):
 
 def test_push_missing_author_username_returns_none(integration_db, mock_deps):
     """head_commit.author.username 누락 → Analysis.author_login=None."""
-    repo = "owner/repo-author-missing"
+    repo = registered(integration_db, "owner/repo-author-missing")
     payload = _push_payload(repo, "sha_no_author", author_username=None)
 
     client = TestClient(app)
@@ -364,7 +365,7 @@ def test_push_missing_author_username_returns_none(integration_db, mock_deps):
 
 def test_analysis_result_dict_has_all_required_keys(integration_db, mock_deps):
     """Analysis.result dict 가 score/grade/breakdown/AI 피드백 등 핵심 키 포함."""
-    repo = "owner/repo-result-keys"
+    repo = registered(integration_db, "owner/repo-result-keys")
     payload = _pr_payload(repo, "sha_keys", 11)
 
     client = TestClient(app)
@@ -389,7 +390,7 @@ def test_analysis_result_dict_has_all_required_keys(integration_db, mock_deps):
 
 def test_analysis_source_field_is_push_for_push_event(integration_db, mock_deps):
     """push 이벤트로 생성된 Analysis.result['source'] == 'push'."""
-    repo = "owner/repo-source-push"
+    repo = registered(integration_db, "owner/repo-source-push")
     payload = _push_payload(repo, "sha_src_push")
 
     client = TestClient(app)
@@ -405,7 +406,7 @@ def test_analysis_source_field_is_push_for_push_event(integration_db, mock_deps)
 
 def test_pr_score_and_grade_persisted(integration_db, mock_deps):
     """PR 분석 결과의 score/grade 컬럼이 DB 에 저장됨."""
-    repo = "owner/repo-score"
+    repo = registered(integration_db, "owner/repo-score")
     payload = _pr_payload(repo, "sha_score", 12)
 
     client = TestClient(app)
@@ -429,7 +430,7 @@ def test_pr_score_and_grade_persisted(integration_db, mock_deps):
 
 def test_pr_with_empty_body_uses_title_only(integration_db, mock_deps):
     """PR body='' → commit_message = title (빈 줄 미추가)."""
-    repo = "owner/repo-empty-body"
+    repo = registered(integration_db, "owner/repo-empty-body")
     payload = _pr_payload(
         repo, "sha_emptybody", 13, title="feat: only title", body="",
     )
@@ -448,7 +449,7 @@ def test_pr_with_empty_body_uses_title_only(integration_db, mock_deps):
 
 def test_pr_with_body_includes_in_commit_message(integration_db, mock_deps):
     """PR body 가 있으면 'title\\n\\nbody' 결합."""
-    repo = "owner/repo-body"
+    repo = registered(integration_db, "owner/repo-body")
     payload = _pr_payload(
         repo, "sha_body", 14, title="feat: X", body="Closes #1",
     )
@@ -467,7 +468,7 @@ def test_pr_with_body_includes_in_commit_message(integration_db, mock_deps):
 
 def test_concurrent_same_sha_creates_only_one_analysis(integration_db, mock_deps):
     """동일 SHA 이벤트 2회 도착 시 멱등성 보장 — Analysis 1건."""
-    repo = "owner/repo-concurrent"
+    repo = registered(integration_db, "owner/repo-concurrent")
     sha = "sha_concurrent_dup"
     payload = _push_payload(repo, sha)
 
@@ -485,8 +486,8 @@ def test_concurrent_same_sha_creates_only_one_analysis(integration_db, mock_deps
 
 def test_two_repos_processed_independently(integration_db, mock_deps):
     """서로 다른 repo 의 webhook 이 독립적으로 처리됨."""
-    repo_a = "owner/repo-a"
-    repo_b = "owner/repo-b"
+    repo_a = registered(integration_db, "owner/repo-a")
+    repo_b = registered(integration_db, "owner/repo-b")
 
     client = TestClient(app)
     _post_webhook(client, "push", _push_payload(repo_a, "sha_a"))
@@ -511,7 +512,7 @@ def test_two_repos_processed_independently(integration_db, mock_deps):
 
 def test_missing_signature_header_returns_401(integration_db, mock_deps):
     """X-Hub-Signature-256 헤더 누락 → 401."""
-    repo = "owner/repo-no-sig"
+    repo = registered(integration_db, "owner/repo-no-sig")
     payload_bytes = json.dumps(_push_payload(repo, "sha")).encode("utf-8")
 
     client = TestClient(app)
@@ -557,25 +558,19 @@ def test_malformed_json_payload_returns_401(integration_db, mock_deps):
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def test_repository_auto_created_on_first_event(integration_db, mock_deps):
-    """첫 webhook 시 Repository 행 자동 생성 (pre-existing 미가정)."""
-    repo = "owner/repo-fresh"
+def test_an_unregistered_repo_is_neither_created_nor_analyzed(integration_db, mock_deps):
+    """등록되지 않은 저장소의 이벤트는 받기만 한다 — 행을 만들지도, 분석하지도 않는다."""
+    assert _post_webhook(TestClient(app), "push", _push_payload("owner/repo-fresh", "sha_fresh")) == 202
 
-    client = TestClient(app)
-    _post_webhook(client, "push", _push_payload(repo, "sha_fresh"))
-
-    session = integration_db()
-    try:
-        r = session.query(Repository).filter_by(full_name=repo).first()
-        assert r is not None
-        assert r.full_name == repo
-    finally:
-        session.close()
+    with integration_db() as session:
+        assert session.query(Repository).count() == 0
+        assert session.query(Analysis).count() == 0
+    mock_deps.assert_not_called()
 
 
 def test_multiple_pushes_same_repo_creates_one_repository(integration_db, mock_deps):
     """같은 리포 push 여러 번 → Repository 행 1개만."""
-    repo = "owner/repo-single"
+    repo = registered(integration_db, "owner/repo-single")
 
     client = TestClient(app)
     _post_webhook(client, "push", _push_payload(repo, "sha1"))
@@ -599,7 +594,7 @@ def test_multiple_pushes_same_repo_creates_one_repository(integration_db, mock_d
 
 def test_synchronize_action_creates_new_analysis_for_new_sha(integration_db, mock_deps):
     """synchronize 이벤트(새 SHA) → 새 Analysis 생성 + run_gate_check 호출."""
-    repo = "owner/repo-sync2"
+    repo = registered(integration_db, "owner/repo-sync2")
     payload_open = _pr_payload(repo, "sha_open", 20, action="opened")
     payload_sync = _pr_payload(repo, "sha_sync", 20, action="synchronize")
 
@@ -627,7 +622,7 @@ def test_synchronize_action_creates_new_analysis_for_new_sha(integration_db, moc
 
 def test_pr_head_ref_passed_to_notification_context(integration_db, mock_deps):
     """pull_request.head.ref 가 build_notification_tasks 의 pr_head_ref 로 전달."""
-    repo = "owner/repo-headref"
+    repo = registered(integration_db, "owner/repo-headref")
     payload = _pr_payload(repo, "sha_ref", 30)
     payload["pull_request"]["head"]["ref"] = "feature/awesome-thing"
 

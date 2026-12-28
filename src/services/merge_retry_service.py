@@ -35,8 +35,9 @@ from src.models.merge_retry import MergeRetryQueue
 from src.notifier._language import resolve_notification_language
 from src.notifier.merge_failure_issue import create_merge_failure_issue
 from src.notifier.telegram import telegram_post_message
-from src.repositories import analysis_repo, merge_retry_repo, repository_repo, user_repo
+from src.repositories import analysis_repo, merge_retry_repo, repository_repo
 from src.shared.http_client import get_http_client
+from src.shared.repo_token import owner_token
 from src.gate import _merge_attempt_states as _states
 from src.shared.merge_metrics import log_merge_attempt
 from src.shared.off_loop import run_blocking
@@ -348,8 +349,8 @@ def _preflight_retry(  # pylint: disable=too-many-arguments,too-many-positional-
     # ── a-0. 최대 시도 횟수 초과 (🔴 토큰 조회 前 — no_token 무한루프 방지, 종합감사 P1-11) ──
     # claim 시 attempts_count 가 선증가하므로(merge_retry_repo.claim_batch) 이 검사는 merge_pr 호출 이전 단계다.
     # 따라서 max_attempts=N 설정 시 실제 머지 시도는 N-1회 — 의도된 fail-safe(시도 횟수가 적은 보수적 방향).
-    # 🔴 이 검사는 **토큰 조회보다 먼저** 와야 한다: 소유자가 GitHub 연결 해제/PAT 로테이션 하고
-    # 전역 GITHUB_TOKEN 도 없으면, 아래 no_token release 가 매번 return 해 이 cap 에 영영 도달 못 해
+    # 🔴 이 검사는 **토큰 조회보다 먼저** 와야 한다: 소유자의 토큰이 없으면
+    # 아래 no_token release 가 매번 return 해 이 cap 에 영영 도달 못 해
     # 30초 간격 무한 재시도가 된다(attempts_count 는 claim 마다 증가하나 소진 판정 미도달). cap 을
     # 위로 올리면 no_token 행도 max_attempts 후 abandon 된다.
     # attempts_count is pre-incremented at claim time (runs BEFORE merge_pr, so N=N-1 tries — fail-safe).
@@ -610,20 +611,8 @@ def _record_retry_stop(  # pylint: disable=too-many-arguments,too-many-positiona
 
 
 def _resolve_github_token(db: Session, repo_full_name: str) -> str | None:
-    """리포 소유자의 GitHub 토큰을 조회한다 — 없으면 settings.github_token fallback.
-    Look up the repo owner's GitHub token — falls back to settings.github_token.
-    """
-    repo = repository_repo.find_by_full_name(db, repo_full_name)
-    if repo is not None and repo.user_id is not None:
-        user = user_repo.find_by_id(db, repo.user_id)
-        if user is not None:
-            token = user.plaintext_token
-            if token:
-                return token
-    # 레거시 글로벌 토큰 fallback
-    # Legacy global token fallback
-    fallback = settings.github_token
-    return fallback if fallback else None
+    """리포 소유자의 GitHub 토큰 — 없으면 None. / The repo owner's GitHub token, or None."""
+    return owner_token(repository_repo.find_by_full_name(db, repo_full_name))
 
 
 async def _get_pr_data(

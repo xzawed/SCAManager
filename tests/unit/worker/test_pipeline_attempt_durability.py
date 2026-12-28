@@ -75,7 +75,6 @@ def pipeline_deps():
         from src.analyzer.io.ai_review import AiReviewResult
         from src.config_manager.manager import RepoConfigData
 
-        mock_settings.github_token = "ghp_test"
         mock_settings.telegram_bot_token = "123:ABC"
         mock_settings.telegram_chat_id = "-100123"
         mock_settings.anthropic_api_key = "sk-test"
@@ -97,9 +96,7 @@ def pipeline_deps():
 
         mock_repo = MagicMock(id=1)
         mock_repo.full_name = "owner/repo"
-        # owner=None → owner_token 이 settings.github_token 으로 확정 (MagicMock 누수 방지)
-        # owner=None pins owner_token to settings.github_token (avoids MagicMock leaking through)
-        mock_repo.owner = None
+        mock_repo.owner.plaintext_token = "ghp_test"
         mock_find_repo.return_value = mock_repo
         mock_find_analysis.return_value = None
         mock_get_config.return_value = RepoConfigData(repo_full_name="owner/repo")

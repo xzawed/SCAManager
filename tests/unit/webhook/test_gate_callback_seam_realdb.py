@@ -57,7 +57,7 @@ def _seed(factory) -> int:
     with factory() as db:
         user = User(
             github_id="gh999", email="seam@test.com", display_name="Seam Tester",
-            telegram_user_id="999", preferred_language="en",
+            telegram_user_id="999", preferred_language="en", github_access_token="ghp_seam",
         )
         db.add(user)
         db.flush()
@@ -112,3 +112,33 @@ async def test_handle_gate_callback_real_db_claims_then_replay_skips(real_sessio
             rows = db.query(GateDecision).filter_by(analysis_id=analysis_id).all()
             assert len(rows) == 1                    # 중복 INSERT 없음
             assert rows[0].decision == "approve"     # 최초 결정 보존 (뒤집기 차단)
+
+
+async def test_a_press_without_the_owners_token_can_be_repeated_after_login(real_session_factory):
+    """소유자의 토큰이 없으면 결정을 잡지 않고 안내한다 — 다시 로그인한 뒤 같은 버튼이 듣는다."""
+    from src.webhook.router import handle_gate_callback  # pylint: disable=import-outside-toplevel
+
+    analysis_id = _seed(real_session_factory)
+    press = {"analysis_id": analysis_id, "decision": "approve", "decided_by": "t", "telegram_user_id": "999"}
+
+    def set_token(value):
+        with real_session_factory() as db:
+            db.query(User).one().github_access_token = value
+            db.commit()
+
+    def decisions():
+        with real_session_factory() as db:
+            return db.query(GateDecision).count()
+
+    config = RepoConfigData(repo_full_name="owner/seam", auto_merge=False)
+    with patch("src.webhook.providers.telegram.SessionLocal", real_session_factory), \
+         patch("src.webhook.providers.telegram.get_repo_config", return_value=config), \
+         patch("src.webhook.providers.telegram._post_message_guarded", new_callable=AsyncMock) as told, \
+         patch("src.webhook.providers.telegram.post_github_review", new_callable=AsyncMock) as review:
+        set_token(None)
+        await handle_gate_callback(**press, chat_id=-1)
+        assert (review.await_count, decisions(), told.await_count) == (0, 0, 1)
+        assert "GitHub sign-in is missing" in told.await_args.args[2]["text"]
+        set_token("ghp_seam")
+        await handle_gate_callback(**press, chat_id=-1)
+        assert (review.await_count, decisions()) == (1, 1)

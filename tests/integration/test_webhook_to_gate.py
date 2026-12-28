@@ -19,6 +19,7 @@ from src.github_client.diff import ChangedFile
 from src.main import app
 from src.models.analysis import Analysis
 from src.models.repository import Repository
+from tests.integration._repos import registered
 
 SECRET = "test_secret"  # tests/conftest.py:7 과 일치
 
@@ -122,7 +123,7 @@ def _post_webhook(client: TestClient, event: str, payload: dict):
 
 def test_push_then_pr_regate(integration_db, mock_deps):
     """push 이벤트 후 동일 SHA로 PR 이벤트 도착 시 Analysis 1건 + run_gate_check 1회."""
-    repo = "owner/repo-regate"
+    repo = registered(integration_db, "owner/repo-regate")
     sha = "abc1234"
     pr_num = 42
 
@@ -164,7 +165,7 @@ def test_push_then_pr_regate(integration_db, mock_deps):
 
 def test_new_pr_analysis_and_gate(integration_db, mock_deps):
     """PR opened 첫 이벤트: Analysis 1건 생성, pr_number 저장, run_gate_check 1회."""
-    repo = "owner/repo-new-pr"
+    repo = registered(integration_db, "owner/repo-new-pr")
     sha = "def5678"
     pr_num = 7
 
@@ -193,7 +194,7 @@ def test_new_pr_analysis_and_gate(integration_db, mock_deps):
 
 def test_invalid_signature_returns_401(integration_db, mock_deps):
     """HMAC 서명 불일치 시 401 응답, Analysis 미생성, 파이프라인 미호출."""
-    repo = "owner/repo-invalid-sig"
+    repo = registered(integration_db, "owner/repo-invalid-sig")
     sha = "ghi9012"
     payload_bytes = json.dumps(_push_payload(repo, sha)).encode("utf-8")
 
@@ -225,7 +226,7 @@ def test_invalid_signature_returns_401(integration_db, mock_deps):
 
 def test_pr_synchronize_updates_analysis(integration_db, mock_deps):
     """synchronize 이벤트(새 SHA)가 도착하면 두 번째 Analysis 행이 생성된다."""
-    repo = "owner/repo-sync"
+    repo = registered(integration_db, "owner/repo-sync")
     sha1 = "sha_first_0000001"
     sha2 = "sha_second_000002"
     pr_num = 99
@@ -274,7 +275,7 @@ def test_pr_synchronize_updates_analysis(integration_db, mock_deps):
 
 def test_gate_block_triggers_notifier(integration_db, mock_deps):
     """gate check 실행 후 build_notification_tasks 가 항상 호출되는지 검증."""
-    repo = "owner/repo-notifier"
+    repo = registered(integration_db, "owner/repo-notifier")
     sha = "sha_notifier_test0"
     pr_num = 55
 
@@ -318,7 +319,7 @@ def test_identical_pr_webhook_redelivery_does_not_regate(integration_db, mock_de
 
     Identical redelivery must not produce a second Analysis, gate run, or notification.
     """
-    repo = "owner/repo-redelivery"
+    repo = registered(integration_db, "owner/repo-redelivery")
     sha = "sha_redeliver_0001"
     pr_num = 21
 
@@ -370,7 +371,7 @@ def test_same_sha_different_pr_does_not_steal_the_gate(integration_db, mock_deps
 
     Control axis: the guard's basis is *identity*, not *call count*.
     """
-    repo = "owner/repo-same-sha-two-prs"
+    repo = registered(integration_db, "owner/repo-same-sha-two-prs")
     sha = "sha_two_prs_0001"
 
     client = TestClient(app)
