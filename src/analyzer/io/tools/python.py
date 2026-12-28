@@ -62,7 +62,9 @@ def _run_pylint(targets: list[str], disable: str, *options: str) -> subprocess.C
         ["pylint", *targets, *(options or ("--output-format=json",)), f"--disable={disable}"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=STATIC_ANALYSIS_TIMEOUT, check=False,
-        env=tool_env(PYTHONIOENCODING="utf-8"),
+        # 시간이 넘어 끊겨도 그때까지 낸 줄이 남게 한다 — 운영 이미지가 정한 값과 같다
+        # Unbuffered, as the production image sets it: lines printed before a timeout kill survive.
+        env=tool_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"),
     )
 
 

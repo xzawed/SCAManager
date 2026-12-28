@@ -9,6 +9,9 @@ import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
+import pytest
+
+from src.analyzer.io.tools import python as python_tools
 from src.analyzer.io.tools._common import tool_env
 
 _IO = Path("src/analyzer/io")
@@ -83,3 +86,25 @@ def test_the_limited_environment_is_a_copy(monkeypatch):
     assert limited["HOME"] == "/home/app"
     limited["HOME"] = "changed"
     assert os.environ["HOME"] == "/home/app"
+
+
+def test_pylint_output_survives_a_kill_at_the_time_limit(monkeypatch, tmp_path):
+    """제한 시간에 끊겨도 그때까지 낸 줄은 남는다 — pylint 묶음이 끝난 파일의 결과를 살리는 근거다.
+
+    같은 환경을 받은 파이썬 자식이 한 줄을 내고 멈춘다. 출력을 모아 두는 자식이면 그 줄이 사라진다.
+    Lines printed before the kill must survive; a stand-in child gets the very environment pylint would.
+    """
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
+    child = tmp_path / "prints_then_hangs.py"
+    child.write_text("import time\nprint('finished one file')\ntime.sleep(60)\n", encoding="utf-8")
+    real_run = subprocess.run
+
+    def stand_in(argv, **kwargs):
+        assert argv[0] == "pylint"
+        return real_run([sys.executable, str(child)], **{**kwargs, "timeout": 5})
+
+    monkeypatch.setattr(python_tools.subprocess, "run", stand_in)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        python_tools._run_pylint(["a.py"], "C0114")  # pylint: disable=protected-access
+    out = caught.value.stdout or b""
+    assert "finished one file" in (out.decode("utf-8") if isinstance(out, bytes) else out)
