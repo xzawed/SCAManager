@@ -12,7 +12,8 @@ from src.scorer.reliability import score_is_unreliable
 
 
 def _row(score, result):
-    return SimpleNamespace(score=score, result=result, repo_id=1)
+    """저장 경로처럼 판정 함수로 열을 채운 행. / A row whose column is filled as the write paths do."""
+    return SimpleNamespace(score=score, score_unreliable=score_is_unreliable(result), repo_id=1)
 
 
 def test_kpi_avg_excludes_cli_and_disabled_scores():

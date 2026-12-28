@@ -4,6 +4,9 @@
 # 목록 밖 skip · 낡은 항목은 둘 다 red 다(tests/conftest.py · tests/_skip_gate.py).
 # One parametrization-free nodeid per line; the trailing comment says where the test actually runs.
 
+tests/integration/test_analysis_json_parts_postgres.py::test_the_dashboard_aggregates_still_count_every_analysis  # pg 잡
+tests/integration/test_analysis_json_parts_postgres.py::test_the_repository_history_still_lists_every_analysis  # pg 잡
+tests/integration/test_analysis_json_parts_postgres.py::test_the_stored_result_really_breaks_the_extraction  # pg 잡
 tests/integration/test_db_heartbeat_postgres.py::test_probe_holds_no_snapshot_between_statements  # pg 잡
 tests/integration/test_db_heartbeat_postgres.py::test_probe_takes_no_lock_on_application_tables  # pg 잡
 tests/integration/test_db_heartbeat_postgres.py::test_role_level_read_only_is_never_reset  # pg 잡

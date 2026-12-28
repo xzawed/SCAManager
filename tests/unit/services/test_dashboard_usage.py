@@ -59,7 +59,7 @@ def _add_analysis(db, repo_id, sha, score, days_ago=0):
     now = datetime.now(timezone.utc)
     a = Analysis(
         repo_id=repo_id, commit_sha=sha,
-        score=score, grade="B",
+        score=score, grade="B", score_unreliable=False,
         created_at=now - timedelta(days=days_ago),
     )
     db.add(a)

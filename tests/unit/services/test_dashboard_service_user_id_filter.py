@@ -62,6 +62,7 @@ from src.models.insight_narrative_cache import InsightNarrativeCache  # noqa: F4
 from src.models.merge_attempt import MergeAttempt
 from src.models.repository import Repository
 from src.models.user import User
+from src.scorer.reliability import score_is_unreliable
 
 # 🔴 CodeQL py/unused-import(#541) 봉인 — side-effect import 실참조 (alembic/env.py `_REGISTERED_MODELS` 패턴).
 # `# noqa: F401` 은 flake8 전용이라 CodeQL py/unused-import(별도 룰)는 명시 참조로만 'used' 처리된다.
@@ -148,6 +149,7 @@ def _make_analysis(
         score=score,
         grade="B",
         result=result,
+        score_unreliable=score_is_unreliable(result),  # 저장 경로처럼 / as the write paths do
         created_at=datetime.now(timezone.utc) - timedelta(hours=offset_hours),
     )
     db.add(a)

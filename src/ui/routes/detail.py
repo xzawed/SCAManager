@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from src.auth.session import CurrentUser, require_login
 from src.database import SessionLocal
 from src.models.analysis import Analysis
-from src.repositories import analysis_feedback_repo, claude_api_cost_repo
+from src.repositories import analysis_feedback_repo, analysis_repo, claude_api_cost_repo
 from src.services.issue_registration_service import (
     make_ai_issue_key,
     make_static_issue_key,
@@ -115,21 +115,22 @@ def _load_repo_analyses(db: Session, repo_id: int, limit: int = 100) -> list[dic
     / PG `->>` 로 컴파일돼 양 방언 모두 따옴표 없는 텍스트를 반환(동등 검증).
     🔴 Does not load the result blob; extracts only `result['source']` via SQL JSON.
     """
-    rows = db.execute(
-        select(
+    rows = analysis_repo.rows_with_result_part(
+        db, Analysis.result["source"].as_string(),
+        lambda source: select(
             Analysis.id, Analysis.commit_sha, Analysis.pr_number, Analysis.commit_message,
             Analysis.score, Analysis.grade, Analysis.created_at,
-            Analysis.result["source"].as_string(),
+            source,
         )
         .where(Analysis.repo_id == repo_id)
         .order_by(Analysis.created_at.desc())
-        .limit(limit)
-    ).all()
+        .limit(limit),
+    )
     return [
         {
             "id": r_id, "commit_sha": commit_sha, "pr_number": pr_number,
             "commit_message": commit_message, "score": score, "grade": grade,
-            "source": src or ("pr" if pr_number else "push"),
+            "source": (src.get("source") if isinstance(src, dict) else src) or ("pr" if pr_number else "push"),
             "created_at": created_at.isoformat() if created_at else None,
         }
         for (r_id, commit_sha, pr_number, commit_message, score, grade, created_at, src) in rows
