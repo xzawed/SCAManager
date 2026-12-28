@@ -162,6 +162,21 @@ def test_moving_to_an_entry_htmx_ignores_also_clears_the_notice(seeded_page, bas
     assert not page.locator(_NOTICE).is_visible()
 
 
+def test_a_lost_connection_mentions_saving_only_when_something_was_sent(seeded_page, base_url):
+    """🔴 링크만 눌렀을 때는 바꾼 것이 없다 — «저장되지 않았을 수 있다» 는 폼을 보냈을 때만 말한다."""
+    page = seeded_page
+    page.context.set_extra_http_headers({"Accept-Language": "en"})
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    _lose_the_connection(page, base_url)
+    link = page.locator(_NOTICE).inner_text()
+    _submit_settings(page, base_url, lambda r: r.abort())
+    page.wait_for_selector(_NOTICE, state="visible")
+    form = page.locator(_NOTICE).inner_text()
+    assert "connection" in link and "saved" not in link, link
+    assert "connection" in form and "may not have been saved" in form, form
+
+
 def test_a_link_to_a_failing_page_opens_the_server_error_page(seeded_page, base_url):
     """링크가 500 을 받으면 메뉴 있는 오류 화면으로 간다 — 글자 한 줄이 아니다. 서버를 진짜로 실패시킨다."""
     page = seeded_page

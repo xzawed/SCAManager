@@ -849,7 +849,8 @@
        data-i18n-response-title="{{ 'errors.stay.response_title' | i18n_args(locale | default('ko')) }}"
        data-i18n-response-desc="{{ 'errors.stay.response_desc' | i18n_args(locale | default('ko'), status='__STATUS__') }}"
        data-i18n-connection-title="{{ 'errors.stay.connection_title' | i18n_args(locale | default('ko')) }}"
-       data-i18n-connection-desc="{{ 'errors.stay.connection_desc' | i18n_args(locale | default('ko')) }}">
+       data-i18n-connection-desc="{{ 'errors.stay.connection_desc' | i18n_args(locale | default('ko')) }}"
+       data-i18n-connection-link-desc="{{ 'errors.stay.connection_link_desc' | i18n_args(locale | default('ko')) }}">
     <div class="alert__body">
       <div class="alert__title"></div>
       <div class="alert__msg"></div>
@@ -1445,7 +1446,10 @@
         if (!box || !d.boosted) return;
         var status = (d.xhr && d.xhr.status) || '';
         box.querySelector('.alert__title').textContent = box.dataset['i18n' + kind + 'Title'];
-        box.querySelector('.alert__msg').textContent = box.dataset['i18n' + kind + 'Desc'].replace('__STATUS__', status);
+        // 링크 이동은 보낸 것이 없다 — 저장 이야기는 폼을 보냈을 때만 한다(오류 응답으로 남는 것은 폼뿐이다).
+        // A link sends nothing, so only form submissions mention saving (error responses that stay are always forms).
+        var link = kind === 'Connection' && d.requestConfig && d.requestConfig.verb === 'get' ? 'Link' : '';
+        box.querySelector('.alert__msg').textContent = box.dataset['i18n' + kind + link + 'Desc'].replace('__STATUS__', status);
         box.classList.remove('hidden');
       }
       function hide() {
