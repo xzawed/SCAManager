@@ -128,22 +128,25 @@ def get_accessible_repo(
     return repo
 
 
-async def delete_repo_cascade(db: Session, repo: Repository, github_token: str) -> None:
-    """리포 + 연관 데이터(Webhook, GateDecision, Analysis, RepoConfig)를 모두 삭제한다.
-
-    Webhook 삭제는 best-effort — GitHub API 실패 시에도 DB 정리는 계속 진행된다.
+async def delete_repo_webhook(full_name: str, webhook_id: int | None, github_token: str) -> None:
+    """리포의 GitHub Webhook 을 지운다 — best-effort 라 GitHub 이 실패해도 DB 정리는 계속된다.
+    Delete the repo's GitHub webhook; best-effort, so a GitHub failure never stops the DB cleanup.
     """
-    if repo.webhook_id:
-        try:
-            await delete_webhook(github_token, repo.full_name, repo.webhook_id)
-        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
-            # best-effort: GitHub API 실패 시 운영 관측 위해 logger.warning (Railway 로그)
-            # best-effort: log warning on GitHub API failure for observability (Railway logs)
-            logger.warning(
-                "delete_repo_cascade: webhook delete failed for %s: %s",
-                sanitize_for_log(repo.full_name), type(exc).__name__,
-            )
+    if not webhook_id:
+        return
+    try:
+        await delete_webhook(github_token, full_name, webhook_id)
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+        # best-effort: GitHub API 실패 시 운영 관측 위해 logger.warning (Railway 로그)
+        # best-effort: log warning on GitHub API failure for observability (Railway logs)
+        logger.warning(
+            "delete_repo_webhook: webhook delete failed for %s: %s",
+            sanitize_for_log(full_name), type(exc).__name__,
+        )
 
+
+def delete_repo_cascade(db: Session, repo: Repository) -> None:
+    """리포 + 연관 데이터(GateDecision, Analysis, RepoConfig)를 모두 삭제한다. / Delete the repo and its related rows."""
     analysis_ids = [
         row.id for row in db.query(Analysis.id).filter(Analysis.repo_id == repo.id).all()
     ]

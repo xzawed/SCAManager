@@ -6,6 +6,7 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from sqlalchemy import update
+from starlette.concurrency import run_in_threadpool
 
 from src.config import settings
 from src.crypto import encrypt_token
@@ -143,11 +144,14 @@ async def logout(request: Request):
     if user_id:
         # 로그아웃 시 github_access_token 삭제 — 토큰 무기한 잔존 방지
         # Clear github_access_token on logout — prevent stale credential retention
-        with SessionLocal() as db:
-            db.execute(
-                update(User).where(User.id == user_id).values(github_access_token=None)
-            )
-            db.commit()
+        def clear_token() -> None:
+            with SessionLocal() as db:
+                db.execute(
+                    update(User).where(User.id == user_id).values(github_access_token=None)
+                )
+                db.commit()
+
+        await run_in_threadpool(clear_token)
     request.session.clear()
     if request.headers.get("HX-Request"):
         # hx-boost body-swap 대신 window.location 전체 재로드 유도

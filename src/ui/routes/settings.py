@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from src.auth.session import CurrentUser, require_login
 from src.config_manager.manager import RepoConfigData, get_repo_config, upsert_repo_config
@@ -41,6 +43,7 @@ from src.ui._helpers import (
     webhook_base_url,
 )
 from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.webhook._helpers import forget_webhook_secret
 
 router = APIRouter()
 
@@ -100,6 +103,16 @@ def _validate_webhook_urls(form, locale: str) -> None:
                 status_code=400,
                 detail=get_text("errors.invalid_url", locale, field=field),
             )
+
+
+async def _write_config(write):
+    """설정 행을 쓰는 함수를 루프 밖에서 돌린다 — 겹친 요청이 행을 먼저 만들어 INSERT 가 지면 한 번 다시 한다.
+    Run a settings-row write off the loop; retry once when an overlapping request created the row first.
+    """
+    try:
+        return await run_in_threadpool(write)
+    except IntegrityError:
+        return await run_in_threadpool(write)
 
 
 async def _detect_stale_webhook(
@@ -301,14 +314,21 @@ async def repo_settings(  # pylint: disable=too-many-positional-arguments,too-ma
     stale_form: int = 0,
 ):
     """리포 Gate·알림 설정 페이지를 렌더링한다."""
-    with SessionLocal() as db:
-        repo = get_accessible_repo(db, repo_name, current_user)
-        config = get_repo_config(db, repo_name)
-        config_orm = repo_config_repo.find_by_full_name(db, repo_name)
-        railway_webhook_token = config_orm.railway_webhook_token if config_orm else None
-        railway_api_token_set = bool(config_orm and config_orm.railway_api_token)
-        repo_webhook_id = repo.webhook_id
-        repo_is_claimed = repo.user_id is not None
+    def load():
+        with SessionLocal() as db:
+            repo = get_accessible_repo(db, repo_name, current_user)
+            config_orm = repo_config_repo.find_by_full_name(db, repo_name)
+            return (
+                get_repo_config(db, repo_name),
+                config_orm.railway_webhook_token if config_orm else None,
+                bool(config_orm and config_orm.railway_api_token),
+                repo.webhook_id,
+                repo.user_id is not None,
+            )
+
+    # 동기 DB 는 이벤트 루프 밖에서 — 이 파일의 다른 라우트도 같다. / Sync DB runs off the event loop, as in every route here.
+    config, railway_webhook_token, railway_api_token_set, repo_webhook_id, repo_is_claimed = (
+        await run_in_threadpool(load))
 
     # 🔴 소유자 미등록(NULL-owner) 저장소에는 **살아있는 토큰을 절대 렌더하지 않는다**.
     # 이 페이지는 읽기라 NULL-owner 에게도 열려 있는데(의도된 설계), 그 토큰이 곧
@@ -395,52 +415,56 @@ async def update_repo_settings(
     #    사용자는 새로고침 후 실값이 담긴 폼으로 저장한다.
     #    A form rendered while unclaimed carries blank credential fields; if ownership is
     #    acquired between GET and POST it would pass require_write and wipe them.
-    with SessionLocal() as db:
-        repo = get_accessible_repo(
-            db, repo_name, current_user, require_write=True, locale=get_locale(request),
-        )
-        # 🔴 소유자 미등록 상태에서 렌더된 폼은 자격증명 칸이 **비어 있다**. GET 이후 다른
-        #    탭에서 소유권을 확보하면 위 `require_write` 를 통과하므로, 그 낡은 폼이 저장된
-        #    webhook·chat_id·수신자를 전부 빈값으로 덮어쓴다. 저장 **전에** 되돌린다.
-        #
-        # 🔴 409 가 아니라 303 이다 (2026-08-24): htmx 는 `200 <= status < 400` 만 swap 하고
-        #    이 리포에는 `htmx:responseError` 핸들러가 0건이라(실측), 409 는 화면에 아무것도
-        #    남기지 않았다 — 사용자는 저장됐다고 믿는다. 리다이렉트는 배너를 보여주고,
-        #    그 화면에는 소유권 확보 후의 **실값**이 있어 바로 다시 저장할 수 있다.
-        #
-        # 🔴 URL 은 **DB 가 돌려준 이름**을 `quote` 해서 만든다 — 경로 인자를 그대로 끼우면
-        #    검증 전 사용자 입력이 리다이렉트에 실린다(CodeQL py/url-redirection).
-        #    같은 파일의 다른 리다이렉트와 동일한 관용구다.
-        # Redirect (not 409) so the banner is actually seen; build the URL from the DB-validated
-        # name, never the raw path parameter.
-        if form.get("rendered_unclaimed"):
-            safe_name = quote(repo.full_name, safe="")
-            return RedirectResponse(
-                url=f"/repos/{safe_name}/settings?stale_form=1", status_code=303
+
+    def save():
+        with SessionLocal() as db:
+            repo = get_accessible_repo(
+                db, repo_name, current_user, require_write=True, locale=get_locale(request),
             )
-        try:
-            upsert_repo_config(db, build_repo_config_from_form(db, repo_name, form))
-            # railway_webhook_token, railway_api_token — RepoConfigData 외부 관리
-            config_orm = repo_config_repo.find_by_full_name(db, repo_name)
-            if config_orm and not config_orm.railway_webhook_token:
-                config_orm.railway_webhook_token = secrets.token_hex(32)
-            new_api_token = form.get("railway_api_token", "")
-            if config_orm and new_api_token and new_api_token != "****":  # nosec B105
-                from src.crypto import encrypt_token  # pylint: disable=import-outside-toplevel
-                config_orm.railway_api_token = encrypt_token(new_api_token)
-            if config_orm:
-                db.commit()
-        except ValueError:
-            # NOSONAR 이유: SonarCloud taint analysis 가 str.replace 기반 커스텀
-            # sanitizer 를 인식하지 못함 — log_safety 모듈에서 실제 방어 완료.
-            logger.warning(  # NOSONAR python:S5145 — sanitized via log_safety
-                "Settings for %s not saved — a value failed validation (thresholds, review model or effort)",
-                sanitize_for_log(repo_name),
-            )
-            return RedirectResponse(
-                url=f"/repos/{repo_name}/settings?save_error=1", status_code=303
-            )
-    return RedirectResponse(url=f"/repos/{repo_name}/settings?saved=1", status_code=303)
+            # 🔴 소유자 미등록 상태에서 렌더된 폼은 자격증명 칸이 **비어 있다**. GET 이후 다른
+            #    탭에서 소유권을 확보하면 위 `require_write` 를 통과하므로, 그 낡은 폼이 저장된
+            #    webhook·chat_id·수신자를 전부 빈값으로 덮어쓴다. 저장 **전에** 되돌린다.
+            #
+            # 🔴 409 가 아니라 303 이다 (2026-08-24): htmx 는 `200 <= status < 400` 만 swap 하고
+            #    이 리포에는 `htmx:responseError` 핸들러가 0건이라(실측), 409 는 화면에 아무것도
+            #    남기지 않았다 — 사용자는 저장됐다고 믿는다. 리다이렉트는 배너를 보여주고,
+            #    그 화면에는 소유권 확보 후의 **실값**이 있어 바로 다시 저장할 수 있다.
+            #
+            # 🔴 URL 은 **DB 가 돌려준 이름**을 `quote` 해서 만든다 — 경로 인자를 그대로 끼우면
+            #    검증 전 사용자 입력이 리다이렉트에 실린다(CodeQL py/url-redirection).
+            #    같은 파일의 다른 리다이렉트와 동일한 관용구다.
+            # Redirect (not 409) so the banner is actually seen; build the URL from the DB-validated
+            # name, never the raw path parameter.
+            if form.get("rendered_unclaimed"):
+                safe_name = quote(repo.full_name, safe="")
+                return RedirectResponse(
+                    url=f"/repos/{safe_name}/settings?stale_form=1", status_code=303
+                )
+            try:
+                upsert_repo_config(db, build_repo_config_from_form(db, repo_name, form))
+                # railway_webhook_token, railway_api_token — RepoConfigData 외부 관리
+                config_orm = repo_config_repo.find_by_full_name(db, repo_name)
+                if config_orm and not config_orm.railway_webhook_token:
+                    config_orm.railway_webhook_token = secrets.token_hex(32)
+                new_api_token = form.get("railway_api_token", "")
+                if config_orm and new_api_token and new_api_token != "****":  # nosec B105
+                    from src.crypto import encrypt_token  # pylint: disable=import-outside-toplevel
+                    config_orm.railway_api_token = encrypt_token(new_api_token)
+                if config_orm:
+                    db.commit()
+            except ValueError:
+                # NOSONAR 이유: SonarCloud taint analysis 가 str.replace 기반 커스텀
+                # sanitizer 를 인식하지 못함 — log_safety 모듈에서 실제 방어 완료.
+                logger.warning(  # NOSONAR python:S5145 — sanitized via log_safety
+                    "Settings for %s not saved — a value failed validation (thresholds, review model or effort)",
+                    sanitize_for_log(repo_name),
+                )
+                return RedirectResponse(
+                    url=f"/repos/{repo_name}/settings?save_error=1", status_code=303
+                )
+        return RedirectResponse(url=f"/repos/{repo_name}/settings?saved=1", status_code=303)
+
+    return await _write_config(save)
 
 
 @router.post("/repos/{repo_name:path}/reinstall-hook")
@@ -450,34 +474,38 @@ async def reinstall_hook(
     current_user: Annotated[CurrentUser, Depends(require_login)],
 ):
     """기존 등록 리포에 .scamanager/ 파일을 재커밋한다."""
-    with SessionLocal() as db:
-        repo = get_accessible_repo(
-            db, repo_name, current_user, require_write=True, locale=get_locale(request),
-        )
-        config = repo_config_repo.find_by_full_name(db, repo.full_name)
-        if config is None:
-            config = RepoConfig(
-                repo_full_name=repo.full_name,
-                hook_token=secrets.token_hex(32),
+    def ensure_token() -> tuple[str, str]:
+        with SessionLocal() as db:
+            repo = get_accessible_repo(
+                db, repo_name, current_user, require_write=True, locale=get_locale(request),
             )
-            db.add(config)
-        elif not config.hook_token:
-            config.hook_token = secrets.token_hex(32)
-        db.commit()
-        hook_token = config.hook_token
+            config = repo_config_repo.find_by_full_name(db, repo.full_name)
+            if config is None:
+                config = RepoConfig(
+                    repo_full_name=repo.full_name,
+                    hook_token=secrets.token_hex(32),
+                )
+                db.add(config)
+            elif not config.hook_token:
+                config.hook_token = secrets.token_hex(32)
+            db.commit()
+            # 🔴 커밋이 행을 만료시킨다 — 이름은 세션 안에서 읽는다(닫은 뒤에 읽으면 500).
+            # Commit expires the row; read the name while the session is open (reading it later is a 500).
+            return repo.full_name, config.hook_token
 
+    full_name, hook_token = await _write_config(ensure_token)
     server_url = webhook_base_url(request)
     ok = await commit_scamanager_files(
         current_user.plaintext_token or "",
-        repo.full_name,
+        full_name,
         server_url,
         hook_token,
     )
 
     status = "hook_ok" if ok else "hook_fail"
-    # repo.full_name 사용 — DB 검증값으로 CodeQL py/url-redirection 차단
-    # Use repo.full_name (DB-validated) to prevent CodeQL py/url-redirection
-    safe_repo_name = quote(repo.full_name, safe="")
+    # DB 가 돌려준 이름 사용 — CodeQL py/url-redirection 차단
+    # Use the name read back from the DB to prevent CodeQL py/url-redirection
+    safe_repo_name = quote(full_name, safe="")
     return RedirectResponse(
         url=f"/repos/{safe_repo_name}/settings?{status}=1",
         status_code=303,
@@ -491,68 +519,83 @@ async def reinstall_webhook(  # pylint: disable=too-many-locals  # 3분기 보�
     current_user: Annotated[CurrentUser, Depends(require_login)],
 ):
     """GitHub Webhook을 삭제하고 새 URL(HTTPS)로 재등록한다. 중복 웹훅도 모두 정리한다."""
-    with SessionLocal() as db:
-        repo = get_accessible_repo(
+    def writable_repo(db):
+        return get_accessible_repo(
             db, repo_name, current_user, require_write=True, locale=get_locale(request),
         )
-        token = current_user.plaintext_token or ""
 
-        webhook_url = webhook_base_url(request) + GITHUB_WEBHOOK_PATH
+    def check() -> str:
+        with SessionLocal() as db:
+            return writable_repo(db).full_name
 
-        # 🔴 정리 실패는 **부분 성공**이다 — 완전 성공으로 보고하지 않는다 (#1504 R1).
-        #   실패하면 옛 훅이 GitHub 에 남고, 아래에서 DB 가 **새 secret 만** 갖게 되므로
-        #   그 옛 훅의 배달은 전부 서명 검증에 실패한다 — 조용한 중복 배달 + 조용한 실패다.
-        #   재설치 자체는 계속한다: 훅 0개(재설치 중단)가 훅 2개보다 나쁘다.
-        #   고치는 것은 **보고**이지 흐름이 아니다.
-        # A cleanup failure leaves a stale hook whose deliveries fail signature verification.
-        # Keep reinstalling (no hook is worse than two) but stop calling it a full success.
-        cleanup_ok = True
-        try:
-            all_hooks = await list_webhooks(token, repo_name)
-            for hook in all_hooks:
-                hook_url = hook.get("config", {}).get("url", "")
-                if GITHUB_WEBHOOK_PATH in hook_url:
-                    # 🔴 `delete_webhook` 은 **예외를 던지지 않는다** — `status_code == 204`
-                    #   를 반환할 뿐이라 404/403/500 이면 조용히 `False` 다
-                    #   (`github_client/repos.py::delete_webhook`). 반환값을 안 보면
-                    #   「GitHub 이 삭제를 거부했다」가 완전 성공으로 보고된다 —
-                    #   이 라우트가 고치려는 바로 그 위양성 초록이다 (Grok 지적).
-                    # delete_webhook returns a bool (no raise_for_status): ignoring it would
-                    # report a refused delete as full success.
-                    if not await delete_webhook(token, repo_name, hook["id"]):
-                        cleanup_ok = False
-                        logger.warning(
-                            "Webhook delete refused by GitHub (id=%d) — stale hook remains",
-                            hook["id"],
-                        )
-                        continue
-                    logger.info("Deleted duplicate webhook id=%d url=%s", hook["id"], hook_url)
-        except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
-            cleanup_ok = False
-            logger.warning("Webhook cleanup failed, proceeding with reinstall: %s", exc)
+    def store(new_id: int, new_secret: str) -> None:
+        # GitHub 을 기다리는 동안 소유자가 바뀌었을 수 있다 — 권한을 다시 본다.
+        # The owner may have changed while GitHub was answering, so check access again.
+        with SessionLocal() as db:
+            repo = writable_repo(db)
+            repo.webhook_id = new_id
+            repo.webhook_secret = new_secret
+            db.commit()
+        forget_webhook_secret(full_name)
 
-        # create_webhook 실패(빈 토큰·GitHub API 오류 등) 시 hook_fail 리다이렉트
-        # Redirect to hook_fail on create_webhook failure (empty token, GitHub API error, etc.)
-        try:
-            new_secret = secrets.token_hex(32)
-            new_id = await create_webhook(token, repo_name, webhook_url, new_secret)
-        except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
-            logger.warning("Webhook reinstall failed: %s", exc)
-            # repo.full_name 사용 — DB 검증값으로 CodeQL py/url-redirection 차단
-            # Use repo.full_name (DB-validated) to prevent CodeQL py/url-redirection
-            safe_repo_name = quote(repo.full_name, safe="")
-            return RedirectResponse(
-                url=f"/repos/{safe_repo_name}/settings?webhook_fail=1",
-                status_code=303,
-            )
+    # GitHub 을 기다리는 동안 DB 연결을 쥐지 않는다. / No DB connection is held while awaiting GitHub.
+    full_name = await run_in_threadpool(check)
+    token = current_user.plaintext_token or ""
 
-        repo.webhook_id = new_id
-        repo.webhook_secret = new_secret
-        db.commit()
+    webhook_url = webhook_base_url(request) + GITHUB_WEBHOOK_PATH
 
-    # repo.full_name 사용 — DB 검증값으로 CodeQL py/url-redirection 차단
-    # Use repo.full_name (DB-validated) to prevent CodeQL py/url-redirection
-    safe_repo_name = quote(repo.full_name, safe="")
+    # 🔴 정리 실패는 **부분 성공**이다 — 완전 성공으로 보고하지 않는다 (#1504 R1).
+    #   실패하면 옛 훅이 GitHub 에 남고, 아래에서 DB 가 **새 secret 만** 갖게 되므로
+    #   그 옛 훅의 배달은 전부 서명 검증에 실패한다 — 조용한 중복 배달 + 조용한 실패다.
+    #   재설치 자체는 계속한다: 훅 0개(재설치 중단)가 훅 2개보다 나쁘다.
+    #   고치는 것은 **보고**이지 흐름이 아니다.
+    # A cleanup failure leaves a stale hook whose deliveries fail signature verification.
+    # Keep reinstalling (no hook is worse than two) but stop calling it a full success.
+    cleanup_ok = True
+    try:
+        all_hooks = await list_webhooks(token, repo_name)
+        for hook in all_hooks:
+            hook_url = hook.get("config", {}).get("url", "")
+            if GITHUB_WEBHOOK_PATH in hook_url:
+                # 🔴 `delete_webhook` 은 **예외를 던지지 않는다** — `status_code == 204`
+                #   를 반환할 뿐이라 404/403/500 이면 조용히 `False` 다
+                #   (`github_client/repos.py::delete_webhook`). 반환값을 안 보면
+                #   「GitHub 이 삭제를 거부했다」가 완전 성공으로 보고된다 —
+                #   이 라우트가 고치려는 바로 그 위양성 초록이다 (Grok 지적).
+                # delete_webhook returns a bool (no raise_for_status): ignoring it would
+                # report a refused delete as full success.
+                if not await delete_webhook(token, repo_name, hook["id"]):
+                    cleanup_ok = False
+                    logger.warning(
+                        "Webhook delete refused by GitHub (id=%d) — stale hook remains",
+                        hook["id"],
+                    )
+                    continue
+                logger.info("Deleted duplicate webhook id=%d url=%s", hook["id"], hook_url)
+    except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
+        cleanup_ok = False
+        logger.warning("Webhook cleanup failed, proceeding with reinstall: %s", exc)
+
+    # create_webhook 실패(빈 토큰·GitHub API 오류 등) 시 hook_fail 리다이렉트
+    # Redirect to hook_fail on create_webhook failure (empty token, GitHub API error, etc.)
+    try:
+        new_secret = secrets.token_hex(32)
+        new_id = await create_webhook(token, repo_name, webhook_url, new_secret)
+    except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
+        logger.warning("Webhook reinstall failed: %s", exc)
+        # DB 가 돌려준 이름 사용 — CodeQL py/url-redirection 차단
+        # Use the name read back from the DB to prevent CodeQL py/url-redirection
+        safe_repo_name = quote(full_name, safe="")
+        return RedirectResponse(
+            url=f"/repos/{safe_repo_name}/settings?webhook_fail=1",
+            status_code=303,
+        )
+
+    await run_in_threadpool(store, new_id, new_secret)
+
+    # DB 가 돌려준 이름 사용 — CodeQL py/url-redirection 차단
+    # Use the name read back from the DB to prevent CodeQL py/url-redirection
+    safe_repo_name = quote(full_name, safe="")
     # 🔴 세 결과를 구분한다: 완전 성공 / **부분 성공** / 실패 (#1504 R1).
     #   부분 성공을 실패(`hook_fail`)로 뭉뚱그리면 훅이 없다고 오해하고, 완전 성공
     #   (`hook_ok`)으로 뭉뚱그리면 옛 훅이 남은 것을 모른다. 둘 다 틀리다.
