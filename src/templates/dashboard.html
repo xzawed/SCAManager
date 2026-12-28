@@ -665,8 +665,6 @@
        become an invalid string and canvas silently keeps the previous strokeStyle. */
         var gridColor = cs.getPropertyValue('--chart-grid').trim()
                      || 'rgba(255, 255, 255, 0.05)';
-        var border    = cs.getPropertyValue('--border-subtle').trim()
-                     || cs.getPropertyValue('--border').trim()            || 'rgba(255,255,255,0.05)';
         /* 툴팁 잠긴 3종 세트 + 포인트 고리 바탕 — canvas 위라 CSS 가 닿지 않는다(#1639 W17·W18).
            Tooltip locked 3-set + point-ring base: canvas is out of CSS's reach. */
         var tipBg     = cs.getPropertyValue('--tooltip-bg').trim()        || '#1c1c23';

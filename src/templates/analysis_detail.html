@@ -541,7 +541,6 @@
     var accentRgb = s.getPropertyValue('--accent-rgb').trim();
     var accent = accentRgb ? ('rgb(' + accentRgb + ')') : (s.getPropertyValue('--accent').trim() || '#6366f1');
     var muted  = s.getPropertyValue('--text-2').trim() || s.getPropertyValue('--text-muted').trim() || '#64748b';
-    var border = s.getPropertyValue('--border-subtle').trim() || s.getPropertyValue('--border').trim() || '#2d3748';
     /* 🔴 격자선 색은 `--chart-grid` 에서 «그대로» 온다 — 이전 코드는 `border + '44'` 로
        16진 알파를 이어붙였는데, 그 값은 dark(`rgba(255,255,255,0.06)`)·catppuccin 에서
        파싱 불가 문자열이 된다. canvas 는 무효 색을 조용히 무시하고 «직전 strokeStyle» 을

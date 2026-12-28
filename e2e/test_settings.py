@@ -2,6 +2,7 @@
 import os
 
 import pytest
+from playwright.sync_api import expect
 
 SETTINGS_URL = "/repos/owner%2Ftestrepo/settings"
 SETTINGS_REPO = "owner/testrepo"
@@ -567,6 +568,16 @@ def test_preset_diff_marks_unchanged_fields_without_lowering_contrast(seeded_pag
     assert res["same"] >= 3, f"변경 없는 행 3개 이상 기대, 실제 {res}"
     assert res["faded"] == 0, (
         f"행을 알파로 흐리게 하고 있다({res}) — 합성 대비가 AA 미달로 떨어진다")
+
+
+def test_preset_diff_shows_the_current_value_as_text(seeded_page, base_url):
+    """현재 값에 태그가 들어 있어도 미리보기 표는 글자로 보여 준다. / Markup in a current value stays text."""
+    seeded_page.goto(f"{base_url}{SETTINGS_URL}")
+    seeded_page.evaluate("document.getElementById('approveModeValue').value = '<b id=\"injected\">x</b>'")
+    seeded_page.locator("#preset-strict summary").click()
+    table = seeded_page.locator("#preset-diff-strict")
+    expect(table).to_contain_text('<b id="injected">x</b>')
+    expect(table.locator("#injected")).to_have_count(0)
 
 
 def test_p2_highlight_applied_on_apply(seeded_page, base_url):

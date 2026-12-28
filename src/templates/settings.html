@@ -1413,7 +1413,8 @@
               <div class="t-desc">{{ 'settings_page.danger.delete_repo_desc' | i18n_args(locale | default('ko')) | safe }}</div>
             </div>
             <form method="post" action="/repos/{{ repo_name }}/delete"
-                  onsubmit='if (!confirm({{ 'settings_page.danger.delete_confirm' | i18n_args(locale | default('ko'), repo_name=repo_name) | tojson }})) { event.stopImmediatePropagation(); return false; }'>
+                  data-confirm="{{ 'settings_page.danger.delete_confirm' | i18n_args(locale | default('ko'), repo_name=repo_name) }}"
+                  onsubmit="if (!confirm(this.dataset.confirm)) { event.stopImmediatePropagation(); return false; }">
               <button type="submit" style="background:var(--danger);color:var(--danger-text-on);border:none;border-radius:8px;padding:.6rem 1.1rem;font-weight:600;cursor:pointer;">
                 {{ 'settings_page.danger.delete_btn' | i18n_args(locale | default('ko')) }}
               </button>
@@ -1431,7 +1432,8 @@
         action="/repos/{{ repo_name }}/reinstall-hook" style="display:none"></form>
   <form id="reinstall_webhook_form" method="post"
         action="/repos/{{ repo_name }}/reinstall-webhook" style="display:none"
-        onsubmit='if (!confirm({{ 'settings_page.danger.webhook_reinstall_confirm' | i18n_args(locale | default('ko')) | tojson }})) { event.stopImmediatePropagation(); return false; }'></form>
+        data-confirm="{{ 'settings_page.danger.webhook_reinstall_confirm' | i18n_args(locale | default('ko')) }}"
+        onsubmit="if (!confirm(this.dataset.confirm)) { event.stopImmediatePropagation(); return false; }"></form>
 
 </div>
 
@@ -1527,7 +1529,16 @@
       return String(val);
     }
 
-    let html = '';
+    // 값은 textContent 로만 넣는다 — 폼에서 읽은 값이 HTML 로 해석되지 않는다.
+    // Values go in as textContent, so nothing read from the form is parsed as HTML.
+    function cell(text, css) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      td.style.cssText = css;
+      return td;
+    }
+
+    const rows = [];
     Object.keys(labels).forEach(function(key) {
       // 무효(inert) 임계값 생략 — mode=disabled 면 approve/reject, auto_merge=off 면 merge 기준 미노출
       // Omit inert thresholds: approve/reject when mode is disabled, merge when auto_merge is off
@@ -1542,17 +1553,18 @@
       // 변경 없는 행은 «흐리게» 가 아니라 «약한 글자색» 으로 구분한다 —
       // `opacity:.45` 는 합성 대비를 2.08~2.98 로 내려 네 테마 전부 AA 미달이다.
       // Dim unchanged rows with a color token, not opacity: alpha composites below AA.
-      const rowCls = changed ? '' : ' class="pt-row-same"';
+      const row = document.createElement('tr');
+      if (!changed) row.className = 'pt-row-same';
       const nextStyle = changed ? 'font-weight:700;color:var(--accent-text);' : '';
-      html +=
-        '<tr' + rowCls + '>' +
-          '<td>' + labels[key] + '</td>' +
-          '<td style="text-align:center">' + fmt(curNorm) + '</td>' +
-          '<td style="text-align:center;font-weight:600;color:var(' + (changed ? '--text-2' : '--text-3') + ')">' + arrow + '</td>' +
-          '<td style="text-align:right;' + nextStyle + '">' + fmt(next) + '</td>' +
-        '</tr>';
+      row.append(
+        cell(labels[key], ''),
+        cell(fmt(curNorm), 'text-align:center'),
+        cell(arrow, 'text-align:center;font-weight:600;color:var(' + (changed ? '--text-2' : '--text-3') + ')'),
+        cell(fmt(next), 'text-align:right;' + nextStyle)
+      );
+      rows.push(row);
     });
-    tbody.innerHTML = html;
+    tbody.replaceChildren(...rows);
   }
 
   function applyPreset(name, el) {
