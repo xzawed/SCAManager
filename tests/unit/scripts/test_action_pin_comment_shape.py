@@ -28,6 +28,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 _ROOT = Path(__file__).resolve().parents[3]
 _WORKFLOWS = _ROOT / ".github" / "workflows"
@@ -72,6 +73,54 @@ def test_sha_pinned_actions_carry_a_dependabot_rewritable_version_comment():
         "설명은 `uses:` 위 줄로 옮기고 주석은 `# vX.Y.Z` 로 끝낼 것 (#1239):\n  "
         + "\n  ".join(violations)
     )
+
+
+# witness-corpus: 옮겨질 수 있는 제3자 핀의 꼴 — 태그 · 브랜치 · 짧은 SHA · 하위 경로
+_MOVABLE_PINS = ["docker/build-push-action@v7", "someone/tool@main", "someone/tool@84b9289", "someone/repo/sub@v1.2.3"]
+_FIXED_OR_OURS = ["someone/tool@" + "a" * 40, "someone/repo/sub@" + "0" * 40, "actions/checkout@v7",
+                  "github/codeql-action/init@v4", "./.github/actions/local"]
+
+
+def _movable_third_party(uses: str) -> bool:
+    """GitHub 이 아닌 곳의 action 을 커밋 40자리가 아닌 것으로 받는가. / A third-party action not pinned to a commit."""
+    if uses.startswith("./") or uses.split("/", 1)[0] in {"actions", "github"}:
+        return False
+    return re.search(r"@[0-9a-f]{40}$", uses) is None
+
+
+def _all_uses() -> list[tuple[str, str]]:
+    """모든 워크플로의 step · 재사용 워크플로가 받는 `uses` 값. / Every `uses` value, read from the parsed YAML."""
+    found = []
+    for wf in sorted([*_WORKFLOWS.glob("*.yml"), *_WORKFLOWS.glob("*.yaml")]):
+        for job in yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"].values():
+            found += [(wf.name, block["uses"]) for block in [job, *job.get("steps", [])] if "uses" in block]
+    return found
+
+
+@pytest.mark.parametrize("uses", _MOVABLE_PINS)
+def test_a_movable_third_party_pin_is_recognised(uses):
+    assert _movable_third_party(uses)
+
+
+@pytest.mark.parametrize("uses", _FIXED_OR_OURS)
+def test_a_commit_pin_or_a_github_action_is_allowed(uses):
+    assert not _movable_third_party(uses)
+
+
+def test_third_party_actions_are_pinned_to_a_commit():
+    """태그는 옮겨질 수 있다 — 제3자 action 은 커밋으로 받는다 / tags can move, so third-party actions use a commit."""
+    uses = _all_uses()
+    assert any(not u.startswith(("actions/", "github/")) for _, u in uses), "제3자 action 이 하나도 없다 — 재는 것이 없다"
+    assert [(name, u) for name, u in uses if _movable_third_party(u)] == []
+
+
+def test_the_lint_job_reads_the_flake8_pin_from_requirements():
+    """CI 의 flake8 판을 따로 적지 않는다 — 베낀 판은 소리 없이 어긋난다 / no second copy of the flake8 pin."""
+    pins = re.findall(r"(?m)^flake8==\S+$", (_ROOT / "requirements.txt").read_text(encoding="utf-8"))
+    steps = yaml.safe_load((_WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-changed-tests"]["steps"]
+    installs = [step["run"].strip() for step in steps if step.get("run", "").strip().startswith("pip install")]
+    assert len(pins) == 1
+    assert installs == ["pip install --only-binary=:all: \"$(grep '^flake8==' requirements.txt)\""]
 
 
 def test_trufflehog_does_not_claim_to_pin_the_scanner():

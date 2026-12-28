@@ -63,8 +63,6 @@ HOLDS: tuple[Hold, ...] = (
          ">=4.8.4 <6.1.0"),
     Hold("semgrep-mcp", _SEMGREP, "requires_dist", "mcp", "mcp==1.29.0"),
     Hold("semgrep-wcmatch", _SEMGREP, "requires_dist", "wcmatch", "wcmatch~=8.3"),
-    Hold("telegram-httpx", "https://pypi.org/pypi/python-telegram-bot/json", "requires_dist", "httpx",
-         "httpx<0.29,>=0.27"),
     Hold("eslint-plugin-html", "https://registry.npmjs.org/eslint-plugin-html/latest", "dependencies", "htmlparser2",
          "^10.0.0"),
 )
