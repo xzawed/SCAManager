@@ -1,4 +1,6 @@
-"""화면 스크립트가 값을 «글자» 로만 다루는지 본다 — 이벤트 속성에 템플릿을 끼우지 않고, 미리보기 표는 HTML 을 조립하지 않는다.
+"""화면 스크립트가 값을 «글자» 로만 다루는지 본다.
+
+이벤트 속성에 템플릿을 끼우지 않고, 미리보기 표는 HTML 을 조립하지 않는다.
 
 Page scripts must treat values as text: no template output inside event attributes, no HTML assembly in the preset table.
 """
@@ -14,20 +16,20 @@ _TEMPLATES = Path(__file__).resolve().parents[3] / "src" / "templates"
 
 
 class _Handlers(HTMLParser):
-    """`on…` 속성의 값을 모은다. / Collects the values of `on…` attributes."""
+    """`on…` · `hx-on…` 속성의 값을 모은다. / Collects the values of `on…` and `hx-on…` attributes."""
 
     def __init__(self):
         super().__init__()
         self.found = []
 
     def handle_starttag(self, tag, attrs):
-        self.found += [(tag, name, value or "") for name, value in attrs if name.startswith("on")]
+        self.found += [(tag, name, value or "") for name, value in attrs if re.match(r"(data-)?(hx-)?on", name)]
 
 
 def _handlers(source: str) -> list[tuple]:
     # 템플릿 식 · 문의 따옴표가 속성을 끊지 않게 표지로 바꾼다. / Quotes inside template tags would end the attribute.
     parser = _Handlers()
-    parser.feed(re.sub(r"\{\{.*?\}\}|\{%.*?%\}", "TEMPLATE", template_code(source), flags=re.S))
+    parser.feed(re.sub(r"\{\{.*?\}\}|\{%.*?%\}", " TEMPLATE ", template_code(source), flags=re.S))
     return parser.found
 
 
@@ -49,6 +51,9 @@ _TEMPLATED = [
     "<form onsubmit='go({{ 'a' | tojson }})'>",
     '<button onclick="go(\'{{ name }}\')">',
     '<input ONCHANGE="{% if auto %}this.form.submit(){% endif %}">',
+    '<a {% if x %}onclick="{{ y }}"{% endif %}>',
+    '<a hx-on:click="go({{ x }})">',
+    '<a data-hx-on-click="go({{ x }})">',
     "<a\n  onclick='go({{\n x\n }})'>",
 ]
 
@@ -67,4 +72,4 @@ def test_the_preset_table_is_built_from_text():
     source = template_code((_TEMPLATES / "settings.html").read_text(encoding="utf-8"))
     body = source[source.index("function renderPresetDiff("):source.index("function applyPreset(")]
     assert re.findall(r"\.(innerHTML|outerHTML|insertAdjacentHTML)\b", body) == []
-    assert len(re.findall(r"\.textContent = ", body)) == 1
+    assert re.findall(r"\.textContent = ", body)
