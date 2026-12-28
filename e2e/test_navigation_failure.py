@@ -205,3 +205,25 @@ def test_a_failed_fragment_does_not_raise_the_notice(seeded_page, base_url):
     }""")
     page.wait_for_timeout(800)
     assert asked and not page.locator(_NOTICE).is_visible()
+
+
+def test_opening_a_link_in_a_new_tab_does_not_start_the_progress_bar(seeded_page, base_url):
+    """이 화면은 그대로인데 진행 막대가 끝없이 돌았다 / the page stays, so nothing would ever finish the bar."""
+    page = seeded_page
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.locator("nav a[href='/dashboard']").first.click(modifiers=["ControlOrMeta"])
+    page.wait_for_timeout(300)
+    assert page.url.rstrip("/") == base_url
+    assert page.locator("#page-progress.is-loading").count() == 0
+
+
+def test_a_plain_click_still_starts_the_progress_bar(seeded_page, base_url):
+    """계기를 뒤집는다 — 막대가 아예 돌지 않으면 위 시험은 아무것도 재지 않는다."""
+    page, held = seeded_page, []
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.route("**/dashboard*", _hold_in(held))
+    page.locator("nav a[href='/dashboard']").first.click()
+    page.wait_for_selector("#page-progress.is-loading", state="attached", timeout=3000)
+    held[0].abort()
