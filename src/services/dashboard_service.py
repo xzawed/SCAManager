@@ -1120,6 +1120,23 @@ async def insight_narrative(  # pylint: disable=too-many-locals,too-many-return-
     if not effective_key:
         return _build_insight_response(status="no_api_key", days=days)
 
+    # 같은 인사이트를 겹쳐 만들지 않는다 — 기다린 요청은 앞 요청이 남긴 캐시(실패면 부정 캐시)로 끝난다.
+    # Never generate the same insight twice at once; a waiting request ends on what the first one cached.
+    turn = ("dashboard", user_id, days, language) if call_claude and user_id is not None else None
+    async with insight_cost_guard.generation_turn(db, turn):
+        return await _generate_insight(
+            db, days, now=now, api_key=effective_key, user_id=user_id, language=language, call_claude=call_claude,
+        )
+
+
+async def _generate_insight(  # pylint: disable=too-many-arguments
+    db: Session, days: int, *, now: datetime | None, api_key: str, user_id: int | None, language: str,
+    call_claude: bool,
+) -> dict[str, Any]:
+    """`insight_narrative` 의 본체 — 캐시 · 한도를 보고, 필요하면 Claude 를 부른다(차례를 얻은 뒤).
+
+    The body of `insight_narrative`: caches and caps first, then the Claude call, once it has its turn.
+    """
     # 🔴 aware 유지 (회고 P1-B) — 이 _now 는 insight_narrative_cache_repo(aware 규약)에 전달된다
     #   (get_fresh/upsert/record_error via _handle_insight_error). 하위 dashboard_kpi/trend 등은
     #   내부에서 to_naive_utc 로 재정규화하므로 aware 전달 무해. (repo_insight_narrative 와 동일 판단.)
@@ -1144,7 +1161,7 @@ async def insight_narrative(  # pylint: disable=too-many-locals,too-many-return-
     # timeout/max_retries 는 명시한다. SDK 는 재시도 대기를 묶지 않아 페이지 상한을 건다 (#1690)
     # Explicit timeout/max_retries; the SDK does not bound retry waits, so apply the page cap
     client = new_async_anthropic(
-        api_key=effective_key, timeout=60.0, max_retries=2,
+        api_key=api_key, timeout=60.0, max_retries=2,
         caller="dashboard_insight", retry_after_cap=ANTHROPIC_RETRY_AFTER_CAP_PAGE_SECONDS,
     )
     try:

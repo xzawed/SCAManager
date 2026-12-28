@@ -89,7 +89,7 @@ def test_parse_failure_logs_exactly_one_row():
 
 _ORDERED = (
     ("src/services/dashboard_service.py", "_call_insight_claude_api"),
-    ("src/services/repo_insight_service.py", "repo_insight_narrative"),
+    ("src/services/repo_insight_service.py", "_generate_repo_narrative"),
 )
 
 
