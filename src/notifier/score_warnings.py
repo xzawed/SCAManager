@@ -19,7 +19,8 @@ _KEY_PREFIX = "notifier.github_pr_comment"
 # A notice, not a reliability reason; kept out of the machine channels' reliability fields.
 _SUPPRESSIONS_CODE = "suppressions_added"
 _HELD_CODE = "partly_analyzed_not_automatic"
-_NOTICE_CODES = frozenset({_SUPPRESSIONS_CODE, _HELD_CODE})
+_TYPE_CHECK_CODE = "type_check_skipped"
+_NOTICE_CODES = frozenset({_SUPPRESSIONS_CODE, _HELD_CODE, _TYPE_CHECK_CODE})
 
 
 def unreliable_score_warning_lines(
@@ -93,6 +94,12 @@ def unreliable_score_warning_lines(
             languages=", ".join(no_dedicated),
         ))
         codes.append("static_no_dedicated_observer")
+
+    # tsc 는 문법만 본다 — 점수를 못 믿을 까닭은 아니고, 하지 않은 검사를 알린다.
+    # tsc checks syntax only: a notice about a check that did not happen, not a reliability reason.
+    if "tsc" in ((result.get("static_provenance") or {}).get("tools") or {}):
+        raw.append(get_text(f"{_KEY_PREFIX}.static_type_check_skipped_notice", language))
+        codes.append(_TYPE_CHECK_CODE)
 
     # 점수를 못 믿을 까닭이 아니라 «직접 볼 줄» 의 안내다. / Not a reliability reason; it points at lines to look at.
     suppressions = result.get("static_suppressions_added") or 0

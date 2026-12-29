@@ -193,3 +193,79 @@ def test_directive_comments_neither_deduct_nor_unanalyze_end_to_end():
         (2, "'count' is never reassigned. Use 'const' instead.", "warning"),
         (10, "Unexpected var, use let or const instead.", "warning"),
     ]
+
+
+# ── 정상 코드를 결함으로 세지 않는다 (회고 2026-12-29 P2-6) ─────────────────
+
+
+def _lint(ext: str, source: str, tmp_path) -> list[tuple[str, int]]:
+    """분석기의 설정으로 리포의 eslint 를 돌려 (룰, 줄) 을 낸다."""
+    target = tmp_path / f"analyze{ext}"
+    target.write_text(source, encoding="utf-8")
+    proc = subprocess.run(  # nosec B603
+        ["node", str(_ESLINT_JS), "--format=json", "--no-config-lookup", "-c", _config_for(ext), str(target)],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=180, check=False,
+    )
+    assert proc.stdout.strip().startswith("["), proc.stderr[:400]
+    return [(m.get("ruleId") or m["message"], m["line"]) for m in json.loads(proc.stdout)[0]["messages"]]
+
+
+_CORRECT = {
+    "표준 이름": (".js", "export async function get(u) {\n  const r = await fetch(new URL(u, 'https://example.com'));\n"
+                  "  setTimeout(() => localStorage.setItem('k', Buffer.from('1')), 10);\n  return r.json();\n}\n"),
+    "시험 도구 이름": (".js", "describe('a', () => {\n  beforeEach(() => {});\n  it('b', () => {\n"
+                      "    expect(vi.fn()).toBe(jest);\n  });\n});\n"),
+    "이름을 알리는 주석": (".js", "/* global describe, it, fetch */\ndescribe(it, fetch);\n"),
+    "jQuery": (".js", "$(function () { $('#a').on('click', () => jQuery.ajax({ url: '/x' })); });\n"),
+    "옛 JSX 변환의 React": (".jsx", "import React from 'react';\nexport const App = () => <b>x</b>;\n"),
+    "Preact": (".jsx", "import { h, Fragment } from 'preact';\nexport const A = () => <><b>x</b></>;\n"),
+    "파일이 정한 JSX 함수": (".tsx", "/** @jsx make */\nimport { make } from './x';\nexport const A = () => <b>x</b>;\n"),
+    "ts 의 합쳐지는 선언": (
+        ".ts", "export const User = { id: 1 };\nexport type User = typeof User;\nexport class Box { v = 1 }\n"
+        "export interface Box { w: number }\nexport function mk() { return 1; }\nexport namespace mk { export const k = 1; }\n"),
+    "함수 안의 React": (
+        ".jsx", "jest.mock('./x', () => {\n  const React = require('react');\n  return () => <b>x</b>;\n});\n"),
+    "인자로 받은 h": (".tsx", "export default { render(h: unknown) { return <b>x</b>; } };\n"),
+    "타입에만 쓰는 상수": (".ts", "const ROLES = ['a', 'b'] as const;\nexport type Role = (typeof ROLES)[number];\n"),
+    "전역 선언 파일": (".d.ts", "interface User { id: string }\ntype Role = 'a' | 'b';\ndeclare const V: string;\n"),
+    "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
+    "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),
+    "ts 의 타입 이름과 전역": (".ts", "export const load = (init: RequestInit): Promise<Response> => fetch('/a', init);\n"),
+    "다른 곳에서 선언한 타입": (".ts", "export const f = (e: BufferEncoding, x: Express.Multer.File, m: google.maps.Map) =>\n"
+                       "  [e, x, m] satisfies Shape;\nexport class A implements Iface {}\nexport type T = typeof Cfg | typeof Lib.value;\n"),
+    "있는지 묻는 이름": (".ts", "export const onDeno = typeof Deno !== 'undefined';\n"),
+    "ts 오버로드": (".ts", "export function f(a: string): string;\nexport function f(a: number): number;\n"
+                  "export function f(a: unknown): unknown {\n  return a;\n}\n"),
+    "ts 생성자 속성 · enum · 함수 타입": (".ts", "export class A {\n  constructor(private readonly db: string) {}\n}\n"
+                                "export enum Kind {\n  One,\n  Two,\n}\nexport type On = (event: string) => void;\n"),
+    "tsx": (".tsx", "export const App = (p: { ref: HTMLDivElement }) => <b>{p.ref.id}</b>;\n"),
+}
+
+_WRONG = {
+    "js 오타": (".js", "export const f = (total) => totl + 1;\n", ("no-undef", 1)),
+    "js 안 쓴 이름": (".js", "import a from './a';\nexport {};\n", ("no-unused-vars", 1)),
+    "ts 오타": (".ts", "import { a } from './a';\nexport const f = (total: number) => a(totl);\n", ("scamanager/no-undef", 2)),
+    "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("scamanager/no-undef", 1)),
+    "쓰지 않은 Fragment": (
+        ".jsx", "import React, { Fragment } from 'react';\nexport const A = () => <b>x</b>;\n", ("no-unused-vars", 1)),
+    "JSX 없는 파일의 React": (".js", "import React from 'react';\nexport const a = 1;\n", ("no-unused-vars", 1)),
+    "ts 안 쓴 import": (".ts", "import { a } from './a';\nexport {};\n", ("@typescript-eslint/no-unused-vars", 1)),
+    "tsx 안 쓴 변수": (".tsx", "export const App = () => {\n  const x = 1;\n  return <b />;\n};\n",
+                   ("@typescript-eslint/no-unused-vars", 2)),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not _ESLINT_JS.is_file(), reason="node_modules/eslint 미설치 — `npm install` 필요")
+@pytest.mark.parametrize(("ext", "source"), _CORRECT.values(), ids=_CORRECT.keys())
+def test_correct_code_is_not_reported(ext, source, tmp_path):
+    """🔴 정상 코드는 지적 0건이다 — 하나마다 점수가 깎인다."""
+    assert _lint(ext, source, tmp_path) == []
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not _ESLINT_JS.is_file(), reason="node_modules/eslint 미설치 — `npm install` 필요")
+@pytest.mark.parametrize(("ext", "source", "expected"), _WRONG.values(), ids=_WRONG.keys())
+def test_real_defects_are_still_reported(ext, source, expected, tmp_path):
+    """대조 — 이름을 많이 알게 해도 오타와 안 쓴 이름은 잡는다."""
+    assert expected in _lint(ext, source, tmp_path)

@@ -17,23 +17,27 @@
 //    a `.ts` file yields a bogus "File ignored..." warning that counts as a real issue and wrongly
 //    deducts points — worse than silence.
 import tsParser from "@typescript-eslint/parser";
+import known from "globals";
 
-// 두 설정 파일이 규칙·전역을 공유하지 않고 각자 보유한다 — 사용처 2곳이라 추상화 미도입 (정책 16).
-// The two config files each carry their own rules/globals — only 2 call sites, so no shared module (policy 16).
+import { plugins, tsRules } from "./eslint_rules.mjs";
+
+// 두 설정 파일은 기본 규칙 · 전역을 각자 보유하고 TypeScript 규칙과 우리 규칙만 `eslint_rules.mjs` 에서 함께 쓴다.
+// Each config carries its own base rules/globals; only the TypeScript rules and our own are shared.
+// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
+// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
 const globals = {
-  console: "readonly",
-  process: "readonly",
-  window: "readonly",
-  document: "readonly",
-  require: "readonly",
-  module: "readonly",
-  exports: "readonly",
-  __dirname: "readonly",
-  __filename: "readonly",
+  ...known.browser,
+  ...known.node,
+  ...known.jest,
+  ...known.mocha,
+  ...known.vitest,
+  ...known.jquery,
+  React: "readonly",
 };
 
 const rules = {
   "no-unused-vars": "warn",
+  "scamanager/jsx-uses-factory": "warn",
   "no-eval": "error",
   "no-implied-eval": "error",
   "no-new-func": "error",
@@ -42,13 +46,23 @@ const rules = {
   "no-var": "warn",
   "prefer-const": "warn",
   "no-undef": "warn",
-  "no-redeclare": "error",
+  // 이름을 알리는 `/* global describe */` 주석은 재선언이 아니다.
+  // A `/* global describe */` comment is not a redeclaration.
+  "no-redeclare": ["error", { builtinGlobals: false }],
 };
 
 export default [
   {
     files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
-    languageOptions: { ecmaVersion: "latest", sourceType: "module", globals },
+    // `.js` 에 JSX 를 쓰는 저장소가 흔하다 — 읽지 못하면 문법 오류로 감점된다.
+    // JSX in `.js` files is common; unread, it would count as a syntax error.
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      parserOptions: { ecmaFeatures: { jsx: true } },
+      globals,
+    },
+    plugins,
     rules,
   },
   {
@@ -57,7 +71,13 @@ export default [
     // TypeScript cannot be parsed by espree — type annotations raise a fatal parsing error
     // (severity 2) that heavily deducts points. @typescript-eslint/parser is required.
     files: ["**/*.ts"],
-    languageOptions: { parser: tsParser, ecmaVersion: "latest", sourceType: "module", globals },
-    rules,
+    languageOptions: {
+      parser: tsParser,
+      ecmaVersion: "latest",
+      sourceType: "module",
+      globals,
+    },
+    plugins,
+    rules: { ...rules, ...tsRules },
   },
 ];

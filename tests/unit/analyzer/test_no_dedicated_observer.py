@@ -357,3 +357,28 @@ def test_the_stored_result_says_whether_any_file_got_a_dedicated_check(monkeypat
     assert stored["static_dedicated_observer_ran"] is ran
     assert score_is_unreliable(stored) is unreliable
     assert unreliable_score_warning_lines(stored, "ko", flavor="codes") == ["static_no_dedicated_observer"]
+
+
+# ── TypeScript 는 문법만 본다 (회고 2026-12-29 P1-1) ───────────────────────
+
+
+@pytest.mark.parametrize(("tools", "codes"), [
+    ({"eslint": "v10", "tsc": None}, ["type_check_skipped"]), ({"eslint": "v10"}, []), (None, []),
+], ids=["tsc 를 불렀다", "대조 — 부르지 않았다", "출처 기록이 없는 옛 행"])
+def test_a_typescript_analysis_says_types_were_not_checked_without_blocking(tools, codes):
+    """🔴 타입 검사를 하지 않는다는 안내 — 점수 신뢰도와 게이트의 까닭에는 들지 않는다."""
+    from src.notifier.score_warnings import reliability_payload, unreliable_score_warning_lines
+    from src.scorer.reliability import score_is_unreliable
+    stored = {} if tools is None else {"static_provenance": {"build": None, "tools": tools, "rulesets": {}}}
+    assert unreliable_score_warning_lines(stored, "ko", flavor="codes") == codes
+    assert score_is_unreliable(stored) is score_is_unreliable({})
+    assert reliability_payload(stored) == reliability_payload({})
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_the_type_check_notice_reads_in_every_language(language):
+    """안내 한 줄 — 번역 키가 그대로 새지 않는다. / One line, with no translation key leaking."""
+    from src.notifier.score_warnings import unreliable_score_warning_lines
+    stored = {"static_provenance": {"tools": {"tsc": "Version 6.0.3"}}}
+    line, *rest = [x for x in unreliable_score_warning_lines(stored, language) if x]
+    assert not rest and "TypeScript" in line and "static_" not in line

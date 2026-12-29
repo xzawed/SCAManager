@@ -12,22 +12,25 @@
 //    devDependency if react/* rules are ever needed — this config's imports resolve only from the
 //    repo node_modules (a global install is not visible from the config's location).
 import tsParser from "@typescript-eslint/parser";
+import known from "globals";
 
+import { plugins, tsRules } from "./eslint_rules.mjs";
+
+// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
+// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
 const globals = {
-  console: "readonly",
-  process: "readonly",
-  window: "readonly",
-  document: "readonly",
-  require: "readonly",
-  module: "readonly",
-  exports: "readonly",
-  __dirname: "readonly",
-  __filename: "readonly",
+  ...known.browser,
+  ...known.node,
+  ...known.jest,
+  ...known.mocha,
+  ...known.vitest,
+  ...known.jquery,
   React: "readonly",
 };
 
 const rules = {
   "no-unused-vars": "warn",
+  "scamanager/jsx-uses-factory": "warn",
   "no-eval": "error",
   "no-implied-eval": "error",
   "no-new-func": "error",
@@ -36,7 +39,9 @@ const rules = {
   "no-var": "warn",
   "prefer-const": "warn",
   "no-undef": "warn",
-  "no-redeclare": "error",
+  // 이름을 알리는 `/* global describe */` 주석은 재선언이 아니다.
+  // A `/* global describe */` comment is not a redeclaration.
+  "no-redeclare": ["error", { builtinGlobals: false }],
 };
 
 export default [
@@ -48,6 +53,7 @@ export default [
       parserOptions: { ecmaFeatures: { jsx: true } },
       globals,
     },
+    plugins,
     rules,
   },
   {
@@ -59,6 +65,7 @@ export default [
       parserOptions: { ecmaFeatures: { jsx: true } },
       globals,
     },
-    rules,
+    plugins,
+    rules: { ...rules, ...tsRules },
   },
 ];

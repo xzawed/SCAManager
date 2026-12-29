@@ -1,0 +1,17 @@
+import { readFile } from 'node:fs/promises';
+import { helper, unusedHelper } from './helper';
+
+export function parse(text: string): string;
+export function parse(text: Buffer): string;
+export function parse(text: string | Buffer): string {
+  return helper(text.toString());
+}
+
+export class Loader {
+  constructor(private readonly base: URL) {}
+
+  async load(name: string, init?: RequestInit): Promise<string> {
+    var local = await readFile(name, 'utf8');
+    return local || (await fetch(new URL(name, this.base), init)).text();
+  }
+}
