@@ -82,6 +82,8 @@ _BROKEN = {
     "매개변수와 같은 이름": ("p.ts", "export function f(a: number) {\n  const a = 2;\n  return a;\n}\n", [1, 2]),
     "함수와 같은 이름": ("e.ts", "function f() {}\nconst f = 2;\nexport { f };\n", [1, 2]),
     "const 에 다시 대입": ("k.ts", "const a = 1;\na = 2;\nexport { a };\n", [2]),
+    "부모 없는 JSX": ("p.tsx", "export const A = () => (\n  <b /> <i />\n);\n", [2]),
+    "숫자 구분자": ("u.ts", "export const n = 1__0;\n", [1]),
     "선언 파일": ("s.d.ts", "export const a string;\n", [1]),
 }
 

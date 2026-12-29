@@ -21,8 +21,8 @@ def _mock_tsc_proc(stdout: str = "", stderr: str = "", returncode: int = 1):
 
 
 _TSC_ERROR_OUTPUT = (
-    "/tmp/app.ts(10,5): error TS2322: "
-    "Type 'string' is not assignable to type 'number'.\n"
+    "/tmp/app.ts(10,5): error TS1005: "
+    "')' expected.\n"
     "/tmp/app.ts(20,1): warning TS80001: "
     "The 'import.meta' meta-property is only allowed.\n"
 )
@@ -121,3 +121,28 @@ class TestTscSpawnAxisFailClosed:
             with patch("shutil.which", return_value="/usr/bin/tsc"):
                 with pytest.raises(OSError):
                     _TscAnalyzer().run(ctx)
+
+
+# ── 어느 저장소에서나 오류인 것만 센다 (회고 2026-12-29 P1-1) ────────────────
+
+
+@pytest.mark.parametrize(("checked", "parsed", "lines", "runs"), [
+    ("", None, [], 1),
+    ("(3,1): error TS2307: Cannot find module './a'.", None, [], 1),
+    ("(3,1): error TS2307: Cannot find module './a'.\n(5,2): error TS2451: Cannot redeclare 'a'.", None, [5], 1),
+    ("(7,1): error TS1206: Decorators are not valid here.\n(9,1): error TS1308: 'await' is only allowed.", "", [9], 2),
+    ("(2,4): error TS1005: ')' expected.", "(2,4): error TS1005: ')' expected.", [2], 2),
+], ids=["깨끗함", "타입", "타입과 중복 선언", "설정에 달린 번호", "문법"])
+def test_only_settled_errors_count_and_the_second_run_is_rare(checked, parsed, lines, runs):
+    """🔴 정상 파일에 tsc 를 두 번 돌리면 파일이 많은 PR 이 분석 기한을 넘긴다 — 파서 오류와 헷갈릴 때만 다시 돌린다."""
+    from src.analyzer.io.tools.tsc import _TscAnalyzer
+
+    def _proc(text):
+        out = "".join(f"/tmp/app.ts{line}\n" for line in text.splitlines())
+        return _mock_tsc_proc(stdout=out, returncode=2 if out else 0)
+
+    outputs = [_proc(text) for text in (checked, parsed) if text is not None]
+    with patch("subprocess.run", side_effect=outputs) as run:
+        issues = _TscAnalyzer().run(_make_ctx("typescript", "app.ts"))
+    assert [i.line for i in issues] == lines
+    assert run.call_count == runs

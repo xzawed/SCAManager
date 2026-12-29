@@ -1,8 +1,8 @@
 // 두 설정이 함께 쓰는 룰. TypeScript 파일에서는 정상 코드를 오판하는 코어 룰 셋을 끄고 바꿔 끼운다.
 // Rules shared by both configs. For TypeScript files, three core rules that misjudge correct code are replaced.
 //
-//   no-redeclare   함수 오버로드를 재선언으로 본다. 진짜 중복 선언은 tsc 가 잡는다
-//                  treats overloads as redeclarations; tsc reports real duplicates
+//   no-redeclare   함수 오버로드를 재선언으로 본다. 진짜 중복 선언은 tsc 가 잡는다(`.d.ts` 제외)
+//                  treats overloads as redeclarations; tsc reports real duplicates, except in `.d.ts`
 //   no-unused-vars 생성자 속성 · 함수 타입의 매개변수를 안 쓴 것으로 본다 → 플러그인의 같은 룰
 //                  flags parameter properties and names inside function types; the plugin's version does not
 //   no-undef       다른 파일 · 패키지가 선언한 타입을 모른다 → 값으로 쓴 이름만 보는 아래 룰. tsc 의 이름 진단은 세지 않으므로

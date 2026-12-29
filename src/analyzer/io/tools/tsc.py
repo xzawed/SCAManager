@@ -34,15 +34,16 @@ _FLAGS = ("--noEmit", "--noResolve", "--allowJs", "--target", "esnext", "--modul
 # 모듈로 읽어야 최상위 이름이 브라우저 전역과 겹치지 않는다. / As a module, top-level names never clash with DOM globals.
 _CHECK_FLAGS = ("--skipLibCheck", "--strict", "false", "--moduleDetection", "force")
 
-# 검사 단계가 내지만 저장소의 설정이나 다른 파일과 상관없이 오류인 것(6.0.3). 없는 번호는 세지 않는다 — 데코레이터 ·
+# 저장소의 설정이나 다른 파일과 상관없이 오류인 것(6.0.3). 없는 번호는 세지 않는다 — 데코레이터 ·
 # 엄격 모드 · 최상위 await 처럼 설정에 달린 것은 넣지 않는다.
-# Checker findings that are errors in every repository (6.0.3). Anything not listed is ignored; do not add codes that
+# Findings that are errors in every repository (6.0.3). Anything not listed is ignored; do not add codes that
 # depend on options, such as decorators, strict mode or top-level await.
 _SETTLED_CODES = frozenset({
     "1103", "1104", "1105", "1107", "1108", "1113", "1114", "1115", "1116", "1163", "1308",  # 흐름 / control flow
     "1155", "1156", "1182", "1013", "1014", "1015", "1016", "1048", "1049", "1054",  # 선언 · 매개변수 / declarations
     "1117", "1118", "1119", "1028", "1029", "1030", "1031", "1042", "1184", "1244", "1245", "1253",  # 멤버 / members
     "1231", "1232", "1233", "1235", "1258", "2337",  # 놓인 자리 / placement
+    "2427", "2457", "2657", "2754", "2809", "2819", "6188", "6189",  # 1xxx 가 아닌 파서 번호 / parser codes outside 1xxx
     "2300", "2451", "2392", "2393", "2528", "2567", "2588",  # 중복 선언 · const 재대입 / duplicates, const writes
 })
 
@@ -109,13 +110,16 @@ class _TscAnalyzer:
         """tsc 진단 출력을 파싱해 AnalysisIssue 목록 반환.
         Parse tsc diagnostic output and return AnalysisIssue list.
 
-        파서가 낸 것은 모두 세고, 없으면 검사 단계까지 돌려 `_SETTLED_CODES` 만 센다.
-        Every parser finding counts; without one, the checker runs too and only `_SETTLED_CODES` count.
+        `_SETTLED_CODES` 만 센다. 파서가 낸 것은 모두 세야 하는데 번호만으로는 검사 단계의 것과 헷갈리는 1xxx · 17xxx 가
+        있으면, 그때만 파서까지만 다시 돌려 가른다(정상 파일은 한 번 — 분석 기한은 파일들이 나눠 쓴다).
+        Only `_SETTLED_CODES` count, plus everything the parser reports. An unlisted 1xxx or 17xxx could come from either
+        stage, so only then a parser-only run decides; clean files run once because all files share one deadline.
         """
         try:
-            found = self._diagnose(ctx, "--noCheck") or [
-                d for d in self._diagnose(ctx, *_CHECK_FLAGS) if d[2] in _SETTLED_CODES
-            ]
+            found = self._diagnose(ctx, *_CHECK_FLAGS)
+            settled = [d for d in found if d[2] in _SETTLED_CODES]
+            if any(code.startswith("1") and code not in _SETTLED_CODES for _line, _level, code, _message in found):
+                settled = self._diagnose(ctx, "--noCheck") or settled
             return [
                 AnalysisIssue(
                     tool="tsc",
@@ -125,7 +129,7 @@ class _TscAnalyzer:
                     category=Category.CODE_QUALITY,
                     language=ctx.language,
                 )
-                for line, level, _code, message in found
+                for line, level, _code, message in settled
             ]
         except subprocess.TimeoutExpired:
             ctx.timed_out = True
