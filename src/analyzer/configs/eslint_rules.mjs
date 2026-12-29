@@ -52,12 +52,11 @@ const noDuplicateBinding = {
 const jsxUsesFactory = {
   meta: { type: "problem", schema: [] },
   create(context) {
-    const { sourceCode } = context;
-    // 파일 맨 바깥의 이름만 — 안쪽의 같은 이름은 다른 변수다 / top-level names only; inner ones are other variables
-    const mark = (...names) => names.forEach((name) => sourceCode.markVariableAsUsed(name, sourceCode.ast));
+    // JSX 가 있는 자리에서 가장 가까운 이름을 쓴다 / JSX resolves to the nearest binding
+    const mark = (...names) => (node) => names.forEach((name) => context.sourceCode.markVariableAsUsed(name, node));
     return {
-      JSXOpeningElement: () => mark("React", "h", "jsx"),
-      JSXFragment: () => mark("React", "h", "jsx", "Fragment"),
+      JSXOpeningElement: mark("React", "h", "jsx"),
+      JSXFragment: mark("React", "h", "jsx", "Fragment"),
     };
   },
 };

@@ -223,6 +223,9 @@ _CORRECT = {
     "ts 의 합쳐지는 선언": (
         ".ts", "export const User = { id: 1 };\nexport type User = typeof User;\nexport class Box { v = 1 }\n"
         "export interface Box { w: number }\nexport function mk() { return 1; }\nexport namespace mk { export const k = 1; }\n"),
+    "함수 안의 React": (
+        ".jsx", "jest.mock('./x', () => {\n  const React = require('react');\n  return () => <b>x</b>;\n});\n"),
+    "인자로 받은 h": (".tsx", "export default { render(h: unknown) { return <b>x</b>; } };\n"),
     "전역 선언 파일": (".d.ts", "interface User { id: string }\ntype Role = 'a' | 'b';\ndeclare const V: string;\n"),
     "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
     "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),
@@ -244,8 +247,6 @@ _WRONG = {
     "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("scamanager/no-undef", 1)),
     "쓰지 않은 Fragment": (
         ".jsx", "import React, { Fragment } from 'react';\nexport const A = () => <b>x</b>;\n", ("no-unused-vars", 1)),
-    "컴포넌트 안의 안 쓴 h": (
-        ".tsx", "export const A = () => {\n  const h = 1;\n  return <b>x</b>;\n};\n", ("@typescript-eslint/no-unused-vars", 2)),
     "ts 의 중복 선언": (".ts", "const a = 1;\nconst a = 2;\nexport { a };\n", ("scamanager/no-redeclare", 2)),
     "tsx 안쪽 범위의 중복 선언": (
         ".tsx", "export function f() {\n  let a = 1;\n  class a {}\n  return a;\n}\n", ("scamanager/no-redeclare", 3)),
