@@ -545,7 +545,7 @@ jobs:
           #    부재 시에만 명시 설치한다. 있으면 no-op 이라 운영과 갈리지 않는다.
           # solc-select is only a transitive dep; install it explicitly if that ever breaks.
           command -v solc-select >/dev/null || pip install solc-select
-          solc-select install 0.4.26 0.5.17 0.6.12 0.7.6 0.8.20 0.8.39
+          solc-select install 0.4.26 0.5.17 0.6.12 0.7.6 0.8.20 0.8.39 0.9.0
           solc-select use 0.8.20
           # semgrep — 이미지처럼 자기 venv. 그 bin 을 PATH 에 올리지 않고 `semgrep` 만 링크한다
           # (올리면 그 venv 의 python · pip 이 앱 시험을 가린다). 실바이너리 시험이 이것을 쓴다.

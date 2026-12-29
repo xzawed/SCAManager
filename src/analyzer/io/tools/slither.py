@@ -56,7 +56,7 @@ _SECURITY_DETECTORS: frozenset[str] = frozenset({
 # 🔴 「첫 매치」·「마지막 매치」 **둘 다 오답이다** — 실물 pragma 가 여럿이면 solc 는 그
 #    전부를 만족해야 한다. `_matching_solc` 는 전부 모아 교집합으로 판정한다(#1576).
 # 🔴 미종결 `/*` 는 파일 끝까지 지운다 — 컴파일러가 그렇게 읽는다. 그 결과 실물 pragma 가
-#    사라지면 판단 근거가 없어져 최신 설치본으로 돈다(막지 않는다). 안전한 방향이다.
+#    사라지면 판단 근거가 없어져 0.8 의 최신 설치본으로 돈다(막지 않는다). 안전한 방향이다.
 #    🔴 그 갈래를 `(?:\*/|\Z)` 로 합치지 않는다 — `.*?` 뒤에 폭 0인 `\Z` 가 오면 정적 분석이
 #    「0회만 매치한다」로 읽는다(SonarCloud S6019, 실측: new_maintainability_rating 3). 동작은
 #    같지만 읽는 쪽이 갈리므로 갈래를 풀어 쓴다 — 닫힌 블록을 먼저 시도하고, 실패하면
@@ -144,8 +144,15 @@ def _installed_solc_versions() -> tuple[str, ...]:
         return ()
 
 
+# 이 계열부터는 더 낮은 판이 하나도 안 맞을 때만 고른다. 0.9 는 0.8 의 문법 일부(`ABIEncoderV2` · 가상 modifier 등)를
+# 없앴는데, `>=0.8.0` 처럼 상한이 없는 계약은 0.9 도 받는다고 적혀 있다 — 높은 판을 먼저 고르면 되던 계약이 깨진다.
+# From this line on a compiler is chosen only when nothing older fits: 0.9 removed parts of the 0.8 language, yet an
+# open-ended `>=0.8.0` claims to accept it.
+_BREAKING_LINE = (0, 9)
+
+
 def _matching_solc(content: str, installed) -> str | None:
-    """이 계약의 **모든** pragma 를 만족하는 설치본 중 가장 높은 것 — 없으면 None.
+    """이 계약의 **모든** pragma 를 만족하는 설치본 중 가장 높은 것 — 0.9 부터는 마지막에 본다. 없으면 None.
 
     flatten 된 계약은 실물 pragma 를 여럿 갖는다. solc 는 그 전부를 만족해야 하므로
     옳은 판정은 교집합이다 — 첫 매치만 보면 판정이 **연결 순서**에 달린다(#1576).
@@ -170,14 +177,14 @@ def _matching_solc(content: str, installed) -> str | None:
     건너뛰는 값은 빈 stdout 을 크래시로 오독하지 않고 «조달 분석기가 이 파일을 못 돎» 으로 남기는 데 있다
     (`static.py` 의 경고 한 줄 — 맞는 판 없음 · pragma 를 못 읽음 같은 원인은 가르지 않는다).
 
-    🔴 pragma 가 없으면 판단 근거가 없으니 **막지 않는다** — 최신 설치본으로 돌려 실행 결과로 판정한다.
+    🔴 pragma 가 없으면 판단 근거가 없으니 **막지 않는다** — 0.8 의 최신 설치본으로 돌려 실행 결과로 판정한다.
     None 은 «설치본이 없다» · «맞는 판이 없다» · «pragma 가 있는데 못 읽었거나 판정 라이브러리가 없다» 일 때다.
 
     🔴 `packaging` 은 쓸 수 없다 — `SpecifierSet("^0.8.0")` 이 `InvalidSpecifier` 다(실측).
     `semantic_version` 은 `requirements.txt` 의 직접 의존이다 — semgrep 전이로만 있던 것이 #1857 에서
     앱 venv 에서 빠졌다. 그래도 **지연 임포트**하고, 없으면 아래 except 갈래가 받는다.
 
-    Pick the newest installed compiler satisfying EVERY pragma; None when none can.
+    Pick the newest installed compiler satisfying EVERY pragma, 0.9 and later last; None when none can.
     """
     if not installed:
         return None
@@ -191,7 +198,8 @@ def _matching_solc(content: str, installed) -> str | None:
         from semantic_version import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
             NpmSpec, Version,
         )
-        parsed = sorted((Version(v) for v in installed), reverse=True)
+        parsed = sorted((Version(v) for v in installed),
+                        key=lambda v: ((v.major, v.minor) < _BREAKING_LINE, v), reverse=True)
     except (ImportError, ValueError, TypeError):
         # 🔴 이 갈래에 **실제로 닿는 것은 `ImportError` 뿐이다**(Grok claim-review `01a0563d`).
         #    pragma 파싱은 더 이상 여기 없다 — 아래 두 번째 try 로 옮겼다. 남은 것은
@@ -230,8 +238,8 @@ def _matching_solc(content: str, installed) -> str | None:
         return installed[0]
 
     if not ranges:
-        # pragma 가 없으면 판단 근거가 없다 — 막지 않고 최신 설치본으로 돈다.
-        # No pragma: nothing to judge against; run with the newest installed compiler.
+        # pragma 가 없으면 판단 근거가 없다 — 막지 않고 0.8 의 최신 설치본으로 돈다.
+        # No pragma: nothing to judge against; run with the newest installed 0.8 compiler.
         return str(parsed[0])
 
     try:
