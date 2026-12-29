@@ -39,9 +39,13 @@ _ELSEWHERE_CODES = frozenset({
     "7017",  # globalThis 의 확장 / augmented globalThis
     "2769",  # 맞는 오버로드 없음 — 다른 파일이 더한 이벤트 · 오버로드 / overloads other files may add
 })
-# 없는 속성 — 그 타입을 이 파일이 선언했을 때만 믿는다. 전역 타입(`string` · `Window` …)에는 다른 파일이 속성을 더한다.
-# A missing property is trusted only when this file declares the type; other files may extend global types.
+# 이름이 겹친다는 진단 — 파일 안에서 겹치면 자리마다 나온다. 하나뿐이면 상대는 브라우저 전역이다(DOM 을 안 쓰는 저장소에선 정상).
+# Name clashes are reported at every site inside the file; a single one means the other side is a DOM global.
+_CLASH_CODES = frozenset({"2451", "2300", "2403"})
+# 없는 속성의 주인 / the owner of a missing property
 _NO_PROPERTY = re.compile(r" does not exist on type '(?:typeof )?(\{|[\w$]*)")
+_TYPE_PARAMETER = re.compile(r"[A-Z]|T[A-Z]\w*")
+_IS_MODULE = re.compile(r"^\s*(?:import|export)\b", re.MULTILINE)
 
 # 저장소의 tsconfig 를 모른 채 돌리므로, 설정에 따라 정상이 되는 코드를 오류로 만들지 않는 값을 고른다. strict 는 어느 쪽도
 # 그렇지 않아 둘 다 돌린다(`run`).
@@ -51,19 +55,28 @@ _FLAGS = (
     "--noEmit", "--skipLibCheck", "--allowJs",
     "--lib", "dom,esnext", "--target", "es2020",
     "--module", "preserve",  # `export =` · `import x = require()` 도 받는다 / accepts CommonJS-style TypeScript too
-    "--moduleDetection", "force",  # 최상위 `const name` 이 브라우저 전역과 부딪히지 않는다 / no clash with DOM globals
 )
 
 
-def _is_elsewhere(code: str, message: str, content: str) -> bool:
-    """이 파일만 보아서는 맞는지 알 수 없는 진단인가 / whether the file alone cannot settle this diagnostic."""
-    if code in _ELSEWHERE_CODES:
+def _declares(name: str, content: str) -> bool:
+    """이 파일이 그 타입의 속성을 모두 정하는가 — 전역 `interface` 에는 다른 파일도 속성을 더한다.
+
+    Whether this file settles every property of the type; other files may add to a global `interface`.
+    """
+    if name == "{" or _TYPE_PARAMETER.fullmatch(name):
         return True
+    kinds = "class|type|enum|namespace|function|const|let|var"
+    if _IS_MODULE.search(content) and "declare global" not in content:
+        kinds += "|interface"
+    return bool(name) and re.search(rf"\b(?:{kinds})\s+{re.escape(name)}\b", content) is not None
+
+
+def _is_elsewhere(code: str, message: str, messages: list[str], content: str) -> bool:
+    """이 파일만 보아서는 맞는지 알 수 없는 진단인가 / whether the file alone cannot settle this diagnostic."""
+    if code in _CLASH_CODES:
+        return messages.count(message) == 1
     owner = _NO_PROPERTY.search(message)
-    if owner is None or owner.group(1) == "{":
-        return False
-    declared = rf"\b(?:class|interface|type|enum|namespace|function|const|let|var)\s+{re.escape(owner.group(1))}\b"
-    return not owner.group(1) or re.search(declared, content) is None
+    return code in _ELSEWHERE_CODES or (owner is not None and not _declares(owner.group(1), content))
 
 
 class _TscAnalyzer:
@@ -130,8 +143,9 @@ class _TscAnalyzer:
         """
         try:
             found = self._diagnose(ctx, "false")
+            messages = [message for *_rest, message in found]
             for _line, _level, code, message in found:
-                if _is_elsewhere(code, message, ctx.content):
+                if _is_elsewhere(code, message, messages, ctx.content):
                     raise FileNotReadable(f"TS{code}: {message[:ERR_EXCERPT]}")
             if found:
                 strict = {(line, code) for line, _level, code, _message in self._diagnose(ctx, "true")}
