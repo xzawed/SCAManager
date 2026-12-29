@@ -60,10 +60,12 @@ def _deployment(status="SUCCESS", *, sha=_SHA, ident=_ID, created="2026-12-03T14
 class _Fake:
     """명령 꼴로 답을 고르는 가짜 실행기 — 부른 명령을 모두 적는다 / a fake runner that records every call."""
 
-    def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None, files=("src/main.py",)):
+    def __init__(self, *, deployments=None, logs=None, merged_at=_MERGED_AT, fail=None, files=("src/main.py",),
+                 logs_of=None, relations=None):
         self.deployments = [_deployment()] if deployments is None else deployments
         self.logs = _jsonl(_HEALTHY) if logs is None else logs
         self.merged_at, self.fail, self.files, self.files_end = merged_at, fail, files, "\n"
+        self.logs_of, self.relations = logs_of or {}, relations or {}
         self.calls = []
 
     def __call__(self, args):
@@ -73,12 +75,26 @@ class _Fake:
         if args[1:3] == ["deployment", "list"]:
             return json.dumps(self.deployments)
         if args[1] == "logs":
-            return self.logs
+            return self.logs_of.get(args[2], self.logs)
+        if args[:2] == ["gh", "api"] and "/compare/" in args[2]:
+            return self.relations.get(args[2].rsplit("...", 1)[1], "") + "\n"
         if args[:2] == ["gh", "api"] and ".files" in args[-1]:
             return "\n".join(self.files) + self.files_end
         if args[:2] == ["gh", "api"]:
             return (self.merged_at or "") + "\n"
         raise AssertionError(f"모르는 명령: {args}")
+
+
+# 앞 커밋 · 뒤 커밋의 배포 — GitHub 비교의 답은 «그 커밋이 확인할 커밋보다 앞(ahead) · 뒤(behind)» 다
+# Deployments of an older and a newer commit; the comparison says where that commit stands from the one being verified.
+_OLD_SHA, _NEW_SHA, _OLD_ID, _NEW_ID = "a" * 40, "b" * 40, "old-id", "new-id"
+_ORDER = {_OLD_SHA: "behind", _NEW_SHA: "ahead"}
+_OLDER = _deployment(sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:41:00.000Z")
+_NEWER = _deployment(sha=_NEW_SHA, ident=_NEW_ID, created="2026-12-03T14:43:00.000Z")
+
+
+def _started_at(clock, *more):
+    return "\n".join(json.dumps({"timestamp": f"2026-12-03T{clock}Z", "message": m}) for m in (_STARTUP, *more)) + "\n"
 
 
 def _main(fake, *extra, sha=_SHA):
@@ -372,7 +388,7 @@ def test_an_unknown_status_cannot_be_judged():
 
 
 def test_a_replaced_deploy_is_still_judged_by_its_logs():
-    code, out = _main(_Fake(deployments=[_deployment("REMOVED")]))
+    code, out = _main(_Fake(deployments=[_deployment("REMOVED"), _NEWER], relations=_ORDER))
     assert code == 0, out
 
 
@@ -491,3 +507,150 @@ def test_the_pipeline_still_writes_the_line_that_counts_replacements():
     import inspect  # pylint: disable=import-outside-toplevel
     from src.worker import pipeline  # pylint: disable=import-outside-toplevel
     assert inspect.getsource(pipeline).count(f'"{vd.REPLACED_LINE}') == 1
+
+
+# --- 배포 순서 — 연달아 머지하면 CI 가 끝난 순서로 뜬다 (회고 2026-12-29 P1-2) -------------------
+
+
+def test_the_deploy_waits_while_an_older_commit_is_still_building():
+    """🔴 앞 커밋이 나중에 뜰 수 있다 — 그 전에 «확인» 이라 하면 뒤집힌 것을 못 본다."""
+    building = _deployment("BUILDING", sha=_OLD_SHA, ident=_OLD_ID)
+    code, out = _main(_Fake(deployments=[_deployment(), building], relations=_ORDER))
+    assert code == 5 and _OLD_ID in out, out
+    building = _deployment("BUILDING", sha=_NEW_SHA, ident=_NEW_ID)
+    code, out = _main(_Fake(deployments=[_deployment(), building], relations=_ORDER))
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(("clock", "code"), [("14:30:00", 0), ("14:46:00", 1)], ids=["교체되는 중", "늦게 떴다"])
+def test_an_older_commit_that_started_later_is_a_problem(clock, code):
+    """방금 교체된 앞 배포도 한동안 SUCCESS 다 — 기동 시각으로 가른다."""
+    fake = _Fake(deployments=[_deployment(), _OLDER], relations=_ORDER, logs_of={_OLD_ID: _started_at(clock)})
+    got, out = _main(fake)
+    assert got == code and ("늦게" in out) == bool(code), out
+
+
+@pytest.mark.parametrize(("others", "code"), [([_NEWER], 0), ([_OLDER], 1), ([_NEWER, _OLDER], 0), ([], 2)],
+                         ids=["뒤 커밋", "앞 커밋", "둘 다", "없음"])
+def test_a_replaced_deploy_needs_its_commit_in_what_is_running(others, code):
+    """🔴 밀려난 배포의 로그가 깨끗해도, 지금 떠 있는 것이 옛 커밋이면 이 머지는 운영에 없다."""
+    got, out = _main(_Fake(deployments=[_deployment("REMOVED"), *others], relations=_ORDER))
+    assert got == code, out
+
+
+@pytest.mark.parametrize("mine", ["SUCCESS", "REMOVED"])
+def test_a_late_older_commit_is_seen_even_beside_a_newer_one(mine):
+    """🔴 A → B → C 를 이어 머지하고 B 를 잴 때 — C 가 떠 있어도 늦게 뜬 A 는 함께 돈다."""
+    logs = {_NEW_ID: _started_at("14:44:00"), _OLD_ID: _started_at("14:50:00")}
+    code, out = _main(_Fake(deployments=[_deployment(mine), _NEWER, _OLDER], relations=_ORDER, logs_of=logs))
+    assert code == 1 and "늦게" in out, out
+
+
+def _cut(clock):
+    """기동 줄이 밀려난 로그 — 남은 첫 줄이 clock 이다 / a full log whose startup row was pushed out."""
+    row = {"timestamp": f"2026-12-03T{clock}Z", "message": 'INFO:     100.64.0.2:41234 - "GET /health HTTP/1.1" 200 OK'}
+    return "\n".join([json.dumps(row)] * vd.LOG_LINES) + "\n"
+
+
+@pytest.mark.parametrize(("logs", "code"), [
+    ({_OLD_ID: _cut("14:30:00")}, 0),                               # 이 커밋보다 먼저 돌고 있었다 / running before ours
+    ({_OLD_ID: _cut("14:50:00")}, 2),                               # 언제 떴는지 모른다 / no evidence either way
+    ({_OLD_ID: _cut("14:30:00"), _ID: _cut("14:20:00")}, 2),        # 이쪽의 기동을 모른다 / our own start is unknown
+    ({_OLD_ID: _started_at("14:50:00"), _ID: _cut("14:20:00")}, 1),  # 이쪽이 돌던 중에 떴다 / it started while ours ran
+], ids=["먼저 돌았다", "모른다", "이쪽을 모른다", "나중에 떴다"])
+def test_a_startup_row_pushed_out_of_the_log_is_decided_by_evidence(logs, code):
+    """🔴 «오래 돌았으니 먼저 떴겠지» 라고 짐작하지 않는다 — 남은 첫 줄의 시각으로만 가른다."""
+    rows = [_deployment("REMOVED"), _NEWER, _OLDER] if _ID in logs else [_deployment(), _OLDER]
+    logs = {_NEW_ID if ident == _ID else ident: text for ident, text in logs.items()}
+    got, out = _main(_Fake(deployments=rows, relations=_ORDER, logs_of=logs))
+    assert got == code, out
+
+
+def test_a_failed_deploy_with_an_unreadable_order_cannot_be_judged():
+    code, out = _main(_Fake(deployments=[_deployment("FAILED"), _NEWER]))
+    assert code == 2 and "순서" in out, out
+
+
+@pytest.mark.parametrize(("status", "code"), [("SLEEPING", 2), ("새 상태", 2), ("REMOVING", 0), ("NEEDS_APPROVAL", 0)])
+def test_another_deploy_in_a_state_that_may_run_is_not_passed_over(status, code):
+    other = _deployment(status, sha=_OLD_SHA, ident=_OLD_ID)
+    got, out = _main(_Fake(deployments=[_deployment(), other], relations=_ORDER))
+    assert got == code and (status in out) == bool(code), out
+
+
+def test_a_deploy_that_lost_to_a_newer_commit_is_judged_by_that_one():
+    """뒤 커밋이 먼저 떠서 꺼진 배포는 FAILED 로 남는다 — 이 커밋은 그 뒤 배포에 들어 있다."""
+    failed = [_deployment("FAILED"), _NEWER]
+    code, out = _main(_Fake(deployments=failed, relations=_ORDER))
+    assert code == 0 and _NEW_ID in out, out
+    code, out = _main(_Fake(deployments=failed, relations=_ORDER, logs_of={_NEW_ID: _jsonl([_STARTUP, "Traceback"])}))
+    assert code == 1, out
+
+
+@pytest.mark.parametrize(("status", "other"), [("FAILED", _OLDER), ("CRASHED", _NEWER)])
+def test_other_failures_stay_problems(status, other):
+    code, out = _main(_Fake(deployments=[_deployment(status), other], relations=_ORDER))
+    assert code == 1, out
+
+
+@pytest.mark.parametrize("deployments", [
+    [_deployment(), _OLDER], [_deployment("REMOVED"), _NEWER], [_deployment(), _deployment("BUILDING", sha=_OLD_SHA)],
+])
+def test_an_unreadable_commit_order_cannot_be_judged(deployments):
+    code, out = _main(_Fake(deployments=deployments))
+    assert code == 2, out
+
+
+def test_an_older_deploy_with_unreadable_logs_cannot_be_judged():
+    code, out = _main(_Fake(deployments=[_deployment(), _OLDER], relations=_ORDER, logs_of={_OLD_ID: "nope\n"}))
+    assert code == 2, out
+
+
+# --- 앞 배포를 끝까지 잰다 — 기동 직후에는 분석이 없어 «기동만 확인» 으로 끝난다 (회고 2026-12-29 P2-12) ---
+
+
+def test_the_previous_deploy_is_measured_over_its_whole_life():
+    before = _deployment("REMOVED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
+    older_still = _deployment("REMOVED", sha="d" * 40, ident="older-still", created="2026-12-03T13:00:00.000Z")
+    logs = {_OLD_ID: _started_at("14:05:00", *_stage_lines("notify"))}
+    code, out = _main(_Fake(deployments=[_deployment(), older_still, before], relations=_ORDER, logs_of=logs))
+    line = next(text for text in out.splitlines() if text.startswith("앞 배포"))
+    assert code == 0 and _OLD_ID in line and "분석 1건" in line and "문제 없음" in line, out
+    assert out.splitlines()[-1].startswith("✅"), out
+
+
+def test_a_problem_in_the_previous_deploy_is_said_but_does_not_judge_this_one():
+    before = _deployment("REMOVED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
+    for logs, needle in ((_started_at("14:05:00", "Traceback"), "분류 못 한 줄 1"), ("nope\n", "못 읽었다")):
+        code, out = _main(_Fake(deployments=[_deployment(), before], relations=_ORDER, logs_of={_OLD_ID: logs}))
+        line = next(text for text in out.splitlines() if text.startswith("앞 배포"))
+        assert code == 0 and needle in line, out
+
+
+def test_a_cut_or_startless_log_of_the_previous_deploy_is_not_called_clean():
+    """🔴 못 읽은 앞 구간의 오류를 «문제 없음» 이라 하지 않는다."""
+    before = _deployment("REMOVED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
+    access = 'INFO:     100.64.0.2:41234 - "GET /health HTTP/1.1" 200 OK'
+    for logs, needle in ((_jsonl([access] * vd.LOG_LINES), "잘렸다"), (_jsonl([access]), "기동 완료 줄")):
+        _, out = _main(_Fake(deployments=[_deployment(), before], relations=_ORDER, logs_of={_OLD_ID: logs}))
+        line = next(text for text in out.splitlines() if text.startswith("앞 배포"))
+        assert needle in line and "문제 없음" not in line, out
+
+
+def test_merges_in_a_row_still_measure_the_deploy_that_ran_before_them():
+    """🔴 A 가 오래 돈 뒤 B · C 를 이어 머지하고 C 만 재도 A 를 끝까지 잰다 — 그보다 앞은 이미 쟀다."""
+    def _before(ident, letter, clock):
+        return _deployment("REMOVED", sha=letter * 40, ident=ident, created=f"2026-12-03T{clock}:00.000Z")
+
+    rows = [_deployment(), _before("b-id", "e", "14:40"), _before("a-id", "f", "09:00"), _before("z-id", "d", "08:00")]
+    _, out = _main(_Fake(deployments=rows))
+    assert [text.split("(")[0] for text in out.splitlines() if text.startswith("앞 배포")] == ["앞 배포 b-id", "앞 배포 a-id"], out
+
+
+def test_a_crashed_previous_deploy_is_said_and_does_not_hide_the_one_before_it():
+    """🔴 크래시한 배포는 오래 돈 배포가 아니다 — 그 앞에서 실제로 돈 배포까지 잰다."""
+    crashed = _deployment("CRASHED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T12:00:00.000Z")
+    ran = _deployment("REMOVED", sha="f" * 40, ident="ran-id", created="2026-12-03T09:00:00.000Z")
+    code, out = _main(_Fake(deployments=[_deployment(), crashed, ran], relations=_ORDER))
+    lines = [text for text in out.splitlines() if text.startswith("앞 배포")]
+    assert code == 0 and len(lines) == 2 and "🔴 CRASHED" in lines[0] and "ran-id" in lines[1], out

@@ -15,6 +15,10 @@ Verify a merge commit's production deploy by its status and its logs; read-only 
   3. 기동 완료 줄(`Application startup complete`)을 봐야만 0 이다. 받은 줄이 요청한 수를 다 채웠는데 없으면 기동 구간이
      밀려난 것이라 판정 불가(2), 덜 채웠는데 없으면 문제(1).
   4. 무엇을 잰 값인지 함께 찍는다 — 잰 구간 · 요청 수 · 새로 저장한 분석 수. 분석이 0건이면 0 이어도 «기동만 확인» 이다.
+     앞서 돈 배포는 기동부터 종료까지를 한 줄씩 함께 찍는다 — 이어 머지한 것과 그 앞에 오래 돈 것 하나(종료 코드는 바꾸지 않는다).
+  5. 연달아 머지하면 CI 가 끝난 순서로 뜬다 — 지금 떠 있는 것이 이 커밋을 담는지 잰다. 앞 커밋의 배포가 짓는 중이면 «아직»(5),
+     앞 커밋이 늦게 떠서 함께 돌거나 떠 있는 것에 이 커밋이 없으면 문제(1), 커밋 순서를 못 읽으면 판정 불가(2).
+     FAILED 여도 이 커밋을 담은 뒤 배포가 떠 있으면(먼저 뜬 쪽이 이 배포를 끈다) 그 배포를 잰다.
 줄 본문은 출력하지 않는다 — 개수 · 로거 이름 · 상태 코드만. 비밀값 · 개인정보 꼴은 게시 전 검사와 같은 꼴로 개수만 센다.
 종료: 0 확인됨 · 1 문제 · 2 판정 불가(못 읽음 · 밀려남) · 5 아직(몇 분 뒤 다시).
 """
@@ -24,7 +28,7 @@ import json
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,9 +42,11 @@ __all__ = ["ANALYSIS_STAGE", "CommandFailed", "LIST_LIMIT", "LOG_LINES", "REPLAC
 LIST_LIMIT = 100
 LOG_LINES = 4000
 WATCH_SECONDS = 60
+IN_A_ROW = timedelta(hours=1)  # 이 안에 만든 배포는 이어 머지한 것으로 본다 / deployments this close were merged in a row
 _UNFINISHED = frozenset({"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"})
 _JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
 _FAILED = frozenset({"FAILED", "CRASHED"})
+_NOT_RUNNING = _FAILED | {"SKIPPED", "REMOVING", "NEEDS_APPROVAL"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _STARTUP = "Application startup complete"
 
@@ -176,11 +182,130 @@ def _not_yet_or_late(run, sha, now, wait, out, what: str) -> int:
 
 def _find(items: list, sha: str) -> dict | None:
     """그 커밋의 가장 새 배포 / the newest deployment of the commit."""
-    mine = [item for item in items if isinstance(item, dict) and (item.get("meta") or {}).get("commitHash") == sha]
+    mine = [item for item in items if _commit(item) == sha]
     return max(mine, key=lambda item: str(item.get("createdAt") or "")) if mine else None
 
 
-def _report(result: dict, dep_id: str, rows: int, out) -> int:
+def _commit(item: dict) -> str:
+    return str((item.get("meta") or {}).get("commitHash") or "")
+
+
+def _holds(run, item: dict, sha: str) -> bool | None:
+    """그 배포의 코드가 이 커밋을 담는가 — 순서를 못 읽으면 None / does that deployment contain this commit?"""
+    other = _commit(item)
+    if other == sha:
+        return True
+    if not _SHA.fullmatch(other):
+        return None
+    try:
+        answer = run(["gh", "api", f"repos/{{owner}}/{{repo}}/compare/{sha}...{other}", "--jq", ".status"]).strip()
+    except (CommandFailed, OSError):
+        return None
+    return {"ahead": True, "identical": True, "behind": False, "diverged": False}.get(answer)
+
+
+def _read_rows(run, railway: str, dep_id: str) -> list[dict] | None:
+    """배포 하나의 로그 줄 — 못 읽거나 비었으면 None / rows of one deployment, None when unreadable or empty."""
+    try:
+        text = run([railway, "logs", dep_id, "--deployment", "--lines", str(LOG_LINES), "--json"])
+    except (CommandFailed, OSError):
+        return None
+    return _parse_rows(text) or None
+
+
+def _start(rows: list[dict]) -> tuple[datetime | None, datetime | None]:
+    """(기동 시각, 늦어도 이때는 돌고 있던 시각) — 기동 줄이 밀려난 꽉 찬 로그는 남은 첫 줄의 시각만 안다. 모르면 None.
+    (startup time, a time by which it was already running); a full log without its startup row only gives the latter."""
+    try:
+        started = [datetime.fromisoformat(row["timestamp"]) for row in rows if _STARTUP in row["message"]]
+        if started:
+            return started[0], started[0]
+        if len(rows) >= LOG_LINES:
+            return None, min(datetime.fromisoformat(row["timestamp"]) for row in rows)
+    except (KeyError, TypeError, ValueError):
+        pass  # 못 읽는 시각이면 모르는 것이다 / an unreadable timestamp means unknown
+    return None, None
+
+
+def _standing(run, railway: str, sha: str, found: dict, rows: list[dict], items: list) -> tuple[int, str]:
+    """지금 떠 있는 것이 이 커밋을 담는가 — (0, "") 이 아니면 (코드, 까닭) / is this commit what is running now?"""
+    live = [(item, _holds(run, item, sha)) for item in items if item.get("status") == "SUCCESS"]
+    if any(holds is None for _item, holds in live):
+        return 2, "⛔ 떠 있는 배포의 커밋 순서를 못 읽었다(판정 불가)"
+    holders, others = [item for item, holds in live if holds], [item for item, holds in live if not holds]
+    if not live:
+        return 2, "⛔ 떠 있는 배포를 목록에서 못 찾았다(판정 불가)"
+    if not holders:
+        return 1, f"🔴 떠 있는 배포 {others[0]['id'][:8]} 는 옛 커밋 {_commit(others[0])[:8]} 이다 — 이 머지는 운영에 없다"
+    if not others:
+        return 0, ""
+    ours = [_start(rows if item is found else _read_rows(run, railway, item["id"]) or []) for item in holders]
+    for item in others:
+        # 방금 교체된 앞 배포도 한동안 SUCCESS 다 — 기동 시각으로 가른다 / a just-replaced deployment stays SUCCESS for a while
+        started, running_by = _start(_read_rows(run, railway, item["id"]) or [])
+        first = [start for start, _by in ours]
+        if running_by and None not in first and running_by <= min(first):
+            continue
+        late = started and any(by and started > by for _start_time, by in ours)
+        if not late:
+            return 2, f"⛔ 앞 배포 {item['id'][:8]} 와 기동 시각을 댈 수 없다(판정 불가)"
+        return 1, (f"🔴 옛 커밋 {_commit(item)[:8]} 의 배포 {item['id'][:8]} 가 늦게 떠서 함께 돈다 — "
+                   "스케줄러도 둘이다. 1분 뒤 다시 재고, 그대로면 사용자가 대시보드에서 그 배포를 내린다")
+    return 0, ""
+
+
+def _created(item: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(item["createdAt"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _previous(run, railway: str, found: dict, items: list) -> list[str]:
+    """앞서 돈 배포를 기동부터 끝까지 잰 줄들 — 이어 머지한 것(`IN_A_ROW` 안)과 그 바로 앞에 오래 돈 것 하나까지.
+    One line per earlier deployment: those merged in a row, plus the one that had been running before them."""
+    mine = _created(found)
+    dated = [(_created(item), item) for item in items
+             if item.get("status") in _JUDGED_BY_LOGS | {"CRASHED"} and _commit(item) != _commit(found)]
+    before = [(at, item) for at, item in dated if at and mine and at < mine]
+    lines = []
+    for at, item in sorted(before, key=lambda one: one[0], reverse=True):
+        lines.append(_whole_life(run, railway, item))
+        if mine - at > IN_A_ROW and item.get("status") != "CRASHED":  # 크래시한 것은 돈 것이 아니다 / a crash never ran
+            break
+    return lines
+
+
+def _whole_life(run, railway: str, item: dict) -> str:
+    head = f"앞 배포 {item['id'][:8]}(커밋 {_commit(item)[:8]})"
+    rows = _read_rows(run, railway, item["id"])
+    if rows is None:
+        return f"{head}: 로그를 못 읽었다"
+    result = judge_logs(rows)
+    problems = _problems(result, item["id"])
+    if item.get("status") == "CRASHED":
+        problems.insert(0, "CRASHED")
+    if not result["started"]:
+        problems.append(f"로그가 {LOG_LINES}줄에서 잘렸다 — 그 앞은 못 쟀다" if len(rows) >= LOG_LINES else "기동 완료 줄이 없다")
+    return (f"{head}: {result['span']} · 분석 {result['analyses']}건 · 교체 {result['replaced']}건 · "
+            + ("🔴 " + " / ".join(problems) if problems else "문제 없음"))
+
+
+def _problems(result: dict, dep_id: str) -> list[str]:
+    """로그에서 센 문제 / problems counted in the logs."""
+    problems = []
+    if result["errors"]:
+        counted = sorted(result["errors"].items())
+        problems.append("앱 " + " · ".join(f"{level} {logger} {n}" for (level, logger), n in counted))
+    if result["server_errors"]:
+        problems.append(f"5xx 응답 {result['server_errors']}")
+    if result["unclassified"]:
+        problems.append(f"분류 못 한 줄 {result['unclassified']}(처음 보는 꼴 — 직접 본다: "
+                        f"`railway logs {dep_id} --deployment --lines {LOG_LINES} --json`)")
+    return problems
+
+
+def _report(result: dict, dep_id: str, rows: int, standing: tuple[int, str], out) -> int:
     """로그 판정 출력 — 개수 · 로거 · 코드만 / print the verdict with counts only."""
     warnings = " · ".join(f"{logger} {n}" for logger, n in sorted(result["warnings"].items()))
     total_warnings = sum(result["warnings"].values())
@@ -190,14 +315,7 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     if result["shapes"]:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(result["shapes"].items()))
         out(f"⚠️ 비밀값 · 개인정보 꼴 {shapes}(줄은 열지 않는다)")
-    problems = []
-    if result["errors"]:
-        problems.append("앱 " + " · ".join(f"{level} {logger} {n}" for (level, logger), n in sorted(result["errors"].items())))
-    if result["server_errors"]:
-        problems.append(f"5xx 응답 {result['server_errors']}")
-    if result["unclassified"]:
-        problems.append(f"분류 못 한 줄 {result['unclassified']}(처음 보는 꼴 — 직접 본다: "
-                        f"`railway logs {dep_id} --deployment --lines {LOG_LINES} --json`)")
+    problems = _problems(result, dep_id)
     if not result["started"]:
         if rows >= LOG_LINES:
             out(f"⛔ 기동 완료 줄이 없다 — {LOG_LINES}줄을 다 채워 기동 구간이 밀려났다(판정 불가)")
@@ -206,11 +324,14 @@ def _report(result: dict, dep_id: str, rows: int, out) -> int:
     if problems:
         out("🔴 배포 로그에 문제: " + " / ".join(problems))
         return 1
+    if standing[0]:
+        out(standing[1])
+        return standing[0]
     clean = f"기동 완료 · 앱 ERROR 0 · 5xx 0 · 분류 못 한 줄 0 — 배포 {dep_id[:8]}"
     if result["analyses"] or result["replaced"]:
         out(f"✅ {clean} 확인({result['span']} · 분석 {result['analyses']}건 · 교체 {result['replaced']}건)")
     else:
-        out(f"✅ {clean} 기동만 확인({result['span']}) — 새로 저장한 분석이 없다. 분석이 돈 뒤 다시 잰다")
+        out(f"✅ {clean} 기동만 확인({result['span']}) — 새로 저장한 분석이 없다. 다음 배포를 확인할 때 «앞 배포» 줄이 끝까지를 잰다")
     return 0
 
 
@@ -241,7 +362,7 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
         # The railway link is per folder; worktrees and scratch folders are not linked.
         out(f"⛔ 배포 목록을 못 읽었다(판정 불가) — railway 가 링크된 폴더(주 체크아웃)에서 돌렸는지 본다: {exc}")
         return 2
-    if not isinstance(items, list):
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         out("⛔ 배포 목록의 꼴을 못 읽었다(판정 불가)")
         return 2
     found = _find(items, sha)
@@ -250,6 +371,18 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
             out(f"⛔ 최근 배포 {LIST_LIMIT}개에 이 커밋이 없다 — 목록 밖으로 밀려났다(판정 불가)")
             return 2
         return _not_yet_or_late(run, sha, now, wait, out, "이 커밋의 배포가 아직 없다")
+    if found.get("status") == "FAILED":
+        # 뒤 커밋이 먼저 뜨면 Railway 는 뜨던 이 배포를 끄고 FAILED 로 남긴다(2026-12-28 실측) — 그 커밋이 이 커밋을 담는다
+        # When a newer commit starts first, Railway stops this one and leaves it FAILED; the newer one contains it.
+        live = [(item, _holds(run, item, sha)) for item in items if item.get("status") == "SUCCESS"]
+        winner = next((item for item, holds in live if holds), None)
+        if winner is None and any(holds is None for _item, holds in live):
+            out(f"⛔ 배포 {str(found.get('id'))[:8]} FAILED · 떠 있는 배포의 커밋 순서를 못 읽었다(판정 불가)")
+            return 2
+        if winner is not None:
+            out(f"배포 {str(found.get('id'))[:8]} FAILED — 이 커밋을 담은 배포 {winner['id'][:8]}"
+                f"(커밋 {_commit(winner)[:8]})가 떠 있어 그쪽을 잰다")
+            found = winner
     dep_id, status = str(found.get("id") or ""), found.get("status")
     if status in _UNFINISHED:
         return _not_yet_or_late(run, sha, now, wait, out, f"배포 {dep_id[:8]} 가 {status}")
@@ -276,17 +409,26 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
     if status not in _JUDGED_BY_LOGS:
         out(f"⛔ 배포 {dep_id[:8]} 상태 «{status}» 를 모른다(판정 불가)")
         return 2
-    try:
-        text = run([railway, "logs", dep_id, "--deployment", "--lines", str(LOG_LINES), "--json"])
-    except (CommandFailed, OSError) as exc:
-        out(f"⛔ 배포 로그를 못 읽었다(판정 불가): {exc}")
+    for item in items:
+        if item is not found and item.get("status") not in _UNFINISHED | _JUDGED_BY_LOGS | _NOT_RUNNING:
+            out(f"⛔ 배포 {str(item.get('id'))[:8]} 의 상태 «{item.get('status')}» 는 도는 중일 수 있다(판정 불가)")
+            return 2
+        if item.get("status") in _UNFINISHED:
+            holds = _holds(run, item, sha)
+            if holds is None:
+                out("⛔ 짓는 중인 배포의 커밋 순서를 못 읽었다(판정 불가)")
+                return 2
+            if not holds:
+                what = f"앞 커밋 {_commit(item)[:8]} 의 배포 {str(item.get('id'))[:8]} 가 {item['status']} — 늦게 뜰 수 있다"
+                return _not_yet_or_late(run, sha, now, wait, out, what)
+    rows = _read_rows(run, railway, dep_id)
+    if rows is None:
+        out("⛔ 배포 로그를 못 읽었다 — 명령 실패거나, 빈 출력이거나, JSON 이 아닌 줄(«Deployment not found» 등)이 있다(판정 불가)")
         return 2
-    rows = _parse_rows(text)
-    if not rows:
-        out("⛔ 배포 로그를 못 읽었다 — 빈 출력이거나 JSON 이 아닌 줄(«Deployment not found» 등)이 있다(판정 불가)")
-        return 2
-    out(f"배포 {dep_id[:8]} {status} · 커밋 {sha[:8]}")
-    return _report(judge_logs(rows), dep_id, len(rows), out)
+    out(f"배포 {dep_id[:8]} {status} · 커밋 {_commit(found)[:8]}")
+    for line in _previous(run, railway, found, items):
+        out(line)
+    return _report(judge_logs(rows), dep_id, len(rows), _standing(run, railway, sha, found, rows, items), out)
 
 
 if __name__ == "__main__":
