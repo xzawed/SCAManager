@@ -43,21 +43,27 @@ const rules = {
   "no-var": "warn",
   "prefer-const": "warn",
   "no-undef": "warn",
-  "no-redeclare": "error",
+  // 이름을 알리는 `/* global describe */` 주석은 재선언이 아니다.
+  // A `/* global describe */` comment is not a redeclaration.
+  "no-redeclare": ["error", { builtinGlobals: false }],
 };
 
-// TypeScript 에서 코어 룰 셋은 정상 코드를 감점한다 — 타입 이름(no-undef) · 오버로드(no-redeclare) · 생성자 속성과
-// 함수 타입의 매개변수(no-unused-vars). 플러그인은 룰 하나만 등록한다 — 타입 정보가 필요한 룰을 분석 대상의 주석이
-// 켜면 eslint 가 죽는다.
-// Three core rules misjudge correct TypeScript. Only one plugin rule is registered: an inline comment in the analyzed
-// file could otherwise switch on a type-aware rule and crash eslint.
+// TypeScript 에서 코어 룰 둘은 정상 코드를 감점한다 — 오버로드(no-redeclare) · 생성자 속성과 함수 타입의
+// 매개변수(no-unused-vars). `no-undef` 는 켜 둔다 — tsc 가 못 읽는 파일의 이름 오타를 잡는 유일한 검사다.
+// 플러그인은 룰 하나만 등록한다 — 타입 정보가 필요한 룰을 분석 대상의 주석이 켜면 eslint 가 죽는다.
+// Two core rules misjudge correct TypeScript. `no-undef` stays on: it is the only check that catches a misspelled
+// name in a file tsc cannot read. Only one plugin rule is registered: an inline comment in the analyzed file could
+// otherwise switch on a type-aware rule and crash eslint.
 const tsRules = {
   ...rules,
-  "no-undef": "off",
   "no-redeclare": "off",
   "no-unused-vars": "off",
   "@typescript-eslint/no-unused-vars": "warn",
 };
+// 타입 이름은 파서의 라이브러리 목록에서, 타입 선언 패키지의 이름공간은 여기서 안다.
+// Type names come from the parser's lib list; namespaces of the common type packages are listed here.
+const tsLib = ["dom", "esnext"];
+const tsGlobals = { ...globals, NodeJS: "readonly", JSX: "readonly" };
 const tsPlugins = {
   "@typescript-eslint": { rules: { "no-unused-vars": tsPlugin.rules["no-unused-vars"] } },
 };
@@ -81,7 +87,13 @@ export default [
     // TypeScript cannot be parsed by espree — type annotations raise a fatal parsing error
     // (severity 2) that heavily deducts points. @typescript-eslint/parser is required.
     files: ["**/*.ts"],
-    languageOptions: { parser: tsParser, ecmaVersion: "latest", sourceType: "module", globals },
+    languageOptions: {
+      parser: tsParser,
+      ecmaVersion: "latest",
+      sourceType: "module",
+      parserOptions: { lib: tsLib },
+      globals: tsGlobals,
+    },
     plugins: tsPlugins,
     rules: tsRules,
   },
