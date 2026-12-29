@@ -4,7 +4,7 @@
 
 [architecture](architecture.md) 구조·흐름 · [STATE](STATE.md) 수치 · [env-vars](reference/env-vars.md)
 
-`workflow/` — pipeline 이벤트→점수 · gate-notify · db 스키마 · security · ui-i18n · verify 테스트 · deploy
+`workflow/` — pipeline 이벤트→점수 · gate-notify · db 스키마 · security · ui-i18n · verify 테스트 · deploy · hooks
 
 `runbooks/` — railway 운영 DB · new-machine-setup · branch-protection · rls-role-separation · secret-prevention · n8n-workflow.json
 
