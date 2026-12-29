@@ -4,10 +4,10 @@
 //   no-redeclare   함수 오버로드를 재선언으로 본다 / treats overloads as redeclarations
 //   no-unused-vars 생성자 속성 · 함수 타입의 매개변수를 안 쓴 것으로 본다 → 플러그인의 같은 룰
 //                  flags parameter properties and names inside function types; the plugin's version does not
-//   no-undef       다른 파일 · 패키지가 선언한 타입을 모른다 → 값으로 쓴 이름만 보는 아래 룰. tsc 가 못 읽는 파일의
+//   no-undef       다른 파일 · 패키지가 선언한 타입을 모른다 → 값으로 쓴 이름만 보는 아래 룰. tsc 는 문법만 보므로
 //                  이름 오타를 잡는 유일한 검사다
 //                  does not know types declared elsewhere; the rule below looks only at names used as values and is
-//                  the only check for a misspelled name in a file tsc cannot read
+//                  the only check for a misspelled name, since tsc checks syntax only
 import tsPlugin from "@typescript-eslint/eslint-plugin";
 
 const noUndefinedValue = {
@@ -30,12 +30,13 @@ const noUndefinedValue = {
   },
 };
 
-// 옛 JSX 변환은 코드에 드러나지 않게 `React` 를 쓴다 — JSX 가 있으면 쓴 것으로 표시한다.
-// The classic JSX transform uses `React` implicitly, so mark it as used wherever JSX appears.
-const jsxUsesReact = {
+// JSX 변환은 코드에 드러나지 않게 `React` · `h` 등을 쓴다 — JSX 가 있으면 쓴 것으로 표시한다.
+// JSX transforms use `React`, `h` and the like implicitly, so mark them as used wherever JSX appears.
+const JSX_FACTORIES = ["React", "h", "Fragment", "jsx"];
+const jsxUsesFactory = {
   meta: { type: "problem", schema: [] },
   create(context) {
-    const mark = (node) => void context.sourceCode.markVariableAsUsed("React", node);
+    const mark = (node) => JSX_FACTORIES.forEach((name) => context.sourceCode.markVariableAsUsed(name, node));
     return { JSXOpeningElement: mark, JSXFragment: mark };
   },
 };
@@ -45,7 +46,7 @@ const jsxUsesReact = {
 // rule and crash eslint.
 export const plugins = {
   "@typescript-eslint": { rules: { "no-unused-vars": tsPlugin.rules["no-unused-vars"] } },
-  scamanager: { rules: { "no-undef": noUndefinedValue, "jsx-uses-react": jsxUsesReact } },
+  scamanager: { rules: { "no-undef": noUndefinedValue, "jsx-uses-factory": jsxUsesFactory } },
 };
 
 export const tsRules = {

@@ -218,6 +218,8 @@ _CORRECT = {
     "이름을 알리는 주석": (".js", "/* global describe, it, fetch */\ndescribe(it, fetch);\n"),
     "jQuery": (".js", "$(function () { $('#a').on('click', () => jQuery.ajax({ url: '/x' })); });\n"),
     "옛 JSX 변환의 React": (".jsx", "import React from 'react';\nexport const App = () => <b>x</b>;\n"),
+    "Preact": (".jsx", "import { h, Fragment } from 'preact';\nexport const A = () => <><b>x</b></>;\n"),
+    "파일이 정한 JSX 함수": (".tsx", "/** @jsx make */\nimport { make } from './x';\nexport const A = () => <b>x</b>;\n"),
     "전역 선언 파일": (".d.ts", "interface User { id: string }\ntype Role = 'a' | 'b';\ndeclare const V: string;\n"),
     "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
     "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),

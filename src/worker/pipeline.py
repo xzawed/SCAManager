@@ -175,9 +175,6 @@ def build_analysis_result_dict(
         # `static_uncovered_languages` 와 같은 계약이다 — **게이트를 건드리지 않고 알린다.**
         # Supported but observed only by the generic fallback. Informational, never gates.
         "static_no_dedicated_observers": _aggregate_no_dedicated_observers(analysis_results),
-        # 파일 하나만으로는 읽지 못한 도구 — 같은 언어를 다른 전담 도구가 읽었으면 위 목록에는 없다(tsc 와 eslint).
-        # Tools that could not read a file on its own; absent above when another dedicated tool read the file.
-        "static_unread_tools": sorted({t for r in analysis_results for t in getattr(r, "unread_tools", ())}),
         # 전담 분석기가 읽은 파일이 하나라도 있는가 — 위 두 목록이 «일부» 인지 «전부» 인지 가른다(집계 판정용).
         # Whether any file got a dedicated check: tells "some" from "all" for the two lists above (aggregates only).
         "static_dedicated_observer_ran": any(

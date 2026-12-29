@@ -121,9 +121,6 @@ class StaticAnalysisResult:
     # Whether a tool subprocess timed out (analysis partially missing) — the pipeline aggregates
     # this into the static_analysis_incomplete marker to block auto-merge/approve (#7 fail-closed).
     incomplete: bool = False
-    # 돌았지만 이 파일 하나만으로는 읽지 못한 도구 이름(`FileNotReadable`) — 막지 않고 알린다.
-    # Tools that ran but could not read this file on its own; surfaced, never blocking.
-    unread_tools: list[str] = field(default_factory=list)
     # 이 파일 언어를 지원하지만 바이너리가 없어 실행되지 못한 도구 이름 — 커버리지 관측.
     # 이전엔 이 사실이 어디에도 기록되지 않아 "분석했는데 깨끗함" 과 구별 불가였다(감사 P0).
     # Analyzer names that support this file's language but could not run (binary absent).
@@ -173,6 +170,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     #    `tests/unit/analyzer/test_no_dedicated_observer.py` 가 강제한다.
     # Did any *dedicated* analyzer run? The generic fallback does not count.
     dedicated_ran = 0
+    unread = False
     for analyzer in REGISTRY:
         if not analyzer.supports(ctx):
             continue
@@ -211,7 +209,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
             # Present but unable to run this file: same meaning as the `is_enabled` branch, only known after running.
             logger.info("analyzer %s could not read %s: %s", analyzer.name, ctx.filename, exc)
             result.unavailable_tools.append(analyzer.name)
-            result.unread_tools.append(analyzer.name)
+            unread = True
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             # 🔴 감사 ④ (옵션 B): 도구가 내부에서 못 잡은 예상외 crash 는 이슈를 무음 폐기하므로
             # incomplete 로 승격 — 타임아웃(ctx.timed_out)과 동일하게 fail-closed 처리해 미분석
@@ -250,7 +248,7 @@ def _run_analyzers(ctx: AnalyzeContext, result: StaticAnalysisResult) -> tuple[i
     # `uncovered_language` already owns that case.
     if ran > 0 and dedicated_ran == 0:
         result.no_dedicated_observer = ctx.language
-    elif result.unread_tools and ran == 0:
+    elif unread and ran == 0:
         # 범용도 꺼져 있어 아무도 읽지 않았다 — «검사 안 함» 으로 드러낸다.
         # The generic scanner was off too, so nobody read the file: surface it as uncovered.
         result.uncovered_language = ctx.language
@@ -267,7 +265,7 @@ def temp_suffix(filename: str, language: str) -> str:
     extension (max 10 chars, alphanumerics, dot, hyphen) or `.tmp` when there is none.
     """
     if language == "typescript" and filename.endswith(".d.ts"):
-        return ".d.ts"  # 선언 파일은 규칙이 다르다 — `.ts` 로 읽으면 구현이 없다는 오류가 난다 / declaration files differ
+        return ".d.ts"  # 선언 파일은 문법이 다르다 / declaration files follow their own grammar
     raw_ext = os.path.splitext(filename)[1]
     safe_ext = re.sub(r"[^a-zA-Z0-9._-]", "", raw_ext)[:10] or ".tmp"
     return ".py" if language == "python" else safe_ext

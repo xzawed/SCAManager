@@ -79,12 +79,12 @@ def test_clean_source_exits_zero():
 
 
 @_SKIP
-def test_type_error_is_reported_as_issue():
+def test_syntax_error_is_reported_as_issue():
     """🔴 분석기가 **실제로 이슈를 산출**하는가 — mock 이 원리적으로 증명 못 하는 축."""
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "bad.ts")
         with open(p, "w", encoding="utf-8") as f:
-            f.write("const x: number = 'not-a-number';\nexport {};\n")
+            f.write("const x: number = (1;\nexport {};\n")
         ctx = AnalyzeContext(
             filename="bad.ts", content="", language="typescript",
             is_test=False, tmp_path=p, repo_config=None,
@@ -92,8 +92,8 @@ def test_type_error_is_reported_as_issue():
         if not shutil.which("tsc"):
             pytest.skip("전역 tsc 부재 — _TscAnalyzer.run 은 PATH 의 'tsc' 를 호출한다")
         issues = _TscAnalyzer().run(ctx)
-    assert issues, "타입 오류가 있는데 이슈 0건 — 분석기가 무동작이다(#1226 클래스)"
-    assert any("TS2322" in i.message or "not assignable" in i.message for i in issues), (
+    assert issues, "문법 오류가 있는데 이슈 0건 — 분석기가 무동작이다(#1226 클래스)"
+    assert any("')' expected" in i.message for i in issues), (
         f"기대한 진단이 없다: {[i.message for i in issues]}"
     )
 

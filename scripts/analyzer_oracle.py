@@ -98,15 +98,11 @@ def file_report(result, score) -> dict:
     """파일 하나의 결과 — 부른 분석기 · 이슈(정렬) · 정적 점수. / Invoked tools, sorted issues, static scores."""
     issues = sorted((issue_record(i) for i in result.issues),
                     key=lambda r: (r["tool"], r["line"], r["message"], r["severity"], r["category"]))
-    report = {
+    return {
         "tools": sorted(set(getattr(result, "invoked_tools", None) or ())),
         "score": {"code_quality": int(score.code_quality_score), "security": int(score.security_score)},
         "issues": issues,
     }
-    # 이 파일 하나만으로는 못 읽은 도구 — 결과의 일부라 기대값에 적는다. 있을 때만 적는다.
-    # Tools that could not read this file on its own are part of the output, recorded only when present.
-    unread = sorted(set(getattr(result, "unread_tools", None) or ()))
-    return {**report, "unread": unread} if unread else report
 
 
 def refusal(result) -> dict:
@@ -126,8 +122,7 @@ def unmeasured(name: str, result) -> list[str]:
     reasons = []
     if getattr(result, "incomplete", False):
         reasons.append(f"{name}: 미분석(시간 초과 · 크래시) / incomplete")
-    unread = getattr(result, "unread_tools", None) or ()
-    for tool in (t for t in getattr(result, "unavailable_tools", None) or () if t not in unread):
+    for tool in getattr(result, "unavailable_tools", None) or ():
         reasons.append(f"{name}: {tool} 바이너리 없음 / binary absent")
     return reasons
 

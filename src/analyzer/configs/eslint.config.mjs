@@ -37,7 +37,7 @@ const globals = {
 
 const rules = {
   "no-unused-vars": "warn",
-  "scamanager/jsx-uses-react": "warn",
+  "scamanager/jsx-uses-factory": "warn",
   "no-eval": "error",
   "no-implied-eval": "error",
   "no-new-func": "error",

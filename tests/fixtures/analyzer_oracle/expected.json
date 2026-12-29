@@ -726,31 +726,37 @@
      "message": "'label' is never reassigned. Use 'const' instead.",
      "severity": "warning",
      "tool": "eslint"
-    },
+    }
+   ],
+   "score": {
+    "code_quality": 24,
+    "security": 20
+   },
+   "tools": [
+    "eslint",
+    "semgrep",
+    "tsc"
+   ]
+  },
+  "typescript/broken.ts": {
+   "issues": [
     {
      "category": "code_quality",
-     "line": 5,
-     "message": "Argument of type 'string' is not assignable to parameter of type 'number'.",
+     "line": 2,
+     "message": "Parsing error: ')' expected.",
      "severity": "error",
-     "tool": "tsc"
+     "tool": "eslint"
     },
     {
      "category": "code_quality",
-     "line": 6,
-     "message": "Type 'number' is not assignable to type 'string'.",
-     "severity": "error",
-     "tool": "tsc"
-    },
-    {
-     "category": "code_quality",
-     "line": 9,
-     "message": "Property 'nmae' does not exist on type '{ name: string; }'.",
+     "line": 2,
+     "message": "')' expected.",
      "severity": "error",
      "tool": "tsc"
     }
    ],
    "score": {
-    "code_quality": 15,
+    "code_quality": 19,
     "security": 20
    },
    "tools": [
@@ -790,9 +796,6 @@
    "tools": [
     "eslint",
     "semgrep",
-    "tsc"
-   ],
-   "unread": [
     "tsc"
    ]
   },

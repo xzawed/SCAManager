@@ -95,9 +95,9 @@ def unreliable_score_warning_lines(
         ))
         codes.append("static_no_dedicated_observer")
 
-    # 다른 전담 검사는 돌았으므로 점수를 못 믿을 까닭은 아니다 — 하지 않은 검사를 알린다.
-    # Other dedicated checks ran, so this is a notice about a check that did not happen.
-    if "tsc" in (result.get("static_unread_tools") or []):
+    # tsc 는 문법만 본다 — 점수를 못 믿을 까닭은 아니고, 하지 않은 검사를 알린다.
+    # tsc checks syntax only: a notice about a check that did not happen, not a reliability reason.
+    if "tsc" in ((result.get("static_provenance") or {}).get("tools") or {}):
         raw.append(get_text(f"{_KEY_PREFIX}.static_type_check_skipped_notice", language))
         codes.append(_TYPE_CHECK_CODE)
 

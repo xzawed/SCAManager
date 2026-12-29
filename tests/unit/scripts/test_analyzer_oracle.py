@@ -44,9 +44,9 @@ def _issue(tool="pylint", line=1, message="m", severity="warning", category="cod
     return SimpleNamespace(tool=tool, line=line, message=message, severity=severity, category=category)
 
 
-def _result(issues=(), tools=("pylint",), incomplete=False, unavailable=(), unread=()):
+def _result(issues=(), tools=("pylint",), incomplete=False, unavailable=()):
     return SimpleNamespace(issues=list(issues), invoked_tools=list(tools), incomplete=incomplete,
-                           unavailable_tools=list(unavailable), unread_tools=list(unread))
+                           unavailable_tools=list(unavailable))
 
 
 def _score(_results):
@@ -131,18 +131,6 @@ def test_unmeasurable_runs_are_two_and_print_nothing_to_stdout(tmp_path, capsys,
 
 
 _REFUSED = _result([], tools=(), incomplete=True, unavailable=("slither",))
-
-
-def test_a_tool_that_cannot_read_a_lone_file_is_part_of_the_output(tmp_path, capsys):
-    """🔴 «못 읽음» 은 못 잰 것이 아니라 결과다 — 기대값에 남고, 다시 읽기 시작하면 red 다. 바이너리 부재는 그대로 2."""
-    seen = _result([_issue()], tools=("pylint", "tsc"), unavailable=("tsc",), unread=("tsc",))
-    assert _run(tmp_path, lambda _n, _c: seen, "--print") == 0
-    recorded = capsys.readouterr().out
-    assert [f["unread"] for f in json.loads(recorded)["files"].values()] == [["tsc"]]
-    assert _run(tmp_path, lambda _n, _c: _result([_issue()], tools=("pylint", "tsc")), expected=recorded) == 1
-    absent = _result([_issue()], unavailable=("tsc", "eslint"), unread=("tsc",))
-    assert _run(tmp_path, lambda _n, _c: absent, "--print") == 2
-    assert "eslint" in capsys.readouterr().err
 
 
 def _run_refused(tmp_path, result, *extra, expected=None):
