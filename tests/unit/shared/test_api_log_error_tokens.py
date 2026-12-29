@@ -210,6 +210,22 @@ def test_thinking_tokens_are_unknown_unless_the_response_reports_a_count():
         assert extract_thinking_tokens(unknown) is None
 
 
+def test_thinking_tokens_are_read_from_the_installed_sdks_own_response_types():
+    """더블이 아니라 설치된 SDK 가 응답 JSON 을 읽은 결과로 잰다 — 필드 모양이 바뀌면 로그가 조용히 `-` 가 된다.
+
+    Read through the SDK's own parsing: if the field changed shape, the log would silently say `-`.
+    """
+    from anthropic.types import Message
+    from anthropic.types.beta import BetaMessage
+
+    from src.shared.claude_metrics import extract_thinking_tokens
+
+    body = {"id": "msg", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": [],
+            "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 64, "output_tokens": 505, "output_tokens_details": {"thinking_tokens": 163}}}
+    assert [extract_thinking_tokens(cls.construct(**body)) for cls in (Message, BetaMessage)] == [163, 163]
+
+
 def test_reported_tokens_reach_the_persistence_helper():
     """`log_claude_api_call` 이 받은 값을 영속화 헬퍼로 **전달**하는지.
 
