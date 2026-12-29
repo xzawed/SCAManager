@@ -194,7 +194,8 @@
         data-i18n-api-error-prefix="{{ 'add_repo.api_error_prefix' | i18n_args(locale | default('ko')) }}"
         data-i18n-error-already-registered="{{ 'add_repo.error_already_registered' | i18n_args(locale | default('ko')) }}"
         data-i18n-error-admin-required="{{ 'add_repo.error_admin_required' | i18n_args(locale | default('ko')) }}"
-        data-i18n-error-github-refused="{{ 'add_repo.error_github_refused' | i18n_args(locale | default('ko')) }}">
+        data-i18n-error-github-refused="{{ 'add_repo.error_github_refused' | i18n_args(locale | default('ko')) }}"
+        data-i18n-error-webhook-failed="{{ 'add_repo.error_webhook_failed' | i18n_args(locale | default('ko')) }}">
 
     {# Step 1: GitHub 리포지터리 선택
        Step 1: Select GitHub repository #}
@@ -241,6 +242,7 @@
     errorAlreadyRegistered: i18nForm.dataset.i18nErrorAlreadyRegistered,
     errorAdminRequired: i18nForm.dataset.i18nErrorAdminRequired,
     errorGithubRefused: i18nForm.dataset.i18nErrorGithubRefused,
+    errorWebhookFailed: i18nForm.dataset.i18nErrorWebhookFailed,
   };
 
   // 페이지 이탈 시 fetch abort 제어 — hx-boost 뒤로가기 freezing 방지
@@ -314,7 +316,8 @@
     var ERROR_MAP = {
       already_registered: I18N.errorAlreadyRegistered,
       admin_required: I18N.errorAdminRequired,
-      github_refused: I18N.errorGithubRefused
+      github_refused: I18N.errorGithubRefused,
+      webhook_failed: I18N.errorWebhookFailed
     };
     var displayMsg = ERROR_MAP[errorMsg] || errorMsg;
     const toast = document.getElementById('errorToast');

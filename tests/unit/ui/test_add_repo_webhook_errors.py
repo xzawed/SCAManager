@@ -9,6 +9,7 @@ from __future__ import annotations
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -95,14 +96,16 @@ def test_a_refusal_does_not_claim_a_single_cause(github, case):
     assert stored() == []
 
 
+@pytest.mark.parametrize("code", ("github_refused", "webhook_failed"))
 @pytest.mark.parametrize("locale", ("ko", "en", "ja"))
-def test_the_page_turns_the_refusal_code_into_words(github, locale):
+def test_the_page_turns_the_error_code_into_words(github, locale, code):
     """화면이 코드를 글로 바꾼다 — 짝이 없으면 토스트에 코드가 그대로 보인다. / An unmapped code would show raw."""
     github(httpx.Response(500))
     page = _client.get("/repos/add", cookies={"preferred_language": locale}).text
-    assert f'data-i18n-error-github-refused="{get_text("add_repo.error_github_refused", locale)}"' in page
-    assert "github_refused: I18N.errorGithubRefused" in page
-    assert "errorGithubRefused: i18nForm.dataset.i18nErrorGithubRefused" in page
+    name = "".join(part.capitalize() for part in code.split("_"))
+    assert f'data-i18n-error-{code.replace("_", "-")}="{escape(get_text(f"add_repo.error_{code}", locale))}"' in page
+    assert f"{code}: I18N.error{name}" in page
+    assert f"error{name}: i18nForm.dataset.i18nError{name}" in page
 
 
 _UPSTREAM = {
@@ -117,16 +120,22 @@ _UPSTREAM = {
     "연결 실패": httpx.ConnectError(f"refused {_TOKEN}"),
     "JSON 이 아닌 답": httpx.Response(201, text="<html>"),
     "id 없는 답": httpx.Response(201, json={}),
+    "객체가 아닌 답 — 배열": httpx.Response(201, json=["x"]),
+    "객체가 아닌 답 — null": httpx.Response(201, text="null"),
+    "해독할 수 없는 문자셋의 403": httpx.Response(403, headers={"content-type": "text/plain; charset=base64"},
+                                                  content=b"rate limit x"),
 }
 
 
 @pytest.mark.parametrize("case", _UPSTREAM)
-def test_an_upstream_failure_is_a_502_with_a_message_and_never_the_token(github, case, caplog):
+def test_an_upstream_failure_returns_to_the_page_with_guidance_and_never_the_token(github, case, caplog):
+    """오류 상태로 답하면 이 화면은 일반 문구만 띄운다 — 등록 화면으로 돌려보내야 안내가 보인다.
+    An error status only shows the generic notice here, so the guidance needs a redirect."""
     stored = github(_UPSTREAM[case])
     resp = _register()
-    assert resp.status_code == 502
-    assert "GitHub" in resp.text
+    assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=webhook_failed")
     assert _TOKEN not in resp.text
+    assert "웹훅 생성 실패" in caplog.text, "로그가 비어 있으면 아래 단언이 공허하다"
     assert _TOKEN not in caplog.text
     assert stored() == []
 
