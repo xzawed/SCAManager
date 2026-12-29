@@ -1145,7 +1145,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
         data:  GitHub Webhook JSON 페이로드
 
     흐름:
-        1. repo 등록 / SHA 중복 체크 (중복이면 즉시 반환)
+        1. 등록된 저장소의 소유자 · 토큰 확인 / SHA 중복 체크 (없거나 중복이면 분석하지 않고 반환)
         2. 변경 파일 수집 (get_pr_files / get_push_files)
         3. asyncio.gather — 정적분석(pylint·flake8·bandit) + AI 리뷰 병렬 실행
         4. 점수·등급 계산 → Analysis DB 저장
@@ -1186,11 +1186,10 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                 _ensured_repo, github_token = ensure_result
                 # C1 T3.2 — Anthropic 비용 귀속용 repo id. 세션이 아직 열려있는 동안(이 with
                 # 블록 내부) 스칼라만 추출 — 세션 종료 후 접근 시 lazy-load 위험 회피.
-                # `_ensure_repo`는 commit 후 반환하므로 id는 항상 확보됨 — None 전달은 이론적 방어(fail-safe).
+                # `_ensure_repo` 는 이미 등록된 행을 돌려주므로 id 가 있다.
                 # C1 T3.2 — repo id for Anthropic cost attribution. Extract the scalar while
                 # the session is still open (inside this with-block) to avoid a lazy-load
-                # after the session closes. `_ensure_repo` returns after commit so id is
-                # always populated; None is a theoretical fail-safe.
+                # after the session closes. `_ensure_repo` returns an already registered row, so it has an id.
                 _review_repo_id = _ensured_repo.id
 
                 # 🔴 소실 탐지 흔적 — 반드시 **비싼 작업(파일 수집·Claude 리뷰) 전**에 남긴다.

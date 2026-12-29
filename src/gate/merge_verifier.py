@@ -1,9 +1,9 @@
 """2nd-LLM 머지 검증자 — 순수 로직 + 오케스트레이션.
 2nd-LLM merge verifier — pure logic + orchestration.
 
-경계 밴드 자동머지 후보에 대해 OpenAI GPT 가 (1) 머지 안전성 (2) Claude 리뷰 조작/환각을
+자동머지 후보(머지 기준 이상 전부)에 대해 OpenAI GPT 가 (1) 머지 안전성 (2) Claude 리뷰 조작/환각을
 판정한다. 재채점 아님. gate/_common.py 의 순수 판정 헬퍼 결의 유지.
-For borderline auto-merge candidates, OpenAI GPT judges (1) merge safety and
+For every auto-merge candidate, OpenAI GPT judges (1) merge safety and
 (2) whether the prior Claude review was manipulated/hallucinated. Not re-scoring.
 """
 from __future__ import annotations
@@ -161,8 +161,8 @@ def interpret_verdict(raw: object) -> VerifierVerdict:
 
 
 async def verify_merge_safety(ctx) -> VerifierVerdict:
-    """경계 밴드 자동머지 후보를 OpenAI 검증자로 판정. 실패는 fail-closed(차단 판정 반환).
-    Judge a borderline auto-merge candidate via OpenAI verifier. Any failure → fail-closed (block verdict).
+    """자동머지 후보를 OpenAI 검증자로 판정. 실패는 fail-closed(차단 판정 반환).
+    Judge an auto-merge candidate via OpenAI verifier. Any failure → fail-closed (block verdict).
 
     1) PR diff(patches) fetch (PyGithub sync -> to_thread)  2) 프롬프트 구성
     3) OpenAI 호출  4) verdict 해석. 어떤 단계 실패도 차단 판정으로 귀결.
@@ -251,8 +251,8 @@ async def verifier_blocks_merge(
     *, github_token: str, repo_name: str, pr_number: int,
     result: dict, score: int, merge_threshold: int,
 ) -> bool:
-    """단일 출처 2nd-LLM 검증 가드 — 경계 밴드 자동머지를 검증하고 차단해야 하면 True.
-    Single-source 2nd-LLM verifier guard — verifies a borderline-band auto-merge; returns True to block.
+    """단일 출처 2nd-LLM 검증 가드 — 자동머지 후보를 검증하고 차단해야 하면 True.
+    Single-source 2nd-LLM verifier guard — verifies an auto-merge candidate; returns True to block.
 
     자동(AutoMergeAction)·반자동(telegram handle_gate_callback) 양 경로가 engine._run_auto_merge
     진입부에서 공유한다(#859 P1-1 parity — 이전엔 자동 경로에만 존재해 반자동이 검증자를 우회).

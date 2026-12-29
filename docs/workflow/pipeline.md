@@ -3,7 +3,7 @@
 진입 = `src/webhook/providers/github.py::add_task(run_analysis_pipeline` (BackgroundTask). 동시 상한 `src/constants.py::PIPELINE_MAX_CONCURRENCY` — 대기분은 리포 행이 있으면 대기 전에 흔적(3.)을 남긴다. 본문에서 재진입 금지. 이하 좌표는 `src/worker/pipeline.py`.
 
 1. 메타 추출(`::def _extract_event_metadata`). sha 가 비었거나 all-zeros 면 슬롯 없이 반환(`::def _is_blank_sha`).
-2. repo 등록 + sha 중복 판정(`::def _ensure_repo`). 중복이면 흔적만 지운다(`::def _clear_trace_of_analyzed_commit`). 이벤트보다 좁게 본 행 — CLI 훅 행, PR 이벤트가 만난 push 행, 대상 브랜치가 바뀐(`::def is_base_change`) 그 PR 의 행 — 은 중복이 아니라 제자리 교체 대상(`::def _yields_to`).
+2. 소유자 · 토큰 확인 + sha 중복 판정(`::def _ensure_repo`). 등록하지 않는다 — 소유자나 토큰이 없으면 분석 없이 끝낸다. 중복이면 흔적만 지운다(`::def _clear_trace_of_analyzed_commit`). 이벤트보다 좁게 본 행 — CLI 훅 행, PR 이벤트가 만난 push 행, 대상 브랜치가 바뀐(`::def is_base_change`) 그 PR 의 행 — 은 중복이 아니라 제자리 교체 대상(`::def _yields_to`).
 3. `_begin_attempt`(`::_begin_attempt(_review_repo_id`) 는 비싼 작업 **앞**, `_finish_attempt`(`::def _finish_attempt`) 는 정상 종료에서만 — 이 실행이 대신하는 흔적만 지운다(`src/repositories/analysis_attempt_repo.py::def _covered_by`).
 4. 파일 수집(`::def _collect_files`) — 동기 I/O 는 `asyncio.to_thread` offload.
 5. 병렬 실행(`::asyncio.gather(*`) — `_run_static_with_timeout` + `review_code`.
@@ -20,7 +20,7 @@
 
 ## 불완전 마커
 
-미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다.
+미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다. 분석 · 등록 · 머지를 막는 조건을 바꾸면 README 두 벌의 «미완료» · «문제 해결» 표도 같은 PR 에서 고친다.
 
 - `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 분석기가 읽었을 파일이나 GitHub 이 답하지 않은 모르는 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 읽는 양의 상한 초과(`src/github_client/diff.py::_MAX_FILES =`) · 서브모듈 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 깨진 파일 · 조달 분석기 부재 · 그 파일을 못 돎).
 - `ai_review_truncated`(`::ai_review_truncated"`) — 입출력 절단. 점수는 유지한다.

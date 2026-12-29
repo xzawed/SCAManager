@@ -13,7 +13,7 @@ src/
 ├── crypto.py
 ├── database.py  # engine·Base·FailoverSessionFactory·RLS 리스너
 ├── logging_config.py  # 멱등 설정·시크릿 리댁션
-├── scheduler.py  # 인앱 JOBS 8 — `/api/internal/cron/*` 와 1:1
+├── scheduler.py  # 인앱 JOBS 9 — `/api/internal/cron/*` 와 1:1
 ├── webhook/  # HMAC 검증·loop_guard · providers/{github,telegram,railway}
 ├── worker/
 ├── analyzer/  # pure/ · io/(static·static_provenance·ai_review·tools/) · configs/(eslint=`.mjs` · golangci=`.yml` · semgrep 고정 룰=`semgrep/`)
@@ -59,7 +59,7 @@ run_gate_check() PR 만 (gate/engine.py)
   Approve ≥approve_threshold APPROVE / <reject_threshold REQUEST_CHANGES(auto) ·
    semi = telegram_gate.send_gate_request() 인라인 키보드
   AutoMerge ≥merge_threshold · sensitive_paths(auth·마이그레이션·CI) → hold ·
-   merge_verifier 경계밴드 2nd-LLM unsafe → 차단 · native_automerge GraphQL → 실패 시 REST merge_pr()
+   merge_verifier 2nd-LLM(후보 전부) unsafe → 차단 · native_automerge GraphQL → 실패 시 REST merge_pr()
    재시도 태그 → merge_retry 큐(check_suite 웹훅·60초 job → process_pending_retries())
 
 POST /api/webhook/telegram `gate:{decision}:{id}:{token}` HMAC+소유권 →

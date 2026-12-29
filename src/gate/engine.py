@@ -181,9 +181,9 @@ async def _run_auto_merge(  # pylint: disable=too-many-arguments,too-many-locals
     Actual implementation delegated to by AutoMergeAction (auto) and handle_gate_callback (semi-auto).
     P0-H: 독립 SessionLocal() 사용.
 
-    result: 2nd-LLM 검증 가드용 분석 결과 dict(미전달 시 빈 dict — 가드는 키 미설정/밴드 밖이면 skip).
+    result: 2nd-LLM 검증 가드용 분석 결과 dict(미전달 시 빈 dict — 가드는 키 미설정/머지 기준 미달이면 skip).
     result: analysis result dict for the 2nd-LLM verifier guard (defaults to empty; the guard skips
-    when no key / outside band).
+    when no key / below the merge threshold).
 
     analyzed_sha: `score` 를 산출한 실제 분석 대상 커밋 SHA — 머지를 이 SHA 에 결속한다.
     미전달(None) 시 결속 가드 미적용(하위 호환).
