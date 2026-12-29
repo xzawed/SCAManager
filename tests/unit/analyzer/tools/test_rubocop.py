@@ -452,3 +452,45 @@ class TestRubocopCrashIsNotACleanRun:
         proc = MagicMock(stdout=found, stderr="", returncode=1)
         with patch("subprocess.run", return_value=proc):
             assert len(_RuboCopAnalyzer().run(make_ctx())) == 1
+
+
+class TestSyntaxNewerThanTheDefaultRuby:
+    """🔴 설정 없는 rubocop 은 Ruby 2.7 로 읽어 Ruby 3 의 정상 문법을 «문법 오류» 로 낸다 — 그 파일만 최신 판으로 다시 읽는다.
+
+    Without a config rubocop parses as Ruby 2.7 and calls valid Ruby 3 syntax fatal; only such a file is read again.
+    """
+
+    _TARGET = "RUBOCOP_TARGET_RUBY_VERSION"
+
+    @staticmethod
+    def _run(ctx, *outcomes):
+        from src.analyzer.io.tools.rubocop import _RuboCopAnalyzer
+        replies = [o if isinstance(o, BaseException) else _mock_rubocop_proc(o, 1) for o in outcomes]
+        with patch("subprocess.run", side_effect=replies) as run:
+            return _RuboCopAnalyzer().run(ctx), run.call_args_list
+
+    def test_a_file_only_the_newer_ruby_can_read_is_not_an_error(self, make_ctx):
+        issues, calls = self._run(make_ctx(), SAMPLE_OUTPUT_FATAL, SAMPLE_RUBOCOP_OUTPUT)
+        assert [i.message for i in issues] == ["Use `Array.new` instead of empty array literal.", "Line is too long."]
+        assert self._TARGET not in calls[0].kwargs["env"] and calls[1].kwargs["env"][self._TARGET]
+        # 🔴 결과 캐시는 대상 판을 구분하지 않는다 — 켜 두면 두 번째도 첫 결과가 나온다 / the cache ignores the target.
+        assert all(argv[argv.index("--cache") + 1] == "false" for argv in (call.args[0] for call in calls))
+
+    def test_a_broken_file_keeps_the_first_reading(self, make_ctx):
+        """다시 읽어도 깨진 파일 — 새 파서는 오류를 여러 건으로 나눠 내므로 처음 것을 쓴다 / one break stays one error."""
+        issues, calls = self._run(make_ctx(), SAMPLE_OUTPUT_FATAL, SAMPLE_OUTPUT_ERROR_ONLY)
+        assert [i.message for i in issues] == ["Fatal parse error."] and len(calls) == 2
+
+    def test_a_readable_file_is_read_once(self, make_ctx):
+        """🔴 읽힌 파일까지 최신 판으로 보면 `YAML.load` 같은 보안 지적이 사라진다 / a newer target drops findings."""
+        _, calls = self._run(make_ctx(), SAMPLE_RUBOCOP_OUTPUT)
+        assert len(calls) == 1
+
+    def test_a_second_reading_that_fails_is_not_a_syntax_error(self, make_ctx):
+        with pytest.raises(RuntimeError, match="rubocop"):
+            self._run(make_ctx(), SAMPLE_OUTPUT_FATAL, "")
+
+    def test_a_second_reading_that_times_out_is_marked(self, make_ctx):
+        ctx = make_ctx()
+        issues, _ = self._run(ctx, SAMPLE_OUTPUT_FATAL, subprocess.TimeoutExpired(cmd="rubocop", timeout=30))
+        assert issues == [] and ctx.timed_out

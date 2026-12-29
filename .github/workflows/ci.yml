@@ -499,8 +499,8 @@ jobs:
           # 🔴 `sudo` — 이미지 빌드는 root 로 돌지만 GitHub 러너는 아니다. `--bindir /usr/bin`
           #    같은 시스템 경로 쓰기는 여기서 `Gem::FilePermissionError` 가 된다(CI 실측).
           #    경로는 운영과 맞춘다(`/usr/bin`) — 경로가 갈리면 PATH 해석 차이가 숨는다.
-          sudo gem install rubocop-ast -v 1.36.2 --no-document --bindir /usr/bin
-          sudo gem install rubocop -v 1.57.2 --no-document --bindir /usr/bin
+          sudo gem install rubocop-ast -v 1.54.0 --no-document --bindir /usr/bin
+          sudo gem install rubocop -v 1.93.0 --no-document --bindir /usr/bin
           # 릴리스 내려받기 = 운영 이미지(`Dockerfile`)와 같은 재시도 · 같은 sha256 — 값이 갈리면 단위 시험이 red.
           # Same retry flags and sha256 values as the Dockerfile; the contract test compares them.
           curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
