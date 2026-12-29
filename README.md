@@ -402,13 +402,15 @@ covers that file. A run that could not analyze what it was given should not be a
 
 | Why it is incomplete | What to do |
 |---|---|
-| A required analyzer is not installed, timed out or failed | Run the Docker image, which installs the whole contract |
+| A required analyzer is not installed | Run the Docker image, which installs the whole contract |
+| An analyzer timed out or failed | The server log names it. Fix any syntax error and split a large file or change; if it still fails, review and merge it yourself |
+| A SQL file is over 20,000 bytes, which sqlfluff skips | Split the file, or review and merge it yourself |
 | A Solidity contract asks for a compiler the image does not carry | Pin a pragma one of the image's compilers satisfies |
 | A Solidity contract imports another file | It stays incomplete; review and merge it yourself |
 | GitHub did not return a changed file (rate limit, server error) | Push again once GitHub recovers |
-| A source file in a language SCAManager supports is over 512 KB | Split the file |
+| A source file in a language SCAManager supports is over 512 KB | Split the file, or review and merge it yourself |
 | A source file in a language SCAManager supports is not in UTF-8 | Save it as UTF-8 |
-| The change is too large to read in full (SCAManager stops after 200 files or 10 MB) | Split the change |
+| The change is too large to read in full (SCAManager stops after 200 files or 10 MB) | Split the change, or review and merge it yourself |
 | A Terraform file, or a Python file other than a test, has broken syntax | Fix the syntax |
 | A submodule changed | Review and merge the change yourself |
 
