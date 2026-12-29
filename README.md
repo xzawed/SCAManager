@@ -404,7 +404,7 @@ covers that file. A run that could not analyze what it was given should not be a
 |---|---|
 | A required analyzer is not installed | Run the Docker image, which installs the whole contract |
 | An analyzer timed out or failed | The server log names it. Fix any syntax error and split a large file or change; if it still fails, review and merge it yourself |
-| A SQL file is over 20,000 bytes, which sqlfluff skips | Split the file, or review and merge it yourself |
+| A SQL file is over 20000 bytes, which sqlfluff skips | Split the file, or review and merge it yourself |
 | A Solidity contract asks for a compiler the image does not carry | Pin a pragma one of the image's compilers satisfies |
 | A Solidity contract imports another file | It stays incomplete; review and merge it yourself |
 | GitHub did not return a changed file (rate limit, server error) | Push again once GitHub recovers |
