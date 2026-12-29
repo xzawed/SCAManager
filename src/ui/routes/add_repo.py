@@ -7,6 +7,7 @@ from typing import Annotated
 
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
@@ -22,6 +23,7 @@ from src.i18n.loader import get_text
 from src.models.repo_config import RepoConfig
 from src.models.repository import Repository
 from src.repositories import repo_config_repo, repository_repo
+from src.shared.http_client import HTTPX_SEND_ERRORS
 from src.shared.log_safety import sanitize_for_log
 from src.ui._helpers import (
     GITHUB_WEBHOOK_PATH,
@@ -54,6 +56,16 @@ def _store_user_repos(user_id: int, repos: list[dict], now: float) -> None:
         if len(_user_repos_cache) >= _USER_REPOS_CACHE_MAX:
             del _user_repos_cache[min(_user_repos_cache, key=lambda k: _user_repos_cache[k][1])]
     _user_repos_cache[user_id] = (repos, now + _USER_REPOS_CACHE_TTL)
+
+
+def _lacks_admin_rights(exc: Exception) -> bool:
+    """GitHub 이 웹훅 생성을 권한 때문에 거절했나 — 403 · 404(권한이 없으면 저장소를 숨긴다). 속도 제한의 403 은 아니다.
+    Was the webhook refused for missing rights? 403 or 404 (GitHub hides the repo), but not a rate-limit 403."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    headers = exc.response.headers
+    limited = headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+    return exc.response.status_code == 404 or (exc.response.status_code == 403 and not limited)
 
 
 @router.get("/repos/add", response_class=HTMLResponse)
@@ -198,12 +210,27 @@ async def add_repo(  # pylint: disable=too-many-locals
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)
     webhook_url = webhook_base_url(request) + GITHUB_WEBHOOK_PATH
-    webhook_id = await create_webhook(
-        current_user.plaintext_token or "",
-        repo_full_name,
-        webhook_url,
-        webhook_secret,
-    )
+    # 🔴 GitHub 의 거절 · 장애는 서버 버그가 아니다 — 권한이면 까닭을 알리고, 나머지는 502. 예외 문구는 싣지 않는다(토큰).
+    # A GitHub refusal or outage is not our bug: name missing rights, answer 502 otherwise, never echo the exception.
+    try:
+        webhook_id = await create_webhook(
+            current_user.plaintext_token or "",
+            repo_full_name,
+            webhook_url,
+            webhook_secret,
+        )
+    except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
+        logger.warning(
+            "add_repo: 웹훅 생성 실패 (%s): %s %s",
+            sanitize_for_log(repo_full_name), type(exc).__name__,
+            exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "",
+        )
+        if _lacks_admin_rights(exc):
+            return RedirectResponse(url="/repos/add?error=admin_required", status_code=303)
+        raise HTTPException(
+            status_code=502,
+            detail=get_text("errors.github_unavailable", locale),
+        ) from exc
 
     def store() -> str:
         with SessionLocal() as db:
