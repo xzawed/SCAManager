@@ -43,6 +43,9 @@ def _run(value):
     return asyncio.run(value) if inspect.isawaitable(value) else value
 
 
+_REAL_THINKING = 432
+
+
 def _response(blocks, *, cache_read: int = 0, cache_creation: int = 0):
     resp = MagicMock()
     resp.content = blocks
@@ -50,6 +53,7 @@ def _response(blocks, *, cache_read: int = 0, cache_creation: int = 0):
     resp.usage = MagicMock(
         input_tokens=_REAL_IN, output_tokens=_REAL_OUT,
         cache_read_input_tokens=cache_read, cache_creation_input_tokens=cache_creation,
+        output_tokens_details=MagicMock(thinking_tokens=_REAL_THINKING),
     )
     return resp
 
@@ -75,6 +79,7 @@ def _review_rows(blocks, *, create_raises: Exception | None = None) -> list[dict
 def test_ai_review_success_reports_real_tokens():
     (row,) = _review_rows([MagicMock(text=_VALID_REVIEW)])
     assert (row["input_tokens"], row["output_tokens"]) == (_REAL_IN, _REAL_OUT)
+    assert row["thinking_tokens"] == _REAL_THINKING
 
 
 def test_ai_review_extraction_failure_still_reports_real_tokens():
@@ -126,6 +131,7 @@ def test_dashboard_success_reports_real_tokens():
     assert row["status"] == "success"
     assert (row["input_tokens"], row["output_tokens"]) == (_REAL_IN, _REAL_OUT)
     assert row["cache_read_tokens"] == 5
+    assert row["thinking_tokens"] == _REAL_THINKING
 
 
 # ── ③ repo_insight_service ──────────────────────────────────────────────
@@ -157,6 +163,51 @@ def test_error_log_line_carries_tokens_and_cost(caplog):
     assert f"input_tokens={_REAL_IN}" in line, f"실패 로그 줄에 입력 토큰이 없다: {line!r}"
     assert f"output_tokens={_REAL_OUT}" in line, f"실패 로그 줄에 출력 토큰이 없다: {line!r}"
     assert "cost_usd=" in line, f"실패 로그 줄에 비용이 없다: {line!r}"
+
+
+def _log_line(caplog, **kw) -> tuple[str, logging.LogRecord]:
+    from src.shared.claude_metrics import log_claude_api_call
+
+    caplog.clear()
+    with patch("src.shared.claude_metrics._persist_cost") as persist, \
+         caplog.at_level(logging.INFO, logger="src.shared.claude_metrics"):
+        log_claude_api_call(model="claude-sonnet-5-6", duration_ms=12.0, input_tokens=_REAL_IN,
+                            output_tokens=_REAL_OUT, **kw)
+    # 로그에만 싣는다 — 저장 필드는 그대로다 / log only: the stored fields stay as they were
+    assert "thinking_tokens" not in persist.call_args.kwargs
+    (record,) = caplog.records
+    return record.getMessage(), record
+
+
+def test_log_line_says_how_much_of_the_output_was_thinking(caplog):
+    """생각도 출력 상한을 쓴다 — 성공 · 실패 줄 모두 그 몫을 적고, 모르면 0 이 아니라 `-` 다.
+
+    Thinking counts against the output cap; both lines carry its share, and unknown is `-`, never 0.
+    """
+    for status in ("success", "error"):
+        line, record = _log_line(caplog, status=status, thinking_tokens=_REAL_THINKING)
+        assert f"output_tokens={_REAL_OUT} thinking_tokens={_REAL_THINKING} " in line
+        assert record.thinking_tokens == _REAL_THINKING
+        line, _ = _log_line(caplog, status=status, thinking_tokens=0)
+        assert " thinking_tokens=0 " in line
+        line, record = _log_line(caplog, status=status)
+        assert " thinking_tokens=- " in line
+        assert not hasattr(record, "thinking_tokens")
+
+
+def test_thinking_tokens_are_unknown_unless_the_response_reports_a_count():
+    """필드가 없는 응답 · 비어 있는 상세 · 수가 아닌 값(더블)은 모두 «모름» 이다 / all of these are unknown."""
+    from types import SimpleNamespace
+
+    from src.shared.claude_metrics import extract_thinking_tokens
+
+    def usage(**kw):
+        return SimpleNamespace(usage=SimpleNamespace(**kw))
+
+    assert extract_thinking_tokens(usage(output_tokens_details=SimpleNamespace(thinking_tokens=7))) == 7
+    assert extract_thinking_tokens(usage(output_tokens_details=SimpleNamespace(thinking_tokens=0))) == 0
+    for unknown in (SimpleNamespace(), usage(), usage(output_tokens_details=None), MagicMock()):
+        assert extract_thinking_tokens(unknown) is None
 
 
 def test_reported_tokens_reach_the_persistence_helper():
