@@ -253,6 +253,7 @@
     "api_error_prefix": "API error: ",
     "error_already_registered": "This repository is already registered by another user",
     "error_admin_required": "Registering this repository needs GitHub admin rights on it. Check that you are signed in with an account that has them.",
+    "error_github_refused": "GitHub refused to create the webhook. Check whether the repository is archived (read-only), whether the organization restricts this app, and whether you have admin rights.",
     "submit": "Create Webhook + Add Repository"
   },
   "repo_detail": {

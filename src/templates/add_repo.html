@@ -193,7 +193,8 @@
         data-i18n-error-prefix="{{ 'add_repo.error_prefix' | i18n_args(locale | default('ko')) }}"
         data-i18n-api-error-prefix="{{ 'add_repo.api_error_prefix' | i18n_args(locale | default('ko')) }}"
         data-i18n-error-already-registered="{{ 'add_repo.error_already_registered' | i18n_args(locale | default('ko')) }}"
-        data-i18n-error-admin-required="{{ 'add_repo.error_admin_required' | i18n_args(locale | default('ko')) }}">
+        data-i18n-error-admin-required="{{ 'add_repo.error_admin_required' | i18n_args(locale | default('ko')) }}"
+        data-i18n-error-github-refused="{{ 'add_repo.error_github_refused' | i18n_args(locale | default('ko')) }}">
 
     {# Step 1: GitHub 리포지터리 선택
        Step 1: Select GitHub repository #}
@@ -239,6 +240,7 @@
     apiErrorPrefix: i18nForm.dataset.i18nApiErrorPrefix,
     errorAlreadyRegistered: i18nForm.dataset.i18nErrorAlreadyRegistered,
     errorAdminRequired: i18nForm.dataset.i18nErrorAdminRequired,
+    errorGithubRefused: i18nForm.dataset.i18nErrorGithubRefused,
   };
 
   // 페이지 이탈 시 fetch abort 제어 — hx-boost 뒤로가기 freezing 방지
@@ -309,12 +311,17 @@
   if (errorMsg) {
     // 알려진 에러 코드면 i18n 메시지로 매핑, 아니면 raw 표시 (하위 호환)
     // Map known error codes to i18n messages, else show raw (backward compatible)
-    var ERROR_MAP = { already_registered: I18N.errorAlreadyRegistered, admin_required: I18N.errorAdminRequired };
+    var ERROR_MAP = {
+      already_registered: I18N.errorAlreadyRegistered,
+      admin_required: I18N.errorAdminRequired,
+      github_refused: I18N.errorGithubRefused
+    };
     var displayMsg = ERROR_MAP[errorMsg] || errorMsg;
     const toast = document.getElementById('errorToast');
     toast.textContent = displayMsg;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 4000);
+    // 확인할 것이 여럿인 안내도 읽을 수 있게 10초 둔다 / long enough to read a multi-step hint
+    setTimeout(() => toast.classList.remove('show'), 10000);
     // URL에서 쿼리 파라미터 제거
     // Remove query parameter from URL
     history.replaceState(null, '', '/repos/add');

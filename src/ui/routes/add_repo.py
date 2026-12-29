@@ -58,14 +58,22 @@ def _store_user_repos(user_id: int, repos: list[dict], now: float) -> None:
     _user_repos_cache[user_id] = (repos, now + _USER_REPOS_CACHE_TTL)
 
 
-def _lacks_admin_rights(exc: Exception) -> bool:
-    """GitHub 이 웹훅 생성을 권한 때문에 거절했나 — 403 · 404(권한이 없으면 저장소를 숨긴다). 속도 제한의 403 은 아니다.
-    Was the webhook refused for missing rights? 403 or 404 (GitHub hides the repo), but not a rate-limit 403."""
+def _refusal_code(exc: Exception) -> str | None:
+    """GitHub 이 웹훅 생성을 거절했으면 화면에 줄 코드, 답을 못 받았거나 속도 제한 등이면 None(502).
+    The page's error code when GitHub refused the webhook; None (a 502) for outages, rate limits and the rest.
+
+    404 = 권한이 없어 저장소를 숨긴 것. 403 은 보관된 저장소 · 조직의 앱 접근 제한 · SSO 로도 오므로 권한 탓으로 단정하지 않는다.
+    404 hides missing rights. A 403 also means archived, org app restrictions or SSO, so no single cause is claimed.
+    """
     if not isinstance(exc, httpx.HTTPStatusError):
-        return False
-    headers = exc.response.headers
-    limited = headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
-    return exc.response.status_code == 404 or (exc.response.status_code == 403 and not limited)
+        return None
+    resp = exc.response
+    if resp.status_code == 404:
+        return "admin_required"
+    # 2차 속도 제한은 헤더 없이 문구만 올 수 있다 / a secondary rate limit may carry only the message
+    limited = (resp.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in resp.headers
+               or "rate limit" in resp.text.lower())
+    return "github_refused" if resp.status_code == 403 and not limited else None
 
 
 @router.get("/repos/add", response_class=HTMLResponse)
@@ -225,8 +233,8 @@ async def add_repo(  # pylint: disable=too-many-locals
             sanitize_for_log(repo_full_name), type(exc).__name__,
             exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "",
         )
-        if _lacks_admin_rights(exc):
-            return RedirectResponse(url="/repos/add?error=admin_required", status_code=303)
+        if refusal := _refusal_code(exc):
+            return RedirectResponse(url=f"/repos/add?error={refusal}", status_code=303)
         raise HTTPException(
             status_code=502,
             detail=get_text("errors.github_unavailable", locale),

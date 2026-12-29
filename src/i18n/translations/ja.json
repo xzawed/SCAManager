@@ -253,6 +253,7 @@
     "api_error_prefix": "APIエラー: ",
     "error_already_registered": "既に他のユーザーが登録したリポジトリです",
     "error_admin_required": "このリポジトリを登録するには GitHub の管理者権限(admin)が必要です。権限のあるアカウントでログインしているか確認してください。",
+    "error_github_refused": "GitHub が Webhook の作成を拒否しました。リポジトリがアーカイブ済み(読み取り専用)でないか、組織がこのアプリのアクセスを制限していないか、管理者権限(admin)があるかを確認してください。",
     "submit": "Webhook生成 + リポ追加"
   },
   "repo_detail": {

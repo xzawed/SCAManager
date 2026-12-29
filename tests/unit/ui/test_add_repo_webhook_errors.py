@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from src.auth.session import CurrentUser, require_login
 from src.database import Base
 from src.github_client import repos
+from src.i18n.loader import get_text
 from src.main import app
 from src.models.repository import Repository
 from src.models.user import User
@@ -67,19 +68,48 @@ def _register():
     return _client.post("/repos/add", data={"repo_full_name": _NAME})
 
 
-# GitHub 은 권한이 없으면 저장소가 없는 것처럼 404 를 주기도 한다 / GitHub hides missing rights behind a 404
-@pytest.mark.parametrize("status", (403, 404))
-def test_missing_admin_rights_send_the_user_back_with_the_reason(github, status):
-    stored = github(httpx.Response(status, json={"message": "Must have admin rights to Repository."}))
+def test_a_hidden_repository_means_missing_admin_rights(github):
+    """GitHub 은 권한이 없으면 저장소가 없는 것처럼 404 를 준다. / GitHub hides missing rights behind a 404."""
+    stored = github(httpx.Response(404, json={"message": "Not Found"}))
     resp = _register()
     assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=admin_required")
     assert stored() == []
+
+
+# 403 은 관리자에게도 온다 — 까닭을 권한 하나로 단정하지 않는다 / admins get 403 too, so do not blame rights alone
+_REFUSED = {
+    "보관된 저장소": httpx.Response(403, json={"message": "Repository was archived so is read-only."}),
+    "조직의 앱 접근 제한": httpx.Response(403, json={"message": "the `org` organization has enabled OAuth App access restrictions"}),
+    "SSO 미승인": httpx.Response(403, headers={"x-github-sso": "required; url=https://x.test"}, json={}),
+    "관리 권한 없음": httpx.Response(403, json={"message": "Must have admin rights to Repository."}),
+    "본문이 JSON 이 아님": httpx.Response(403, text="<html>"),
+    "본문이 객체가 아님": httpx.Response(403, json=["x"]),
+}
+
+
+@pytest.mark.parametrize("case", _REFUSED)
+def test_a_refusal_does_not_claim_a_single_cause(github, case):
+    stored = github(_REFUSED[case])
+    resp = _register()
+    assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=github_refused")
+    assert stored() == []
+
+
+@pytest.mark.parametrize("locale", ("ko", "en", "ja"))
+def test_the_page_turns_the_refusal_code_into_words(github, locale):
+    """화면이 코드를 글로 바꾼다 — 짝이 없으면 토스트에 코드가 그대로 보인다. / An unmapped code would show raw."""
+    github(httpx.Response(500))
+    page = _client.get("/repos/add", cookies={"preferred_language": locale}).text
+    assert f'data-i18n-error-github-refused="{get_text("add_repo.error_github_refused", locale)}"' in page
+    assert "github_refused: I18N.errorGithubRefused" in page
+    assert "errorGithubRefused: i18nForm.dataset.i18nErrorGithubRefused" in page
 
 
 _UPSTREAM = {
     "만료된 토큰": httpx.Response(401, json={"message": "Bad credentials"}),
     "속도 제한 403 — 남은 횟수 0": httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, json={}),
     "속도 제한 403 — 잠시 뒤에": httpx.Response(403, headers={"retry-after": "60"}, json={}),
+    "2차 속도 제한 403 — 헤더 없음": httpx.Response(403, json={"message": "You have exceeded a secondary rate limit."}),
     "속도 제한 429": httpx.Response(429, json={}),
     "검증 실패": httpx.Response(422, json={"message": "Validation Failed"}),
     "서버 오류": httpx.Response(500),
@@ -98,6 +128,21 @@ def test_an_upstream_failure_is_a_502_with_a_message_and_never_the_token(github,
     assert "GitHub" in resp.text
     assert _TOKEN not in resp.text
     assert _TOKEN not in caplog.text
+    assert stored() == []
+
+
+# witness-corpus: 속도 제한인데 헤더도 «rate limit» 문구도 없어 거절로 읽는 GitHub 의 옛 글 — «알려진 한계», 그래도 500 은 아니다
+_UNRECOGNISED_LIMITS = (
+    "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.",
+    "You have triggered an abuse detection mechanism and have been temporarily blocked from content creation.",
+)
+
+
+@pytest.mark.parametrize("message", _UNRECOGNISED_LIMITS)
+def test_a_limit_we_cannot_recognise_still_gets_guidance_not_a_500(github, message):
+    stored = github(httpx.Response(403, json={"message": message}))
+    resp = _register()
+    assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=github_refused")
     assert stored() == []
 
 
