@@ -46,6 +46,7 @@ IN_A_ROW = timedelta(hours=1)  # 이 안에 만든 배포는 이어 머지한 �
 _UNFINISHED = frozenset({"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"})
 _JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
 _FAILED = frozenset({"FAILED", "CRASHED"})
+_NOT_RUNNING = _FAILED | {"SKIPPED", "REMOVING", "NEEDS_APPROVAL"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _STARTUP = "Application startup complete"
 
@@ -212,11 +213,18 @@ def _read_rows(run, railway: str, dep_id: str) -> list[dict] | None:
     return _parse_rows(text) or None
 
 
-def _started_at(rows: list[dict]) -> datetime | None:
+def _start(rows: list[dict]) -> tuple[datetime | None, datetime | None]:
+    """(기동 시각, 늦어도 이때는 돌고 있던 시각) — 기동 줄이 밀려난 꽉 찬 로그는 남은 첫 줄의 시각만 안다. 모르면 None.
+    (startup time, a time by which it was already running); a full log without its startup row only gives the latter."""
     try:
-        return next(datetime.fromisoformat(row["timestamp"]) for row in rows if _STARTUP in row["message"])
-    except (StopIteration, KeyError, TypeError, ValueError):
-        return None
+        started = [datetime.fromisoformat(row["timestamp"]) for row in rows if _STARTUP in row["message"]]
+        if started:
+            return started[0], started[0]
+        if len(rows) >= LOG_LINES:
+            return None, min(datetime.fromisoformat(row["timestamp"]) for row in rows)
+    except (KeyError, TypeError, ValueError):
+        pass  # 못 읽는 시각이면 모르는 것이다 / an unreadable timestamp means unknown
+    return None, None
 
 
 def _standing(run, railway: str, sha: str, found: dict, rows: list[dict], items: list) -> tuple[int, str]:
@@ -231,18 +239,18 @@ def _standing(run, railway: str, sha: str, found: dict, rows: list[dict], items:
         return 1, f"🔴 떠 있는 배포 {others[0]['id'][:8]} 는 옛 커밋 {_commit(others[0])[:8]} 이다 — 이 머지는 운영에 없다"
     if not others:
         return 0, ""
-    ours = [_started_at(rows if item is found else _read_rows(run, railway, item["id"]) or []) for item in holders]
+    ours = [_start(rows if item is found else _read_rows(run, railway, item["id"]) or []) for item in holders]
     for item in others:
         # 방금 교체된 앞 배포도 한동안 SUCCESS 다 — 기동 시각으로 가른다 / a just-replaced deployment stays SUCCESS for a while
-        old = _read_rows(run, railway, item["id"]) or []
-        theirs = _started_at(old)
-        if theirs is None and len(old) >= LOG_LINES:
-            continue  # 기동 줄이 밀려날 만큼 오래 돌았다 / it ran long enough to push its startup row out
-        if None in ours or theirs is None:
+        started, running_by = _start(_read_rows(run, railway, item["id"]) or [])
+        first = [start for start, _by in ours]
+        if running_by and None not in first and running_by <= min(first):
+            continue
+        late = started and any(by and started > by for _start_time, by in ours)
+        if not late:
             return 2, f"⛔ 앞 배포 {item['id'][:8]} 와 기동 시각을 댈 수 없다(판정 불가)"
-        if theirs > min(ours):
-            return 1, (f"🔴 옛 커밋 {_commit(item)[:8]} 의 배포 {item['id'][:8]} 가 늦게 떠서 함께 돈다 — "
-                       "스케줄러도 둘이다. 1분 뒤 다시 재고, 그대로면 사용자가 대시보드에서 그 배포를 내린다")
+        return 1, (f"🔴 옛 커밋 {_commit(item)[:8]} 의 배포 {item['id'][:8]} 가 늦게 떠서 함께 돈다 — "
+                   "스케줄러도 둘이다. 1분 뒤 다시 재고, 그대로면 사용자가 대시보드에서 그 배포를 내린다")
     return 0, ""
 
 
@@ -366,7 +374,11 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
     if found.get("status") == "FAILED":
         # 뒤 커밋이 먼저 뜨면 Railway 는 뜨던 이 배포를 끄고 FAILED 로 남긴다(2026-12-28 실측) — 그 커밋이 이 커밋을 담는다
         # When a newer commit starts first, Railway stops this one and leaves it FAILED; the newer one contains it.
-        winner = next((item for item in items if item.get("status") == "SUCCESS" and _holds(run, item, sha)), None)
+        live = [(item, _holds(run, item, sha)) for item in items if item.get("status") == "SUCCESS"]
+        winner = next((item for item, holds in live if holds), None)
+        if winner is None and any(holds is None for _item, holds in live):
+            out(f"⛔ 배포 {str(found.get('id'))[:8]} FAILED · 떠 있는 배포의 커밋 순서를 못 읽었다(판정 불가)")
+            return 2
         if winner is not None:
             out(f"배포 {str(found.get('id'))[:8]} FAILED — 이 커밋을 담은 배포 {winner['id'][:8]}"
                 f"(커밋 {_commit(winner)[:8]})가 떠 있어 그쪽을 잰다")
@@ -398,6 +410,9 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway_exe) -> int:
         out(f"⛔ 배포 {dep_id[:8]} 상태 «{status}» 를 모른다(판정 불가)")
         return 2
     for item in items:
+        if item is not found and item.get("status") not in _UNFINISHED | _JUDGED_BY_LOGS | _NOT_RUNNING:
+            out(f"⛔ 배포 {str(item.get('id'))[:8]} 의 상태 «{item.get('status')}» 는 도는 중일 수 있다(판정 불가)")
+            return 2
         if item.get("status") in _UNFINISHED:
             holds = _holds(run, item, sha)
             if holds is None:

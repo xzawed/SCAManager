@@ -546,6 +546,38 @@ def test_a_late_older_commit_is_seen_even_beside_a_newer_one(mine):
     assert code == 1 and "늦게" in out, out
 
 
+def _cut(clock):
+    """기동 줄이 밀려난 로그 — 남은 첫 줄이 clock 이다 / a full log whose startup row was pushed out."""
+    row = {"timestamp": f"2026-12-03T{clock}Z", "message": 'INFO:     100.64.0.2:41234 - "GET /health HTTP/1.1" 200 OK'}
+    return "\n".join([json.dumps(row)] * vd.LOG_LINES) + "\n"
+
+
+@pytest.mark.parametrize(("logs", "code"), [
+    ({_OLD_ID: _cut("14:30:00")}, 0),                               # 이 커밋보다 먼저 돌고 있었다 / running before ours
+    ({_OLD_ID: _cut("14:50:00")}, 2),                               # 언제 떴는지 모른다 / no evidence either way
+    ({_OLD_ID: _cut("14:30:00"), _ID: _cut("14:20:00")}, 2),        # 이쪽의 기동을 모른다 / our own start is unknown
+    ({_OLD_ID: _started_at("14:50:00"), _ID: _cut("14:20:00")}, 1),  # 이쪽이 돌던 중에 떴다 / it started while ours ran
+], ids=["먼저 돌았다", "모른다", "이쪽을 모른다", "나중에 떴다"])
+def test_a_startup_row_pushed_out_of_the_log_is_decided_by_evidence(logs, code):
+    """🔴 «오래 돌았으니 먼저 떴겠지» 라고 짐작하지 않는다 — 남은 첫 줄의 시각으로만 가른다."""
+    rows = [_deployment("REMOVED"), _NEWER, _OLDER] if _ID in logs else [_deployment(), _OLDER]
+    logs = {_NEW_ID if ident == _ID else ident: text for ident, text in logs.items()}
+    got, out = _main(_Fake(deployments=rows, relations=_ORDER, logs_of=logs))
+    assert got == code, out
+
+
+def test_a_failed_deploy_with_an_unreadable_order_cannot_be_judged():
+    code, out = _main(_Fake(deployments=[_deployment("FAILED"), _NEWER]))
+    assert code == 2 and "순서" in out, out
+
+
+@pytest.mark.parametrize(("status", "code"), [("SLEEPING", 2), ("새 상태", 2), ("REMOVING", 0), ("NEEDS_APPROVAL", 0)])
+def test_another_deploy_in_a_state_that_may_run_is_not_passed_over(status, code):
+    other = _deployment(status, sha=_OLD_SHA, ident=_OLD_ID)
+    got, out = _main(_Fake(deployments=[_deployment(), other], relations=_ORDER))
+    assert got == code and (status in out) == bool(code), out
+
+
 def test_a_deploy_that_lost_to_a_newer_commit_is_judged_by_that_one():
     """뒤 커밋이 먼저 떠서 꺼진 배포는 FAILED 로 남는다 — 이 커밋은 그 뒤 배포에 들어 있다."""
     failed = [_deployment("FAILED"), _NEWER]
