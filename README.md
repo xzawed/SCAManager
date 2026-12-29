@@ -423,7 +423,7 @@ Go is analyzed one file at a time. The dedicated analyzer cannot read a file tha
 Analyzed by the Docker image only for files one of its compilers can build:
 `solidity`
 
-The image installs solc **0.4.26 · 0.5.17 · 0.6.12 · 0.7.6 · 0.8.20 · 0.8.39**. A contract whose pragma none of them satisfies gets no analyzer at all — SCAManager's Semgrep step does not cover Solidity — so its static analysis is marked **incomplete** and the gate holds back. Pin a version one of them satisfies.
+The image installs solc **0.4.26 · 0.5.17 · 0.6.12 · 0.7.6 · 0.8.20 · 0.8.39 · 0.9.0** (0.9.0 only for a contract no older version satisfies). A contract whose pragma none of them satisfies gets no analyzer at all — SCAManager's Semgrep step does not cover Solidity — so its static analysis is marked **incomplete** and the gate holds back. Pin a version one of them satisfies.
 
 Only with an analyzer or runtime you install yourself:
 `css · dart · html · kotlin · php · powershell · protobuf · rust · swift`

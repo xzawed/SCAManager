@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch  # noqa: E402
 from src.analyzer.pure.registry import AnalyzeContext  # noqa: E402
 from src.analyzer.io.tools.slither import (  # noqa: E402
     _SlitherAnalyzer,
+    _matching_solc,
     _parse_slither_json,
     _pragma_ranges,
 )
@@ -890,6 +891,11 @@ def test_pragma_lookup_time_is_linear_in_file_length(src):
     ('contract C{string a=";pragma solidity ^0.4.24;";}', []),
     ('pragma solidity ^0.8.0;\ncontract C{string a=";pragma solidity ^0.4.24;";}', ["^0.8.0"]),
     ("a pragma solidity ^0.8.0;", []),
+    # `solidity` 바로 뒤에 연산자가 붙어도 solc 는 받는다 / solc accepts an operator right after `solidity`
+    ("pragma solidity^0.9.0;", ["^0.9.0"]),
+    ("pragma solidity>=0.4.22 <0.9.0;", [">=0.4.22 <0.9.0"]),
+    ("pragma solidity=0.8.20;", ["=0.8.20"]),
+    ("pragma solidityx ^0.8.0;", []),
     ("uint pragmatic;\n", []),
     ("pragma solidity ^0.8.0", []),
     ("", []),
@@ -897,3 +903,29 @@ def test_pragma_lookup_time_is_linear_in_file_length(src):
 def test_pragma_ranges_reads_every_statement_shape(src, expected):
     """줄 앞(공백은 건너뛴다)에 있고 `;` 로 닫힌 선언문만 센다 / only `;`-terminated statements at a line start."""
     assert [" ".join(r.split()) for r in _pragma_ranges(src)] == expected
+
+
+# ── 0.9 는 그것만 맞는 계약에 쓴다 — 0.8 에서 되던 계약을 깨뜨리는 판이다 / 0.9 only where nothing older fits ──
+
+_WITHOUT_09 = ("0.4.26", "0.5.17", "0.6.12", "0.7.6", "0.8.20", "0.8.39")
+_WITH_09 = (*_WITHOUT_09, "0.9.0")
+
+
+def _contract(*pragmas: str) -> str:
+    return "".join(f"pragma solidity {p};\n" for p in pragmas) + "contract C {}\n"
+
+
+@pytest.mark.parametrize("pragmas", [
+    (), (">=0.8.0",), (">=0.4.22",), (">0.6.0",), ("*",), (">=0.8.0 <0.10.0",), (">=0.6.0", ">=0.8.0"),
+    ("^0.8.0",), ("0.8.20",), (">=0.4.22 <0.9.0",), ("^0.4.24",), ("^0.5.0 || ^0.6.0",)])
+def test_adding_solc_09_changes_nothing_for_a_contract_an_older_one_builds(pragmas):
+    """🔴 상한이 없는 계약은 0.9 도 받지만 0.8 문법으로 쓴 것이 많다 — 0.9 로 돌리면 컴파일이 깨져 «미완료» 가 된다."""
+    before = _matching_solc(_contract(*pragmas), _WITHOUT_09)
+    assert before is not None
+    assert _matching_solc(_contract(*pragmas), _WITH_09) == before
+
+
+@pytest.mark.parametrize("pragmas", [("^0.9.0",), ("0.9.0",), (">=0.9.0",), (">0.8.39",), (">=0.8.0", "^0.9.0")])
+def test_a_contract_only_solc_09_builds_gets_it(pragmas):
+    assert _matching_solc(_contract(*pragmas), _WITH_09) == "0.9.0"
+    assert _matching_solc(_contract(*pragmas), _WITHOUT_09) is None
