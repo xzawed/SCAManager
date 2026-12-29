@@ -1,9 +1,9 @@
-"""tsc 어댑터 — 실물 tsc 로 «문법 오류만 세고 타입은 보지 않는다» 를 잰다.
+"""tsc 어댑터 — 실물 tsc 로 «문법 오류와 중복 선언만 세고 타입은 세지 않는다» 를 잰다.
 
 모의 출력으로는 실행 옵션의 잘못을 볼 수 없다. 아래 정상 코드는 모두 저장소의 tsconfig 나 다른 파일을 봐야 옳은지
-아는 것이고, 타입 검사를 켜면 하나씩 오류가 된다.
-Runs the real tsc: only syntax errors count. Every correct sample below needs the repository's tsconfig or another file
-to be judged, and turns into an error as soon as type checking is on.
+아는 것이고, 타입 오류까지 세면 하나씩 오류가 된다.
+Runs the real tsc: only syntax errors and duplicate declarations count. Every correct sample below needs the
+repository's tsconfig or another file to be judged, and becomes an error as soon as type errors count.
 """
 from __future__ import annotations
 
@@ -52,6 +52,12 @@ _CORRECT = {
         "d.ts", "export function Log(t: any, k: string, d: PropertyDescriptor) { return d; }\n"
         "export class S { @Log run() { return 1; } }\n"),
     "새 정규식 플래그": ("r.ts", "export const e = /\\p{RGI_Emoji}/v;\n"),
+    "데코레이터 — 옛 방식": (
+        "o.ts", "function Inject(): any {}\nexport class S { @Inject() p: string; constructor(@Inject() private x: string) {} }\n"),
+    "합쳐지는 선언": (
+        "m.ts", "export const U = { a: 1 };\nexport type U = typeof U;\nexport class B { v = 1 }\n"
+        "export interface B { w: number }\nexport function o(a: string): void;\nexport function o(a: any) {}\n"),
+    "모듈 표시가 없는 최상위 await": ("t.ts", "const r = await Promise.resolve(1);\nconsole.log(r);\n"),
     "선언 파일": ("i.d.ts", "/// <reference types=\"vite/client\" />\nexport const v: string;\nexport function p(i: string): string;\n"),
     "export =": ("e.ts", "import fs = require('fs');\nconst config = { port: 1, fs };\nexport = config;\n"),
     "브라우저 전역과 같은 이름": ("s.ts", "const name = 'x';\ninterface Node { value: number }\nconst n: Node = { value: 1 };\n"),
@@ -68,11 +74,19 @@ def test_a_correct_file_seen_alone_loses_nothing(tmp_path, name, text):
 _BROKEN = {
     "닫지 않은 괄호": ("s.ts", "import { a } from './a';\nexport const s = (a;\n", [2]),
     "닫지 않은 태그": ("s.tsx", "export const A = () => <div><b></div>;\n", [1]),
+    "async 없는 await": ("a.ts", "export function f(u: string) {\n  const r = await fetch(u);\n  return r;\n}\n", [2]),
+    "초기값 없는 const": ("c.ts", "export function f() {\n  const a;\n  return a;\n}\n", [2]),
+    "콜백 안의 continue": ("n.ts", "export const g = (u: number[]) =>\n  u.forEach((x) => { if (x) continue; });\n", [2]),
+    "함수 안의 import": ("i.ts", "export function f() {\n  import x from 'x';\n  return x;\n}\n", [2]),
+    "같은 이름의 const": ("d.ts", "const a = 1;\nconst a = 2;\nexport { a };\n", [1, 2]),
+    "매개변수와 같은 이름": ("p.ts", "export function f(a: number) {\n  const a = 2;\n  return a;\n}\n", [1, 2]),
+    "함수와 같은 이름": ("e.ts", "function f() {}\nconst f = 2;\nexport { f };\n", [1, 2]),
+    "const 에 다시 대입": ("k.ts", "const a = 1;\na = 2;\nexport { a };\n", [2]),
     "선언 파일": ("s.d.ts", "export const a string;\n", [1]),
 }
 
 
 @pytest.mark.parametrize("name, text, lines", _BROKEN.values(), ids=_BROKEN.keys())
 def test_a_syntax_error_still_counts(tmp_path, name, text, lines):
-    """대조 — 문법 오류는 어느 저장소에서나 오류다. / A syntax error is an error in any repository."""
+    """대조 — 어느 저장소에서나 오류인 것은 센다. / What is wrong in every repository still counts."""
     assert sorted(set(_run(tmp_path, name, text))) == lines

@@ -226,6 +226,7 @@ _CORRECT = {
     "함수 안의 React": (
         ".jsx", "jest.mock('./x', () => {\n  const React = require('react');\n  return () => <b>x</b>;\n});\n"),
     "인자로 받은 h": (".tsx", "export default { render(h: unknown) { return <b>x</b>; } };\n"),
+    "타입에만 쓰는 상수": (".ts", "const ROLES = ['a', 'b'] as const;\nexport type Role = (typeof ROLES)[number];\n"),
     "전역 선언 파일": (".d.ts", "interface User { id: string }\ntype Role = 'a' | 'b';\ndeclare const V: string;\n"),
     "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
     "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),
@@ -247,9 +248,6 @@ _WRONG = {
     "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("scamanager/no-undef", 1)),
     "쓰지 않은 Fragment": (
         ".jsx", "import React, { Fragment } from 'react';\nexport const A = () => <b>x</b>;\n", ("no-unused-vars", 1)),
-    "ts 의 중복 선언": (".ts", "const a = 1;\nconst a = 2;\nexport { a };\n", ("scamanager/no-redeclare", 2)),
-    "tsx 안쪽 범위의 중복 선언": (
-        ".tsx", "export function f() {\n  let a = 1;\n  class a {}\n  return a;\n}\n", ("scamanager/no-redeclare", 3)),
     "JSX 없는 파일의 React": (".js", "import React from 'react';\nexport const a = 1;\n", ("no-unused-vars", 1)),
     "ts 안 쓴 import": (".ts", "import { a } from './a';\nexport {};\n", ("@typescript-eslint/no-unused-vars", 1)),
     "tsx 안 쓴 변수": (".tsx", "export const App = () => {\n  const x = 1;\n  return <b />;\n};\n",
