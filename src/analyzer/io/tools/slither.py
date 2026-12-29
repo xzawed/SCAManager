@@ -75,11 +75,12 @@ _COMMENT_RE = re.compile(
 
 
 # `pragma solidity <범위>;` 의 머리 — 줄 앞에 오는 **선언문 형태**만 후보다(부분문자열이 상태를 대신하지
-# 않게). 앞 공백은 줄바꿈을 뺀 공백이다.
+# 않게). 앞 공백은 줄바꿈을 뺀 공백이다. `solidity^0.9.0` 처럼 연산자가 바로 붙는 꼴도 solc 가 받는다.
 # 🔴 이 정규식만으로는 주석 안의 선언문을 가려내지 못한다. 그것은 위 `_COMMENT_RE` 가 담당한다.
 # The head of a statement-shaped `pragma solidity …;` at a line start; the leading class is whitespace minus
-# the newline. Comments are removed beforehand; this regex cannot tell one from a real statement.
-_PRAGMA_HEAD_RE = re.compile(r"^[^\S\n]*pragma\s+solidity\s+", re.MULTILINE)
+# the newline, and an operator may follow `solidity` directly. Comments are removed beforehand; this regex cannot
+# tell one from a real statement.
+_PRAGMA_HEAD_RE = re.compile(r"^[^\S\n]*pragma\s+solidity(?:\s+|(?=[<>=^~*]))", re.MULTILINE)
 
 
 def _pragma_ranges(source: str) -> list[str]:

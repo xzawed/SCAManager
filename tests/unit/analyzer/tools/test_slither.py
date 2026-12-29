@@ -891,6 +891,11 @@ def test_pragma_lookup_time_is_linear_in_file_length(src):
     ('contract C{string a=";pragma solidity ^0.4.24;";}', []),
     ('pragma solidity ^0.8.0;\ncontract C{string a=";pragma solidity ^0.4.24;";}', ["^0.8.0"]),
     ("a pragma solidity ^0.8.0;", []),
+    # `solidity` 바로 뒤에 연산자가 붙어도 solc 는 받는다 / solc accepts an operator right after `solidity`
+    ("pragma solidity^0.9.0;", ["^0.9.0"]),
+    ("pragma solidity>=0.4.22 <0.9.0;", [">=0.4.22 <0.9.0"]),
+    ("pragma solidity=0.8.20;", ["=0.8.20"]),
+    ("pragma solidityx ^0.8.0;", []),
     ("uint pragmatic;\n", []),
     ("pragma solidity ^0.8.0", []),
     ("", []),
@@ -915,8 +920,9 @@ def _contract(*pragmas: str) -> str:
     ("^0.8.0",), ("0.8.20",), (">=0.4.22 <0.9.0",), ("^0.4.24",), ("^0.5.0 || ^0.6.0",)])
 def test_adding_solc_09_changes_nothing_for_a_contract_an_older_one_builds(pragmas):
     """🔴 상한이 없는 계약은 0.9 도 받지만 0.8 문법으로 쓴 것이 많다 — 0.9 로 돌리면 컴파일이 깨져 «미완료» 가 된다."""
-    chosen = _matching_solc(_contract(*pragmas), _WITH_09)
-    assert chosen == _matching_solc(_contract(*pragmas), _WITHOUT_09) is not None
+    before = _matching_solc(_contract(*pragmas), _WITHOUT_09)
+    assert before is not None
+    assert _matching_solc(_contract(*pragmas), _WITH_09) == before
 
 
 @pytest.mark.parametrize("pragmas", [("^0.9.0",), ("0.9.0",), (">=0.9.0",), (">0.8.39",), (">=0.8.0", "^0.9.0")])
