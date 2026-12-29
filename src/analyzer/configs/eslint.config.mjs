@@ -19,10 +19,10 @@
 import tsParser from "@typescript-eslint/parser";
 import known from "globals";
 
-import { tsPlugins, tsRules } from "./eslint_typescript.mjs";
+import { plugins, tsRules } from "./eslint_rules.mjs";
 
-// 두 설정 파일은 기본 규칙 · 전역을 각자 보유하고 TypeScript 규칙만 `eslint_typescript.mjs` 에서 함께 쓴다.
-// Each config carries its own base rules/globals; only the TypeScript rules are shared.
+// 두 설정 파일은 기본 규칙 · 전역을 각자 보유하고 TypeScript 규칙과 우리 규칙만 `eslint_rules.mjs` 에서 함께 쓴다.
+// Each config carries its own base rules/globals; only the TypeScript rules and our own are shared.
 // 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
 // Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
 const globals = {
@@ -31,11 +31,13 @@ const globals = {
   ...known.jest,
   ...known.mocha,
   ...known.vitest,
+  ...known.jquery,
   React: "readonly",
 };
 
 const rules = {
   "no-unused-vars": "warn",
+  "scamanager/jsx-uses-react": "warn",
   "no-eval": "error",
   "no-implied-eval": "error",
   "no-new-func": "error",
@@ -60,6 +62,7 @@ export default [
       parserOptions: { ecmaFeatures: { jsx: true } },
       globals,
     },
+    plugins,
     rules,
   },
   {
@@ -74,7 +77,7 @@ export default [
       sourceType: "module",
       globals,
     },
-    plugins: tsPlugins,
+    plugins,
     rules: { ...rules, ...tsRules },
   },
 ];

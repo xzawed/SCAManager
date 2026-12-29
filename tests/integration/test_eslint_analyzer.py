@@ -216,6 +216,9 @@ _CORRECT = {
     "시험 도구 이름": (".js", "describe('a', () => {\n  beforeEach(() => {});\n  it('b', () => {\n"
                       "    expect(vi.fn()).toBe(jest);\n  });\n});\n"),
     "이름을 알리는 주석": (".js", "/* global describe, it, fetch */\ndescribe(it, fetch);\n"),
+    "jQuery": (".js", "$(function () { $('#a').on('click', () => jQuery.ajax({ url: '/x' })); });\n"),
+    "옛 JSX 변환의 React": (".jsx", "import React from 'react';\nexport const App = () => <b>x</b>;\n"),
+    "전역 선언 파일": (".d.ts", "interface User { id: string }\ntype Role = 'a' | 'b';\ndeclare const V: string;\n"),
     "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
     "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),
     "ts 의 타입 이름과 전역": (".ts", "export const load = (init: RequestInit): Promise<Response> => fetch('/a', init);\n"),
@@ -234,6 +237,7 @@ _WRONG = {
     "js 안 쓴 이름": (".js", "import a from './a';\nexport {};\n", ("no-unused-vars", 1)),
     "ts 오타": (".ts", "import { a } from './a';\nexport const f = (total: number) => a(totl);\n", ("scamanager/no-undef", 2)),
     "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("scamanager/no-undef", 1)),
+    "JSX 없는 파일의 React": (".js", "import React from 'react';\nexport const a = 1;\n", ("no-unused-vars", 1)),
     "ts 안 쓴 import": (".ts", "import { a } from './a';\nexport {};\n", ("@typescript-eslint/no-unused-vars", 1)),
     "tsx 안 쓴 변수": (".tsx", "export const App = () => {\n  const x = 1;\n  return <b />;\n};\n",
                    ("@typescript-eslint/no-unused-vars", 2)),

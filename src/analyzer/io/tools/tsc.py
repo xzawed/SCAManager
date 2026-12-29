@@ -32,19 +32,38 @@ _TSC_DIAG_RE = re.compile(
 # Diagnostics for names that may live outside this file (measured on 6.0.3). One of them makes the rest, such as
 # implicit any, untrustworthy too. With a syntax error tsc prints only those, so they never mix. Typos read the same.
 _ELSEWHERE_CODES = frozenset({
-    "2307", "2792", "2875", "2882", "2664", "7016",  # 모듈 / modules
+    "2307", "2792", "2875", "2882", "2664", "7016", "2688", "6053",  # 모듈 · 참조 / modules and references
     "2304", "2552", "2503", "2686", "2867", "2868",  # 이름 · 이름공간 / names and namespaces
     "2580", "2581", "2582", "2583", "2584", "2591", "2592", "2593", "2550",  # 타입 선언 · 라이브러리 / type packages, lib
     "7026", "2874", "2879",  # JSX 의 타입과 React / JSX types and React
     "7017",  # globalThis 의 확장 / augmented globalThis
+    "2769",  # 맞는 오버로드 없음 — 다른 파일이 더한 이벤트 · 오버로드 / overloads other files may add
 })
-# 전역 타입에 다른 파일이 더한 속성(`window.app` 등) / properties other files add to global types
-_AUGMENTED_GLOBAL = re.compile(r" does not exist on type '(?:ImportMeta|Window|typeof globalThis)\b")
+# 없는 속성 — 그 타입을 이 파일이 선언했을 때만 믿는다. 전역 타입(`string` · `Window` …)에는 다른 파일이 속성을 더한다.
+# A missing property is trusted only when this file declares the type; other files may extend global types.
+_NO_PROPERTY = re.compile(r" does not exist on type '(?:typeof )?(\{|[\w$]*)")
+
+# 저장소의 tsconfig 를 모른 채 돌리므로, 설정에 따라 정상이 되는 코드를 오류로 만들지 않는 값을 고른다. strict 는 어느 쪽도
+# 그렇지 않아 둘 다 돌린다(`run`).
+# The repository's tsconfig is unknown, so pick values that never turn valid code into errors. Neither strict setting
+# is safe on its own, so `run` tries both.
+_FLAGS = (
+    "--noEmit", "--skipLibCheck", "--allowJs",
+    "--lib", "dom,esnext", "--target", "es2020",
+    "--module", "preserve",  # `export =` · `import x = require()` 도 받는다 / accepts CommonJS-style TypeScript too
+    "--moduleDetection", "force",  # 최상위 `const name` 이 브라우저 전역과 부딪히지 않는다 / no clash with DOM globals
+)
 
 
-def _is_elsewhere(code: str, message: str) -> bool:
+def _is_elsewhere(code: str, message: str, content: str) -> bool:
     """이 파일만 보아서는 맞는지 알 수 없는 진단인가 / whether the file alone cannot settle this diagnostic."""
-    return code in _ELSEWHERE_CODES or bool(_AUGMENTED_GLOBAL.search(message))
+    if code in _ELSEWHERE_CODES:
+        return True
+    owner = _NO_PROPERTY.search(message)
+    if owner is None or owner.group(1) == "{":
+        return False
+    declared = rf"\b(?:class|interface|type|enum|namespace|function|const|let|var)\s+{re.escape(owner.group(1))}\b"
+    return not owner.group(1) or re.search(declared, content) is None
 
 
 class _TscAnalyzer:
@@ -69,61 +88,65 @@ class _TscAnalyzer:
         """
         return shutil.which("tsc") is not None
 
+    @staticmethod
+    def _diagnose(ctx: AnalyzeContext, strict: str) -> list[tuple[int, str, str, str]]:
+        """tsc 를 한 번 돌려 `(줄, 수준, 코드, 글)` 을 낸다. / One tsc run as `(line, level, code, message)`."""
+        # .tsx 파일은 React JSX 컴파일 플래그 추가
+        # Add React JSX compile flag for .tsx files
+        jsx_flag = ["--jsx", "react"] if ctx.filename.endswith(".tsx") else []
+        r = subprocess.run(  # nosec B603 B607
+            ["tsc", *_FLAGS, "--strict", strict, *jsx_flag, ctx.tmp_path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
+        )
+        output = r.stderr or r.stdout
+        found = [(int(m.group(1)), m.group(2), m.group(3), m.group(4).strip()) for m in _TSC_DIAG_RE.finditer(output)]
+        # 🔴 fail-closed (#1238, #1226 동일 클래스) — tsc 가 **비정상 종료했는데 진단을 하나도
+        # 파싱하지 못했으면** 무슨 일이 났는지 모르는 상태다. 이때 `[]` 를 반환하면 "분석했더니
+        # 깨끗함" 과 구별되지 않아 정적 만점 → 점수 인플레 → auto-merge 로 전파된다.
+        # 실측(2026-07-31): 정상=exit 0 · 타입오류=exit 2(+진단 매치) · **무효 플래그=exit 1 이고
+        # 출력이 `error TS5023: Unknown compiler option '--x'.` 라 `file(line,col):` 접두가 없어
+        # 정규식에 안 걸린다** → 조용히 `[]`. major 버전 drift 로 플래그가 바뀌면 그대로 재현된다
+        # (당시 빌드는 typescript 를 **버전 핀 없이** 설치했다 — 지금은 `Dockerfile` 이 핀한다).
+        # exit 0 + 진단 0 = 진짜 깨끗함이므로 raise 하지 않는다(정상 경로 보존).
+        # 🔴 Fail-closed: a non-zero exit with ZERO parsed diagnostics means we do not know what
+        # happened; returning [] would be indistinguishable from "analyzed, clean" and inflate the
+        # score. exit 0 + no diagnostics is genuinely clean and is left alone.
+        if r.returncode != 0 and not found:
+            raise RuntimeError(
+                f"tsc produced no parsable diagnostics for {ctx.tmp_path} "
+                f"(exit={r.returncode}): {output.strip()[:ERR_EXCERPT]}"
+            )
+        return found
+
     def run(self, ctx: AnalyzeContext) -> list[AnalysisIssue]:
         """tsc 진단 출력을 파싱해 AnalysisIssue 목록 반환.
         Parse tsc diagnostic output and return AnalysisIssue list.
 
-        다른 파일 · 패키지의 이름을 찾지 못한 파일은 `FileNotReadable` 로 알린다 — 감점하지 않는다.
-        A file that needs names from other files or packages raises `FileNotReadable` instead of losing points.
+        다른 파일 · 패키지의 이름을 찾지 못한 파일은 `FileNotReadable` 로 알린다 — 감점하지 않는다. 저장소가 strict 를
+        켰는지 모르므로 켜든 끄든 나오는 오류만 센다(두 번째 실행은 첫 실행에 오류가 있을 때만).
+        A file that needs names from other files or packages raises `FileNotReadable` instead of losing points. Whether
+        the repository is strict is unknown, so only errors reported either way count; the second run is conditional.
         """
-        # .tsx 파일은 React JSX 컴파일 플래그 추가
-        # Add React JSX compile flag for .tsx files
-        jsx_flag = ["--jsx", "react"] if ctx.filename.endswith(".tsx") else []
         try:
-            r = subprocess.run(  # nosec B603 B607
-                [
-                    "tsc", "--noEmit", "--strict", "--skipLibCheck",
-                    "--lib", "dom,esnext", "--target", "es2020",
-                    "--module", "esnext",
-                    "--allowJs",
-                ] + jsx_flag + [ctx.tmp_path],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
-            )
-            output = r.stderr or r.stdout
-            issues = []
-            for m in _TSC_DIAG_RE.finditer(output):
-                line_no = int(m.group(1))
-                level = m.group(2)
-                message = m.group(4).strip()
-                if _is_elsewhere(m.group(3), message):
-                    raise FileNotReadable(f"TS{m.group(3)}: {message[:ERR_EXCERPT]}")
-                severity = Severity.ERROR if level == "error" else Severity.WARNING
-                issues.append(AnalysisIssue(
+            found = self._diagnose(ctx, "false")
+            for _line, _level, code, message in found:
+                if _is_elsewhere(code, message, ctx.content):
+                    raise FileNotReadable(f"TS{code}: {message[:ERR_EXCERPT]}")
+            if found:
+                strict = {(line, code) for line, _level, code, _message in self._diagnose(ctx, "true")}
+                found = [d for d in found if (d[0], d[2]) in strict]
+            return [
+                AnalysisIssue(
                     tool="tsc",
-                    severity=severity,
+                    severity=Severity.ERROR if level == "error" else Severity.WARNING,
                     message=message,
-                    line=line_no,
+                    line=line,
                     category=Category.CODE_QUALITY,
                     language=ctx.language,
-                ))
-            # 🔴 fail-closed (#1238, #1226 동일 클래스) — tsc 가 **비정상 종료했는데 진단을 하나도
-            # 파싱하지 못했으면** 무슨 일이 났는지 모르는 상태다. 이때 `[]` 를 반환하면 "분석했더니
-            # 깨끗함" 과 구별되지 않아 정적 만점 → 점수 인플레 → auto-merge 로 전파된다.
-            # 실측(2026-07-31): 정상=exit 0 · 타입오류=exit 2(+진단 매치) · **무효 플래그=exit 1 이고
-            # 출력이 `error TS5023: Unknown compiler option '--x'.` 라 `file(line,col):` 접두가 없어
-            # 정규식에 안 걸린다** → 조용히 `[]`. major 버전 drift 로 플래그가 바뀌면 그대로 재현된다
-            # (당시 빌드는 typescript 를 **버전 핀 없이** 설치했다 — 지금은 `Dockerfile` 이 핀한다).
-            # exit 0 + 진단 0 = 진짜 깨끗함이므로 raise 하지 않는다(정상 경로 보존).
-            # 🔴 Fail-closed: a non-zero exit with ZERO parsed diagnostics means we do not know what
-            # happened; returning [] would be indistinguishable from "analyzed, clean" and inflate the
-            # score. exit 0 + no diagnostics is genuinely clean and is left alone.
-            if r.returncode != 0 and not issues:
-                raise RuntimeError(
-                    f"tsc produced no parsable diagnostics for {ctx.tmp_path} "
-                    f"(exit={r.returncode}): {output.strip()[:ERR_EXCERPT]}"
                 )
-            return issues
+                for line, level, _code, message in found
+            ]
         except subprocess.TimeoutExpired:
             ctx.timed_out = True
             logger.warning("tsc timed out for %s", ctx.tmp_path)

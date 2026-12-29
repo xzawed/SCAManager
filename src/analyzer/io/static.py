@@ -266,6 +266,8 @@ def temp_suffix(filename: str, language: str) -> str:
     The temp file's extension: always .py for python (python tools need it), otherwise the sanitised original
     extension (max 10 chars, alphanumerics, dot, hyphen) or `.tmp` when there is none.
     """
+    if language == "typescript" and filename.endswith(".d.ts"):
+        return ".d.ts"  # 선언 파일은 규칙이 다르다 — `.ts` 로 읽으면 구현이 없다는 오류가 난다 / declaration files differ
     raw_ext = os.path.splitext(filename)[1]
     safe_ext = re.sub(r"[^a-zA-Z0-9._-]", "", raw_ext)[:10] or ".tmp"
     return ".py" if language == "python" else safe_ext

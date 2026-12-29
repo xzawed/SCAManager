@@ -154,13 +154,6 @@
    "issues": [
     {
      "category": "code_quality",
-     "line": 1,
-     "message": "'React' is defined but never used.",
-     "severity": "warning",
-     "tool": "eslint"
-    },
-    {
-     "category": "code_quality",
      "line": 2,
      "message": "'Unused' is defined but never used.",
      "severity": "warning",
@@ -182,7 +175,7 @@
     }
    ],
    "score": {
-    "code_quality": 21,
+    "code_quality": 22,
     "security": 20
    },
    "tools": [
