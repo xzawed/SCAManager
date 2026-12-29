@@ -106,6 +106,24 @@ def test_rubocop_emits_a_rule_id_on_a_dirty_ruby_file(tmp_path):
     )
 
 
+@pytest.mark.parametrize(("name", "source", "errors"), [
+    ("endless", "def total(items) = items.sum\n", 0),
+    ("shorthand", "name = 1\nputs({ name: })\n", 0),
+    ("anonymous", "def call(*, **, &) = run(*, **, &)\n", 0),
+    ("older", "puts 1\n", 0),
+    ("broken", "def total(\n", 1),
+])
+def test_rubocop_reads_newer_ruby_and_still_reports_a_broken_file(tmp_path, name, source, errors):
+    """🔴 Ruby 3 의 정상 문법은 오류가 아니고, 깨진 파일은 오류 1건이다. / Valid Ruby 3 is no error; a break is one."""
+    _require("rubocop")
+    path = tmp_path / f"{name}.rb"
+    path.write_text(source, encoding="utf-8")
+    found = _w2_adapter("rubocop", "_RuboCopAnalyzer").run(
+        AnalyzeContext(filename=path.name, content=source, language="ruby", is_test=False, tmp_path=str(path)))
+    # 시료마다 지적이 하나는 있다 — 없으면 도구가 돌지 않은 것이다 / every sample has a finding, or the tool did not run.
+    assert found and sum(issue.severity == "error" for issue in found) == errors, found
+
+
 def test_golangci_lint_runs_and_reports_structurally(tmp_path):
     """실 golangci-lint 가 Go 파일을 분석하고 **구조화 출력**을 낸다."""
     _require("golangci-lint")

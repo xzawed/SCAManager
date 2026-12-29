@@ -68,8 +68,8 @@ RUN mkdir -p /etc/apt/keyrings \
 # `golangci_lint.py` 의 `go.mod` 판도 올린다(시험이 대조). golangci-lint 를 지은 Go 보다 높이지 않는다.
 # golangci-lint 는 설치 스크립트를 쓰지 않는다 — 그 안의 내려받기는 이 재시도 · 대조를 받지 않는다.
 # Release downloads retry for minutes and are sha256-checked; bump the checksum with the version.
-RUN gem install rubocop-ast -v 1.36.2 --no-document --bindir /usr/bin \
- && gem install rubocop -v 1.57.2 --no-document --bindir /usr/bin \
+RUN gem install rubocop-ast -v 1.54.0 --no-document --bindir /usr/bin \
+ && gem install rubocop -v 1.93.0 --no-document --bindir /usr/bin \
  && curl -sSfL --connect-timeout 20 --max-time 180 --retry 20 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
     https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz \
     -o /tmp/golangci-lint.tar.gz \
