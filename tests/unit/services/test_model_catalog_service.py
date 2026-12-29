@@ -434,7 +434,8 @@ async def test_probe_logs_one_cost_row(world):
     await svc.probe_model(_entry("claude-haiku-5-5", "haiku"), api_key="k")
     assert world.cost_rows == [{
         "model": "claude-haiku-5-5", "duration_ms": ANY, "input_tokens": 12, "output_tokens": 5,
-        "cache_read_tokens": 0, "cache_creation_tokens": 0, "status": "success", "error_type": "",
+        "cache_read_tokens": 0, "cache_creation_tokens": 0, "thinking_tokens": None,
+        "status": "success", "error_type": "",
         "repo_id": None, "user_id": None,
     }]
 

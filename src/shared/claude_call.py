@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import anthropic
 
 from src.shared import model_catalog as mc
-from src.shared.claude_metrics import extract_anthropic_usage
+from src.shared.claude_metrics import extract_anthropic_usage, extract_thinking_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,8 @@ class SchemaEnforcementError(Exception):
     """
 
 # await record(model=, duration_ms=, status=, error_type=, input_tokens=, output_tokens=,
-#              cache_read_tokens=, cache_creation_tokens=) — 호출부가 비용 행 하나를 쓴다 / the caller writes one row
+#              cache_read_tokens=, cache_creation_tokens=, thinking_tokens=) — 호출부가 비용 행 하나를 쓴다. 응답이 없는
+#              시도에는 thinking_tokens 가 없다 / the caller writes one row; attempts without a response omit it
 CostRecorder = Callable[..., Awaitable[None]]
 
 
@@ -108,6 +109,9 @@ async def _write_response_rows(record: CostRecorder, response, *, model: str, du
                 output_tokens=_int(getattr(hop, "output_tokens", 0)),
                 cache_read_tokens=_int(getattr(hop, "cache_read_input_tokens", 0)),
                 cache_creation_tokens=_int(getattr(hop, "cache_creation_input_tokens", 0)),
+                # 응답 전체의 수는 대체 앞의 시도를 빼고 센다 — 마지막 hop 의 것이다. 앞 hop 의 것은 오지 않는다.
+                # The response-level count leaves out attempts before a fallback, so it is the last hop's.
+                thinking_tokens=extract_thinking_tokens(response) if last else None,
             )
         return
     input_tokens, output_tokens = extract_anthropic_usage(response)
@@ -116,6 +120,7 @@ async def _write_response_rows(record: CostRecorder, response, *, model: str, du
         input_tokens=input_tokens, output_tokens=output_tokens,
         cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
         cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        thinking_tokens=extract_thinking_tokens(response),
     )
 
 

@@ -34,6 +34,7 @@ from src.shared import model_catalog as mc
 from src.shared.anthropic_caching import last_text_block
 from src.shared.claude_metrics import (
     ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS,
+    extract_thinking_tokens,
     is_estimated_rate,
     log_claude_api_call,
     new_async_anthropic,
@@ -364,6 +365,7 @@ async def _write_cost_row(model_id: str, response, *, ok: bool, error_type: str,
         output_tokens=_tokens(usage, "output_tokens"),
         cache_read_tokens=_tokens(usage, "cache_read_input_tokens"),
         cache_creation_tokens=_tokens(usage, "cache_creation_input_tokens"),
+        thinking_tokens=extract_thinking_tokens(response),
         status="success" if ok else "error",
         error_type=error_type,
         repo_id=None,

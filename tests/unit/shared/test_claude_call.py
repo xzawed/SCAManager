@@ -157,7 +157,8 @@ async def test_record_response_writes_one_row_without_iterations(rows):
     await cc.record_response(rows.record, _message(model="claude-sonnet-5"), model="claude-sonnet-5",
                              duration_ms=10.0, status="success")
     assert rows.rows == [{"model": "claude-sonnet-5", "duration_ms": 10.0, "status": "success", "error_type": "",
-                          "input_tokens": 12, "output_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0}]
+                          "input_tokens": 12, "output_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0,
+                          "thinking_tokens": None}]
 
 
 async def test_haiku_refusal_retries_on_the_verified_sonnet(rows):
@@ -504,6 +505,23 @@ async def test_primary_hops_carry_the_called_id_and_fallback_hops_their_own(rows
     await cc.record_response(rows.record, sticky, model="claude-sonnet-5", duration_ms=5.0, status="success")
     assert [(r["model"], r["status"], r["input_tokens"]) for r in rows.rows] == [
         ("claude-sonnet-5", "refused", 9), ("claude-opus-5", "success", 12), ("claude-opus-5", "success", 7)]
+
+
+def _thought(tokens, *hops):
+    details = SimpleNamespace(thinking_tokens=tokens)
+    return SimpleNamespace(usage=SimpleNamespace(input_tokens=9, output_tokens=400, output_tokens_details=details,
+                                                 iterations=list(hops) or None))
+
+
+async def test_thinking_tokens_go_on_the_row_of_the_model_that_answered(rows):
+    # 응답 전체의 생각 토큰은 대체 앞의 시도를 빼고 센다(공식 문서) — 마지막 hop 의 것이고, 앞 hop 의 것은 모른다.
+    # The response-level count leaves out attempts before a fallback: it is the last hop's; earlier ones are unknown.
+    plain, one_hop = _thought(300), _thought(310, _hop("message", None, 9))
+    two_hops = _thought(320, _hop("message", None, 9), _hop("fallback_message", "claude-opus-5", 12))
+    for response in (plain, one_hop, two_hops):
+        await cc.record_response(rows.record, response, model="claude-sonnet-5-6", duration_ms=1.0, status="success")
+    assert [(r["model"], r["thinking_tokens"]) for r in rows.rows] == [
+        ("claude-sonnet-5-6", 300), ("claude-sonnet-5-6", 310), ("claude-sonnet-5-6", None), ("claude-opus-5", 320)]
 
 
 # witness-corpus: 요청 단계 — 판이 받는 단계 · 받지 않아 내려 맞출 단계 · 내려갈 곳이 없는 단계 · 모르는 값 · 비움

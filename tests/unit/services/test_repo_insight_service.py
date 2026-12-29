@@ -537,7 +537,8 @@ class TestErrorPathTokens:
         rows: list[dict] = []
         mock_msg = MagicMock()
         mock_msg.content = [MagicMock(text=payload)]
-        mock_msg.usage = MagicMock(input_tokens=1234, output_tokens=567)
+        mock_msg.usage = MagicMock(input_tokens=1234, output_tokens=567,
+                                   output_tokens_details=MagicMock(thinking_tokens=89))
         mock_client = AsyncMock()
         mock_client.messages.create = AsyncMock(return_value=mock_msg)
 
@@ -569,4 +570,4 @@ class TestErrorPathTokens:
     async def test_success_reports_real_tokens(self, db, repo, user):
         (row,) = await self._rows(db, repo, user, '{"text": "ok"}')
         assert row["status"] == "success"
-        assert (row["input_tokens"], row["output_tokens"]) == (1234, 567)
+        assert (row["input_tokens"], row["output_tokens"], row["thinking_tokens"]) == (1234, 567, 89)
