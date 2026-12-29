@@ -400,6 +400,22 @@ holds when a required analyzer is installed but cannot run on a file and nothing
 a Solidity contract none of the image's compilers fits — unless you turned off an analyzer that
 covers that file. A run that could not analyze what it was given should not be able to score well.
 
+| Why it is incomplete | What to do |
+|---|---|
+| A required analyzer is not installed | Run the Docker image, which installs the whole contract |
+| An analyzer timed out or failed | The server log names it. Fix any syntax error and split a large file or change; if it still fails, review and merge it yourself |
+| A SQL file is over 20000 bytes, which sqlfluff skips | Split the file, or review and merge it yourself |
+| A Solidity contract asks for a compiler the image does not carry | Pin a pragma one of the image's compilers satisfies |
+| A Solidity contract imports another file | It stays incomplete; review and merge it yourself |
+| GitHub did not return a changed file (rate limit, server error) | Push again once GitHub recovers |
+| A source file in a language SCAManager supports is over 512 KB | Split the file, or review and merge it yourself |
+| A source file in a language SCAManager supports is not in UTF-8 | Save it as UTF-8 |
+| The change is too large to read in full (SCAManager stops after 200 files or 10 MB) | Split the change, or review and merge it yourself |
+| A Terraform file, or a Python file other than a test, has broken syntax | Fix the syntax |
+| A submodule changed | Review and merge the change yourself |
+
+One large image, CSV or JSON file does not make the analysis incomplete by itself.
+
 <details>
 <summary><b>Language coverage</b></summary>
 
@@ -474,7 +490,7 @@ requests changes and a `semi-auto` request still goes out — both say that only
 
 | The gate holds back when… | Why |
 |---|---|
-| static analysis is **incomplete** | A required analyzer was missing, timed out or failed, a Solidity contract asked for a compiler the image does not carry or imports another file, GitHub did not return a changed file, a source file in a language SCAManager supports is over 512 KB or not UTF-8, the change was too large to read in full (SCAManager stops after 200 files or 10 MB), a Terraform file or a Python file other than a test has broken syntax, or a submodule changed — the score did not see everything. One large image, CSV or JSON file does not cause this by itself |
+| static analysis is **incomplete** | The score did not see everything — [causes and fixes](#when-static-analysis-is-incomplete) |
 | the AI review **failed** or the diff was **too large** to review whole | Part of the score is not a real review |
 | the pull request **moved** or its **target branch changed** after the analysis | The score belongs to an older head or target. A changed target cancels any waiting merge and starts a new analysis |
 | the pull request comes from a **fork**, or GitHub could not say where it comes from (automatic approval and automatic merge) | Only someone with write access can put a branch in the repository itself, so SCAManager approves and merges on its own only those. It can still request changes, and a `semi-auto` request still goes to a person |
@@ -735,7 +751,7 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 | A push produces no analysis | GitHub cannot reach the server, the webhook secret does not match, or the GitHub sign-in of the person who added the repository is missing or no longer valid | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL`. If deliveries succeed, that person signs in to SCAManager again and the next push is analyzed. A repository that has no owner has to be added again |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
-| An analysis is marked incomplete and the pull request is neither approved nor merged | A required analyzer is not installed, timed out or failed — a Solidity contract asks for a compiler the image does not carry, or imports another file — or a file could not be read: GitHub did not return it (rate limit, server error), or it is a source file over 512 KB or not in UTF-8, or the change was too large to read in full (SCAManager stops after 200 files or 10 MB), or a Terraform file or a non-test Python file with broken syntax — or a submodule changed | Run the Docker image, which installs the whole contract; for a contract, pin a pragma one of the image's compilers satisfies; one that imports another file stays incomplete, so review and merge it yourself. The server log says which happened — it names an analyzer that failed or could not run on a file, or counts the files it could not read. If GitHub failed, push again once it recovers; split a file over 512 KB or a change over 200 files or 10 MB, save the file as UTF-8 or fix its syntax; merge a submodule change yourself |
+| An analysis is marked incomplete and the pull request is neither approved nor merged | An analyzer did not finish, or a file could not be read or analyzed. The server log names the analyzer or counts the files it could not read | Find the cause under [When static analysis is incomplete](#when-static-analysis-is-incomplete) |
 | No weekly report, no merge retries | Not production mode, or `SCHEDULER_DISABLED` | Set `ENVIRONMENT=production` or an `https://` `APP_BASE_URL` |
 | The log says `DB migration timed out` or `DB migration failed` | The database is unreachable or slow at boot | Check `DATABASE_URL` and the database; use `STRICT_MIGRATION=true` to stop instead of serving |
 
