@@ -112,8 +112,8 @@ class _TscAnalyzer:
 
         `_SETTLED_CODES` 만 센다. 파서가 낸 것은 모두 세야 하는데 번호만으로는 검사 단계의 것과 헷갈리는 1xxx · 17xxx 가
         있으면, 그때만 파서까지만 다시 돌려 가른다(정상 파일은 한 번 — 분석 기한은 파일들이 나눠 쓴다).
-        Only `_SETTLED_CODES` count, plus everything the parser reports. An unlisted 1xxx or 17xxx could come from either
-        stage, so only then a parser-only run decides; clean files run once because all files share one deadline.
+        Only `_SETTLED_CODES` count, plus everything the parser reports. An unlisted 1xxx or 17xxx could come from
+        either stage, so only then a parser-only run decides; clean files run once because all files share one deadline.
         """
         try:
             found = self._diagnose(ctx, *_CHECK_FLAGS)
