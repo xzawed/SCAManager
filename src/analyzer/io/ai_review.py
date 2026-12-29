@@ -217,13 +217,15 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
     system_text = get_system_prompt(language)
 
     async def _record(*, model: str, duration_ms: float, status: str, error_type: str, input_tokens: int,
-                      output_tokens: int, cache_read_tokens: int, cache_creation_tokens: int) -> None:
+                      output_tokens: int, cache_read_tokens: int, cache_creation_tokens: int,
+                      thinking_tokens: int | None = None) -> None:
         # 비용 행의 유일한 자리 — 도우미의 앞선 시도 · 취소된 시도 · 마지막 응답이 모두 여기로 (R63).
         # The single cost-row site: the helper's earlier attempts, a cancelled one and the final response.
         log_claude_api_call(
             model=model, repo_id=repo_id, duration_ms=duration_ms, status=status, error_type=error_type,
             input_tokens=input_tokens, output_tokens=output_tokens,
             cache_read_tokens=cache_read_tokens, cache_creation_tokens=cache_creation_tokens,
+            thinking_tokens=thinking_tokens,
         )
 
     unfinished = Unfinished()

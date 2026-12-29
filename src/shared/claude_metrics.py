@@ -384,6 +384,16 @@ def extract_anthropic_usage(response: object) -> tuple[int, int]:
     return int(input_tok), int(output_tok)
 
 
+def extract_thinking_tokens(response: object) -> int | None:
+    """출력 토큰 가운데 생각에 쓴 수 — 응답이 알려 주지 않으면 None(0 과 다르다).
+
+    How many output tokens went to thinking; None when the response does not say (not the same as 0).
+    """
+    details = getattr(getattr(response, "usage", None), "output_tokens_details", None)
+    value = getattr(details, "thinking_tokens", None)
+    return value if isinstance(value, int) else None
+
+
 def log_claude_api_call(  # pylint: disable=too-many-arguments
     *,
     model: str,
@@ -394,6 +404,7 @@ def log_claude_api_call(  # pylint: disable=too-many-arguments
     error_type: str = "",
     cache_read_tokens: int = 0,
     cache_creation_tokens: int = 0,
+    thinking_tokens: int | None = None,
     repo_id: int | None = None,
     user_id: int | None = None,
 ) -> None:
@@ -421,6 +432,8 @@ def log_claude_api_call(  # pylint: disable=too-many-arguments
         cache_creation_tokens: prompt cache 생성 토큰 수 (기본 0).
             정가 대비 1.25× 비용 (캐시 등록 비용 — 5분 TTL 내 재사용 시 절감 회수).
             Tokens written to prompt cache (1.25× normal cost; recouped on hits).
+        thinking_tokens: output_tokens 가운데 생각에 쓴 수 — 로그에만 싣고 저장하지 않는다. None 이면 모름(`-`).
+            Share of output_tokens spent on thinking; logged, never stored. None means unknown (`-`).
         repo_id: 비용 귀속 대상 리포 id (기본 None — 시스템/미귀속 호출).
             Repo id to attribute cost to (default None — system/unattributed call).
         user_id: 비용 귀속 대상 사용자 id (기본 None).
@@ -470,12 +483,17 @@ def log_claude_api_call(  # pylint: disable=too-many-arguments
     }
     if error_type:
         extra["error_type"] = error_type
+    if thinking_tokens is not None:
+        extra["thinking_tokens"] = thinking_tokens
+    # 생각도 출력 상한을 쓴다 — 잘린 답이 글 때문인지 생각 때문인지는 이 몫으로 가른다.
+    # Thinking counts against the output cap: this share tells a long answer from long thinking.
+    thinking = "-" if thinking_tokens is None else thinking_tokens
 
     if status == "success":
         logger.info(
-            "claude_api_call model=%s duration_ms=%.0f input_tokens=%d output_tokens=%d "
+            "claude_api_call model=%s duration_ms=%.0f input_tokens=%d output_tokens=%d thinking_tokens=%s "
             "cache_read=%d cache_creation=%d cost_usd=%.4f status=%s",
-            model, duration_ms, input_tokens, output_tokens,
+            model, duration_ms, input_tokens, output_tokens, thinking,
             cache_read_tokens, cache_creation_tokens, cost_usd, status,
             extra=extra,
         )
@@ -493,9 +511,9 @@ def log_claude_api_call(  # pylint: disable=too-many-arguments
         # Surface tokens/cost on the human-readable line too — `extra` alone is invisible
         # to an operator reading raw logs.
         logger.warning(
-            "claude_api_call model=%s duration_ms=%.0f input_tokens=%d output_tokens=%d "
+            "claude_api_call model=%s duration_ms=%.0f input_tokens=%d output_tokens=%d thinking_tokens=%s "
             "cost_usd=%.4f status=%s error_type=%s",
-            model, duration_ms, input_tokens, output_tokens, cost_usd, status, error_type,
+            model, duration_ms, input_tokens, output_tokens, thinking, cost_usd, status, error_type,
             extra=extra,
         )
 

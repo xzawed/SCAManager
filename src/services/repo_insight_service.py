@@ -528,7 +528,8 @@ _REFUSED = "refused"
 
 async def _record_narrative_cost(  # pylint: disable=too-many-arguments
         *, repo_id: int, user_id: int | None, model: str, duration_ms: float, status: str, error_type: str,
-        input_tokens: int, output_tokens: int, cache_read_tokens: int, cache_creation_tokens: int) -> None:
+        input_tokens: int, output_tokens: int, cache_read_tokens: int, cache_creation_tokens: int,
+        thinking_tokens: int | None = None) -> None:
     """리포 서술 비용 행 하나 — INSERT(WorkerSessionLocal)는 동기 DB 다, 루프 밖에서 (#1701).
 
     One repo-narrative cost row; the INSERT is sync DB work, so it runs off the loop.
@@ -537,6 +538,7 @@ async def _record_narrative_cost(  # pylint: disable=too-many-arguments
         log_claude_api_call, model=model, duration_ms=duration_ms, status=status, error_type=error_type,
         repo_id=repo_id, user_id=user_id, input_tokens=input_tokens, output_tokens=output_tokens,
         cache_read_tokens=cache_read_tokens, cache_creation_tokens=cache_creation_tokens,
+        thinking_tokens=thinking_tokens,
     )
 
 
