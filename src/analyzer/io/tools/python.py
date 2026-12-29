@@ -265,7 +265,9 @@ class _Flake8Analyzer:
         cmd = ["flake8", ctx.tmp_path, "--max-line-length=120",
                "--format=%(row)d:%(col)d: %(text)s"]
         if ctx.is_test:
-            cmd.append("--ignore=E302,E402,E128,E127,F401,F841,E305")
+            # `--ignore` 는 기본 제외 목록(W503 · W504 · E126 등)을 덮어써 되살린다 — 더하기만 한다.
+            # --ignore replaces flake8's default ignore list and brings those codes back; only extend it.
+            cmd.append("--extend-ignore=E302,E402,E128,E127,F401,F841,E305")
         try:
             r = subprocess.run(  # nosec B603 B607
                 cmd,

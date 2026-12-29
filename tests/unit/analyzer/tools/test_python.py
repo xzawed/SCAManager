@@ -319,13 +319,13 @@ class TestFlake8RunSubprocessCall:
         assert "--max-line-length=120" in cmd
 
     def test_test_file_adds_ignore_flag(self, py_test_ctx):
-        """is_test=True → --ignore=E302,E402,... 추가."""
+        """is_test=True → `--extend-ignore` 로 더한다 — `--ignore` 는 flake8 의 기본 제외 목록을 덮어쓴다."""
         with patch("subprocess.run", return_value=_mock_proc("")) as mock_run:
             _Flake8Analyzer().run(py_test_ctx)
         cmd = mock_run.call_args.args[0]
-        ignore_args = [a for a in cmd if a.startswith("--ignore=")]
-        assert ignore_args
-        assert "F401" in ignore_args[0]
+        flags = [a.partition("=") for a in cmd if "ignore" in a.partition("=")[0]]
+        assert [f[0] for f in flags] == ["--extend-ignore"]
+        assert flags[0][2].split(",") == ["E302", "E402", "E128", "E127", "F401", "F841", "E305"]
 
 
 class TestFlake8RunOutputParsing:
