@@ -615,8 +615,10 @@ def test_merges_in_a_row_still_measure_the_deploy_that_ran_before_them():
     assert [text.split("(")[0] for text in out.splitlines() if text.startswith("앞 배포")] == ["앞 배포 b-id", "앞 배포 a-id"], out
 
 
-def test_a_crashed_previous_deploy_is_said():
-    before = _deployment("CRASHED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
-    code, out = _main(_Fake(deployments=[_deployment(), before], relations=_ORDER))
-    line = next(text for text in out.splitlines() if text.startswith("앞 배포"))
-    assert code == 0 and "🔴" in line and "CRASHED" in line, out
+def test_a_crashed_previous_deploy_is_said_and_does_not_hide_the_one_before_it():
+    """🔴 크래시한 배포는 오래 돈 배포가 아니다 — 그 앞에서 실제로 돈 배포까지 잰다."""
+    crashed = _deployment("CRASHED", sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T12:00:00.000Z")
+    ran = _deployment("REMOVED", sha="f" * 40, ident="ran-id", created="2026-12-03T09:00:00.000Z")
+    code, out = _main(_Fake(deployments=[_deployment(), crashed, ran], relations=_ORDER))
+    lines = [text for text in out.splitlines() if text.startswith("앞 배포")]
+    assert code == 0 and len(lines) == 2 and "🔴 CRASHED" in lines[0] and "ran-id" in lines[1], out

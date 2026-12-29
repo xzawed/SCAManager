@@ -263,7 +263,7 @@ def _previous(run, railway: str, found: dict, items: list) -> list[str]:
     lines = []
     for at, item in sorted(before, key=lambda one: one[0], reverse=True):
         lines.append(_whole_life(run, railway, item))
-        if mine - at > IN_A_ROW:
+        if mine - at > IN_A_ROW and item.get("status") != "CRASHED":  # 크래시한 것은 돈 것이 아니다 / a crash never ran
             break
     return lines
 
