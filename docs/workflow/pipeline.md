@@ -20,7 +20,7 @@
 
 ## 불완전 마커
 
-미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다. 분석 · 등록 · 머지를 막는 조건을 바꾸면 README 두 벌의 «미완료» · «문제 해결» 표도 같은 PR 에서 고친다.
+미분석이 만점으로 머지되지 않게 `result` 에 실어 게이트로 넘긴다. 분석 · 등록 · 머지를 막는 조건을 바꾸면 README 두 벌의 «정적 분석이 미완료일 때» · «문제 해결» 표도 같은 PR 에서 고친다.
 
 - `static_analysis_incomplete`(`::result_dict["static_analysis_incomplete"] = True`) — deadline 초과 · 분석기가 읽었을 파일이나 GitHub 이 답하지 않은 모르는 파일의 글을 못 얻음(`src/github_client/diff.py::def _unread`) · 읽는 양의 상한 초과(`src/github_client/diff.py::_MAX_FILES =`) · 서브모듈 · 파일 하나라도 미완료(도구 타임아웃 · 크래시 · 깨진 파일 · 조달 분석기 부재 · 그 파일을 못 돎).
 - `ai_review_truncated`(`::ai_review_truncated"`) — 입출력 절단. 점수는 유지한다.
