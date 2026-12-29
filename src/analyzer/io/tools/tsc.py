@@ -39,23 +39,22 @@ _ELSEWHERE_CODES = frozenset({
     "7017",  # globalThis 의 확장 / augmented globalThis
     "2769",  # 맞는 오버로드 없음 — 다른 파일이 더한 이벤트 · 오버로드 / overloads other files may add
 })
-# 이름이 겹친다는 진단 — 파일 안에서 겹치면 자리마다 나온다. 하나뿐이면 상대는 브라우저 전역이다(DOM 을 안 쓰는 저장소에선 정상).
-# Name clashes are reported at every site inside the file; a single one means the other side is a DOM global.
-_CLASH_CODES = frozenset({"2451", "2300", "2403"})
 # 없는 속성의 주인 / the owner of a missing property
 _NO_PROPERTY = re.compile(r" does not exist on type '(?:typeof )?(\{|[\w$]*)")
 _TYPE_PARAMETER = re.compile(r"[A-Z]|T[A-Z]\w*")
 _IS_MODULE = re.compile(r"^\s*(?:import|export)\b", re.MULTILINE)
 
-# 저장소의 tsconfig 를 모른 채 돌리므로, 설정에 따라 정상이 되는 코드를 오류로 만들지 않는 값을 고른다. strict 는 어느 쪽도
-# 그렇지 않아 둘 다 돌린다(`run`).
-# The repository's tsconfig is unknown, so pick values that never turn valid code into errors. Neither strict setting
-# is safe on its own, so `run` tries both.
+# 저장소의 tsconfig 를 모른 채 돌리므로, 설정에 따라 정상이 되는 코드를 오류로 만들지 않는 값을 고른다.
+# The repository's tsconfig is unknown, so pick values that never turn valid code into errors.
 _FLAGS = (
     "--noEmit", "--skipLibCheck", "--allowJs",
     "--lib", "dom,esnext", "--target", "es2020",
     "--module", "preserve",  # `export =` · `import x = require()` 도 받는다 / accepts CommonJS-style TypeScript too
 )
+# strict 와 모듈 판정은 어느 값도 그렇지 않다(한쪽에서만 정상인 코드가 양쪽에 다 있다) — 두 묶음에서 모두 나온 오류만 센다.
+# No single value is safe for strictness or module detection, so only errors reported by both sets count.
+_LOOSE = ("--strict", "false", "--moduleDetection", "auto")
+_TIGHT = ("--strict", "true", "--moduleDetection", "force")
 
 
 def _declares(name: str, content: str) -> bool:
@@ -63,7 +62,9 @@ def _declares(name: str, content: str) -> bool:
 
     Whether this file settles every property of the type; other files may add to a global `interface`.
     """
-    if name == "{" or _TYPE_PARAMETER.fullmatch(name):
+    if name == "{":
+        return True
+    if _TYPE_PARAMETER.fullmatch(name) and not re.search(rf"\b{name}\s+extends\b", content):
         return True
     kinds = "class|type|enum|namespace|function|const|let|var"
     if _IS_MODULE.search(content) and "declare global" not in content:
@@ -71,10 +72,8 @@ def _declares(name: str, content: str) -> bool:
     return bool(name) and re.search(rf"\b(?:{kinds})\s+{re.escape(name)}\b", content) is not None
 
 
-def _is_elsewhere(code: str, message: str, messages: list[str], content: str) -> bool:
+def _is_elsewhere(code: str, message: str, content: str) -> bool:
     """이 파일만 보아서는 맞는지 알 수 없는 진단인가 / whether the file alone cannot settle this diagnostic."""
-    if code in _CLASH_CODES:
-        return messages.count(message) == 1
     owner = _NO_PROPERTY.search(message)
     return code in _ELSEWHERE_CODES or (owner is not None and not _declares(owner.group(1), content))
 
@@ -102,13 +101,13 @@ class _TscAnalyzer:
         return shutil.which("tsc") is not None
 
     @staticmethod
-    def _diagnose(ctx: AnalyzeContext, strict: str) -> list[tuple[int, str, str, str]]:
+    def _diagnose(ctx: AnalyzeContext, options: tuple[str, ...]) -> list[tuple[int, str, str, str]]:
         """tsc 를 한 번 돌려 `(줄, 수준, 코드, 글)` 을 낸다. / One tsc run as `(line, level, code, message)`."""
         # .tsx 파일은 React JSX 컴파일 플래그 추가
         # Add React JSX compile flag for .tsx files
         jsx_flag = ["--jsx", "react"] if ctx.filename.endswith(".tsx") else []
         r = subprocess.run(  # nosec B603 B607
-            ["tsc", *_FLAGS, "--strict", strict, *jsx_flag, ctx.tmp_path],
+            ["tsc", *_FLAGS, *options, *jsx_flag, ctx.tmp_path],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=STATIC_ANALYSIS_TIMEOUT, check=False, env=tool_env(),
         )
@@ -136,20 +135,19 @@ class _TscAnalyzer:
         """tsc 진단 출력을 파싱해 AnalysisIssue 목록 반환.
         Parse tsc diagnostic output and return AnalysisIssue list.
 
-        다른 파일 · 패키지의 이름을 찾지 못한 파일은 `FileNotReadable` 로 알린다 — 감점하지 않는다. 저장소가 strict 를
-        켰는지 모르므로 켜든 끄든 나오는 오류만 센다(두 번째 실행은 첫 실행에 오류가 있을 때만).
-        A file that needs names from other files or packages raises `FileNotReadable` instead of losing points. Whether
-        the repository is strict is unknown, so only errors reported either way count; the second run is conditional.
+        다른 파일 · 패키지의 이름을 찾지 못한 파일은 `FileNotReadable` 로 알린다 — 감점하지 않는다. 저장소의
+        설정을 모르므로 두 설정에서 모두 나오는 오류만 센다(두 번째 실행은 첫 실행에 오류가 있을 때만).
+        A file that needs names from other files or packages raises `FileNotReadable` instead of losing points. The
+        repository's options are unknown, so only errors reported under both sets count; the second run is conditional.
         """
         try:
-            found = self._diagnose(ctx, "false")
-            messages = [message for *_rest, message in found]
+            found = self._diagnose(ctx, _LOOSE)
             for _line, _level, code, message in found:
-                if _is_elsewhere(code, message, messages, ctx.content):
+                if _is_elsewhere(code, message, ctx.content):
                     raise FileNotReadable(f"TS{code}: {message[:ERR_EXCERPT]}")
             if found:
-                strict = {(line, code) for line, _level, code, _message in self._diagnose(ctx, "true")}
-                found = [d for d in found if (d[0], d[2]) in strict]
+                tight = {(line, code) for line, _level, code, _message in self._diagnose(ctx, _TIGHT)}
+                found = [d for d in found if (d[0], d[2]) in tight]
             return [
                 AnalysisIssue(
                     tool="tsc",

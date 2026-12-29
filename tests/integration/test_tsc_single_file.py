@@ -63,6 +63,11 @@ _CORRECT = {
         "g.ts", "declare global { interface Window { a: string } }\nexport const b = () => window.a + window.b;\n"),
     "여러 파일이 나눠 쓴 전역 타입": ("u.ts", "interface User { id: string }\nconst f = (u: User) => u.name;\n"),
     "var 로 쓴 브라우저 전역": ("v.ts", "var name = 5;\nvar top = 'x';\nconsole.log(name, top);\n"),
+    "브라우저 타입과 같은 이름의 타입": (
+        "n.ts", "interface Node { value: number; next: Node | null }\nconst n: Node = { value: 1, next: null };\n"
+        "console.log(n.value);\n"),
+    "모듈 표시가 없는 최상위 await": ("m.ts", "const r = await Promise.resolve(1);\nconsole.log(r);\n"),
+    "넓힌 창으로 제약한 타입 매개변수": ("t.ts", "export const f = <T extends Window>(w: T) => w.myApp;\n"),
     "창에 더한 이벤트": (
         "e.ts", "window.addEventListener('cart:add', (e: CustomEvent<string>) => console.log(e.detail));\nexport {};\n"),
 }
@@ -84,6 +89,8 @@ _WRONG = {
     "타입 매개변수의 없는 속성": ("g.ts", "export function f<T>(x: T) { return x.foo; }\nexport const n: number = 'x';\n", [1, 2]),
     "같은 이름 두 번": ("d.ts", "const a = 1;\nconst a = 2;\nexport { a };\n", [1, 2]),
     "스크립트의 같은 이름 두 번": ("e.ts", "const abc = 1;\nconst abc = 2;\n", [1, 2]),
+    "다른 타입으로 다시 선언": (
+        "r.ts", "var a = 1;\nvar a = 'x';\nexport const n: number = 'y';\n", [2, 3]),
     "객체의 없는 속성": ("o.ts", "export const o = { a: 1 }.zz;\n", [1]),
     "인자 수": ("c.ts", "const f = (a: number) => a;\nexport const c = f(1, 2);\n", [2]),
     "문법": ("s.ts", "import { a } from './a';\nexport const s = (a;\n", [2]),
