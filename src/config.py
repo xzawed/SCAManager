@@ -98,11 +98,12 @@ class Settings(BaseSettings):
     # Default high: code review is intelligence-sensitive; sending none would quietly drop Haiku 5.5 and Opus 5.5 to
     #   medium. A repo's own choice (repo_configs.review_effort) comes first (A안, 11-22).
     claude_call_effort: Literal["low", "medium", "high"] = "high"
-    # AI 리뷰 응답 출력 토큰 상한 (환경변수 CLAUDE_REVIEW_MAX_TOKENS) — 한국어 리뷰 JSON(~2660 토큰) 여유값.
-    # 🔴 저한도 모델(claude-3-haiku/opus = 4096)을 claude_review_model 로 쓰면 8192 가 Anthropic 400
-    #    거부 → api_error 이므로 그 경우 이 값을 모델 출력 한도 이하로 낮춰야 한다.
-    # Output-token cap for AI review (env CLAUDE_REVIEW_MAX_TOKENS); lower it for low-output-limit models.
-    claude_review_max_tokens: int = Field(default=8192, ge=1)
+    # AI 리뷰 응답 출력 토큰 상한 (환경변수 CLAUDE_REVIEW_MAX_TOKENS). 8192 에서는 긴 리뷰가 잘려 기본 점수가 들어갔다.
+    #    운영 실측 Sonnet 5.6 은 초당 130~160 토큰이라 12000 이 약 76초(가장 느리면 92초) — 호출 제한 90초가 천장이다.
+    # 🔴 출력 한도가 이보다 낮은 모델을 claude_review_model 로 쓰면 Anthropic 400 거부 → api_error 이므로 함께 낮춘다.
+    # Output-token cap for AI review (env CLAUDE_REVIEW_MAX_TOKENS): 8192 cut long reviews, and at the measured
+    # 130-160 tokens/s 12000 about fills the 90s call limit. Lower it for models with a smaller output limit.
+    claude_review_max_tokens: int = Field(default=12000, ge=1)
     # 운영 opt-out — Anthropic prompt caching (5분 ephemeral) 비활성화 (default-on)
     # Operational opt-out — disables Anthropic prompt caching (default-on, 5-min ephemeral)
     disable_prompt_cache: bool = False

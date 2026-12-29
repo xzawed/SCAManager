@@ -37,7 +37,7 @@
 |`CLAUDE_REVIEW_MODEL`|auto:sonnet|판 id · `auto:<계열>`=검증된 최신(모르는 계열=기동 실패)|
 |`CLAUDE_INSIGHT_MODEL`|auto:haiku|같은 꼴|
 |`CLAUDE_CALL_EFFORT`|high|리뷰만 · low·medium·high · 받는 판만 · `CLAUDE_EFFORT` 는 Claude Code 몫|
-|`CLAUDE_REVIEW_MAX_TOKENS`|8192|초과=400→api_error|
+|`CLAUDE_REVIEW_MAX_TOKENS`|12000|초과=400→api_error|
 |`DISABLE_PROMPT_CACHE`|false|
 |`OPENAI_API_KEY`||빈 값=검증자 비활성|
 |`VERIFIER_BASE_URL`||OpenAI 호환|

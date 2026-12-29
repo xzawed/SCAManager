@@ -52,17 +52,16 @@ def test_db_force_ipv4_default_false(monkeypatch):
     assert s.db_force_ipv4 is False
 
 
-def test_claude_review_max_tokens_default_8192(monkeypatch):
-    # 🔴 감사 단일출처: AI 리뷰 max_tokens 기본값은 8192 여야 한다 (#931 — 1500 절단 parse_error
-    # 만성 실패 근본 수정). 이 기본값이 낮아지면 한국어 JSON 응답 절단으로 회귀하므로 가드.
-    # Audit single-source: AI review max_tokens default must be 8192 (#931 root fix for chronic
-    # 1500-truncation parse_error). Lowering it regresses Korean JSON truncation — guard it.
+def test_claude_review_max_tokens_default_12000(monkeypatch):
+    # 🔴 AI 리뷰 max_tokens 기본값은 12000 이다 — 8192 에서는 긴 리뷰가 잘려 기본 점수가 들어갔다(사용자 12-29).
+    # 낮추면 절단으로 돌아가고, 더 올리면 호출 제한 90초를 넘는다.
+    # The AI review cap defaults to 12000: 8192 cut long reviews, and much more would exceed the 90s call limit.
     s = _reload_settings(monkeypatch)
-    assert s.claude_review_max_tokens == 8192
+    assert s.claude_review_max_tokens == 12000
 
 
 def test_claude_review_max_tokens_env_override(monkeypatch):
-    # env 로 재정의 가능 + ge=1 제약 (config.py Field(default=8192, ge=1))
+    # env 로 재정의 가능 + ge=1 제약 (config.py Field(ge=1))
     s = _reload_settings(monkeypatch, {"CLAUDE_REVIEW_MAX_TOKENS": "4096"})
     assert s.claude_review_max_tokens == 4096
 

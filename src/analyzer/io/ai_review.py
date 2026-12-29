@@ -209,7 +209,7 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
     )
     # 출력 토큰 상한 — settings 경유 configurable.
     # 구값 1500 은 한국어 리뷰 JSON(~2660 토큰)을 잘라 stop_reason=max_tokens → parse_error 로
-    # 출시 이래 ~80% 실패 (운영 DB + 실제 API 재현, 2026-06-18). default 8192.
+    # 출시 이래 ~80% 실패 (운영 DB + 실제 API 재현, 2026-06-18). 기본값의 근거는 `Settings.claude_review_max_tokens`.
     # Output-token cap via settings — configurable for low-output-limit model overrides.
     max_output_tokens = settings.claude_review_max_tokens
     # Phase 4 PR-12 — language 별 system prompt (출력 언어 지시 포함).
