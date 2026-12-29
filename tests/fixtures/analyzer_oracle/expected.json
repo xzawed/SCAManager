@@ -296,6 +296,32 @@
     "semgrep"
    ]
   },
+  "javascript/standard_names.js": {
+   "issues": [
+    {
+     "category": "code_quality",
+     "line": 2,
+     "message": "'response' is assigned a value but never used.",
+     "severity": "warning",
+     "tool": "eslint"
+    },
+    {
+     "category": "code_quality",
+     "line": 4,
+     "message": "'respnse' is not defined.",
+     "severity": "warning",
+     "tool": "eslint"
+    }
+   ],
+   "score": {
+    "code_quality": 23,
+    "security": 20
+   },
+   "tools": [
+    "eslint",
+    "semgrep"
+   ]
+  },
   "python/app.py": {
    "issues": [
     {
@@ -737,6 +763,43 @@
    "tools": [
     "eslint",
     "semgrep",
+    "tsc"
+   ]
+  },
+  "typescript/imports.ts": {
+   "issues": [
+    {
+     "category": "code_quality",
+     "line": 2,
+     "message": "'unusedHelper' is defined but never used.",
+     "severity": "warning",
+     "tool": "eslint"
+    },
+    {
+     "category": "code_quality",
+     "line": 14,
+     "message": "Unexpected var, use let or const instead.",
+     "severity": "warning",
+     "tool": "eslint"
+    },
+    {
+     "category": "security",
+     "line": 15,
+     "message": "This application allows user-controlled URLs to be passed directly to HTTP client libraries.\nThis can result in Server-Side Request Forgery (SSRF).\nSSRF refers to an attack where the attacker can abuse functionality on\nthe server to force it to make requests to other internal systems within your\ninfrastructure that are not directly exposed to the internet.\nThis allows the attacker to access internal resources they do not have direct access to.\n\nSome risks of SSRF are:\n\n- Access and manipulation of internal databases, APIs, or administrative panels\n- Ability to scan internal network architecture and services\n- Can be used to pivot attacks into the internal network\n- Circumvent network segregation and firewall rules\n\nTo avoid this, try using hardcoded HTTP request calls or a whitelisting object to\ncheck whether the user input is trying to access allowed resources or not.\n\nHere is an example:\n```\nvar whitelist = [\n  \"https://example.com\",\n  \"https://example.com/sample\"\n]\n\napp.get('/ssrf/node-ssrf/axios/safe/3', function (req, res) {\n  if(whitelist.includes(req.query.url)){\n      axios.get(url, {})\n          .then(function (response) {\n              console.log(response);\n          })\n          .catch(function (response) {\n              console.log(response);\n          })\n  }\n});\n```\nFor more information on SSRF see OWASP:\nhttps://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html\n",
+     "severity": "error",
+     "tool": "semgrep"
+    }
+   ],
+   "score": {
+    "code_quality": 23,
+    "security": 13
+   },
+   "tools": [
+    "eslint",
+    "semgrep",
+    "tsc"
+   ],
+   "unread": [
     "tsc"
    ]
   },

@@ -11,9 +11,9 @@ import re
 import shutil
 import subprocess  # nosec B404
 
-from src.analyzer.io.tools._common import tool_env
+from src.analyzer.io.tools._common import ERR_EXCERPT, tool_env
 from src.analyzer.pure.registry import (
-    AnalyzeContext, AnalysisIssue, Category, Severity, register,
+    AnalyzeContext, AnalysisIssue, Category, FileNotReadable, Severity, register,
 )
 from src.constants import STATIC_ANALYSIS_TIMEOUT
 
@@ -21,14 +21,30 @@ logger = logging.getLogger(__name__)
 
 # tsc 출력 형식: /path/file.ts(LINE,COL): error|warning TSxxxx: message
 # tsc output format: /path/file.ts(LINE,COL): error|warning TSxxxx: message
-# 실패 사유 발췌 길이 — eslint.py 와 동일 값(로그·예외 메시지 폭주 방지).
-# Failure-reason excerpt length; mirrors eslint.py.
-_ERR_EXCERPT = 200
-
 _TSC_DIAG_RE = re.compile(
-    r'^[^\n(]+\((\d+),\d+\):\s+(error|warning)\s+TS\d+:[ \t]+(\S[^\n]*)$',
+    r'^[^\n(]+\((\d+),\d+\):\s+(error|warning)\s+TS(\d+):[ \t]+(\S[^\n]*)$',
     re.MULTILINE,
 )
+
+# 이 파일 밖에 있을 수 있는 이름의 진단(6.0.3 실측) — 파일 하나만 떼어 보므로 다른 파일 · 패키지 · 타입 선언을 못 찾는다.
+# 하나라도 있으면 뒤따르는 진단(암묵적 any 등)도 믿을 수 없다. 문법 오류가 있으면 tsc 는 그것만 내므로 여기 섞이지 않는다.
+# 이름의 오타도 같은 글이라 함께 든다.
+# Diagnostics for names that may live outside this file (measured on 6.0.3). One of them makes the rest, such as
+# implicit any, untrustworthy too. With a syntax error tsc prints only those, so they never mix. Typos read the same.
+_ELSEWHERE_CODES = frozenset({
+    "2307", "2792", "2875", "2882", "2664", "7016",  # 모듈 / modules
+    "2304", "2552", "2503", "2686", "2867", "2868",  # 이름 · 이름공간 / names and namespaces
+    "2580", "2581", "2582", "2583", "2584", "2591", "2592", "2593", "2550",  # 타입 선언 · 라이브러리 / type packages, lib
+    "7026", "2874", "2879",  # JSX 의 타입과 React / JSX types and React
+    "7017",  # globalThis 의 확장 / augmented globalThis
+})
+# 전역 타입에 다른 파일이 더한 속성(`window.app` 등) / properties other files add to global types
+_AUGMENTED_GLOBAL = re.compile(r" does not exist on type '(?:ImportMeta|Window|typeof globalThis)\b")
+
+
+def _is_elsewhere(code: str, message: str) -> bool:
+    """이 파일만 보아서는 맞는지 알 수 없는 진단인가 / whether the file alone cannot settle this diagnostic."""
+    return code in _ELSEWHERE_CODES or bool(_AUGMENTED_GLOBAL.search(message))
 
 
 class _TscAnalyzer:
@@ -56,6 +72,9 @@ class _TscAnalyzer:
     def run(self, ctx: AnalyzeContext) -> list[AnalysisIssue]:
         """tsc 진단 출력을 파싱해 AnalysisIssue 목록 반환.
         Parse tsc diagnostic output and return AnalysisIssue list.
+
+        다른 파일 · 패키지의 이름을 찾지 못한 파일은 `FileNotReadable` 로 알린다 — 감점하지 않는다.
+        A file that needs names from other files or packages raises `FileNotReadable` instead of losing points.
         """
         # .tsx 파일은 React JSX 컴파일 플래그 추가
         # Add React JSX compile flag for .tsx files
@@ -64,7 +83,7 @@ class _TscAnalyzer:
             r = subprocess.run(  # nosec B603 B607
                 [
                     "tsc", "--noEmit", "--strict", "--skipLibCheck",
-                    "--lib", "dom,es2020", "--target", "es2020",
+                    "--lib", "dom,esnext", "--target", "es2020",
                     "--module", "esnext",
                     "--allowJs",
                 ] + jsx_flag + [ctx.tmp_path],
@@ -76,7 +95,9 @@ class _TscAnalyzer:
             for m in _TSC_DIAG_RE.finditer(output):
                 line_no = int(m.group(1))
                 level = m.group(2)
-                message = m.group(3).strip()
+                message = m.group(4).strip()
+                if _is_elsewhere(m.group(3), message):
+                    raise FileNotReadable(f"TS{m.group(3)}: {message[:ERR_EXCERPT]}")
                 severity = Severity.ERROR if level == "error" else Severity.WARNING
                 issues.append(AnalysisIssue(
                     tool="tsc",
@@ -100,7 +121,7 @@ class _TscAnalyzer:
             if r.returncode != 0 and not issues:
                 raise RuntimeError(
                     f"tsc produced no parsable diagnostics for {ctx.tmp_path} "
-                    f"(exit={r.returncode}): {output.strip()[:_ERR_EXCERPT]}"
+                    f"(exit={r.returncode}): {output.strip()[:ERR_EXCERPT]}"
                 )
             return issues
         except subprocess.TimeoutExpired:

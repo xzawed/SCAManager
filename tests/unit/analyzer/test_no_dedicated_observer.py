@@ -357,3 +357,43 @@ def test_the_stored_result_says_whether_any_file_got_a_dedicated_check(monkeypat
     assert stored["static_dedicated_observer_ran"] is ran
     assert score_is_unreliable(stored) is unreliable
     assert unreliable_score_warning_lines(stored, "ko", flavor="codes") == ["static_no_dedicated_observer"]
+
+
+# ── 전담 도구 하나만 못 읽었다 (회고 2026-12-29 P1-1) ──────────────────────
+
+
+@pytest.mark.parametrize(("raises", "unread", "codes"), [
+    (True, ["tsc"], ["type_check_skipped"]), (False, [], []),
+], ids=["tsc 가 못 읽음", "대조 — 읽음"])
+def test_an_unread_type_check_is_stored_and_told_but_the_score_stays_reliable(monkeypatch, raises, unread, codes):
+    """🔴 eslint 가 읽어서 «범용만 봤다» 는 아니지만, 타입 검사를 못 한 것은 저장하고 알린다 — 막지 않는다."""
+    from src.analyzer.io import static
+    from src.analyzer.io.ai_review import AiReviewResult
+    from src.analyzer.pure.registry import FileNotReadable
+    from src.notifier.score_warnings import reliability_payload, unreliable_score_warning_lines
+    from src.scorer.calculator import calculate_score
+    from src.scorer.reliability import score_is_unreliable
+    from src.worker.pipeline import build_analysis_result_dict
+
+    monkeypatch.setattr(static, "_binary_is_absent", lambda _tool: False)  # 읽지 못했다 = 바이너리는 있다
+    monkeypatch.setattr(static, "REGISTRY", [
+        _Tool("generic", "typescript", is_generic=True), _Tool("eslint", "typescript"),
+        _Tool("tsc", "typescript", raises=FileNotReadable("imports") if raises else None)])
+    results = [static.analyze_file(name, "export {};\n") for name in ("a.ts", "b.ts")]
+    ai = AiReviewResult(commit_score=13, ai_score=18, test_score=7, summary="s", suggestions=[], status="success")
+    stored = build_analysis_result_dict(ai, calculate_score(results, ai), results, "pr")
+
+    assert stored["static_unread_tools"] == unread
+    assert not any(r.incomplete for r in results)
+    assert score_is_unreliable(stored) is False
+    assert unreliable_score_warning_lines(stored, "ko", flavor="codes") == codes
+    assert reliability_payload(stored) == {"score_unreliable": False, "reliability_reasons": []}
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_the_type_check_notice_reads_in_every_language(language):
+    """안내 한 줄 — 도구 이름이 보이고 번역 키가 그대로 새지 않는다. 다른 도구가 못 읽은 것에는 나오지 않는다."""
+    from src.notifier.score_warnings import unreliable_score_warning_lines
+    line, *rest = [x for x in unreliable_score_warning_lines({"static_unread_tools": ["tsc"]}, language) if x]
+    assert not rest and "TypeScript" in line and "tsc" in line and "static_" not in line
+    assert unreliable_score_warning_lines({"static_unread_tools": ["golangci-lint"]}, language) == []

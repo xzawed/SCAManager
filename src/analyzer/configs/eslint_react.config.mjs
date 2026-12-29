@@ -11,18 +11,18 @@
 // 🔴 No eslint-plugin-react: `ecmaFeatures.jsx` alone is enough to *parse* JSX (verified). Add it as a
 //    devDependency if react/* rules are ever needed — this config's imports resolve only from the
 //    repo node_modules (a global install is not visible from the config's location).
+import tsPlugin from "@typescript-eslint/eslint-plugin";
 import tsParser from "@typescript-eslint/parser";
+import known from "globals";
 
+// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
+// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
 const globals = {
-  console: "readonly",
-  process: "readonly",
-  window: "readonly",
-  document: "readonly",
-  require: "readonly",
-  module: "readonly",
-  exports: "readonly",
-  __dirname: "readonly",
-  __filename: "readonly",
+  ...known.browser,
+  ...known.node,
+  ...known.jest,
+  ...known.mocha,
+  ...known.vitest,
   React: "readonly",
 };
 
@@ -37,6 +37,22 @@ const rules = {
   "prefer-const": "warn",
   "no-undef": "warn",
   "no-redeclare": "error",
+};
+
+// TypeScript 에서 코어 룰 셋은 정상 코드를 감점한다 — 타입 이름(no-undef) · 오버로드(no-redeclare) · 생성자 속성과
+// 함수 타입의 매개변수(no-unused-vars). 플러그인은 룰 하나만 등록한다 — 타입 정보가 필요한 룰을 분석 대상의 주석이
+// 켜면 eslint 가 죽는다.
+// Three core rules misjudge correct TypeScript. Only one plugin rule is registered: an inline comment in the analyzed
+// file could otherwise switch on a type-aware rule and crash eslint.
+const tsRules = {
+  ...rules,
+  "no-undef": "off",
+  "no-redeclare": "off",
+  "no-unused-vars": "off",
+  "@typescript-eslint/no-unused-vars": "warn",
+};
+const tsPlugins = {
+  "@typescript-eslint": { rules: { "no-unused-vars": tsPlugin.rules["no-unused-vars"] } },
 };
 
 export default [
@@ -59,6 +75,7 @@ export default [
       parserOptions: { ecmaFeatures: { jsx: true } },
       globals,
     },
-    rules,
+    plugins: tsPlugins,
+    rules: tsRules,
   },
 ];
