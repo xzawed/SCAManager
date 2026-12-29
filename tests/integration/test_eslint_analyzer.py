@@ -219,7 +219,9 @@ _CORRECT = {
     "js 안의 JSX": (".js", "export const App = () => <b>hi</b>;\n"),
     "jsx 의 표준 이름": (".jsx", "export const App = () => <b>{new URLSearchParams('a=1').get('a')}</b>;\n"),
     "ts 의 타입 이름과 전역": (".ts", "export const load = (init: RequestInit): Promise<Response> => fetch('/a', init);\n"),
-    "ts 의 노드 이름공간": (".ts", "export const wait = (t: NodeJS.Timeout) => clearTimeout(t);\n"),
+    "다른 곳에서 선언한 타입": (".ts", "export const f = (e: BufferEncoding, x: Express.Multer.File, m: google.maps.Map) =>\n"
+                       "  [e, x, m] satisfies Shape;\nexport class A implements Iface {}\nexport type T = typeof Cfg | typeof Lib.value;\n"),
+    "있는지 묻는 이름": (".ts", "export const onDeno = typeof Deno !== 'undefined';\n"),
     "ts 오버로드": (".ts", "export function f(a: string): string;\nexport function f(a: number): number;\n"
                   "export function f(a: unknown): unknown {\n  return a;\n}\n"),
     "ts 생성자 속성 · enum · 함수 타입": (".ts", "export class A {\n  constructor(private readonly db: string) {}\n}\n"
@@ -230,8 +232,8 @@ _CORRECT = {
 _WRONG = {
     "js 오타": (".js", "export const f = (total) => totl + 1;\n", ("no-undef", 1)),
     "js 안 쓴 이름": (".js", "import a from './a';\nexport {};\n", ("no-unused-vars", 1)),
-    "ts 오타": (".ts", "import { a } from './a';\nexport const f = (total: number) => a(totl);\n", ("no-undef", 2)),
-    "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("no-undef", 1)),
+    "ts 오타": (".ts", "import { a } from './a';\nexport const f = (total: number) => a(totl);\n", ("scamanager/no-undef", 2)),
+    "tsx 오타": (".tsx", "export const App = (p: { id: string }) => <b>{q.id}</b>;\n", ("scamanager/no-undef", 1)),
     "ts 안 쓴 import": (".ts", "import { a } from './a';\nexport {};\n", ("@typescript-eslint/no-unused-vars", 1)),
     "tsx 안 쓴 변수": (".tsx", "export const App = () => {\n  const x = 1;\n  return <b />;\n};\n",
                    ("@typescript-eslint/no-unused-vars", 2)),

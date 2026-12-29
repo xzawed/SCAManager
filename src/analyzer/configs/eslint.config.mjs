@@ -16,12 +16,13 @@
 // 🔴 Never omit the `files` glob: flat config only matches `**/*.js|mjs|cjs` by default, so without it
 //    a `.ts` file yields a bogus "File ignored..." warning that counts as a real issue and wrongly
 //    deducts points — worse than silence.
-import tsPlugin from "@typescript-eslint/eslint-plugin";
 import tsParser from "@typescript-eslint/parser";
 import known from "globals";
 
-// 두 설정 파일이 규칙·전역을 공유하지 않고 각자 보유한다 — 사용처 2곳이라 추상화 미도입 (정책 16).
-// The two config files each carry their own rules/globals — only 2 call sites, so no shared module (policy 16).
+import { tsPlugins, tsRules } from "./eslint_typescript.mjs";
+
+// 두 설정 파일은 기본 규칙 · 전역을 각자 보유하고 TypeScript 규칙만 `eslint_typescript.mjs` 에서 함께 쓴다.
+// Each config carries its own base rules/globals; only the TypeScript rules are shared.
 // 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
 // Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
 const globals = {
@@ -48,26 +49,6 @@ const rules = {
   "no-redeclare": ["error", { builtinGlobals: false }],
 };
 
-// TypeScript 에서 코어 룰 둘은 정상 코드를 감점한다 — 오버로드(no-redeclare) · 생성자 속성과 함수 타입의
-// 매개변수(no-unused-vars). `no-undef` 는 켜 둔다 — tsc 가 못 읽는 파일의 이름 오타를 잡는 유일한 검사다.
-// 플러그인은 룰 하나만 등록한다 — 타입 정보가 필요한 룰을 분석 대상의 주석이 켜면 eslint 가 죽는다.
-// Two core rules misjudge correct TypeScript. `no-undef` stays on: it is the only check that catches a misspelled
-// name in a file tsc cannot read. Only one plugin rule is registered: an inline comment in the analyzed file could
-// otherwise switch on a type-aware rule and crash eslint.
-const tsRules = {
-  ...rules,
-  "no-redeclare": "off",
-  "no-unused-vars": "off",
-  "@typescript-eslint/no-unused-vars": "warn",
-};
-// 타입 이름은 파서의 라이브러리 목록에서, 타입 선언 패키지의 이름공간은 여기서 안다.
-// Type names come from the parser's lib list; namespaces of the common type packages are listed here.
-const tsLib = ["dom", "esnext"];
-const tsGlobals = { ...globals, NodeJS: "readonly", JSX: "readonly" };
-const tsPlugins = {
-  "@typescript-eslint": { rules: { "no-unused-vars": tsPlugin.rules["no-unused-vars"] } },
-};
-
 export default [
   {
     files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
@@ -91,10 +72,9 @@ export default [
       parser: tsParser,
       ecmaVersion: "latest",
       sourceType: "module",
-      parserOptions: { lib: tsLib },
-      globals: tsGlobals,
+      globals,
     },
     plugins: tsPlugins,
-    rules: tsRules,
+    rules: { ...rules, ...tsRules },
   },
 ];
