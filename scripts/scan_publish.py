@@ -1058,10 +1058,13 @@ _COMMENT = re.compile(r"(?<![^\s;&|()])#")
 def _is_explicit_get(words: list[str], rest: str | None) -> bool:
     """`gh api` 인자가 모두 아는 꼴이고 메서드를 GET 으로만 밝혔는가 — 그러면 필드는 조회 문자열이 되어 글로 남지 않는다.
     파일을 읽는 필드(`키=@파일`) · `--input` · GraphQL(메서드와 상관없이 고칠 수 있다)은 아니다. 원문 글자(`rest`)에 따옴표 밖
-    주석이나 괄호가 있으면 그 뒤의 낱말이 gh 의 인자가 아니므로 GET 으로 보지 않는다.
-    Are all `gh api` arguments understood and is GET the only method named? Then fields only form a query string. An
-    unquoted comment or parenthesis means later words never reach gh."""
-    masked = _mask_quoted(rest) if rest is not None else "#"
+    주석이나 괄호가 있으면 그 뒤의 낱말은 gh 의 인자가 아니고, 치환(`$(` · 백틱 · `${`)이 있으면 그 안의 따옴표 때문에 낱말을
+    잘못 나눌 수 있다 — 둘 다 GET 으로 보지 않는다.
+    Are all `gh api` arguments understood and is GET the only method named? Then fields only form a query string. After an
+    unquoted comment or parenthesis words never reach gh, and quotes nested in a substitution defeat the splitting."""
+    if rest is None or any(mark in rest for mark in ("$(", "`", "${")):
+        return False
+    masked = _mask_quoted(rest)
     if _COMMENT.search(masked) or "(" in masked or ")" in masked:
         return False
     methods, skip_next = [], False
@@ -1457,7 +1460,7 @@ _NUMERIC_LOOP = re.compile(
 _SEQ = re.compile(r"\$\(seq ([0-9]+) ([0-9]+)\)")
 # 이름을 적지 않고도 변수를 다시 묶을 수 있는 명령 / commands that may rebind a variable without naming it visibly
 _MAY_REBIND = re.compile(r"(?<![\w.-])(?:eval|source|read|readarray|mapfile|getopts|wait)(?![\w.-])|(?<![\w.-])printf[ \t]+-"
-                         r"|(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t]))[ \t]*\.[ \t]")
+                         r"|(?<![^\s;&|({])\.[ \t]")
 
 
 _LOOP_WORD = re.compile(r"(?:^|(?<=[;\n]))[ \t\n]*(?P<do>do)(?!\w)|(?<![\w.-])done(?![\w.-])")
@@ -1508,19 +1511,27 @@ def _without_output_files(rest: str) -> str:
     for op in _OUTPUT_REDIRECT_TARGET.finditer(masked):
         target = op.start("target")
         word = _word_at(rest, target)
-        if op.start() >= at and word is not None and "$(" not in word and "`" not in word:
+        # 낱말에 붙은 숫자는 fd 가 아니다(`$n2>f` 의 2 는 변수 이름) / digits glued to a word are not a descriptor
+        glued = masked[op.start()].isdigit() and not masked[max(op.start() - 1, 0):op.start()].isspace()
+        if op.start() >= at and not glued and word is not None and "$(" not in word and "`" not in word:
             kept.append(rest[at:op.start()])
             at = target + len(word)
     return "".join(kept) + rest[at:]
 
 
 def _api_call_takes_expansions(rest: str, start: int, numbers: dict[str, list[tuple[int, int]]]) -> bool:
-    """`gh api` 호출에서 펼친 값이 인자가 될 수 있는가 — 숫자뿐인 반복 변수와 출력 파일 이름은 뺀다.
-    May an expansion become an argument of this `gh api` call, numeric loop variables and output files aside?"""
+    """`gh api` 호출에서 펼친 값이 인자가 될 수 있는가 — 출력 파일 이름은 빼고, 숫자뿐인 반복 변수는 읽기 호출에서만 뺀다
+    (반복해서 지우고 고치는 호출은 전처럼 막는다).
+    May an expansion become an argument of this `gh api` call? Output files never do; numeric loop variables are let
+    through only for a read."""
     rest = _without_output_files(rest)
+    fixed = rest
     for name, bodies in numbers.items():
         if _in_spans(start, bodies):
-            rest = re.sub(rf"\$(?:{name}(?!\w)|\{{{name}\}})", "0", rest)
+            fixed = re.sub(rf"\$(?:{name}(?!\w)|\{{{name}\}})", "0", fixed)
+    words = _split(fixed)
+    if words is not None and _is_read_only_gh(words, fixed):
+        rest = fixed
     words = _split(rest)
     return words is None or _expands_into_arguments(rest, words)
 

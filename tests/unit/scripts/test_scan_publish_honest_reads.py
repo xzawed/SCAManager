@@ -27,7 +27,6 @@ def work(tmp_path):
     pytest.param(f"for n in 1 2; do echo \"== $n\"; gh pr view $n --json title; {_COMMENTS}; done; git log -n 3", id="other-uses"),
     pytest.param(f"for n in 1 2; do {_COMMENTS}; done; for n in 3 4; do {_COMMENTS}; done", id="two-loops"),
     pytest.param(f"for n in 1 2; do {_COMMENTS} --jq '.[]|\"\\(.id)\\n\"'; done", id="newline-escape-in-jq"),
-    pytest.param(f"for n in 1 2; do {_COMMENTS} -f body='clean text'; done", id="measured-write"),
     pytest.param(f"for n in 1 2; do for m in 3 4; do true; done; {_COMMENTS}; done", id="after-an-inner-loop"),
     pytest.param(f"for n in 1 2; do ({_COMMENTS}) | head -3; done", id="a-subshell-inside-the-loop"),
 ])
@@ -55,6 +54,15 @@ def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatc
     pytest.param(f"echo for n in 1 2; {_COMMENTS}", id="the-loop-is-only-text"),
     pytest.param("for n in 1 2; do gh api repos/o/r/issues/${n:-$X}/comments; done", id="another-expansion-of-it"),
     pytest.param(f"for n in 1 2; do {_COMMENTS} $X; done", id="another-variable-in-the-call"),
+    pytest.param(f"for n in 1 2; do if . ./env.sh; then {_COMMENTS}; fi; done", id="dot-after-if"),
+    pytest.param(f"for n in 1 2; do ! . ./env.sh; {_COMMENTS}; done", id="dot-after-a-negation"),
+    pytest.param(f"for n in 1 2; do builtin . ./env.sh; {_COMMENTS}; done", id="dot-after-builtin"),
+    pytest.param("for n in 1 2; do gh api repos/o/r/issues/$n2>out.txt; done", id="a-longer-name-against-a-redirection"),
+    # 푸는 것은 읽기뿐이다 — 반복해서 지우고 고치는 호출은 전처럼 막는다 / only reads are let through
+    pytest.param("for n in 1 2; do gh api -X DELETE repos/o/r/issues/comments/$n; done", id="delete"),
+    pytest.param("for n in 1 2; do gh api -X PATCH repos/o/r/issues/$n -f state=closed; done", id="patch"),
+    pytest.param("for n in 1 2; do gh api -X PUT repos/o/r/pulls/$n/merge; done", id="put"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS} -f body='clean text'; done", id="a-literal-comment"),
     # 반복문 밖의 `$n` 은 마지막 값이 아닐 수 있다 — 서브셸 · 파이프 · 백그라운드의 반복 변수는 밖에 남지 않는다
     pytest.param(f"(for n in 1 2; do true; done); {_COMMENTS}", id="after-a-subshell-loop"),
     pytest.param(f"for n in 1 2; do true; done | cat; {_COMMENTS}", id="after-a-piped-loop"),
@@ -111,6 +119,8 @@ def test_an_output_file_name_is_not_an_argument(command, work, monkeypatch, caps
 
 @pytest.mark.parametrize("command", [
     pytest.param(f'{_READ} > out.json "$X"', id="an-argument-after-the-target"),
+    pytest.param(f'{_READ} -f body="$X" > "$D/c.json"', id="an-unread-body-that-saves-its-output"),
+    pytest.param(f'{_READ} -F body=@dirty.md > "$D/c.json"', id="a-body-file-before-the-target"),
     pytest.param(f'{_READ} ">" "$X"', id="a-quoted-angle-bracket"),
     pytest.param(f'{_READ} \\> "$X"', id="an-escaped-angle-bracket"),
     pytest.param(f'{_READ} > "$(cat name.txt)"', id="a-substitution-in-the-target"),
@@ -126,6 +136,11 @@ def test_quoted_text_is_kept_when_output_files_are_dropped():
     kept = """repos/o/r/pulls --jq '.[] | select(.a > 1 and .b)' "$X\""""
     assert scan._without_output_files(kept) == kept
     assert scan._without_output_files(kept + ' > "$D/x.json" 2>&1').split() == kept.split()
+
+
+def test_a_secret_written_beside_an_output_file_is_still_counted(work, monkeypatch, capsys):
+    result = _hook(monkeypatch, capsys, f"{_READ} -f body='{_PLANTED['github-token']}' > \"$D/c.json\"", work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
 
 
 # --- 3. GET 을 밝힌 조회 / an explicit GET --------------------------------------------------------------------------
@@ -162,6 +177,9 @@ def test_an_explicit_get_with_fields_passes(command, work, monkeypatch, capsys):
     pytest.param('gh api repos/o/r/issues/1/comments \\\n -f body="$X" \\\n # -X GET', id="a-comment-after-continuations"),
     pytest.param('diff <(gh api repos/o/r/issues/1/comments -f body="$X") -X GET', id="after-a-process-substitution"),
     pytest.param('(gh api repos/o/r/issues/1/comments -f body="$X") -X GET', id="after-a-subshell"),
+    pytest.param('gh api repos/o/r/issues/1/comments -f body="$(cat dirty.md; echo "use -X GET here")"',
+                 id="text-inside-a-nested-quote"),
+    pytest.param('gh api repos/o/r/issues/1/comments -f body="`echo "use --method GET here"`"', id="text-inside-backticks"),
     pytest.param("gh api -X GET search/code -F q=@dirty.md", id="a-file-field"),
     pytest.param("gh api -X GET search/code --input dirty.md", id="an-input-file"),
     pytest.param('gh api -X GET graphql -f query="$X"', id="graphql"),
@@ -183,9 +201,10 @@ def test_a_flag_outside_the_list_makes_the_method_unknown(flag, work, monkeypatc
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
-def test_a_secret_beside_a_comment_naming_get_is_still_counted(work, monkeypatch, capsys):
-    """🔴 주석은 gh 에 닿지 않는다 — 읽기로 보면 글자로 적힌 토큰까지 세지 않고 지나간다."""
-    command = f"gh api repos/o/r/issues/1/comments -f body='{_PLANTED['github-token']}' # -X GET"
+@pytest.mark.parametrize("shape", ["-f body='{}' # -X GET", '-f body="$(echo "{} -X GET here")"'])
+def test_a_secret_beside_text_naming_get_is_still_counted(shape, work, monkeypatch, capsys):
+    """🔴 주석과 본문 글은 메서드가 아니다 — 읽기로 보면 글자로 적힌 토큰까지 세지 않고 지나간다."""
+    command = "gh api repos/o/r/issues/1/comments " + shape.replace("{}", _PLANTED["github-token"])
     result = _hook(monkeypatch, capsys, command, work)
     assert _denied(result) and "github-token 1" in _reason(result), result
 
