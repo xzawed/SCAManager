@@ -29,12 +29,13 @@ export const globals = {
 };
 
 // TypeScript 에서 바꿔 끼운 룰은 이름이 달라 원래 이름으로 끈 `eslint-disable` 주석을 eslint 가 잇지 못한다 — 룰이 직접 본다.
-// 이름 없이 모두 끈 주석도 본다: 이름마다 한 번만 알리는 룰이 꺼진 자리에서 그 한 번을 쓰지 않게 한다.
+// 바꿔 끼운 이름으로 적은 주석과 이름 없이 모두 끈 주석도 본다: 이름마다 한 번만 알리는 룰이 꺼진 자리에서 그 한 번을 쓰지 않게 한다.
 // Replaced rules have another id, so eslint cannot match `eslint-disable <core name>`; the rule checks it itself.
-// Blanket directives count too, so a rule that reports once per name does not spend that report on a disabled line.
-function disabledAt(sourceCode, rule) {
+// Directives naming the replacement and blanket ones count too, so a rule that reports once per name does not spend
+// that report on a disabled line.
+function disabledAt({ id, sourceCode }, rule) {
   const unquoted = (name) => name.trim().replace(/^(['"]?)(.*)\1$/su, "$2");
-  const covers = ({ value }) => !value.trim() || value.split(",").some((name) => unquoted(name) === rule);
+  const covers = ({ value }) => !value.trim() || value.split(",").some((name) => [rule, id].includes(unquoted(name)));
   const directives = sourceCode.getDisableDirectives().directives.filter(covers);
   return ({ line, column }) => {
     let off = false; // 앞선 disable · enable 가운데 마지막 것이 정한다 / the last block directive before the spot decides
@@ -91,7 +92,7 @@ const noUndefinedValue = {
       TSModuleDeclaration: (node) => modules.push(node),
       "Program:exit"(node) {
         const seen = new Set(); // 이름마다 한 번만 / once per name
-        const disabled = disabledAt(context.sourceCode, "no-undef");
+        const disabled = disabledAt(context, "no-undef");
         const declares = namesByPlace(context.sourceCode, modules, context.filename.endsWith(".d.ts"));
         const declaredElsewhere = ({ name, parent }) => {
           // 쓰는 쪽에서는 `global` 안이라도 바깥 모듈의 이름이 보인다 / a use inside `global` still sees the outer module
@@ -134,7 +135,7 @@ const pluginUnused = tsPlugin.rules["no-unused-vars"];
 const noUnusedVars = {
   ...pluginUnused,
   create(context) {
-    const disabled = disabledAt(context.sourceCode, "no-unused-vars");
+    const disabled = disabledAt(context, "no-unused-vars");
     const report = (found) =>
       found.messageId === "usedOnlyAsType" || disabled((found.loc ?? found.node.loc).start) || context.report(found);
     return pluginUnused.create(Object.create(context, { report: { value: report } }));

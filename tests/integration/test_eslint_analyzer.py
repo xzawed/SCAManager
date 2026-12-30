@@ -268,9 +268,9 @@ _CORRECT = {
         ".ts", "import { a } from './a'; // eslint-disable-line no-unused-vars\nexport {};\n"),
     "tsx 에서 코어 이름으로 끈 no-unused-vars": (
         ".tsx", "/* eslint-disable no-unused-vars */\nexport const App = (p: number) => <b />;\n"),
-    "모듈 선언 안에서 넓힌 전역": (".ts", "declare module 'x' {\n  global {\n    var inner: string;\n  }\n}\nexport const a = inner;\n"),
+    "모듈 선언 안에서 넓힌 전역": (".ts", "declare module 'x' {\n  global {\n    var inner: string;\n  }\n}\nfetch(inner);\n"),
     "넓힌 전역에서 쓴 모듈의 이름": (".ts", "declare module 'x' {\n  const k: unique symbol;\n}\n"
-                       "declare module 'x' {\n  global {\n    interface Window { [k]: string }\n  }\n}\nexport {};\n"),
+                       "declare module 'x' {\n  global {\n    interface Window { [k]: string }\n  }\n}\n"),
     "따옴표가 다른 같은 모듈": (".d.ts", "declare module 'x' {\n  const k: unique symbol;\n}\n"
                        "declare module \"x\" {\n  interface I { [k]: string }\n}\n"),
     "tsx": (".tsx", "export const App = (p: { ref: HTMLDivElement }) => <b>{p.ref.id}</b>;\n"),
@@ -299,6 +299,9 @@ _WRONG = {
                ("scamanager/no-undef", 4)),
     "모두 다시 켠 뒤": (".ts", "/* eslint-disable no-undef */\nexport const v = A1;\n/* eslint-enable */\nexport const w = A2;\n",
                   ("scamanager/no-undef", 4)),
+    "모두 끄고 바꿔 끼운 이름으로 다시 켠 뒤": (
+        ".ts", "/* eslint-disable */\nconst a = 1;\n/* eslint-enable @typescript-eslint/no-unused-vars */\nconst b = 2;\nexport {};\n",
+        ("@typescript-eslint/no-unused-vars", 4)),
     "다른 룰을 끈 줄": (".ts", "// eslint-disable-next-line no-undef-init\nexport const v = BUILD_ID;\n", ("scamanager/no-undef", 2)),
     "끄기 앞의 줄": (".ts", "export const v = BUILD_ID;\n/* eslint-disable no-undef */\n", ("scamanager/no-undef", 1)),
     "모듈 안에만 있는 이름": (".ts", "declare module 'x' {\n  var inner: string;\n}\nexport const a = inner;\n",
