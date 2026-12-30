@@ -3,12 +3,14 @@
 진짜 파이프라인을 파일 SQLite 위에서 돌린다 — 저장소 행 · 분석 행 · 소실 흔적을 DB 에서 읽어 판정한다.
 Only a repository with an owner is analyzed, and only with that owner's token.
 """
-# pylint: disable=redefined-outer-name
+# pylint: disable=redefined-outer-name,protected-access
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from github import BadCredentialsException, GithubException
 from sqlalchemy import create_engine
@@ -35,6 +37,7 @@ def world(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     make = sessionmaker(bind=engine)
     monkeypatch.setattr(pipeline, "SessionLocal", make)
+    monkeypatch.setattr(pipeline, "_login_notice_at", {})
     score = ScoreResult(total=78, grade="B", code_quality_score=22, security_score=18, breakdown={
         "code_quality": 22, "security": 18, "commit_message": 13, "ai_review": 18, "test_coverage": 7})
     ai = AiReviewResult(commit_score=13, ai_score=18, test_score=7, summary="s", suggestions=[])
@@ -117,3 +120,70 @@ async def test_another_github_failure_is_still_a_lost_analysis(world):
     world.files.side_effect = GithubException(502, {"message": "Bad gateway"}, {})
     await pipeline.run_analysis_pipeline("push", _PUSH)
     assert (_rows(world), world.told) == ((1, 0, 1), [])
+
+
+def _event(sha: str) -> dict:
+    return {**_PUSH, "after": sha, "head_commit": {"id": sha, "message": "m"}}
+
+
+async def _push(*shas: str) -> None:
+    for sha in shas:
+        await pipeline.run_analysis_pipeline("push", _event(sha * 40))
+
+
+async def test_the_same_repo_is_told_once_a_day_not_once_per_event(world, caplog):
+    """로그인이 풀린 저장소에 이벤트가 이어져도 알림은 하루 한 번이다 — 건너뛴 이벤트는 로그에 남는다.
+    One notice a day however many events arrive; every skipped event is still logged."""
+    _add_repo(world, owner=True)
+    await _push("a", "b", "c")
+    assert len(world.told) == 1
+    assert caplog.text.count("owner must log in") == 3
+    pipeline._login_notice_at[_REPO] -= pipeline._LOGIN_NOTICE_INTERVAL_SECONDS
+    await _push("d", "e")
+    assert len(world.told) == 2
+
+
+async def test_another_repo_still_gets_its_own_notice(world):
+    """한 저장소의 알림이 다른 저장소의 알림을 막지 않고, 하루 지난 표식은 함께 치워진다."""
+    _add_repo(world, owner=True)
+    now = pipeline.time.monotonic()
+    pipeline._login_notice_at.update({"owner/other": now, "owner/old": now - pipeline._LOGIN_NOTICE_INTERVAL_SECONDS})
+    await _push("a")
+    assert len(world.told) == 1
+    assert set(pipeline._login_notice_at) == {"owner/other", _REPO}
+
+
+async def test_a_login_that_breaks_again_is_told_at_once(world):
+    """다시 로그인해 분석이 된 뒤 또 풀리면 하루를 기다리지 않고 알린다. / A working login resets the interval."""
+    _add_repo(world, owner=True, token="ghp_owner")
+    refused = BadCredentialsException(401, {"message": "Bad credentials"}, {})
+    world.files.side_effect = refused
+    await _push("a")
+    world.files.side_effect = None
+    await _push("b")
+    world.files.side_effect = refused
+    await _push("c")
+    assert len(world.told) == 2
+
+
+async def test_a_notice_that_was_not_sent_is_tried_again(world, monkeypatch):
+    """전송에 실패한 알림은 보낸 것으로 세지 않는다. / A failed send does not start the interval."""
+    _add_repo(world, owner=True)
+    send = AsyncMock(side_effect=[httpx.ConnectError("down"), None])
+    monkeypatch.setattr(pipeline, "telegram_post_message", send)
+    await _push("a", "b", "c")
+    assert send.await_count == 2
+
+
+async def test_events_that_arrive_together_send_one_notice(world, monkeypatch):
+    """전송을 기다리는 사이 온 이벤트도 다시 보내지 않는다. / Events arriving while the send is pending stay silent."""
+    _add_repo(world, owner=True)
+    sent = []
+
+    async def slow(*_args, **_kwargs):
+        sent.append(1)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(pipeline, "telegram_post_message", slow)
+    await asyncio.gather(*(pipeline._tell_owner_to_log_in(_REPO) for _ in range(3)))
+    assert len(sent) == 1

@@ -677,10 +677,23 @@ def _ensure_repo(
     return repo, token
 
 
+# 저장소마다 «다시 로그인» 을 마지막으로 알린 때(monotonic) — 이벤트마다 되풀이하지 않는다. 메모리에만 두므로 재시작하면
+# 한 번 더 간다. / When each repo was last told to log in; in memory only, so a restart may repeat it once.
+_login_notice_at: dict[str, float] = {}
+_LOGIN_NOTICE_INTERVAL_SECONDS = 24 * 60 * 60
+
+
 async def _tell_owner_to_log_in(repo_name: str) -> None:
-    """분석하지 못한 까닭을 그 저장소의 Telegram 채팅으로 알린다 — 실패해도 예외를 내지 않는다.
-    Tell the repo's Telegram chat why nothing was analyzed; never raises.
+    """분석하지 못한 까닭을 그 저장소의 Telegram 채팅으로 하루 한 번 알린다 — 실패해도 예외를 내지 않는다.
+    Tell the repo's Telegram chat, once a day, why nothing was analyzed; never raises.
     """
+    now = time.monotonic()
+    for name in [n for n, at in _login_notice_at.items() if now - at >= _LOGIN_NOTICE_INTERVAL_SECONDS]:
+        del _login_notice_at[name]
+    if repo_name in _login_notice_at:
+        return
+    # 보내기 전에 적는다 — 전송을 기다리는 사이 온 이벤트가 또 보내지 않게. / Marked first, so events meanwhile stay silent.
+    _login_notice_at[repo_name] = now
     try:
         with SessionLocal() as db:
             config = get_repo_config(db, repo_name)
@@ -689,6 +702,7 @@ async def _tell_owner_to_log_in(repo_name: str) -> None:
         text = get_text("notifier.gate.owner_login_needed", language, repo=escape(repo_name))
         await telegram_post_message(settings.telegram_bot_token, chat_id, {"text": text, "parse_mode": "HTML"})
     except (*HTTPX_SEND_ERRORS, SQLAlchemyError, KeyError, ValueError) as exc:
+        _login_notice_at.pop(repo_name, None)  # 못 보냈으면 다음 이벤트가 다시 알린다 / let the next event retry
         logger.warning("owner login notice failed: %s", type(exc).__name__)
 
 
@@ -1233,6 +1247,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                         raise
                     # 토큰은 있어도 GitHub 이 받지 않는다(앱 연결 해제 등). / GitHub no longer accepts the token.
                     raise _OwnerLoginNeeded from exc
+                _login_notice_at.pop(repo_name, None)  # 로그인이 살아 있다 — 다시 풀리면 바로 알린다 / the login works again
                 ctx["file_count"] = len(files)
 
             if not files:

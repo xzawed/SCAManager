@@ -59,7 +59,7 @@ def claim_decision(
     The UNIQUE(analysis_id) constraint lets only one caller win under concurrent/multi-process
     replays; the replay guard calls this before side effects (GitHub review, auto-merge), so losers
     skip them. Unlike upsert there is no update branch — decisions cannot flip.
-    (#780 save_new / #787 _ensure_repo 와 동일 race-safe 패턴 / same race-safe pattern.)
+    (#780 `analysis_repo.save_new` 와 동일 race-safe 패턴 / same race-safe pattern.)
 
     ⚠️ **흡수 범위 주의**: `except IntegrityError` 는 UNIQUE 위반 외 FK(analyses.id ondelete)·
     NOT NULL 위반도 함께 False 로 흡수한다. 따라서 호출자(handle_gate_callback)는 호출 전에
