@@ -156,6 +156,17 @@ def test_a_limit_we_cannot_recognise_still_gets_guidance_not_a_500(github, messa
     assert stored() == []
 
 
+@pytest.mark.parametrize("answer, reason", [
+    (httpx.Response(401, json={}), "HTTPStatusError 401"),
+    (httpx.Response(422, json={}), "HTTPStatusError 422"),
+    (httpx.ConnectError(f"refused {_TOKEN}"), "ConnectError"),
+])
+def test_a_failed_webhook_logs_the_status(github, answer, reason, caplog):
+    github(answer)
+    _register()
+    assert f"add_repo: 웹훅 생성 실패 ({_NAME}): {reason}" in [r.getMessage() for r in caplog.records]
+
+
 def test_a_created_webhook_still_registers_the_repository(github):
     """대조 — 웹훅이 만들어지면 그대로 등록된다. / Control: the normal path still registers."""
     stored = github(httpx.Response(201, json={"id": 77}))
@@ -175,6 +186,30 @@ _LOOKUP_FAILURES = {
 }
 
 
+# 로그에 남는 까닭 — 상태 코드가 있어야 만료된 로그인 · 거절 · 장애를 가른다. 예외 문구는 토큰이 섞일 수 있어 싣지 않는다.
+# What the log says: the status code tells an expired login from a refusal or an outage; the message may hold the token.
+_LOGGED = {
+    "만료된 토큰": "HTTPStatusError 401",
+    "속도 제한 403": "HTTPStatusError 403",
+    "서버 오류": "HTTPStatusError 500",
+    "시간 초과": "ReadTimeout",
+    "연결 실패": "ConnectError",
+    "JSON 이 아닌 답": "JSONDecodeError",
+    "목록이 아닌 답": "ValueError",
+}
+
+
+@pytest.mark.parametrize("case", _LOOKUP_FAILURES)
+def test_a_failed_repository_list_logs_the_status_and_not_the_token(github, case, caplog, monkeypatch):
+    """등록 화면의 목록을 못 받았을 때도 같은 까닭을 남긴다. / The page's repository list logs the same reason."""
+    monkeypatch.setattr(add_repo, "_user_repos_cache", {})
+    github(_LOOKUP_FAILURES[case], call=("GET", "/user/repos"))
+    resp = _client.get("/api/github/repos")
+    assert (resp.status_code, resp.json()) == (502, {"detail": "github_unavailable"})
+    assert f"GitHub repo list fetch failed for user 1: {_LOGGED[case]}" in [r.getMessage() for r in caplog.records]
+    assert _TOKEN not in caplog.text
+
+
 @pytest.mark.parametrize("case", _LOOKUP_FAILURES)
 def test_a_claim_that_cannot_check_rights_returns_to_the_page_and_changes_no_owner(github, case, caplog):
     """소유자 없는 저장소를 넘겨받을 때도 같다 — 권한을 확인하지 못하면 안내로 돌려보내고 소유자는 그대로다.
@@ -186,7 +221,7 @@ def test_a_claim_that_cannot_check_rights_returns_to_the_page_and_changes_no_own
     resp = _register(_UNOWNED)
     assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=github_unavailable")
     assert _TOKEN not in resp.text
-    assert "리포 목록 조회 실패" in caplog.text, "로그가 비어 있으면 아래 단언이 공허하다"
+    assert f"add_repo: GitHub 리포 목록 조회 실패 ({_UNOWNED}): {_LOGGED[case]}" in [r.getMessage() for r in caplog.records]
     assert _TOKEN not in caplog.text
     with add_repo.WorkerSessionLocal() as db:
         assert db.query(Repository).filter_by(full_name=_UNOWNED).one().user_id is None

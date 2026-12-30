@@ -10,18 +10,74 @@
 //                  does not know types declared elsewhere; the rule below looks only at names used as values and is
 //                  the only check for a misspelled name, since tsc findings about names are not counted
 import tsPlugin from "@typescript-eslint/eslint-plugin";
+import known from "globals";
+
+// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다. 시험 도구와 서비스
+// 워커의 이름도 모든 파일에 알린다 — 그런 파일을 경로나 본문으로 가려 좁히면 못 알아본 정상 파일이 감점된다.
+// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points. Test-runner and
+// service-worker names go to every file: telling such files apart by path or text penalises the correct ones it misses.
+export const globals = {
+  ...known.browser,
+  ...known.serviceworker,
+  ...known.node,
+  ...known.jest,
+  ...known.mocha,
+  ...known.vitest,
+  ...known.jasmine,
+  ...known.jquery,
+  React: "readonly",
+};
+
+// 모듈 선언(`namespace A.B` · `declare global` · `declare module "x"`)의 자리 — 바깥 선언의 이름부터 잇는다. 자리가 같으면 한 namespace 다.
+// Where a module declaration lives, outer declarations first; blocks with the same place are one namespace.
+const nameParts = (id) => (id.type === "TSQualifiedName" ? [...nameParts(id.left), id.right.name] : [id.name ?? id.raw]);
+const placeOf = (modules) => modules.flatMap((m) => (m.kind === "global" ? ["declare global"] : nameParts(m.id)));
+const key = (place) => JSON.stringify(place);
+function enclosing(node) {
+  const found = [];
+  for (let at = node; at; at = at.parent) if (at.type === "TSModuleDeclaration") found.unshift(at);
+  return found;
+}
+
+// 같은 파일의 다른 블록이 알려 준 값의 이름을 자리마다 모은다. 선언만 있는 블록은 모두, 그 밖에는 `export` 한 것만 보인다.
+// Value names other blocks of this file make visible, by place: everything in an ambient block, else only exports.
+function namesByPlace(sourceCode, modules, declarationFile) {
+  const names = new Map();
+  const add = (place, name) => names.set(key(place), (names.get(key(place)) ?? new Set()).add(name));
+  for (const module of modules.filter((m) => m.body)) {
+    const outer = enclosing(module);
+    const place = placeOf(outer);
+    const ambient = declarationFile || outer.some((m) => m.declare);
+    // `namespace A.B` 는 A 안에 B 를 내보낸다 / `namespace A.B` exports B from A
+    const inner = module.kind === "global" ? [] : nameParts(module.id).slice(1);
+    inner.forEach((name, i) => add(place.slice(0, i - inner.length), name));
+    for (const { name, defs, isValueVariable } of sourceCode.getScope(module.body).variables) {
+      const exported = defs.some((d) => (d.parent ?? d.node).parent.type === "ExportNamedDeclaration");
+      if (isValueVariable && (ambient || exported)) add(place, name);
+    }
+  }
+  return (place, name) => names.get(key(place))?.has(name);
+}
 
 const noUndefinedValue = {
   meta: { type: "problem", schema: [], messages: { undef: "'{{name}}' is not defined." } },
   create(context) {
+    const modules = [];
     return {
+      TSModuleDeclaration: (node) => modules.push(node),
       "Program:exit"(node) {
         const seen = new Set(); // 이름마다 한 번만 / once per name
+        const declares = namesByPlace(context.sourceCode, modules, context.filename.endsWith(".d.ts"));
+        const declaredElsewhere = ({ name, parent }) => {
+          const place = placeOf(enclosing(parent));
+          return declares(["declare global"], name) || place.some((_, i) => declares(place.slice(0, i + 1), name));
+        };
         for (const { identifier, isValueReference } of context.sourceCode.getScope(node).through) {
           const { parent } = identifier;
           const asksIfDefined = parent.type === "UnaryExpression" && parent.operator === "typeof";
           const inTypeQuery = parent.type === "TSTypeQuery" || parent.type === "TSQualifiedName";
-          if (isValueReference && !asksIfDefined && !inTypeQuery && !seen.has(identifier.name)) {
+          if (!isValueReference || asksIfDefined || inTypeQuery || seen.has(identifier.name)) continue;
+          if (!declaredElsewhere(identifier)) {
             seen.add(identifier.name);
             context.report({ node: identifier, messageId: "undef", data: { name: identifier.name } });
           }

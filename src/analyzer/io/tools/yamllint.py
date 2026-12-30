@@ -31,7 +31,7 @@ _PARSABLE = re.compile(
 #   2 = argparse 오류, **또는 --strict + warning 만**(이때 결과는 정상 출력된다)
 #   -1(255) = 설정 파일 오류
 # 그래서 종료코드만으로 실패를 판정하면 --strict 를 켜는 순간 정상 결과를 버리게 된다.
-# 판정은 tsc 어댑터와 같게 한다(`tsc.py:99-103`) — **먼저 파싱하고**, 결과가 하나도
+# 판정은 tsc 어댑터와 같게 한다(`tsc.py::returncode != 0 and not found`) — **먼저 파싱하고**, 결과가 하나도
 # 없는데 종료코드가 0이 아니면 그때 실패다. usage 오류(빈 출력 + 비정상 종료)를 잡으면서
 # --strict 경로에서도 결과를 버리지 않는다.
 # Exit codes are not a clean failure signal here (--strict makes warnings exit 2 *with*
