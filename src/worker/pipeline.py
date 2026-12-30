@@ -22,8 +22,8 @@ from src.shared.time_utils import now_naive_utc
 from src.github_client.diff import CommitNotFoundError, get_pr_files, get_push_files, ChangedFile
 from src.analyzer.io.static import analyze_file, StaticAnalysisResult, tool_batches
 from src.analyzer.io.static_provenance import ensure_probed, invoked_tools, static_provenance
-from src.analyzer.io.ai_review import review_code
-from src.scorer.calculator import calculate_score
+from src.analyzer.io.ai_review import AiReviewResult, review_code
+from src.scorer.calculator import ScoreResult, calculate_score, changed_lines_score
 from src.scorer.reliability import score_is_unreliable
 from src.models.repository import Repository
 from src.models.analysis import Analysis
@@ -281,6 +281,25 @@ def _extract_pr_head_ref(event: str, data: dict) -> str | None:
         return None
     pr = data.get("pull_request") or {}
     return (pr.get("head") or {}).get("ref")
+
+
+def _log_changed_lines_score(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    repo_log: str, pr_number: int | None, analysis_results: list[StaticAnalysisResult],
+    files: list[ChangedFile], ai_review: AiReviewResult | None, score: ScoreResult,
+) -> None:
+    """코드 품질을 바뀐 줄만 셌다면 몇 점인지 로그에만 남긴다 — 저장 · 게이트의 점수는 그대로다. 실패해도 분석은 간다.
+    Log what the score would be with code quality counted on changed lines only; the real score is untouched and a
+    failure here never reaches the analysis.
+    """
+    try:
+        other, counted = changed_lines_score(analysis_results, files, ai_review)
+        logger.info(
+            "changed_lines_score repo=%s pr=%s quality=%d->%d total=%d->%d issues=%d->%d", repo_log, pr_number,
+            score.code_quality_score, other.code_quality_score, score.total, other.total,
+            sum(len(r.issues) for r in analysis_results), counted,
+        )
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        logger.warning("changed_lines_score 를 재지 못했다: %s", type(exc).__name__)
 
 
 async def _run_static_analysis(
@@ -1330,6 +1349,7 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
             with stage_timer("score_and_save", repo=repo_log) as ctx:
                 score_result = calculate_score(analysis_results, ai_review=ai_review)
                 ctx["score"] = score_result.total
+                _log_changed_lines_score(repo_log, pr_number, analysis_results, files, ai_review, score_result)
                 # 정적 분석 제한 시간 밖 · 저장 직전 — 행에 실을 판을 읽어 둔다(회고 원장 L03 P2-104)
                 # Outside the static deadline, right before the save: read the versions the row records.
                 await _probe_static_provenance(analysis_results)
