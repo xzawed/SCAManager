@@ -714,8 +714,10 @@ def _emit_access_line(method, path):
             f"/auth/callback?code=***&iss={_OAUTH_ISSUER}&state=***",
         ),
         ("POST", "/webhooks/railway/FAKERAILWAYTOKEN0042", ["FAKERAILWAYTOKEN0042"], "/webhooks/railway/***"),
+        # 경로 끝의 낱말과 `HTTP/1.1` 에 걸친 패턴은 이 줄을 깨뜨린다 / a pattern spanning into `HTTP/1.1` loses the line
+        ("GET", "/x?token_type=bearer", [], "/x?token_type=bearer"),
     ],
-    ids=["hook-token", "oauth-callback", "railway-webhook-path"],
+    ids=["hook-token", "oauth-callback", "railway-webhook-path", "ends-with-bearer"],
 )
 def test_masked_access_line_is_still_printed_with_its_fields(logging_isolation, capsys, case):
     """🔴 운영 축 그대로 — 값을 가린 접근 로그 줄도 **한 줄로 그대로 찍힌다**(주소 · 요청 줄 · 상태 문구).
@@ -834,14 +836,11 @@ def test_appended_patterns_never_reveal_what_the_older_chain_hid():
 @pytest.mark.parametrize("line, masked", [
     ("Illegal header value b'Bearer FAKE GITHUB\\\\n'", "Illegal header value ***"),
     ('Illegal header value b"it\'s FAKE"', "Illegal header value ***"),
-    ("Authorization: Bearer FAKEGITHUB next", "Authorization: Bearer *** next"),
-    ("{'authorization': 'bearer FAKEGITHUB'}", "{'authorization': 'bearer ***'}"),
-    ("the bearer of this", "the bearer of this"),
     ("Illegal header name", "Illegal header name"),
 ])
-def test_an_authorization_value_is_masked(line, masked):
-    """httpx 는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값과 `Bearer` 값을 가린다.
-    httpx puts a malformed header value into its message; that value and any `Bearer` value are masked."""
+def test_a_broken_header_value_is_masked(line, masked):
+    """httpx 는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값을 가린다.
+    httpx puts a malformed header value into its message; that value is masked."""
     assert _redact(line) == masked
 
 
