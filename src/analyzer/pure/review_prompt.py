@@ -274,7 +274,8 @@ _LOW_VALUE_PATH = re.compile(
 _TEST_PATH = re.compile(
     r"(?:^|/)(?:(?i:tests?|__tests__|e2e|cypress)|[^/]*[A-Za-z0-9.]Tests?)/"
     r"|(?:[._-](?i:test|spec)|[a-z0-9](?:Tests?|Spec))\.(?!(?:ya?ml|json|proto)$)[^/.]+$")
-# 시험에 남기는 몫 — 시험 점수도 이 diff 로 매긴다. / Room kept for tests: the test score is read from the same diff.
+# 시험에 남기는 몫(시험이 많으면 두 배까지) — 시험 점수도 이 diff 로 매긴다.
+# Room kept for tests, up to twice this when there are many: the test score is read from the same diff.
 _TEST_ROOM = MAX_DIFF_CHARS // 5
 # 한 파일의 최소 몫 — 이보다 잘게 나누느니 앞의 파일만 싣는다. / Rather drop files than cut pieces smaller than this.
 _MIN_PIECE = 400
@@ -322,7 +323,12 @@ def _fit_diff(patches: list[tuple[str, str]]) -> str:
             is_test = _TEST_PATH.search(fname) or is_test_file(fname, detect_language(fname, patch))
             group = tests if is_test else product
         group[index] = len(sections[index]) + 1  # 이어 붙일 줄바꿈까지 / with the newline that joins it
-    given = _share(product, MAX_DIFF_CHARS - min(sum(tests.values()), _TEST_ROOM))
+    # 이름을 잘못 읽어 시험으로 센 제품 파일도 앞부분은 보이게, 시험마다 최소 몫을 준다 — 제품 파일의 최소 몫은 건드리지 않는다.
+    # A product file mistaken for a test still shows its start: every test gets a minimum piece, never at the
+    # expense of the product files' own minimum pieces.
+    pieces, product_pieces = (sum(min(size, _MIN_PIECE) for size in group.values()) for group in (tests, product))
+    test_room = max(_TEST_ROOM, min(pieces, 2 * _TEST_ROOM, MAX_DIFF_CHARS - product_pieces))
+    given = _share(product, MAX_DIFF_CHARS - min(sum(tests.values()), test_room))
     for group in (tests, low):
         given |= _share(group, MAX_DIFF_CHARS - sum(given.values()))
     return "\n".join(

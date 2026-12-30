@@ -85,6 +85,33 @@ def test_a_product_file_named_after_tests_is_not_dropped(name):
     assert _seen(text, "N") == 1_200 // 50
 
 
+@pytest.mark.parametrize("name", ["src/components/SpeedTest.tsx", "static/css/speed-test.css", "templates/ab_test.html",
+                                  "src/ABTest/assign.py", "src/e2e/encrypt.ts", "src/services/test_notification.py"])
+@pytest.mark.parametrize("before", [8, 14])
+def test_a_file_mistaken_for_a_test_still_shows_its_start(name, before):
+    """이름만으로는 다 가려낼 수 없다 — 시험으로 잘못 세어도, 앞에 시험이 여럿이어도 앞부분은 보인다.
+    Names cannot settle every case: a file mistaken for a test still shows its start behind many tests."""
+    patches = [(f"e2e/test_{i:02}.py", _patch("T", 3_000)) for i in range(before)]
+    text = _diff([*patches, (name, _patch("N", 1_200)), ("src/worker/pipeline.py", _patch("P", 60_000))])
+    assert _seen(text, "N") >= 5
+    assert _seen(text, "P") > MAX_DIFF_CHARS // 2 // 50, "제품 코드가 자리의 절반은 넘게 가진다"
+
+
+@pytest.mark.parametrize("count", [25, 30])
+def test_thirty_product_files_all_show_even_with_many_tests(count):
+    """시험이 많아도 제품 파일은 30개까지 하나도 빠지지 않는다. / Many tests never push out one of 30 product files."""
+    patches = [(f"e2e/test_{i:02}.py", _patch("T", 3_000)) for i in range(40)]
+    text = _diff([*patches, *((f"src/{i:02}.py", _patch("P", 3_000)) for i in range(count))])
+    assert text.count("--- src/") == count
+
+
+def test_many_tests_cannot_take_most_of_the_room():
+    """시험이 아주 많아도 제품 코드가 자리의 대부분을 지킨다. / However many tests, product code keeps most of the room."""
+    patches = [(f"tests/test_{i:03}.py", _patch("T", 3_000)) for i in range(200)]
+    text = _diff([*patches, ("src/z.py", _patch("P", 60_000))])
+    assert _seen(text, "P") * 50 > MAX_DIFF_CHARS * 0.58
+
+
 @pytest.mark.parametrize("name", ["tests/unit/test_a.py", "e2e/helpers/server.py", "src/__tests__/a.jsx", "pkg/a_test.go",
                                   "src/app.spec.ts", "src/app.test.tsx", "App.Tests/OrderTests.cs", "MyAppTests/a.swift",
                                   "spec/models/user_spec.rb", "src/test/java/AFixture.java", "tests/data/big.json"])
