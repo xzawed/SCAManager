@@ -208,7 +208,7 @@ SCAManager 자신의 메시지 생성 코드(`src/notifier/` · `src/cli/formatt
 | 채널 | 받는 내용 | 켜는 방법 |
 |---|---|---|
 | **PR 리뷰 코멘트** | PR 에 남기는 전체 리뷰 | 기본으로 켜짐 — 설정 페이지의 스위치 |
-| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청과 버튼 응답 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경 · 실패 경보와 하루 요약 · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
+| **Telegram** | 점수, 항목 점수, 주요 이슈, AI 요약과 제안. 그리고 `semi-auto` 승인 요청과 버튼 응답 · 자동 머지 진행(CI 대기 · 재시도로 머지됨 · 재시도 멈춤 · 실패) · 주간 리포트 · 점수 추세 · 멈춘 분석 · DB 쓰기 불가 · Claude 모델 변경 · 실패 경보와 하루 요약 · 저장소 소유자가 다시 로그인해야 한다는 알림(푸시나 PR 을 분석하지 못했을 때, 보통 하루 한 번까지) · `/connect` · `/stats` · `/settings` 응답 | 봇 토큰과 chat ID 가 있으면 켜짐 — 토큰을 빈 값으로 두면 꺼집니다 |
 | **Discord** · **Slack** | 점수 · 항목 점수 · 주요 이슈 · AI 요약을 embed · attachment 로(제안은 빠짐) | 설정 페이지의 웹훅 URL |
 | **Email** | HTML 리포트 | 서버의 `SMTP_HOST` 와 설정 페이지의 수신자 |
 | **Webhook** · **n8n** | JSON — 웹훅은 점수 · 등급 · 항목별 점수 · AI 요약 · 제안 · 이슈 수를, n8n 은 점수 · 등급 · 항목별 점수와 저장소의 모든 이슈 이벤트(GitHub 이 보낸 이슈 · 작성자 정보 그대로, 본문은 길이 상한 — 소유자 GitHub 토큰은 `N8N_RELAY_REPO_TOKEN` 과 `N8N_WEBHOOK_SECRET` 을 둘 다 둘 때만)를 받습니다(n8n 요청은 HMAC 서명 가능) | 설정 페이지의 URL |
@@ -408,11 +408,15 @@ AI 호출이 실제로 실패했다면 — API 오류이거나 응답을 파싱�
 | Terraform 파일이나 테스트가 아닌 Python 파일의 문법이 깨짐 | 문법을 고치세요 |
 | 서브모듈이 바뀜 | 변경을 직접 검토하고 머지하세요 |
 
-파일을 읽지 못한 경우의 행은 서버에 분석기가 있는 언어에만 해당합니다. Docker 이미지에는 Rust · PHP ·
-PowerShell · CSS · Dart · Protobuf · HTML 의 분석기가 없습니다. 이 언어의 파일은 검사하지 않았다고 알릴 뿐
-미완료로 만들지 않습니다. GitHub 이 diff 도 주지 않은 파일은 미완료입니다. diff 가 AI 리뷰에 너무 크면 그 까닭으로 여전히 게이트가 멈춥니다.
+파일의 글을 얻지 못했을 때 미완료가 되는지는 파일의 종류에 달렸습니다.
 
-큰 이미지 · CSV · JSON 파일 하나만으로는 미완료가 되지 않습니다.
+| 파일 | 미완료인가 |
+|---|---|
+| 그런 파일을 읽는 필수 분석기나 설치된 분석기가 있음 | 예 |
+| 언어는 알지만 그런 분석기가 없음(Docker 이미지에서는 Rust · PHP · PowerShell · CSS · Dart · Protobuf · HTML · `.hcl` 파일 등) | GitHub 이 diff 도 주지 않았을 때만. 아니면 검사하지 않았다고 알리기만 합니다 |
+| 언어를 알 수 없음(이미지 · CSV · JSON · `LICENSE`) | GitHub 이 답하지 않았거나, 이미 읽기를 멈춘 뒤거나, 확장자 없는 파일이 빈 채로 왔을 때만. 큰 이미지 · CSV · JSON 하나만으로는 미완료가 되지 않습니다 |
+
+AI 리뷰가 돌 때는 어떤 파일이든 diff 가 너무 크면 그 까닭으로 게이트가 멈춥니다.
 
 <details>
 <summary><b>언어 지원 범위</b></summary>
@@ -433,6 +437,8 @@ Docker 이미지가 분석하는 언어:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
 Go 는 파일 하나씩 떼어 분석합니다. 다른 패키지를 import 하거나 같은 패키지의 다른 파일에 있는 이름을 쓰거나 Go 1.27 보다 새로운 문법 · 표준 라이브러리를 쓰는 파일은 전담 분석기가 읽지 못해 Semgrep 규칙만 보고, 결과에 그렇게 표시됩니다. 파일 안의 문법 오류는 그대로 감점하고, 쓰지 않는 이름은 다른 파일이 쓸 수 있어 알리지 않습니다.
+
+TypeScript 도 파일 하나씩 떼어, `tsconfig.json` 과 패키지 없이 분석합니다. 문법 오류와 어느 프로젝트에서나 오류인 실수(중복 선언 등)는 감점하고, 타입 오류는 알리지 않습니다. `.d.ts` 파일에서는 문법 오류 말고는 거의 찾지 못합니다.
 
 Docker 이미지가 컴파일러가 맞는 파일만 분석하는 언어:
 `solidity`
@@ -739,7 +745,7 @@ SCAManager 가 아는 모든 것 — 설정, 분석, 점수, 대시보드 뒤의
 | `SESSION_SECRET must be at least 32 characters long` 으로 기동 실패 | `SESSION_SECRET` 이 비었거나 짧음 | `openssl rand -hex 32` 로 만드세요 |
 | `database_url` 이나 `telegram_bot_token` 이 `Field required` 로 나오며 기동 실패 | 필수 변수가 없음 | `DATABASE_URL` · `TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID` 를 설정하세요 |
 | `GITHUB_WEBHOOK_SECRET is still the example placeholder` 로 기동 실패 | `.env` 에 예전 템플릿의 예시값이 남아 있음 | 비우거나 `openssl rand -hex 32` 로 만드세요 |
-| 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음, 또는 저장소를 등록한 사람의 GitHub 로그인 정보가 없거나 더는 유효하지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. GitHub 이 `APP_BASE_URL` 의 주소에 닿을 수 있어야 합니다. 전달이 성공했다면 등록한 사람이 SCAManager 에 다시 로그인하세요. 다음 푸시부터 분석합니다. 소유자가 없는 저장소는 다시 등록해야 합니다 |
+| 푸시해도 분석이 생기지 않음 | GitHub 이 서버에 닿지 못하거나 웹훅 비밀값이 맞지 않음, 또는 저장소를 등록한 사람의 GitHub 로그인 정보가 없거나 더는 유효하지 않음 | 저장소 GitHub 설정의 웹훅 **Recent Deliveries** 를 보세요. GitHub 이 `APP_BASE_URL` 의 주소에 닿을 수 있어야 합니다. 전달이 성공했다면 등록한 사람이 SCAManager 에 다시 로그인하세요. 다음 푸시부터 분석합니다. Telegram 이 켜져 있으면 로그인이 필요할 때 저장소의 채팅으로 알립니다. 소유자가 없는 저장소는 다시 등록해야 합니다 |
 | PR 의 앞 커밋에 분석이 없음 | 그 커밋의 파일을 읽기 전에 새 커밋이 푸시됨. GitHub 은 최신 커밋의 파일만 주므로 앞 커밋은 건너뜀 | 대개 할 일이 없습니다. 최신 커밋은 따로 분석됩니다. 그 커밋을 봇이 푸시했다면 그것도 분석되지 않을 수 있으니 직접 커밋을 하나 더 푸시하세요 |
 | 로그인이 실패하거나 `http://` 주소로 돌아옴 | `APP_BASE_URL` 이 없거나 `https://` 가 아님 | `APP_BASE_URL` 을 공개 `https://` 주소로 두고 OAuth 앱의 콜백도 고치세요 |
 | 모든 점수가 B 에서 멈추고 «검증되지 않음» | AI 리뷰 없음 — 키가 없거나 기능이 꺼짐 | `ANTHROPIC_API_KEY` 를 설정하고, 설정 페이지의 AI 리뷰 스위치를 확인하세요 |

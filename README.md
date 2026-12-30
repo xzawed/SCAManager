@@ -212,7 +212,7 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; a daily summary of Claude model news; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; a notice that a repository's owner has to sign in again (sent when a push or pull request could not be analyzed, normally at most once a day); a daily summary of Claude model news; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (the issue and sender as GitHub sends them, body length-capped — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
@@ -414,12 +414,15 @@ covers that file. A run that could not analyze what it was given should not be a
 | A Terraform file, or a Python file other than a test, has broken syntax | Fix the syntax |
 | A submodule changed | Review and merge the change yourself |
 
-The rows about files that could not be read apply to languages with an analyzer in your deployment.
-The Docker image has none for Rust, PHP, PowerShell, CSS, Dart, Protobuf and HTML: a file in one of
-those is reported as not checked and does not make the analysis incomplete, unless GitHub gives no diff for
-it either. If its diff is too large for the AI review, that still holds the gate back.
+When SCAManager could not get a file's text, the kind of file decides:
 
-One large image, CSV or JSON file does not make the analysis incomplete by itself.
+| The file | Incomplete? |
+|---|---|
+| A required or installed analyzer reads files like it | Yes |
+| Its language is known but no such analyzer reads it (in the Docker image: Rust, PHP, PowerShell, CSS, Dart, Protobuf, HTML and `.hcl` files, among others) | Only if GitHub gives no diff for it either. Otherwise it is reported as not checked |
+| Its language cannot be told (an image, CSV, JSON, `LICENSE`) | Only if GitHub did not answer, SCAManager had already stopped reading, or a file without an extension came back empty. One large image, CSV or JSON file is not enough |
+
+When the AI review runs, a diff too large for it still holds the gate back, whatever the file.
 
 <details>
 <summary><b>Language coverage</b></summary>
@@ -440,6 +443,8 @@ Analyzed by the Docker image:
 `c · cpp · dockerfile · go · javascript · python · ruby · shell · sql · terraform · typescript · yaml`
 
 Go is analyzed one file at a time. The dedicated analyzer cannot read a file that imports another package or an external module, or that uses a name defined in another file of its package or syntax or standard library newer than Go 1.27; only the Semgrep rules cover it, and the result says so. Syntax errors in the file still cost points, and unused names are not reported because another file may use them.
+
+TypeScript is also analyzed one file at a time, without your `tsconfig.json` or your packages. Syntax errors and mistakes that are errors in any project, such as a duplicate declaration, cost points; type errors are not reported. In `.d.ts` files little beyond syntax errors is found.
 
 Analyzed by the Docker image only for files one of its compilers can build:
 `solidity`
@@ -753,7 +758,7 @@ the dashboard. Back it up the way you back up any PostgreSQL database (for examp
 | Startup fails with `SESSION_SECRET must be at least 32 characters long` | `SESSION_SECRET` is empty or short | Generate one with `openssl rand -hex 32` |
 | Startup fails listing `database_url` or `telegram_bot_token` as `Field required` | A required variable is missing | Set `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` |
 | Startup fails with `GITHUB_WEBHOOK_SECRET is still the example placeholder` | `.env` still carries the example value an older template shipped | Leave it empty, or generate one with `openssl rand -hex 32` |
-| A push produces no analysis | GitHub cannot reach the server, the webhook secret does not match, or the GitHub sign-in of the person who added the repository is missing or no longer valid | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL`. If deliveries succeed, that person signs in to SCAManager again and the next push is analyzed. A repository that has no owner has to be added again |
+| A push produces no analysis | GitHub cannot reach the server, the webhook secret does not match, or the GitHub sign-in of the person who added the repository is missing or no longer valid | Check the webhook's **Recent Deliveries** in the repository's GitHub settings; GitHub must be able to reach the address in `APP_BASE_URL`. If deliveries succeed, that person signs in to SCAManager again and the next push is analyzed; with Telegram on, the repository's chat says when this is needed. A repository that has no owner has to be added again |
 | An earlier commit of a pull request has no analysis | A newer commit was pushed before its files were read. GitHub only serves the files of the latest commit, so the earlier one is skipped | Usually nothing — the latest commit gets its own analysis. If a bot pushed that commit, it may not be analyzed either; push another commit yourself |
 | Sign-in fails or returns to an `http://` address | `APP_BASE_URL` is missing or not `https://` | Set `APP_BASE_URL` to the public `https://` address and update the OAuth app's callback |
 | Every score stops at a B and says unverified | No AI review — no key, or the feature is off | Set `ANTHROPIC_API_KEY`; check the AI review switch on the settings page |
