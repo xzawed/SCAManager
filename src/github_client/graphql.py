@@ -29,7 +29,7 @@ from src.constants import GITHUB_API
 from src.github_client.helpers import github_api_headers, repo_path
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -307,12 +307,9 @@ async def enable_pull_request_auto_merge(
                 ENABLE_PERMISSION_DENIED,
                 f"HTTP {exc.response.status_code}",
             )
-        return EnableAutoMergeResult(
-            ENABLE_API_ERROR,
-            f"HTTP {exc.response.status_code}: {exc}",
-        )
+        return EnableAutoMergeResult(ENABLE_API_ERROR, failure_reason(exc))
     except HTTPX_SEND_ERRORS as exc:
-        return EnableAutoMergeResult(ENABLE_API_ERROR, f"network: {exc}")
+        return EnableAutoMergeResult(ENABLE_API_ERROR, f"network: {failure_reason(exc)}")
 
     # GraphQL-level errors
     if response.get("errors"):

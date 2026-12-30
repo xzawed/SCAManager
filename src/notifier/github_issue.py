@@ -14,7 +14,7 @@ from src.notifier._common import escape_markdown
 from src.notifier.score_warnings import unreliable_score_warning_lines
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ async def create_low_score_issue(
     except HTTPX_SEND_ERRORS as exc:
         logger.warning(
             "create_low_score_issue 실패 (%s@%s): %s",
-            sanitize_for_log(repo_name), sanitize_for_log(commit_sha), exc,
+            sanitize_for_log(repo_name), sanitize_for_log(commit_sha), failure_reason(exc),
         )
         return None
 

@@ -64,7 +64,7 @@ from src.github_client.graphql import (  # noqa: F401  # pylint: disable=unused-
     enable_pull_request_auto_merge,
     get_pr_node_id,
 )
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 
 # Phase 3 PR-B1 — path 상수 (호출자가 lifecycle state 라벨링용)
@@ -163,7 +163,7 @@ async def enable_or_fallback_with_path(
                 github_token, repo_full_name, pr_number,
             )
         except HTTPX_SEND_ERRORS as exc:
-            logger.warning("get_pr_mergeable_state 실패 (pr=%d): %s", pr_number, exc)
+            logger.warning("get_pr_mergeable_state 실패 (pr=%d): %s", pr_number, failure_reason(exc))
         # 🔴 fail-closed (감사 보안 #2 — 2026-06-23): head_sha 미확보(전달 X + 조회 실패/빈값) 시
         # SHA 원자성 가드 없이 enable/merge_pr 을 하면 expected_head_oid=None / expected_sha=None 으로
         # 전달돼 force-push 차단 계약이 사라진다. 머지를 시도하지 않고 terminal 실패(NETWORK_ERROR)로
