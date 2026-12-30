@@ -42,6 +42,8 @@ def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatc
     pytest.param(f"for n in 1 $X; do {_COMMENTS}; done", id="items-from-a-variable"),
     pytest.param(f"for n in $(seq 5 1); do {_COMMENTS}; done", id="an-empty-sequence-binds-nothing"),
     pytest.param(f"for n in 1 2; do n='1 -F body=@dirty.md'; {_COMMENTS}; done", id="reassigned"),
+    pytest.param(f"for n in 1 2; do n=$X; {_COMMENTS}; done", id="reassigned-from-a-variable"),
+    pytest.param(f"for n in 1 2; do for n in $X; do {_COMMENTS}; done; done", id="an-inner-loop-over-a-variable"),
     pytest.param(f"for n in 1 2; do read -r n < list.txt; {_COMMENTS}; done", id="read-again"),
     pytest.param(f"for n in 1 2; do printf -v n %s \"$X\"; {_COMMENTS}; done", id="printf-into-it"),
     pytest.param(f"for n in 1 2; do eval \"$X\"; {_COMMENTS}; done", id="eval"),
