@@ -416,7 +416,8 @@ covers that file. A run that could not analyze what it was given should not be a
 
 The rows about files that could not be read apply to languages with an analyzer in your deployment.
 The Docker image has none for Rust, PHP, PowerShell, CSS, Dart, Protobuf and HTML: a file in one of
-those is reported as not checked and does not hold back auto-approve or auto-merge.
+those is reported as not checked and does not make the analysis incomplete. If its diff is too large for
+the AI review, that still holds the gate back.
 
 One large image, CSV or JSON file does not make the analysis incomplete by itself.
 

@@ -15,6 +15,7 @@ from github import GithubException
 
 from src.analyzer.io import static
 from src.github_client import diff
+from src.worker import pipeline
 
 _ABSENT = {"src/lib.rs": "rust", "web/index.php": "php", "ops/run.ps1": "powershell", "web/site.css": "css",
            "app/main.dart": "dart", "api/a.proto": "protobuf", "web/index.html": "html"}
@@ -77,6 +78,14 @@ def test_a_language_the_image_promises_to_analyze_still_blocks(unread, name):
     """조달하기로 한 도구가 지금 없더라도 막는다 — 부재는 배포 회귀다."""
     got = unread(name)
     assert (got.content, got.fetch_failed, got.uncovered_language) == ("", True, None)
+
+
+@_CAUSES
+@pytest.mark.parametrize("name, incomplete", [("web/site.css", False), ("src/a.py", True)])
+async def test_the_whole_run_is_incomplete_only_for_a_language_we_analyze(unread, name, incomplete):
+    """게이트가 보는 값까지 — 실행 전체의 «정적 분석 미완료» 다. AI 리뷰의 diff 절단은 따로 막는다."""
+    _results, got = await pipeline._run_static_with_timeout([unread(name)])  # pylint: disable=protected-access
+    assert got is incomplete
 
 
 # witness-corpus: 조달 목록에 없지만 자가 호스팅이 직접 깔 수 있는 도구 — 목록만 보면 «분석기 없음» 으로 잘못 센다
