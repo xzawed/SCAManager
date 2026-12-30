@@ -17,24 +17,11 @@
 //    a `.ts` file yields a bogus "File ignored..." warning that counts as a real issue and wrongly
 //    deducts points — worse than silence.
 import tsParser from "@typescript-eslint/parser";
-import known from "globals";
 
-import { plugins, tsRules } from "./eslint_rules.mjs";
+import { globals, plugins, tsRules } from "./eslint_rules.mjs";
 
-// 두 설정 파일은 기본 규칙 · 전역을 각자 보유하고 TypeScript 규칙과 우리 규칙만 `eslint_rules.mjs` 에서 함께 쓴다.
-// Each config carries its own base rules/globals; only the TypeScript rules and our own are shared.
-// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
-// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
-const globals = {
-  ...known.browser,
-  ...known.node,
-  ...known.jest,
-  ...known.mocha,
-  ...known.vitest,
-  ...known.jquery,
-  React: "readonly",
-};
-
+// 두 설정 파일은 기본 규칙을 각자 보유하고 아는 이름 · TypeScript 규칙 · 우리 규칙은 `eslint_rules.mjs` 에서 함께 쓴다.
+// Each config carries its own base rules; known names, the TypeScript rules and our own are shared.
 const rules = {
   "no-unused-vars": "warn",
   "scamanager/jsx-uses-factory": "warn",
@@ -79,5 +66,11 @@ export default [
     },
     plugins,
     rules: { ...rules, ...tsRules },
+  },
+  {
+    // 선언 파일의 `declare var` 는 이미 있는 전역을 적은 것이다 — let · const 로 바꾸면 `globalThis.X` 가 사라진다.
+    // `declare var` in a declaration file describes an existing global; let/const would remove `globalThis.X`.
+    files: ["**/*.d.ts"],
+    rules: { "no-var": "off" },
   },
 ];
