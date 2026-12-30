@@ -19,7 +19,9 @@ Token budget strategy:
 """
 from __future__ import annotations
 
-from src.analyzer.pure.language import detect_language
+import re
+
+from src.analyzer.pure.language import detect_language, is_test_file
 from src.analyzer.pure.review_guides import get_guide, get_tier
 from src.constants import (
     LANG_GUIDE_ALL_FULL_MAX,
@@ -260,6 +262,81 @@ def get_system_prompt(language: str = "en") -> str:
     return template.format(output_lang_directive=directive)
 
 
+# 글과 생성물 — 이 변경에서 맨 나중에 싣는다. `.txt` 는 넣지 않는다(requirements.txt · CMakeLists.txt).
+# Prose and generated files go last; `.txt` is left out because of requirements.txt and CMakeLists.txt.
+_LOW_VALUE_PATH = re.compile(
+    r"\.(?:md|mdx|rst|adoc|lock|snap|svg|map|po|pot)$|\.min\.(?:js|css)$"
+    r"|(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|go\.sum)$", re.IGNORECASE)
+# 시험 — 폴더 이름이 통째로 시험이거나 파일 이름이 시험 꼴일 때만. 억제 주석을 셀 때의 규칙(`suppressions.py`)은 이름에 낱말만
+# 들어도 시험으로 세어, 여기 쓰면 `scripts/e2e_budget.py` 같은 제품 파일이 시험에 밀려 빠진다.
+# Tests only by a whole folder name or a test-style file name. The wider rule in suppressions.py would push product
+# files such as scripts/e2e_budget.py out with the tests.
+_TEST_PATH = re.compile(
+    r"(?:^|/)(?:(?i:tests?|__tests__|e2e|cypress)|[^/]*[A-Za-z0-9.]Tests?)/"
+    r"|(?:[._-](?i:test|spec)|[a-z0-9](?:Tests?|Spec))\.(?!(?:ya?ml|json|proto)$)[^/.]+$")
+# 시험에 남기는 몫(시험이 많으면 두 배까지) — 시험 점수도 이 diff 로 매긴다.
+# Room kept for tests, up to twice this when there are many: the test score is read from the same diff.
+_TEST_ROOM = MAX_DIFF_CHARS // 5
+# 한 파일의 최소 몫 — 이보다 잘게 나누느니 앞의 파일만 싣는다. / Rather drop files than cut pieces smaller than this.
+_MIN_PIECE = 400
+_CUT_MARK = "\n[... rest of this file's diff omitted]"
+
+
+def _share(sizes: dict[int, int], room: int) -> dict[int, int]:
+    """파일마다의 몫 — 작은 파일은 통째로, 남는 자리는 큰 파일끼리 고르게. / Small files whole, the rest evenly."""
+    fitting: list[int] = []
+    needed = 0
+    for index, size in sizes.items():
+        needed += min(size, _MIN_PIECE)
+        if needed > room:
+            break
+        fitting.append(index)
+    given: dict[int, int] = {}
+    for done, index in enumerate(sorted(fitting, key=sizes.__getitem__)):
+        given[index] = min(sizes[index], (room - sum(given.values())) // (len(fitting) - done))
+    return given
+
+
+def _cut(section: str, size: int) -> str:
+    """`size` 안으로 자르고 표식을 붙인다 — 되도록 줄 끝에서. / Cut within `size`, at a line end if possible, and say so."""
+    kept = section[:size - len(_CUT_MARK)]
+    line_end = kept.rfind("\n")
+    return (kept[:line_end] if line_end > len(kept) // 2 else kept) + _CUT_MARK
+
+
+def _fit_diff(patches: list[tuple[str, str]]) -> str:
+    """AI 에게 보일 diff — 한도 안이면 그대로, 넘으면 제품 코드 → 시험 → 글 · 생성물 순으로 자리를 준다(놓는 순서는 그대로).
+    The diff shown to the AI: unchanged within the limit; otherwise room goes to product code, then tests, then
+    prose and generated files, while the files keep their order.
+    """
+    sections = [f"--- {fname}\n{patch}" for fname, patch in patches]
+    whole = "\n".join(sections)
+    if len(whole) <= MAX_DIFF_CHARS:
+        return whole
+    product: dict[int, int] = {}
+    tests: dict[int, int] = {}
+    low: dict[int, int] = {}
+    for index, (fname, patch) in enumerate(patches):
+        if _LOW_VALUE_PATH.search(fname):
+            group = low
+        else:
+            is_test = _TEST_PATH.search(fname) or is_test_file(fname, detect_language(fname, patch))
+            group = tests if is_test else product
+        group[index] = len(sections[index]) + 1  # 이어 붙일 줄바꿈까지 / with the newline that joins it
+    # 이름을 잘못 읽어 시험으로 센 제품 파일도 앞부분은 보이게, 시험마다 최소 몫을 준다 — 제품 파일의 최소 몫은 건드리지 않는다.
+    # A product file mistaken for a test still shows its start: every test gets a minimum piece, never at the
+    # expense of the product files' own minimum pieces.
+    pieces, product_pieces = (sum(min(size, _MIN_PIECE) for size in group.values()) for group in (tests, product))
+    test_room = max(_TEST_ROOM, min(pieces, 2 * _TEST_ROOM, MAX_DIFF_CHARS - product_pieces))
+    given = _share(product, MAX_DIFF_CHARS - min(sum(tests.values()), test_room))
+    for group in (tests, low):
+        given |= _share(group, MAX_DIFF_CHARS - sum(given.values()))
+    return "\n".join(
+        section if given[index] > len(section) else _cut(section, given[index] - 1)
+        for index, section in enumerate(sections) if index in given
+    )
+
+
 def build_review_blocks(
     commit_message: str,
     patches: list[tuple[str, str]],
@@ -285,9 +362,7 @@ def build_review_blocks(
     참고: 본 helper 는 인프라만 — `ai_review.py` 호출부 변경은 별도 PR (운영 데이터 후 결정).
     Note: this is infra only — caller migration is a separate PR (post-baseline).
     """
-    diff_text = "\n".join(
-        f"--- {fname}\n{patch}" for fname, patch in patches
-    )[:MAX_DIFF_CHARS]
+    diff_text = _fit_diff(patches)
     filenames = "\n".join(fname for fname, _ in patches)
     languages = detect_languages_from_patches(patches)
 
@@ -328,9 +403,7 @@ def build_review_prompt(
     can be sent with `cache_control`, replacing ~600-800 input tokens with
     cache reads at 1/10 the cost. Per-language system text auto-diverges cache key.
     """
-    diff_text = "\n".join(
-        f"--- {fname}\n{patch}" for fname, patch in patches
-    )[:MAX_DIFF_CHARS]
+    diff_text = _fit_diff(patches)
     filenames = "\n".join(fname for fname, _ in patches)
 
     languages = detect_languages_from_patches(patches)
