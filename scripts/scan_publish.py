@@ -1058,10 +1058,10 @@ _COMMENT = re.compile(r"(?<![^\s;&|()])#")
 def _is_explicit_get(words: list[str], rest: str | None) -> bool:
     """`gh api` 인자가 모두 아는 꼴이고 메서드를 GET 으로만 밝혔는가 — 그러면 필드는 조회 문자열이 되어 글로 남지 않는다.
     파일을 읽는 필드(`키=@파일`) · `--input` · GraphQL(메서드와 상관없이 고칠 수 있다)은 아니다. 원문 글자(`rest`)에 따옴표 밖
-    주석이나 괄호가 있으면 그 뒤의 낱말은 gh 의 인자가 아니고, 치환(`$(` · 백틱 · `${`)이 있으면 그 안의 따옴표 때문에 낱말을
-    잘못 나눌 수 있다 — 둘 다 GET 으로 보지 않는다.
+    주석이나 괄호가 있으면 그 뒤의 낱말은 gh 의 인자가 아니고, 치환이 있으면 그 안의 글을 gh 의 인자로 잘못
+    읽을 수 있다 — 둘 다 GET 으로 보지 않는다.
     Are all `gh api` arguments understood and is GET the only method named? Then fields only form a query string. After an
-    unquoted comment or parenthesis words never reach gh, and quotes nested in a substitution defeat the splitting."""
+    unquoted comment or parenthesis words never reach gh, and text inside a substitution may be misread as one."""
     if rest is None or any(mark in rest for mark in ("$(", "`", "${")):
         return False
     masked = _mask_quoted(rest)
