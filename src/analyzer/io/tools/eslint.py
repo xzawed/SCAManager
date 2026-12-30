@@ -43,9 +43,9 @@ _ERR_EXCERPT = 200
 
 # 🔴 **지시문 · 설정 메타 메시지** — 분석 대상 코드의 결함이 아니다 (backlog R22 · 회고 원장 R-9 · R-10).
 #   룰이 아니라 **린터 자신**이 분석 대상의 지시문 주석(`eslint-disable` · 인라인 룰 설정 · `global` · 옛 `eslint-env`)과
-#   우리 10-룰 최소 설정(`--no-config-lookup`)의 어긋남을 메시지로 낸다. 남기면 `ruleId` 가 문자열이거나 fatal 인 것은
+#   우리 최소 설정(`--no-config-lookup`)의 어긋남을 메시지로 낸다. 남기면 `ruleId` 가 문자열이거나 fatal 인 것은
 #   ERROR(−3)로 세고(`score-lie` — auto-merge 까지 전파), `ruleId` 없는 비치명은 아래 «미린트» 로 올라가 그 파일이
-#   통째로 미분석이 됐다. 룰 보고는 늘 `messageId` 를 싣고(우리 10개는 모두 코어 룰) 이 메시지들은 싣지 않으므로
+#   통째로 미분석이 됐다. 룰 보고는 코어 · 플러그인 · 우리 룰 모두 `messageId` 를 싣고 이 메시지들은 싣지 않으므로
 #   **`messageId` 없음 + 아래 문구 하나** 일 때만 드롭한다. 문구는 eslint 10.14.0 소스의 템플릿이고(운영 이미지 실측),
 #   바뀌면 드롭이 조용히 풀리므로 출력 오라클 시료(`tests/fixtures/analyzer_oracle/javascript/` 의 `legacy_directive` ·
 #   `inline_directives`)가 지킨다. 🔴 모르는 메타는 드롭하지 않는다 — 미린트 fail-closed(#1226)는 그대로다.
@@ -82,10 +82,10 @@ _DIRECTIVE_META_MESSAGES: tuple[re.Pattern[str], ...] = (
 )
 
 # 쓰이지 않는 `eslint-disable` · `eslint-enable` 주석을 보고하지 않는다 (R-10). 기본값 `warn` 의 메시지는 `ruleId` 없는
-# 비치명이라 «미린트» 로 읽혀, 우리 10개 밖 코어 룰을 끄는 흔한 주석 하나로 그 파일이 미분석이 됐다(실측). 지울 수 있는
+# 비치명이라 «미린트» 로 읽혀, 우리 설정 밖 코어 룰을 끄는 흔한 주석 하나로 그 파일이 미분석이 됐다(실측). 지울 수 있는
 # 주석일 뿐 코드 결함이 아니다 — 문구 드롭이 아니라 보고 자체를 끈다. 오라클 시료 `inline_directives` 가 지킨다.
 # Do not report unused disable/enable directives: the default `warn` message has a null ruleId, so a common
-# directive for a core rule outside our ten marked the whole file unanalyzed. Guarded by the oracle sample.
+# directive for a core rule outside our config marked the whole file unanalyzed. Guarded by the oracle sample.
 _UNUSED_DIRECTIVES_OFF = "--report-unused-disable-directives-severity=off"
 
 

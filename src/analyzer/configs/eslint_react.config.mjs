@@ -12,21 +12,8 @@
 //    devDependency if react/* rules are ever needed — this config's imports resolve only from the
 //    repo node_modules (a global install is not visible from the config's location).
 import tsParser from "@typescript-eslint/parser";
-import known from "globals";
 
-import { plugins, tsRules } from "./eslint_rules.mjs";
-
-// 표준 이름과 시험 도구의 이름 — 모르면 정상 코드의 `fetch` · `describe` 가 «정의되지 않음» 으로 감점된다.
-// Standard and test-runner names; without them correct code using `fetch` or `describe` loses points.
-const globals = {
-  ...known.browser,
-  ...known.node,
-  ...known.jest,
-  ...known.mocha,
-  ...known.vitest,
-  ...known.jquery,
-  React: "readonly",
-};
+import { globals, plugins, tsRules } from "./eslint_rules.mjs";
 
 const rules = {
   "no-unused-vars": "warn",

@@ -25,7 +25,7 @@ import tempfile
 
 import pytest
 
-from src.analyzer.io.tools.eslint import _CONFIG_PATH, _REACT_CONFIG_PATH, _ESLintAnalyzer
+from src.analyzer.io.tools.eslint import _CONFIG_PATH, _REACT_CONFIG_PATH, _UNUSED_DIRECTIVES_OFF, _ESLintAnalyzer
 from src.analyzer.pure.registry import AnalyzeContext
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -203,7 +203,8 @@ def _lint(ext: str, source: str, tmp_path) -> list[tuple[str, int]]:
     target = tmp_path / f"analyze{ext}"
     target.write_text(source, encoding="utf-8")
     proc = subprocess.run(  # nosec B603
-        ["node", str(_ESLINT_JS), "--format=json", "--no-config-lookup", "-c", _config_for(ext), str(target)],
+        ["node", str(_ESLINT_JS), "--format=json", "--no-config-lookup", _UNUSED_DIRECTIVES_OFF, "-c", _config_for(ext),
+         str(target)],
         cwd=str(tmp_path), capture_output=True, text=True, timeout=180, check=False,
     )
     assert proc.stdout.strip().startswith("["), proc.stderr[:400]
@@ -215,6 +216,29 @@ _CORRECT = {
                   "  setTimeout(() => localStorage.setItem('k', Buffer.from('1')), 10);\n  return r.json();\n}\n"),
     "시험 도구 이름": (".js", "describe('a', () => {\n  beforeEach(() => {});\n  it('b', () => {\n"
                       "    expect(vi.fn()).toBe(jest);\n  });\n});\n"),
+    "서비스 워커": (".js", "importScripts('/lib.js');\nself.addEventListener('install', () => skipWaiting());\n"
+               "self.addEventListener('push', (e) => e.waitUntil(registration.showNotification(e.data.text())));\n"
+               "self.addEventListener('notificationclick', (e) => e.waitUntil(clients.openWindow('/')));\n"),
+    "서비스 워커 도우미": (".js", "export const fire = (r) => new FetchEvent('fetch', { request: r, clientId: clients.x });\n"),
+    "ts 서비스 워커": (".ts", "addEventListener('activate', (e) => {\n  (e as ExtendableEvent).waitUntil(clients.claim());\n});\n"),
+    "Jasmine": (".ts", "describe('a', () => {\n  it('b', () => {\n    spyOn(console, 'log');\n"
+                "    expect(jasmine.any(String)).toBeTruthy();\n  });\n});\n"),
+    "Jest 의 목 파일": (".js", "module.exports = {\n  ...jest.requireActual('x'),\n  f: jest\n    .fn(),\n};\n"),
+    "Jasmine 도우미": (".ts", "export const f = (p: Promise<unknown>) => expectAsync(p).toBeRejected();\n"
+                    "export const g = () => fail('x');\n"),
+    "메시지만 듣는 서비스 워커": (".js", "self.addEventListener('message', async (e) => {\n"
+                        "  (await clients.get(e.source.id)).postMessage(registration.scope);\n});\n"),
+    "표로 쓴 시험": (".js", "describe.each`a\n${1}`('x', () => {\n  context('y', () => {});\n});\n"),
+    "ts 가 넓힌 전역": (".ts", "declare global {\n  var cachedDb: string | undefined;\n  function track(n: string): void;\n}\n"
+                 "export const db = cachedDb ?? 'x';\ntrack(db);\n"),
+    "나눠 쓴 namespace": (".ts", "export namespace N {\n  export const z = 1;\n  export function g() { return z; }\n}\n"
+                      "export namespace N {\n  export const y = z + g();\n}\n"),
+    "점으로 이은 namespace": (".ts", "export namespace A {\n  export const q = 1;\n  export namespace B { export const r = 2; }\n}\n"
+                         "export namespace A.B {\n  export const s = q + r;\n}\n"),
+    "선언만 있는 namespace": (".ts", "declare namespace Lib { const v: number; }\nnamespace Lib { export const w = v; }\n"
+                         "export const u = Lib.w;\n"),
+    "선언 파일의 var": (".d.ts", "declare var FOO: string;\ndeclare module 'x' {\n  export var y: string;\n}\n"),
+    "선언 파일에서 no-var 를 끈 주석": (".d.ts", "// eslint-disable-next-line no-var\ndeclare var FOO: string;\n"),
     "이름을 알리는 주석": (".js", "/* global describe, it, fetch */\ndescribe(it, fetch);\n"),
     "jQuery": (".js", "$(function () { $('#a').on('click', () => jQuery.ajax({ url: '/x' })); });\n"),
     "옛 JSX 변환의 React": (".jsx", "import React from 'react';\nexport const App = () => <b>x</b>;\n"),
@@ -249,6 +273,14 @@ _WRONG = {
     "쓰지 않은 Fragment": (
         ".jsx", "import React, { Fragment } from 'react';\nexport const A = () => <b>x</b>;\n", ("no-unused-vars", 1)),
     "JSX 없는 파일의 React": (".js", "import React from 'react';\nexport const a = 1;\n", ("no-unused-vars", 1)),
+    "서비스 워커의 오타": (".js", "self.addEventListener('install', () => skipWating());\n", ("no-undef", 1)),
+    "넓힌 전역의 타입을 값으로": (".ts", "declare global {\n  interface Conf { a: string }\n}\nexport const c = Conf;\n",
+                         ("scamanager/no-undef", 4)),
+    "내보내지 않은 이름": (".ts", "export namespace N {\n  const z = 1;\n  export const a = z;\n}\n"
+                    "export namespace N {\n  export const y = z;\n}\n", ("scamanager/no-undef", 6)),
+    "다른 namespace 의 이름": (".ts", "export namespace N {\n  export const z = 1;\n}\n"
+                         "export namespace M {\n  export const y = z;\n}\n", ("scamanager/no-undef", 5)),
+    "ts 의 var": (".ts", "export var a = Math.random();\n", ("no-var", 1)),
     "ts 안 쓴 import": (".ts", "import { a } from './a';\nexport {};\n", ("@typescript-eslint/no-unused-vars", 1)),
     "tsx 안 쓴 변수": (".tsx", "export const App = () => {\n  const x = 1;\n  return <b />;\n};\n",
                    ("@typescript-eslint/no-unused-vars", 2)),
