@@ -100,3 +100,33 @@ def test_no_notice_without_a_failure(seeded_page, base_url):
     seeded_page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
     seeded_page.goto(f"{base_url}/repos/add")
     expect(seeded_page.locator("#registerError")).to_be_hidden()
+
+
+def test_a_retry_clears_the_earlier_guidance(seeded_page, base_url):
+    """다시 보낸 요청이 서버에 닿지 못하면 새 안내만 남는다 — 앞선 실패의 까닭이 섞이지 않는다.
+    When the retry never reaches the server, only its own notice shows, not the earlier reason."""
+    page = seeded_page
+    page.route("**/api/github/repos", lambda route: route.fulfill(
+        json=[{"full_name": "org/new", "private": False, "description": ""}]))
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    expect(page.locator("#registerError")).to_be_visible()
+    page.route("**/repos/add", lambda route: route.abort() if route.request.method == "POST" else route.continue_())
+    page.locator('option[value="org/new"]').wait_for(state="attached")
+    page.locator("select").first.select_option("org/new")
+    page.locator('form[action="/repos/add"] [type="submit"]').click()
+    expect(page.locator("#stayNotice")).to_be_visible()
+    expect(page.locator("#registerError")).to_be_hidden()
+
+
+def test_going_back_does_not_revive_the_guidance(seeded_page, base_url):
+    """떠났다가 «뒤로» 로 돌아온 화면에 끝난 실패의 안내가 없다. / Back does not bring an old failure back."""
+    page = seeded_page
+    page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    expect(page.locator("#registerError")).to_be_visible()
+    page.locator(".container a[href='/']").first.click()
+    page.wait_for_url(f"{base_url}/")
+    page.go_back()
+    page.wait_for_url(f"{base_url}/repos/add")
+    expect(page.locator('form[action="/repos/add"]')).to_be_visible()
+    expect(page.locator("#registerError")).to_be_hidden()
