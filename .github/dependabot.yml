@@ -65,7 +65,7 @@ updates:
   # npm 의존성 (package.json + package-lock.json — Tailwind 빌드 + 런타임 eslint 분석기)
   # npm dependencies (Tailwind build + the runtime eslint analyzer)
   # 🔴 devDependencies 로 선언했지만 운영 빌드(Dockerfile 의 `npm ci`)가 설치하고 런타임 eslint 분석기
-  #    설정(src/analyzer/configs/eslint.config.mjs)이 리포 node_modules 의 `@typescript-eslint/parser` 를 읽는다
+  #    설정(src/analyzer/configs/*.mjs)이 리포 node_modules 의 패키지(파서 · 플러그인 · `globals`)를 import 한다
   #    — Dependabot 의 dev-scope 자동 기각 규칙은 운영에 실리는 취약점 알림 일부를 기각할 수 있다.
   # Declared dev-only, yet the prod build installs them and the runtime analyzer loads them: dev-scope auto-dismiss can hide shipped vulns.
   # 2026-07-22 회고 P1-④ 사용자 결정: monitor-only (fail-closed CI 게이트 대신 dependabot 감시) —
