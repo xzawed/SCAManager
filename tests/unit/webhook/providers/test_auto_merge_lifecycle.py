@@ -4,6 +4,7 @@ webhook → state 전이 (mark_actually_merged / mark_disabled_externally) 검�
 """
 # pylint: disable=redefined-outer-name,import-outside-toplevel
 import os
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,64 +22,75 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "")
 # ────────────────── pull_request.closed merged=true ──────────────────
 
 
-@pytest.mark.asyncio
-async def test_handle_merged_pr_event_transitions_state_to_actually_merged():
-    """pull_request.closed merged=true → mark_actually_merged 호출."""
+@pytest.fixture
+def attempts_db():
+    """핸들러가 여는 세션을 메모리 DB 로 바꾼다 — 어느 행이 바뀌는지는 mock 으로 볼 수 없다.
+    The handler's sessions go to an in-memory DB; a mock cannot show which rows change."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from src.database import Base
+
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with patch("src.webhook.providers.github.SessionLocal", factory):
+        yield factory
+    engine.dispose()
+
+
+def _seed_attempts(factory, states, pr_number=7):
+    """상태를 옛것부터 1분 간격으로 쌓는다 / one attempt per state, oldest first, a minute apart."""
+    from src.models.merge_attempt import MergeAttempt
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with factory() as db:
+        for minute, (state, success) in enumerate(states):
+            db.add(MergeAttempt(
+                analysis_id=1, repo_name="o/r", pr_number=pr_number, score=80, threshold=75,
+                success=success, state=state, attempted_at=start + timedelta(minutes=minute),
+            ))
+        db.commit()
+
+
+def _attempts(factory, pr_number=7):
+    from src.models.merge_attempt import MergeAttempt
+
+    with factory() as db:
+        rows = db.query(MergeAttempt).filter_by(pr_number=pr_number).order_by(MergeAttempt.id).all()
+        return [(row.state, row.merged_at is not None) for row in rows]
+
+
+_ARMED = ("enabled_pending_merge", True)
+_MERGED = ("actually_merged", True)
+
+
+@pytest.mark.parametrize(("states", "expected"), [
+    ([_ARMED], [_MERGED]),
+    ([_ARMED, ("legacy", False)], [_MERGED, ("legacy", False)]),
+    ([_ARMED, ("disabled_externally", True)], [_MERGED, ("disabled_externally", False)]),
+    ([_ARMED, ("direct_merged", True)], [_MERGED, ("direct_merged", False)]),
+    ([_ARMED, ("legacy", False), _ARMED], [_MERGED, ("legacy", False), _MERGED]),
+    ([("legacy", False), ("disabled_externally", True)], [("legacy", False), ("disabled_externally", False)]),
+    ([], []),
+], ids=["예약 하나", "뒤에 실패한 시도", "뒤에 풀린 예약", "뒤에 직접 머지", "예약 둘", "예약 없음", "기록 없음"])
+async def test_a_merge_closes_every_armed_attempt(attempts_db, states, expected):
+    """머지되면 걸어 둔 예약을 모두 머지로 닫는다 — 뒤에 쌓인 기록에 가려 «대기 중» 으로 남지 않는다.
+    A merge closes every armed attempt; later records must not leave one pending."""
     from src.webhook.providers.github import _handle_merged_pr_event
 
+    _seed_attempts(attempts_db, states)
+    _seed_attempts(attempts_db, [_ARMED], pr_number=8)
     data = {
         "pull_request": {"merged": True, "number": 7, "body": ""},
         "repository": {"full_name": "o/r"},
     }
 
-    # find_latest_for_pr 가 enabled_pending_merge 행 반환
-    fake_attempt = MagicMock()
-    fake_attempt.id = 99
-    with patch("src.webhook.providers.github.SessionLocal") as mock_session_cls, \
-         patch(
-             "src.webhook.providers.github.merge_attempt_repo.find_latest_for_pr",
-             return_value=fake_attempt,
-         ), \
-         patch(
-             "src.webhook.providers.github.merge_attempt_repo.mark_actually_merged",
-             return_value=True,
-         ) as mock_mark:
-        # SessionLocal 컨텍스트 매니저 mock
-        mock_session_cls.return_value.__enter__.return_value = MagicMock()
-        mock_session_cls.return_value.__exit__.return_value = None
-
-        result = await _handle_merged_pr_event(data, BackgroundTasks())
-
-    assert result["status"] == "accepted"
-    mock_mark.assert_called_once()
-    assert mock_mark.call_args.kwargs["attempt_id"] == 99
-
-
-@pytest.mark.asyncio
-async def test_handle_merged_pr_event_no_op_when_no_merge_attempt():
-    """find_latest_for_pr 가 None 반환 시 mark_actually_merged 미호출."""
-    from src.webhook.providers.github import _handle_merged_pr_event
-
-    data = {
-        "pull_request": {"merged": True, "number": 7, "body": ""},
-        "repository": {"full_name": "o/r"},
-    }
-
-    with patch("src.webhook.providers.github.SessionLocal") as mock_session_cls, \
-         patch(
-             "src.webhook.providers.github.merge_attempt_repo.find_latest_for_pr",
-             return_value=None,
-         ), \
-         patch(
-             "src.webhook.providers.github.merge_attempt_repo.mark_actually_merged",
-         ) as mock_mark:
-        mock_session_cls.return_value.__enter__.return_value = MagicMock()
-        mock_session_cls.return_value.__exit__.return_value = None
-
-        result = await _handle_merged_pr_event(data, BackgroundTasks())
-
-    assert result["status"] == "accepted"
-    mock_mark.assert_not_called()
+    assert await _handle_merged_pr_event(data, BackgroundTasks()) == {"status": "accepted"}
+    assert _attempts(attempts_db) == expected
+    # 다른 PR 의 예약은 그대로다 / another PR's armed attempt is untouched
+    assert _attempts(attempts_db, pr_number=8) == [("enabled_pending_merge", False)]
 
 
 @pytest.mark.asyncio
@@ -171,7 +183,7 @@ async def test_handle_auto_merge_disabled_bot_inferred_reason():
 
 @pytest.mark.asyncio
 async def test_handle_auto_merge_disabled_returns_ignored_when_no_attempt():
-    """find_latest_for_pr 가 None 면 ignored 반환."""
+    """걸어 둔 기록이 없으면 ignored 반환."""
     from src.webhook.providers.github import _handle_auto_merge_disabled_event
 
     data = {

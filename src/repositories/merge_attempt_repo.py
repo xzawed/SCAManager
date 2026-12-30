@@ -4,7 +4,6 @@ Phase F.1 관측 기반. Phase 3 PR-B1 에서 lifecycle 전이 함수 3개 추�
   - create()                       — INSERT (upsert 아님, 모든 시도 보존)
   - list_by_repo()                 — 최근 시도 목록 (attempted_at DESC)
   - count_failures_by_reason()     — 실패 사유별 카운트 집계
-  - find_latest_for_pr()           — PR 최신 시도 행 (Phase 3 PR-B1)
   - list_armed_for_pr()            — PR 에 걸어 둔 자동 머지 행 / rows still armed on GitHub
   - mark_actually_merged()         — enabled_pending_merge → actually_merged
   - mark_disabled_externally()     — enabled_pending_merge → disabled_externally
@@ -99,30 +98,6 @@ def count_failures_by_reason(
         query = query.filter(MergeAttempt.attempted_at >= since)
     query = query.group_by(MergeAttempt.failure_reason)
     return dict(query.all())
-
-
-def find_latest_for_pr(
-    db: Session,
-    repo_name: str,
-    pr_number: int,
-) -> MergeAttempt | None:
-    """해당 PR 의 최신 MergeAttempt 행 반환 (없으면 None).
-
-    Phase 3 PR-B1: webhook 핸들러가 `pull_request.closed merged=true` 또는
-    `auto_merge_disabled` 수신 시 state 전이 대상 행 식별용.
-
-    Find the latest MergeAttempt row for a PR (Phase 3 PR-B1) — used by the
-    webhook lifecycle handlers to locate the row to transition.
-    """
-    return (
-        db.query(MergeAttempt)
-        .filter(
-            MergeAttempt.repo_name == repo_name,
-            MergeAttempt.pr_number == pr_number,
-        )
-        .order_by(MergeAttempt.attempted_at.desc())
-        .first()
-    )
 
 
 def list_armed_for_pr(db: Session, repo_name: str, pr_number: int) -> list[MergeAttempt]:
