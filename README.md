@@ -212,7 +212,7 @@ and draws what it produces on a neutral card.
 | Channel | What arrives | How to turn it on |
 |---|---|---|
 | **PR review comment** | The full review on the pull request | On by default — a switch on the settings page |
-| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; a notice that a repository's owner has to sign in again (once a day while it lasts, and again after a server restart); a daily summary of Claude model news; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
+| **Telegram** | Score, breakdown, top issues, the AI summary and suggestions. Also `semi-auto` approval requests and the replies to their buttons; auto-merge progress (waiting for CI, merged on a retry, retry stopped, failed); weekly reports; alerts for score trends, stuck analyses, the database refusing writes and Claude model changes or failures; a notice that a repository's owner has to sign in again (sent when a push or pull request could not be analyzed, normally at most once a day); a daily summary of Claude model news; and replies to `/connect`, `/stats` and `/settings` | On when the bot token and a chat ID are set — an empty token switches it off |
 | **Discord** · **Slack** | Score, breakdown, top issues and the AI summary — no suggestions — as an embed or attachment | A webhook URL on the settings page |
 | **Email** | An HTML report | `SMTP_HOST` on the server plus recipients on the settings page |
 | **Webhook** · **n8n** | JSON — the webhook gets the score, grade, breakdown, AI summary, suggestions and issue count; n8n gets the score, grade and breakdown, plus every issue event on the repository (the issue and sender as GitHub sends them, body length-capped — and the owner's GitHub token only if `N8N_RELAY_REPO_TOKEN` and `N8N_WEBHOOK_SECRET` are both set); its requests can be HMAC-signed | A URL on the settings page |
@@ -444,7 +444,7 @@ Analyzed by the Docker image:
 
 Go is analyzed one file at a time. The dedicated analyzer cannot read a file that imports another package or an external module, or that uses a name defined in another file of its package or syntax or standard library newer than Go 1.27; only the Semgrep rules cover it, and the result says so. Syntax errors in the file still cost points, and unused names are not reported because another file may use them.
 
-TypeScript is also analyzed one file at a time, without your `tsconfig.json` or your packages. Syntax errors and mistakes that are errors in any project, such as a duplicate declaration, cost points; type errors are not reported. In `.d.ts` files only syntax errors are certain to be found.
+TypeScript is also analyzed one file at a time, without your `tsconfig.json` or your packages. Syntax errors and mistakes that are errors in any project, such as a duplicate declaration, cost points; type errors are not reported. In `.d.ts` files little beyond syntax errors is found.
 
 Analyzed by the Docker image only for files one of its compilers can build:
 `solidity`
