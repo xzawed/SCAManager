@@ -474,6 +474,19 @@ _CHECKS_HEADER = re.compile(r"^##+\s*(?:🔍\s*)?(?:사용자 검증 필요|사�
 _SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
 # CommonMark 목록 표지 — 글머리 `-` · `*` · `+`(체크 상자 포함) · 번호 `1.` · `1)` / CommonMark list markers
 _CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
+# 질문에 그대로 옮길 절 — 제목은 사람이 쓰는 대로 넓게 받는다. 원장 대조는 `_CHECKS_HEADER` 만 쓴다
+# Sections quoted into the question; headings are matched loosely. The ledger check keeps using `_CHECKS_HEADER`.
+_ASK_CHECKS = re.compile(r"^##+\s.*(?:사람|사용자).*(?:확인|검증)")
+_ASK_SCORE = re.compile(r"^##+\s.*점수")
+_ASK_LIMITS = re.compile(r"^##+\s.*(?:한계|대가|남긴 것)")
+# 점수를 정하는 코드 / the code that decides scores
+_SCORING_PATHS = ("src/analyzer/", "src/scorer/", "src/constants.py")
+# SCAManager 가 단 분석 댓글(언어와 무관한 꼴) — 제목 줄과 총점 줄. 경고 인용문이 앞설 수 있다 / SCAManager's own analysis comment, in any language
+_SELF_REVIEW = re.compile(r"^## \S+ SCAManager ", re.M)
+_SELF_SCORE = re.compile(r"^\*\*[^*\n]+: (\d{1,3})/100\*\*", re.M)
+# 조건을 단 승인과 그 이행 줄 / a conditional approval, and the line that records its outcome
+_CONDITION = re.compile(r"[하되나이오으]면(?! *(?:됩|된|돼))|[한된난] (?:뒤|다음)")
+_OUTCOME_LINE = re.compile(r"^- 이행: \S", re.M)
 # 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
 # External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
@@ -645,6 +658,11 @@ def _direct_merge_notes(run, state: dict, record: dict | None) -> list[str]:
 
 
 def _last_external_verdict(body: str) -> str | None:
+    """마지막 외부 판정만 / the verdict alone."""
+    return _last_external(body)[0]
+
+
+def _last_external(body: str) -> tuple[str | None, str]:
     """`## Grok claim-review` 절의 마지막 외부 판정 — Grok 판정이 있으면 Grok 판정의 마지막, 없을 때만 워크플로 판정의
     마지막(고정 검토 워크플로가 생기기 전에는 워크플로 판정이 Grok 의 BROKEN 을 지우지 못한다 · Grok c0a9bef4). 다른 자리 ·
     외부 id 없는 항목은 세지 않는다.
@@ -661,7 +679,7 @@ def _last_external_verdict(body: str) -> str | None:
             last[kind] = verdict.group(1)
         if verdict:
             kind = None  # 판정 하나에 session 하나 — 이어 붙인 verdict 는 출처를 물려받지 않는다(Cursor #1985)
-    return last["grok"] or last["workflow"]
+    return (last["grok"], "Grok") if last["grok"] else (last["workflow"], "고정 검토 워크플로")
 
 
 def _delegation(record: dict | None) -> tuple[bool, int | None, list[str] | None]:
@@ -787,10 +805,10 @@ def decide(state: dict, *, head: str, approval: str, visual: str | None, tested_
 
 
 def _verdict_label(state: dict) -> str:
-    """마지막 외부 판정 — 없으면 없다고 적는다(막지 않는다 · 원장 #1999 M03).
-    The last external verdict, or that there is none; a fact for the reader, not a refusal."""
-    verdict = _last_external_verdict(state.get("body") or "")
-    return f"외부 판정: {verdict}" if verdict else "외부 판정: 없음 — 이 관문이 PR 본문에서 읽은 판정이 없다"
+    """마지막 외부 판정과 그 출처 — 없으면 없다고 적는다(막지 않는다 · 원장 #1999 M03).
+    The last external verdict and its source, or that there is none; a fact for the reader, not a refusal."""
+    verdict, source = _last_external(state.get("body") or "")
+    return f"외부 판정: {verdict}({source})" if verdict else "외부 판정: 없음 — 이 관문이 PR 본문에서 읽은 판정이 없다"
 
 
 def _change_label(state: dict) -> str:
@@ -894,6 +912,76 @@ def comment_body(state: dict, *, approval: str, visual: str | None, evidence=Non
     return "\n".join(lines) + "\n"
 
 
+def _shown(text: str, limit: int = 200) -> str:
+    """본문 한 토막 — 한 줄로 잇고 자른다. 게시 검사에 걸리는 글이면 가린다 / one line of body text, withheld if unsafe."""
+    line = _squash(text)
+    return "(비밀값 · 개인정보 꼴이라 적지 않음)" if count_kinds(line) else line[:limit] + ("…" if len(line) > limit else "")
+
+
+def _self_review_line(state: dict) -> str:
+    """가장 늦은 SCAManager 분석 댓글의 점수와 주소 / the score and URL of the latest SCAManager comment."""
+    found = [(rec, score) for rec in state.get("comments") or []
+             if _SELF_REVIEW.search(rec.get("body") or "") and (score := _SELF_SCORE.search(rec["body"]))]
+    if not found:
+        return "SCAManager 자기 리뷰: 없음 — 없다고 질문에 적는다"
+    rec, score = max(found, key=lambda pair: pair[0].get("created_at") or "")
+    return f"SCAManager 자기 리뷰: {score.group(1)}점(올린 계정 {rec.get('author') or '?'}) — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
+
+
+def _quoted_section(body: str, header: re.Pattern) -> list[str]:
+    """`header` 절을 제목까지 그대로 — 항목을 고르거나 세지 않는다. 도입 문장 · 안쪽 목록도 뜻의 일부다.
+    The section verbatim, heading included: picking or counting items is what loses meaning."""
+    out, inside = [], False
+    for line in _visible_lines(body):
+        if header.match(line.strip()):
+            inside = True
+        elif _HEADING.match(line) or line.startswith("🤖 Generated with"):
+            inside = False  # 서명 뒤는 봇이 붙인 글이다 / past the signature is bot text
+        if inside and line.strip():
+            out.append(f"  {line[:len(line) - len(line.lstrip())]}{_shown(line, 400)}")
+    return out
+
+
+def _body_facts(state: dict) -> list[str]:
+    """본문에서 질문에 옮길 절 — 확인 항목 · 점수 영향 · 한계 / the body sections the question must carry over."""
+    body = state.get("body") or ""
+    checks, score, limits = (_quoted_section(body, header) for header in (_ASK_CHECKS, _ASK_SCORE, _ASK_LIMITS))
+    lines = ["확인 항목(본문 그대로):", *checks] if checks else ["확인 항목: 못 찾았다"]
+    if score:
+        lines += ["점수에 주는 영향(본문 그대로):", *score]
+    elif any(str(path).startswith(_SCORING_PATHS) for path in state.get("files") or []):
+        lines.append("⚠️ 점수를 움직일 수 있는 파일인데 본문에 «## 점수에 주는 영향» 이 없다 — 방향과 «쟀다 / 안 쟀다» 를 적는다")
+    return lines + (["한계(본문 그대로) — 받아들일 대가로 질문에 싣는다:", *limits] if limits else ["알려진 한계: 본문에 절이 없다"])
+
+
+def _main_ci_line(run) -> str:
+    """main 끝 커밋의 CI — 초록이 아니면 ⚠️ 를 붙인다(막지 않는다) / main's tip CI; anything but green is flagged."""
+    try:
+        runs = _json(run, ["gh", "run", "list", "--branch", _BASE, "--workflow=ci.yml", "--limit", "1", "--json",
+                           "status,conclusion,headSha"])
+        tip = run(["git", "rev-parse", f"origin/{_BASE}"]).strip()
+        if not isinstance(runs, list):
+            raise ValueError("실행 목록이 배열이 아니다")
+        latest = runs[0] if runs else {}
+        if not runs or latest["headSha"] != tip:
+            return "⚠️ main 의 CI: 끝 커밋의 실행이 아직 없다"
+        if latest["status"] != "completed":
+            return "⚠️ main 의 CI: 도는 중"
+        return "main 의 CI: 초록" if latest["conclusion"] == "success" else f"⚠️ main 의 CI: {latest['conclusion']}"
+    except (*_UNREADABLE, *_SEND_ERRORS):
+        return "⚠️ main 의 CI: 못 읽었다"
+
+
+def _condition_notes(state: dict, approval: str, recorded: bool) -> list[str]:
+    """조건을 달아 받은 승인인데 맞는 기록 어디에도 이행 줄이 없으면 알린다(다시 올린 기록도 본다).
+    A conditional approval needs its outcome on some matching record, a reposted one included."""
+    if not recorded or not _CONDITION.search(approval):
+        return []
+    if any(_OUTCOME_LINE.search(rec["body"]) for rec, _lines, _posted in _candidates(state, state["head"], approval.strip())):
+        return []
+    return ["⚠️ 조건이 달린 승인인데 승인 기록에 이행 줄이 없다 — 조건마다 적어 기록을 다시 올린다:\n- 이행: <조건> → <결과>"]
+
+
 def review_summary(state: dict, now: datetime) -> list[str]:
     """승인 질문에 실을 외부 리뷰 상태 — 판정이 아니라 묻는 쪽에 주는 사실이다(원장 #1963 N05 P2-51).
 
@@ -901,7 +989,8 @@ def review_summary(state: dict, now: datetime) -> list[str]:
     The external review state to carry into the approval question: facts for the asker, not a verdict.
     """
     lines = ["승인 질문에 싣는 리뷰 상태:", f"  - 검사: {_check_tally(state)}", f"  - {_verdict_label(state)}",
-             f"  - {_change_label(state)}"]
+             f"  - {_change_label(state)}", f"  - {_self_review_line(state)}",
+             *(f"  - {line}" if not line.startswith("  ") else f"  {line}" for line in _body_facts(state))]
     threads = state.get("threads")
     if isinstance(threads, list) and all(isinstance(t, dict) for t in threads):
         still_open = sum(1 for t in threads if t.get("resolved") is not True)
@@ -989,9 +1078,15 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         shapes = " · ".join(f"{kind} {n}" for kind, n in sorted(found.items()))
         problems.append(f"머지 기록 댓글에 비밀값 · 개인정보 꼴 {shapes}(값은 열지 않는다) — 발화 · 화면 확인 글에서 "
                         "그 부분을 뺀 발화를 다시 받는다")
+    main_ci = _main_ci_line(run)
     if args.check:
-        for line in review_summary(state, now or datetime.now(timezone.utc)) + _direct_merge_notes(run, state, evidence):
+        for line in (review_summary(state, now or datetime.now(timezone.utc)) + [f"  - {main_ci}"]
+                     + _direct_merge_notes(run, state, evidence)):
             out(line)
+    elif main_ci.startswith("⚠️"):
+        out(main_ci)
+    for note in _condition_notes(state, args.approval, evidence is not None):
+        out(note)
     if problems:
         out(f"⛔ PR #{args.pr} 머지하지 않는다:")
         for problem in problems:
