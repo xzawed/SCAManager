@@ -1071,8 +1071,10 @@ def _is_explicit_get(words: list[str]) -> bool:
         if flag not in _API_VALUE_FLAGS or value is None:
             return False
         skip_next = word == flag
-        if skip_next and _REDIRECT_WORD.fullmatch(value):
-            return False  # 재지정은 argv 에서 빠진다 — 값은 그 뒤의 낱말이다 / the value is the word after the redirection
+        # 재지정은 argv 에서 빠진다 — 플래그 뒤에 끼거나 붙어 있으면(`-q>f`) 값은 그 뒤의 낱말이다. 따옴표는 이미 걷혀 붙은 값의
+        # `<` · `>` 는 모두 재지정으로 본다 / a redirection after or glued to a flag makes the next word its value
+        if _REDIRECT_WORD.fullmatch(value) if skip_next else _GLUED_REDIRECTION.search(word):
+            return False
         if flag in ("-X", "--method"):
             methods.append(value.upper())
         elif flag in ("-F", "--field") and value.partition("=")[2].startswith("@"):

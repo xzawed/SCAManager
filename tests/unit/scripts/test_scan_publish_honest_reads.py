@@ -4,6 +4,7 @@ Publish scan: four honest shapes pass, and their look-alikes stay denied.
 """
 import pytest
 
+import scripts.scan_publish as scan
 from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
 
 _COMMENTS = "gh api repos/o/r/issues/$n/comments"
@@ -109,6 +110,13 @@ def test_what_only_looks_like_an_output_file_is_still_denied(command, work, monk
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+def test_quoted_text_is_kept_when_output_files_are_dropped():
+    """🔴 따옴표 안의 `>` 는 글자다 — 비교식을 재지정으로 읽으면 뒤의 글자가 사라진다."""
+    kept = """repos/o/r/pulls --jq '.[] | select(.a > 1 and .b)' "$X\""""
+    assert scan._without_output_files(kept) == kept
+    assert scan._without_output_files(kept + ' > "$D/x.json" 2>&1').split() == kept.split()
+
+
 # --- 3. GET 을 밝힌 조회 / an explicit GET --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("command", [
@@ -131,6 +139,10 @@ def test_an_explicit_get_with_fields_passes(command, work, monkeypatch, capsys):
     pytest.param('gh api repos/o/r/issues/1/comments --unknown -X GET -f body="$X"', id="after-an-unknown-flag"),
     pytest.param('gh api -X "$M" repos/o/r/issues/1/comments -f body="$X"', id="a-variable-method"),
     pytest.param('gh api -X > GET repos/o/r/issues/1/comments -f body="$X"', id="a-redirection-takes-the-method"),
+    pytest.param('gh api repos/o/r/issues/1/comments -q > o.txt -X GET -f body="$X"', id="a-redirection-before-the-method"),
+    pytest.param('gh api repos/o/r/issues/1/comments -q>o.txt -X GET -f body="$X"', id="a-redirection-glued-to-a-flag"),
+    pytest.param('gh api repos/o/r/issues/1/comments --jq>o.txt -X GET -f body="$X"', id="a-redirection-glued-to-a-long-flag"),
+    pytest.param('gh api repos/o/r/issues/1/comments -q 2>&1 -X GET -f body="$X"', id="a-duplicated-fd-before-the-method"),
     pytest.param("gh api -X GET search/code -F q=@dirty.md", id="a-file-field"),
     pytest.param("gh api -X GET search/code --input dirty.md", id="an-input-file"),
     pytest.param('gh api -X GET graphql -f query="$X"', id="graphql"),
