@@ -1275,8 +1275,10 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
                     return
                 except CommitSupersededError as exc:
-                    # 뒤에 push 된 커밋은 자기 웹훅이 분석한다. 여기서 이으면 앞 커밋의 이름으로 뒤 커밋을 잰다.
-                    # The newer commit's own webhook analyses it; going on would score that code under this commit.
+                    # 여기서 이으면 앞 커밋의 이름으로 뒤 커밋을 잰다. 뒤 커밋은 자기 웹훅이 분석한다 — 봇이 push 해 루프 가드가
+                    # 막은 커밋이면 둘 다 분석이 없다.
+                    # Going on would score the newer code under this commit. That commit's own webhook analyses it, unless
+                    # the loop guard drops it as a bot push, and then neither is analysed.
                     logger.info("PR 의 head 가 바뀌어 앞 커밋의 분석을 건너뛴다: %s #%s @ %s → %s", repo_log, pr_number,
                                 sanitize_for_log(commit_sha), sanitize_for_log(str(exc)))
                     _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
