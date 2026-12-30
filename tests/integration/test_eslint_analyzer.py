@@ -269,6 +269,8 @@ _CORRECT = {
     "tsx 에서 코어 이름으로 끈 no-unused-vars": (
         ".tsx", "/* eslint-disable no-unused-vars */\nexport const App = (p: number) => <b />;\n"),
     "모듈 선언 안에서 넓힌 전역": (".ts", "declare module 'x' {\n  global {\n    var inner: string;\n  }\n}\nexport const a = inner;\n"),
+    "넓힌 전역에서 쓴 모듈의 이름": (".ts", "declare module 'x' {\n  const k: unique symbol;\n}\n"
+                       "declare module 'x' {\n  global {\n    interface Window { [k]: string }\n  }\n}\nexport {};\n"),
     "따옴표가 다른 같은 모듈": (".d.ts", "declare module 'x' {\n  const k: unique symbol;\n}\n"
                        "declare module \"x\" {\n  interface I { [k]: string }\n}\n"),
     "tsx": (".tsx", "export const App = (p: { ref: HTMLDivElement }) => <b>{p.ref.id}</b>;\n"),

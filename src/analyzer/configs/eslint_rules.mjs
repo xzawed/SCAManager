@@ -94,8 +94,10 @@ const noUndefinedValue = {
         const disabled = disabledAt(context.sourceCode, "no-undef");
         const declares = namesByPlace(context.sourceCode, modules, context.filename.endsWith(".d.ts"));
         const declaredElsewhere = ({ name, parent }) => {
-          const place = placeOf(enclosing(parent));
-          return declares(["declare global"], name) || place.some((_, i) => declares(place.slice(0, i + 1), name));
+          // 쓰는 쪽에서는 `global` 안이라도 바깥 모듈의 이름이 보인다 / a use inside `global` still sees the outer module
+          const outer = enclosing(parent);
+          const places = [["declare global"], ...outer.map((_, i) => placeOf(outer.slice(0, i + 1)))];
+          return places.some((place) => place.some((_, i) => declares(place.slice(0, i + 1), name)));
         };
         for (const { identifier, isValueReference } of context.sourceCode.getScope(node).through) {
           const { parent } = identifier;
