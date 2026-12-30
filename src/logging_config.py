@@ -95,6 +95,10 @@ _SECRET_URL_PATTERNS = (
     # 들어오는 Railway 배포 웹훅은 토큰을 경로로 받는다(`/webhooks/railway/{token}`) — 접근 로그가 경로를 그대로 남긴다.
     # The inbound Railway deploy webhook carries its token in the path, which the access log prints verbatim.
     re.compile(r"(/webhooks/railway/)[^/\s?#\"']+"),
+    # 인증 헤더 — httpx 는 깨진 헤더 값을 예외 문구에 통째로 싣고, 트레이스백은 그 문구로 끝난다. 그 값은 줄 끝까지 가린다.
+    # Authorization: httpx quotes a malformed header value in its message, which also ends the traceback.
+    re.compile(r"(Illegal header value ).+"),
+    re.compile(r"(\bBearer )[^\s\"']{8,}", re.IGNORECASE),
 )
 
 # 리댁션 대상이 예외 텍스트일 때 쓰는 기본 포맷터 — exc_info → 문자열 변환 전용.

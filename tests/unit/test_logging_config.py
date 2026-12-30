@@ -15,6 +15,7 @@ import copy
 import io
 import logging
 import logging.config
+import sys
 
 import pytest
 from uvicorn.config import LOGGING_CONFIG as UVICORN_LOGGING_CONFIG
@@ -828,6 +829,30 @@ def test_appended_patterns_never_reveal_what_the_older_chain_hid():
     ):
         out = _redact(line)
         assert "FAKEPASSWORD" not in out, f"전에 가려지던 비밀번호가 드러났다.\n입력: {line!r}\n출력: {out!r}"
+
+
+@pytest.mark.parametrize("line, masked", [
+    ("Illegal header value b'Bearer FAKE GITHUB\\\\n'", "Illegal header value ***"),
+    ('Illegal header value b"it\'s FAKE"', "Illegal header value ***"),
+    ("Authorization: Bearer FAKEGITHUB next", "Authorization: Bearer *** next"),
+    ("{'authorization': 'bearer FAKEGITHUB'}", "{'authorization': 'bearer ***'}"),
+    ("the bearer of this", "the bearer of this"),
+    ("Illegal header name", "Illegal header name"),
+])
+def test_an_authorization_value_is_masked(line, masked):
+    """httpx 는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값과 `Bearer` 값을 가린다.
+    httpx puts a malformed header value into its message; that value and any `Bearer` value are masked."""
+    assert _redact(line) == masked
+
+
+def test_a_broken_header_in_a_traceback_is_masked():
+    """`logger.exception` 은 예외 문구를 트레이스백 끝에 싣는다 / the message ends the traceback."""
+    try:
+        raise ValueError("Illegal header value b'Bearer FAKEGITHUB'")
+    except ValueError:
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", (), sys.exc_info())
+    _RedactSecretsFilter().filter(record)
+    assert record.exc_text.endswith("ValueError: Illegal header value ***")
 
 
 def test_kept_args_print_exactly_the_whole_message_masking(logging_isolation):
