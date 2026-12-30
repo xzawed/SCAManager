@@ -373,3 +373,38 @@ def test_runtime_error_would_not_be_caught_by_the_caller():
     assert not issubclass(RuntimeError, caught), (
         "RuntimeError 가 이제 잡힌다 — list_webhooks 의 예외 타입 선택 근거를 재검토하라"
     )
+
+
+# httpx 는 헤더 값이 깨지면 그 값을 예외 문구에 싣는다 — 문구를 로그에 옮기면 토큰이 남는다.
+# httpx puts a malformed header value into the exception message, so logging the message would log the token.
+_FAILURES = [
+    (httpx.HTTPStatusError("x gho_test", request=httpx.Request("GET", "https://api.github.com"),
+                           response=httpx.Response(403)), "HTTPStatusError 403"),
+    (httpx.LocalProtocolError("Illegal header value b'Bearer gho_test'"), "LocalProtocolError"),
+]
+
+
+@pytest.mark.parametrize("exc, reason", _FAILURES)
+def test_a_failed_reinstall_logs_the_reason_and_not_the_message(exc, reason, caplog):
+    """정리 · 생성이 실패하면 예외 종류와 상태 코드만 남긴다. / Only the exception type and the status are logged."""
+    with caplog.at_level("DEBUG"), \
+         patch("src.ui.routes.settings.list_webhooks", new_callable=AsyncMock, side_effect=exc), \
+         patch("src.ui.routes.settings.create_webhook", new_callable=AsyncMock, side_effect=exc), \
+         patch("src.ui.routes.settings.SessionLocal", return_value=_ctx(_db())):
+        client.post("/repos/owner%2Frepo/reinstall-webhook", follow_redirects=False)
+    logged = [r.getMessage() for r in caplog.records]
+    assert f"Webhook cleanup failed, proceeding with reinstall: {reason}" in logged
+    assert f"Webhook reinstall failed: {reason}" in logged
+    assert "gho_test" not in caplog.text
+
+
+@pytest.mark.parametrize("exc, reason", _FAILURES)
+async def test_a_failed_webhook_check_logs_the_reason_and_not_the_message(exc, reason, caplog):
+    """설정 화면의 웹훅 점검도 같다. / The settings page's webhook check follows the same rule."""
+    from src.ui.routes.settings import _detect_stale_webhook  # noqa: PLC0415
+
+    with caplog.at_level("DEBUG"), \
+         patch("src.ui.routes.settings.list_webhooks", new_callable=AsyncMock, side_effect=exc):
+        assert await _detect_stale_webhook("gho_test", "owner/repo", 1) is False
+    assert f"_detect_stale_webhook: API call failed for owner/repo: {reason}" in [r.getMessage() for r in caplog.records]
+    assert "gho_test" not in caplog.text
