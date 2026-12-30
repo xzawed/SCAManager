@@ -960,7 +960,7 @@ def _rewriting_command(before: str) -> str | None:
         elif head == "printf":
             if "-v" in words[1:]:
                 return "printf -v"
-        elif head not in _NON_WRITING_HEADS:
+        elif head not in _NON_WRITING_HEADS and not _is_plain_filter([_unquote(word) for word in words]):
             return head
     return None
 
@@ -1044,10 +1044,48 @@ def _ambiguous_end_of_options(words: list[str]) -> bool:
                for prev, word in zip(argv, argv[1:]))
 
 
+# `gh api` 의 플래그 — 값을 받는 것과 아닌 것(gh 2.88 의 `gh help api` 실측). 여기 없는 플래그가 있으면 메서드를 모르는 것이다.
+# Flags of `gh api`; an unlisted one means the method is unknown.
+_API_VALUE_FLAGS = frozenset({"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq",
+                              "-t", "--template", "-p", "--preview", "--cache", "--hostname"})
+_API_BOOLEAN_FLAGS = frozenset({"-i", "--include", "--paginate", "--slurp", "--silent", "--verbose"})
+
+
+def _is_explicit_get(words: list[str]) -> bool:
+    """`gh api` 인자가 모두 아는 꼴이고 메서드를 GET 으로만 밝혔는가 — 그러면 필드는 조회 문자열이 되어 글로 남지 않는다.
+    파일을 읽는 필드(`키=@파일`) · `--input` · GraphQL(메서드와 상관없이 고칠 수 있다)은 아니다.
+    Are all `gh api` arguments understood and is GET the only method named? Then fields only form a query string."""
+    methods, skip_next = [], False
+    argv = _without_trailing_redirections(words[1:])
+    for i, word in enumerate(argv):
+        if skip_next:
+            skip_next = False
+            continue
+        if not word.startswith("-"):
+            if _REDIRECT_WORD.fullmatch(word) or word.strip("/").lower() == "graphql":
+                return False
+            continue
+        flag, value = _flag_value(argv, i)
+        if word in _API_BOOLEAN_FLAGS:
+            continue
+        if flag not in _API_VALUE_FLAGS or value is None:
+            return False
+        skip_next = word == flag
+        if skip_next and _REDIRECT_WORD.fullmatch(value):
+            return False  # 재지정은 argv 에서 빠진다 — 값은 그 뒤의 낱말이다 / the value is the word after the redirection
+        if flag in ("-X", "--method"):
+            methods.append(value.upper())
+        elif flag in ("-F", "--field") and value.partition("=")[2].startswith("@"):
+            return False
+    return bool(methods) and set(methods) == {"GET"}
+
+
 def _is_read_only_gh(words: list[str]) -> bool:
     """이 gh 호출이 아무것도 게시하지 않는가 / Does this gh call publish nothing?"""
     group = words[0] if words else ""
     if group == "api":
+        if _is_explicit_get(words):
+            return True
         words = [f"-{cluster.group('flag')}" if (cluster := _API_WRITE_CLUSTER.fullmatch(word)) else word
                  for word in words]
         for i, word in enumerate(words):
@@ -1398,6 +1436,65 @@ def _expands_into_arguments(rest: str, words: list[str]) -> bool:
             if flag in ("-F", "--field") and value and _EXPANSION_HEAD.search(value):
                 return True
     return False
+
+
+# 항목이 숫자나 숫자 두 개의 seq 뿐인 반복문 머리(명령 자리) / a loop head whose items are only numbers
+_NUMERIC_LOOP = re.compile(
+    r"(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t\n]))[ \t\n]*for[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]+in"
+    r"(?P<items>(?:[ \t]+(?:[0-9]+|\$\(seq [0-9]+ [0-9]+\)))+)[ \t]*[;\n]")
+_SEQ = re.compile(r"\$\(seq ([0-9]+) ([0-9]+)\)")
+# 이름을 적지 않고도 변수를 다시 묶을 수 있는 명령 / commands that may rebind a variable without naming it visibly
+_MAY_REBIND = re.compile(r"(?<![\w.-])(?:eval|source|read|readarray|mapfile|getopts|wait)(?![\w.-])|(?<![\w.-])printf[ \t]+-"
+                         r"|(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t]))[ \t]*\.[ \t]")
+
+
+def _numeric_names(stripped: str) -> dict[str, int]:
+    """값이 늘 숫자인 반복 변수 → 첫 반복문 머리의 끝 자리. 그 이름이 숫자 반복문의 머리와 `$이름` · `${이름}` 밖에 한 번이라도
+    나오거나, 이름 없이 다시 묶을 수 있는 명령이 있으면 뺀다 — 글자로만 보니 드문 정직한 꼴은 계속 막힌다.
+    Loop variables that are always numbers; any other mention of the name, or a command that may rebind it, drops it."""
+    if _MAY_REBIND.search(stripped):
+        return {}
+    masked = _mask_quoted(stripped)
+    heads: dict[str, list[re.Match[str]]] = {}
+    for head in _NUMERIC_LOOP.finditer(masked):
+        if all(int(low) <= int(high) for low, high in _SEQ.findall(head.group("items"))):
+            heads.setdefault(head.group("name"), []).append(head)
+    names = {}
+    for name, found in heads.items():
+        bound = {head.start("name") for head in found}
+        uses = re.finditer(rf"(?<![\w\\-]){name}(?!\w)", stripped)
+        if all(use.start() in bound or stripped[use.start() - 1:use.start()] == "$"
+               or stripped[max(use.start() - 2, 0):use.end() + 1] == f"${{{name}}}" for use in uses):
+            names[name] = found[0].end()
+    return names
+
+
+def _without_output_files(rest: str) -> str:
+    """출력 재지정과 그 대상을 뺀 인자 글자 — 대상은 gh 의 인자가 되지 않는다(값이 여러 낱말이면 bash 가 오류로 멈춘다). 치환이
+    든 대상은 한 낱말로 읽지 못하니 남긴다.
+    The argument text without output redirections; a target never becomes an argument."""
+    masked = _mask_quoted(rest)
+    kept, at = [], 0
+    for op in _OUTPUT_REDIRECT_TARGET.finditer(masked):
+        target = op.start("target")
+        word = _word_at(rest, target)
+        if op.start() >= at and word is not None and "$(" not in word and "`" not in word:
+            kept.append(rest[at:op.start()])
+            at = target + len(word)
+    return "".join(kept) + rest[at:]
+
+
+def _api_call_takes_expansions(rest: str, start: int, numbers: dict[str, int]) -> bool:
+    """`gh api` 호출에서 펼친 값이 인자가 될 수 있는가 — 숫자뿐인 반복 변수와 출력 파일 이름은 뺀다.
+    May an expansion become an argument of this `gh api` call, numeric loop variables and output files aside?"""
+    rest = _without_output_files(rest)
+    for name, bound_at in numbers.items():
+        if bound_at <= start:
+            rest = re.sub(rf"\$(?:{name}(?!\w)|\{{{name}\}})", "0", rest)
+    words = _split(rest)
+    return words is None or _expands_into_arguments(rest, words)
+
+
 # 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
 # 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
 # 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
@@ -1700,8 +1797,9 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
-    if any(words and words[0] == "api" and _expands_into_arguments(rest, words)
-           for _start, _end, rest, words in segments):
+    numbers = _numeric_names(stripped)
+    if any(words and words[0] == "api" and _api_call_takes_expansions(rest, start, numbers)
+           for start, _end, rest, words in segments):
         # 보이는 인자로는 읽기여도 펼친 값이 `-X POST -F body=@파일` 이 될 수 있다 — 읽기 지름길보다 먼저(Cursor #1962)
         # a read-looking api call whose expansion may turn it into a publishing one
         unread.append(_API_EXPANSION)

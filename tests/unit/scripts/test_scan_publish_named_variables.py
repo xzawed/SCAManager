@@ -46,9 +46,10 @@ def work(tmp_path, monkeypatch):
     pytest.param('gh api repos/o/r/issues -Fbody="$X"', "Bash", id="api-field-value-may-read-a-file"),
     pytest.param("gh api repos/o/r/issues $X", "Bash", id="read-looking-api-with-unquoted-variable"),
     pytest.param('gh api repos/o/r/issues "$X"', "Bash", id="read-looking-api-with-quoted-variable"),
-    # 원장 #1963 N01 P2-1 — 따옴표 없는 경로 안의 변수(낱말 중간)도 막는다(N=1 같은 글자 대입 · 반복문 목록은 풀지 않는다)
+    # 원장 #1963 N01 P2-1 — 따옴표 없는 경로 안의 변수(낱말 중간)도 막는다(N=1 같은 글자 대입은 풀지 않는다 ·
+    # 숫자뿐인 반복문은 통과한다 — test_scan_publish_honest_reads.py)
     pytest.param("N=1; gh api repos/o/r/issues/$N/comments", "Bash", id="unquoted-variable-inside-an-api-path"),
-    pytest.param('for n in 1955 1957; do gh api repos/o/r/issues/$n/comments --jq ".[]"; done', "Bash",
+    pytest.param('for n in 1955 main; do gh api repos/o/r/issues/$n/comments --jq ".[]"; done', "Bash",
                  id="loop-variable-inside-an-unquoted-api-path"),
     # 작은따옴표 안의 백슬래시는 이스케이프가 아니다 — 따옴표는 둘째 `'` 에서 닫히고 `$FILES` 는 따옴표 밖이다(반박 고정)
     pytest.param("FILES='main dirty.md'; gh release create v1 --target 'x\\'$FILES", "Bash",

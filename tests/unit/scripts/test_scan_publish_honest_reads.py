@@ -1,0 +1,177 @@
+"""게시 전 검사 — 정직한 네 꼴을 통과시킨다: 숫자뿐인 반복 변수 · 출력 파일 이름 · GET 을 밝힌 조회 · 게시 앞의 거름 명령
+(원장 #2119 P1-4 · P2-78). 꼴마다 비슷하지만 값을 못 재는 것은 계속 막는다.
+Publish scan: four honest shapes pass, and their look-alikes stay denied.
+"""
+import pytest
+
+from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
+
+_COMMENTS = "gh api repos/o/r/issues/$n/comments"
+
+
+@pytest.fixture
+def work(tmp_path):
+    (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
+    (tmp_path / "dirty.md").write_text(_PLANTED["github-token"] + "\n", encoding="utf-8")
+    return tmp_path
+
+
+# --- 1. 숫자뿐인 반복 변수 / a loop variable that is only ever a number -------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f"for n in 704 705; do {_COMMENTS} --jq '.[].state'; done", id="literal-numbers"),
+    pytest.param(f"for n in $(seq 2120 2138); do {_COMMENTS}; done", id="seq"),
+    pytest.param("for n in 704 705; do gh api repos/o/r/issues/${n}/comments; done", id="braces"),
+    pytest.param(f"for n in 1 2\ndo\n  {_COMMENTS}\ndone", id="lines"),
+    pytest.param(f"for n in 1 2; do echo \"== $n\"; gh pr view $n --json title; {_COMMENTS}; done; git log -n 3", id="other-uses"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS}; done; for n in 3 4; do {_COMMENTS}; done", id="two-loops"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS} --jq '.[]|\"\\(.id)\\n\"'; done", id="newline-escape-in-jq"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS} -f body='clean text'; done", id="measured-write"),
+])
+def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatch, capsys):
+    """값이 숫자뿐이면 플래그도 파일도 될 수 없다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f"for n in 1 -Fbody=@dirty.md; do {_COMMENTS}; done", id="a-flag-among-the-items"),
+    pytest.param(f"for n in $(cat list.txt); do {_COMMENTS}; done", id="items-from-a-file"),
+    pytest.param(f"for n in 1 $X; do {_COMMENTS}; done", id="items-from-a-variable"),
+    pytest.param(f"for n in $(seq 5 1); do {_COMMENTS}; done", id="an-empty-sequence-binds-nothing"),
+    pytest.param(f"for n in 1 2; do n='1 -F body=@dirty.md'; {_COMMENTS}; done", id="reassigned"),
+    pytest.param(f"for n in 1 2; do read -r n < list.txt; {_COMMENTS}; done", id="read-again"),
+    pytest.param(f"for n in 1 2; do printf -v n %s \"$X\"; {_COMMENTS}; done", id="printf-into-it"),
+    pytest.param(f"for n in 1 2; do eval \"$X\"; {_COMMENTS}; done", id="eval"),
+    pytest.param(f"for n in 1 2; do source env.sh; {_COMMENTS}; done", id="source"),
+    pytest.param(f"for n in 1 2; do . env.sh; {_COMMENTS}; done", id="dot"),
+    pytest.param(f"for n in 1 2; do read -ran < list.txt; {_COMMENTS}; done", id="name-glued-to-an-option"),
+    pytest.param(f"for n in 1 2; do true; done; for n in $X; do {_COMMENTS}; done", id="a-second-loop-over-a-variable"),
+    pytest.param(f"{_COMMENTS}; for n in 1 2; do true; done", id="used-before-the-loop"),
+    pytest.param(f"echo for n in 1 2; {_COMMENTS}", id="the-loop-is-only-text"),
+    pytest.param("for n in 1 2; do gh api repos/o/r/issues/${n:-$X}/comments; done", id="another-expansion-of-it"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS} $X; done", id="another-variable-in-the-call"),
+])
+def test_a_loop_variable_that_may_be_something_else_is_still_denied(command, work, monkeypatch, capsys):
+    """🔴 숫자가 아닐 수 있거나 다시 묶일 수 있으면 — 값이 `-F body=@파일` 이 될 수 있다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# witness-corpus: 값이 숫자뿐인 정직한 반복이지만 이 검사가 알아보지 못하는 꼴 — 막는 쪽으로 틀린다(경로를 큰따옴표로 감싸면 된다)
+_UNSEEN_NUMERIC_LOOPS = ["for n in {1..3}", "for n in $(seq 3)", "for n in $(seq 1 2 9)", "for (( n=1; n<3; n++ ))"]
+
+
+@pytest.mark.parametrize("head", _UNSEEN_NUMERIC_LOOPS)
+def test_other_numeric_loops_stay_denied_until_the_path_is_quoted(head, work, monkeypatch, capsys):
+    assert _denied(_hook(monkeypatch, capsys, f"{head}; do {_COMMENTS}; done", work)), head
+    assert not _denied(_hook(monkeypatch, capsys, f'{head}; do gh api "repos/o/r/issues/$n/comments"; done', work)), head
+
+
+# witness-corpus: 이름을 쓰지 않고 변수를 다시 묶지만 이 검사가 알아보지 못하는 bash 꼴 — 정직한 세션이 치지 않는 알려진 한계
+_UNSEEN_REBINDS = ["typeset -gn", "unset -vn"]
+
+
+@pytest.mark.parametrize("rebind", _UNSEEN_REBINDS)
+def test_rebinding_through_a_glued_option_is_a_known_limit(rebind, work, monkeypatch, capsys):
+    assert not _denied(_hook(monkeypatch, capsys, f"for n in 1 2; do {rebind}; {_COMMENTS}; done", work)), rebind
+
+
+def test_a_secret_written_through_a_numeric_loop_is_still_counted(work, monkeypatch, capsys):
+    result = _hook(monkeypatch, capsys, f"for n in 1 2; do {_COMMENTS} -f body='{_PLANTED['github-token']}'; done", work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+# --- 2. 출력을 저장할 파일 이름 / the file an output is saved to ----------------------------------------------------
+
+_READ = "gh api repos/o/r/issues/1/comments"
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f'{_READ} > "$D/c.json"', id="quoted"),
+    pytest.param(f"{_READ} >$D/c.json", id="unquoted"),
+    pytest.param(f'{_READ} >> "$D/c.json" 2>&1', id="append"),
+    pytest.param(f'{_READ} 2> "$D/err.txt" --jq .x', id="in-the-middle"),
+    pytest.param("gh api graphql -f query='{viewer{login}}' > \"$D/q.json\"", id="literal-graphql"),
+])
+def test_an_output_file_name_is_not_an_argument(command, work, monkeypatch, capsys):
+    """재지정 대상은 gh 의 인자가 되지 않는다 — 값이 여러 낱말이면 bash 가 오류로 멈춘다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(f'{_READ} > out.json "$X"', id="an-argument-after-the-target"),
+    pytest.param(f'{_READ} ">" "$X"', id="a-quoted-angle-bracket"),
+    pytest.param(f'{_READ} \\> "$X"', id="an-escaped-angle-bracket"),
+    pytest.param(f'{_READ} > "$(cat name.txt)"', id="a-substitution-in-the-target"),
+    pytest.param(f'{_READ} > "$D/c.json" -F body=@dirty.md', id="a-body-file-after-the-target"),
+])
+def test_what_only_looks_like_an_output_file_is_still_denied(command, work, monkeypatch, capsys):
+    """🔴 대상 뒤의 낱말과 따옴표 안의 `>` 는 인자다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# --- 3. GET 을 밝힌 조회 / an explicit GET --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param('for q in "jest path:test" "vitest"; do gh api -X GET search/code -f q="$q" -f per_page=8; done', id="search"),
+    pytest.param('gh api search/code --method GET --raw-field q="$Q"', id="long-flags"),
+    pytest.param('gh api search/code --method=GET -fq="$Q" --paginate --jq .items', id="attached-values"),
+    pytest.param('gh api -XGET search/code -f q="$Q" | sort -u > list.tsv', id="glued-method"),
+])
+def test_an_explicit_get_with_fields_passes(command, work, monkeypatch, capsys):
+    """GET 의 필드는 주소의 조회 문자열이 된다 — 리포에 글이 남지 않는다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param('gh api repos/o/r/issues/1/comments -f body="$X"', id="no-method-means-post"),
+    pytest.param('gh api -X GET -X POST repos/o/r/issues/1/comments -f body="$X"', id="a-later-method-wins"),
+    pytest.param('gh api -X GET --method=PATCH repos/o/r/issues/1 -f body="$X"', id="a-later-long-method-wins"),
+    pytest.param('gh api repos/o/r/issues/1/comments -q -X GET -f body="$X"', id="the-method-flag-is-another-flags-value"),
+    pytest.param('gh api repos/o/r/issues/1/comments -iq -X GET -f body="$X"', id="swallowed-by-a-cluster"),
+    pytest.param('gh api repos/o/r/issues/1/comments --unknown -X GET -f body="$X"', id="after-an-unknown-flag"),
+    pytest.param('gh api -X "$M" repos/o/r/issues/1/comments -f body="$X"', id="a-variable-method"),
+    pytest.param('gh api -X > GET repos/o/r/issues/1/comments -f body="$X"', id="a-redirection-takes-the-method"),
+    pytest.param("gh api -X GET search/code -F q=@dirty.md", id="a-file-field"),
+    pytest.param("gh api -X GET search/code --input dirty.md", id="an-input-file"),
+    pytest.param('gh api -X GET graphql -f query="$X"', id="graphql"),
+    pytest.param('gh api -X GET /graphql/ -f query="$X"', id="graphql-with-slashes"),
+])
+def test_what_is_not_surely_a_get_is_still_denied(command, work, monkeypatch, capsys):
+    """🔴 메서드를 확실히 모르거나 파일을 싣거나 GraphQL 이면 쓰기로 본다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+# --- 4. 게시 앞의 거름 명령 (P2-78) / filters before a publish ------------------------------------------------------
+
+_FILTERS = [
+    pytest.param("git ls-remote origin main | cut -c1-40; ", id="cut"),
+    pytest.param("git log --oneline | sort | uniq -c; ", id="sort-uniq"),
+    pytest.param("cat clean.md | tr -d '\\r'; ", id="tr"),
+    pytest.param("sed -n 1,20p clean.md; ", id="sed-lines"),
+    pytest.param("sed -n '1,20p' clean.md; ", id="quoted-sed-lines"),
+    pytest.param('[ "$(git ls-remote origin x | cut -f1)" = "$(git rev-parse HEAD)" ] && ', id="inside-a-substitution"),
+]
+
+
+@pytest.mark.parametrize("before", _FILTERS)
+def test_a_filter_before_a_publish_keeps_the_body_measurable(before, work, monkeypatch, capsys):
+    assert not _denied(_hook(monkeypatch, capsys, f"{before}gh pr comment 1 --body-file clean.md", work)), before
+    result = _hook(monkeypatch, capsys, f"{before}gh pr comment 1 --body-file dirty.md", work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
+
+
+@pytest.mark.parametrize("before", [
+    pytest.param("sort -o clean.md dirty.md; ", id="sort-output"),
+    pytest.param("sort dirty.md > clean.md; ", id="sort-redirect"),
+    pytest.param("cut -c1-90 dirty.md > clean.md; ", id="cut-redirect"),
+    pytest.param("uniq dirty.md clean.md; ", id="uniq-output-file"),
+    pytest.param("sed -i 1,2p clean.md; ", id="sed-in-place"),
+    pytest.param("sed -n '1,2w clean.md' dirty.md; ", id="sed-write"),
+    pytest.param("sed -n 1,2p $OPTS clean.md; ", id="sed-with-a-variable"),
+    pytest.param("sort $OPTS; ", id="sort-with-a-variable"),
+    pytest.param("sort --compress-program=./x.sh dirty.md; ", id="sort-runs-a-program"),
+    pytest.param("cut -f1 dirty.md | tee clean.md; ", id="filter-into-a-writer"),
+])
+def test_a_filter_that_can_write_is_still_denied(before, work, monkeypatch, capsys):
+    """🔴 파일에 쓰거나 다른 것을 돌릴 수 있는 꼴은 계속 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, f"{before}gh pr comment 1 --body-file clean.md", work)), before
