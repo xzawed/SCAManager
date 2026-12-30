@@ -28,31 +28,31 @@ def nothing_installed(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
 
 
-def _too_big(name):
-    return _read(name, SimpleNamespace(type="file", decoded_content=b"a" * (512 * 1024 + 1)))
+def _too_big(name, patch="+x"):
+    return _read(name, SimpleNamespace(type="file", decoded_content=b"a" * (512 * 1024 + 1)), patch)
 
 
-def _not_utf8(name):
-    return _read(name, SimpleNamespace(type="file", decoded_content=b"\xff\xfe\x00a"))
+def _not_utf8(name, patch="+x"):
+    return _read(name, SimpleNamespace(type="file", decoded_content=b"\xff\xfe\x00a"), patch)
 
 
-def _github_error(name):
-    return _read(name, GithubException(502, {}, {}))
+def _github_error(name, patch="+x"):
+    return _read(name, GithubException(502, {}, {}), patch)
 
 
-def _over_the_limit(name):
+def _over_the_limit(name, patch="+x"):
     names = [f"notes{i}.txt" for i in range(200)] + [name]
-    return _collect(names, SimpleNamespace(type="file", decoded_content=b"a"))[-1]
+    return _collect(names, SimpleNamespace(type="file", decoded_content=b"a"), patch)[-1]
 
 
-def _read(name, answer):
-    return _collect([name], answer)[0]
+def _read(name, answer, patch):
+    return _collect([name], answer, patch)[0]
 
 
-def _collect(names, answer):
+def _collect(names, answer, patch):
     repo = MagicMock()
     repo.get_contents.side_effect = lambda *_a, **_k: _give(answer)
-    files = [SimpleNamespace(filename=n, patch="+x", status="modified") for n in names]
+    files = [SimpleNamespace(filename=n, patch=patch, status="modified") for n in names]
     return diff._collect_changed_files(repo, files, "sha")  # pylint: disable=protected-access
 
 
@@ -86,6 +86,14 @@ async def test_the_whole_run_is_incomplete_only_for_a_language_we_analyze(unread
     """게이트가 보는 값까지 — 실행 전체의 «정적 분석 미완료» 다. AI 리뷰의 diff 절단은 따로 막는다."""
     _results, got = await pipeline._run_static_with_timeout([unread(name)])  # pylint: disable=protected-access
     assert got is incomplete
+
+
+@_CAUSES
+@pytest.mark.parametrize("name", _ABSENT)
+def test_a_file_nobody_saw_blocks(unread, name):
+    """글도 diff 도 없으면 분석기도 AI 도 보지 못한 것이다 — 분석기가 없는 언어라도 막는다(예: UTF-16 `.ps1`)."""
+    got = unread(name, patch="")
+    assert (got.content, got.fetch_failed, got.uncovered_language) == ("", True, None)
 
 
 _BUMP = "@@ -1 +1 @@\n-Subproject commit " + "a" * 40 + "\n+Subproject commit " + "b" * 40

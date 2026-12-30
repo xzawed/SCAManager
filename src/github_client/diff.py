@@ -149,12 +149,14 @@ _SUBMODULE_PATCH = re.compile(r"^\+Subproject commit [0-9a-f]{40}", re.MULTILINE
 
 def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> ChangedFile:
     """글을 얻지 못한 파일 — 분석기가 읽었을 파일이면 «미분석» 이고, 돌릴 분석기가 없는 언어면 막지 않고 «미커버» 다.
+    다만 diff 도 없으면 AI 리뷰도 보지 못한 것이라 분석기가 없는 언어라도 미분석이다.
 
     언어는 이름으로, 이름이 말해 주지 않으면 첫 줄(shebang)로 안다. 끝내 모르면 GitHub 이 답했는지(`answered`)로
     가른다: 답했으면 소스가 아닌 파일이고, 답하지 않았으면(내용도 확장자도 없는 답 포함) 무엇인지 보지 못했으므로 미분석이다.
     A file without text: unanalyzed if an analyzer would have read it, merely uncovered if none exists for its
-    language. When the language stays unknown, an answered request means a non-source file; an unanswered one
-    means we never saw what it was, so it counts as unanalyzed. A submodule is unanalyzed whatever its name.
+    language, unless the diff is missing too and so the AI review saw nothing either.
+    When the language stays unknown, an answered request means a non-source file; an unanswered one means we never
+    saw what it was, so it counts as unanalyzed. A submodule is unanalyzed whatever its name.
     """
     if not answered and _SUBMODULE_PATCH.search(patch):  # 이름이 `normalize.css` 같아도 / even if named like a file
         return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=True)
@@ -162,7 +164,7 @@ def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> Cha
     if language == "unknown":
         failed, uncovered = not answered, None
     else:
-        failed = has_analyzer(filename, language)
+        failed = not patch or has_analyzer(filename, language)
         uncovered = None if failed else language
     return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=failed, uncovered_language=uncovered)
 
