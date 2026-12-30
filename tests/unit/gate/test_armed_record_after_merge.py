@@ -113,7 +113,7 @@ async def test_an_open_pr_stays_pending(world, retry):
     httpx.ConnectTimeout("slow"), ["not", "a", "pr"], {"message": "Not Found"},
 ], ids=["no-answer", "not-an-object", "not-a-pr"])
 async def test_an_unreadable_answer_leaves_the_record_as_it_was(world, retry, answer):
-    """마지막 확인을 읽지 못하면 «대기 중» 그대로다 — 뒤에 올 웹훅이 닫는다. 예외도 실패 알림도 없다."""
+    """마지막 확인을 읽지 못하면 «대기 중» 그대로다 — 아직 안 온 머지는 웹훅이 닫고, 이미 지나간 머지는 남는다. 예외도 실패 알림도 없다."""
     await _gate(world, retry=retry)
     last = world.reads
     with world.sessions() as db:
