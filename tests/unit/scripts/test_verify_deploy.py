@@ -654,3 +654,94 @@ def test_a_crashed_previous_deploy_is_said_and_does_not_hide_the_one_before_it()
     code, out = _main(_Fake(deployments=[_deployment(), crashed, ran], relations=_ORDER))
     lines = [text for text in out.splitlines() if text.startswith("앞 배포")]
     assert code == 0 and len(lines) == 2 and "🔴 CRASHED" in lines[0] and "ran-id" in lines[1], out
+
+
+# --- 앞 배포가 정말 끝났는가 · 목록을 한 번 못 읽은 기다림 (원장 #2119 P2-53 · P2-56 · P2-75) ---
+
+_ENDED = "INFO:     Finished server process [1]"
+
+
+def _before(status="REMOVED"):
+    return _deployment(status, sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
+
+
+def _previous_line(out):
+    return next(text for text in out.splitlines() if text.startswith("앞 배포"))
+
+
+@pytest.mark.parametrize("status", ["SUCCESS", "REMOVING", "REMOVED"])
+def test_a_previous_deploy_without_its_last_line_is_said_to_be_partly_measured(status):
+    """🔴 종료 줄이 없으면 끝까지 잰 것이 아니다 — 지워지는 중(REMOVING)이어도 줄을 빼지 않는다."""
+    for more, partly in (((), True), ((_ENDED,), False)):
+        logs = {_OLD_ID: _started_at("14:05:00", *more), _ID: _started_at("14:45:00")}
+        _, out = _main(_Fake(deployments=[_deployment(), _before(status)], relations=_ORDER, logs_of=logs))
+        assert ("덜 셌을 수 있다" in _previous_line(out)) is partly, out
+
+
+def test_a_crashed_previous_deploy_is_not_expected_to_have_a_last_line():
+    _, out = _main(_Fake(deployments=[_deployment(), _before("CRASHED")], logs_of={_OLD_ID: _started_at("14:05:00")}))
+    assert "CRASHED" in _previous_line(out) and "덜 셌을" not in out, out
+
+
+def test_secret_shapes_in_the_previous_deploy_are_counted_never_printed():
+    """🔴 앞 배포의 줄도 비밀값 · 개인정보 꼴의 개수를 알린다 — 값은 싣지 않는다."""
+    secret = "2026-12-03 14:10:00 INFO    [src.main] mail someone.real@company-mail.com"
+    logs = {_OLD_ID: _started_at("14:05:00", secret, _ENDED)}
+    code, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert code == 0 and "email 1" in _previous_line(out) and "someone.real" not in out, out
+
+
+class _Ending(_Fake):
+    """앞 배포의 로그를 `reads` 번 읽은 뒤에야 종료 줄이 나온다 / the last line appears after some reads."""
+
+    def __init__(self, reads):
+        super().__init__(deployments=[_deployment(), _before()], relations=_ORDER)
+        self.reads = reads
+
+    def __call__(self, args):
+        if args[1] == "logs" and args[2] == _OLD_ID:
+            self.reads -= 1
+            self.logs_of[_OLD_ID] = _started_at("14:05:00", *([] if self.reads >= 0 else [_ENDED]))
+        return super().__call__(args)
+
+
+def test_watch_lets_the_previous_deploy_finish_before_measuring_it():
+    code, out, naps = _watch(_Ending(2), "--watch")
+    assert code == 0 and "덜 셌을" not in out and naps == [vd.WATCH_SECONDS] * 2, (out, naps)
+
+
+def test_watch_does_not_wait_forever_for_a_last_line_and_without_it_never_waits():
+    """🔴 강제로 꺼진 배포에는 종료 줄이 없다 — 정한 만큼만 기다리고, 덜 셌다고 말한다."""
+    code, out, naps = _watch(_Ending(99), "--watch")
+    assert code == 0 and "덜 셌을" in out and len(naps) == vd.TRIES, (out, naps)
+    _, out, naps = _watch(_Ending(99))
+    assert "덜 셌을" in out and not naps
+
+
+class _Flaky(_Turns):
+    """목록 조회가 정한 차례에 실패한다 / the listing fails on the given turns."""
+
+    def __init__(self, fails, *statuses):
+        super().__init__(*statuses)
+        self.fails, self.asked = set(fails), 0
+
+    def __call__(self, args):
+        if args[1:3] == ["deployment", "list"]:
+            self.asked += 1
+            if self.asked in self.fails:
+                raise vd.CommandFailed(args, 1)
+        return super().__call__(args)
+
+
+@pytest.mark.parametrize("fails", [{1}, {2}, {1, 2}, {1, 2, 4, 5}])
+def test_watch_survives_a_listing_that_fails_now_and_then(fails):
+    code, out, _naps = _watch(_Flaky(fails, "WAITING", "WAITING", "SUCCESS"), "--watch")
+    assert code == 0, out
+
+
+def test_watch_gives_up_when_the_listing_keeps_failing():
+    """🔴 계속 못 읽으면 판정 불가로 끝난다 — 기다리지 않는 호출은 한 번에 끝난다."""
+    code, out, naps = _watch(_Flaky(range(1, 99), "SUCCESS"), "--watch")
+    assert code == 2 and len(naps) == vd.TRIES - 1 and "링크된 폴더" in out, (out, naps)
+    code, _, naps = _watch(_Flaky({1}, "SUCCESS"))
+    assert code == 2 and not naps
