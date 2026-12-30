@@ -253,6 +253,8 @@
     "api_error_prefix": "API 오류: ",
     "error_already_registered": "이미 다른 사용자가 등록한 리포입니다",
     "error_admin_required": "이 저장소를 등록하려면 GitHub 관리 권한(admin)이 필요합니다. 권한이 있는 계정으로 로그인했는지 확인하세요.",
+    "error_github_refused": "GitHub이 웹훅 만들기를 거절했습니다. 보관된(읽기 전용) 저장소인지, 조직이 이 앱의 접근을 막았는지, 관리 권한(admin)이 있는지 확인하세요.",
+    "error_webhook_failed": "GitHub에 웹훅을 만들지 못했습니다. 잠시 후 다시 시도해 주세요. 계속되면 다시 로그인하고, 저장소의 Settings → Webhooks 에 이 서비스의 웹훅이 이미 있는지 확인하세요.",
     "submit": "Webhook 생성 + 리포 추가"
   },
   "repo_detail": {

@@ -7,6 +7,7 @@ from typing import Annotated
 
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
@@ -54,6 +55,23 @@ def _store_user_repos(user_id: int, repos: list[dict], now: float) -> None:
         if len(_user_repos_cache) >= _USER_REPOS_CACHE_MAX:
             del _user_repos_cache[min(_user_repos_cache, key=lambda k: _user_repos_cache[k][1])]
     _user_repos_cache[user_id] = (repos, now + _USER_REPOS_CACHE_TTL)
+
+
+def _failure_code(exc: Exception) -> str:
+    """웹훅을 만들지 못했을 때 등록 화면에 줄 오류 코드. / The page's error code when the webhook could not be created.
+
+    404 = 권한이 없어 저장소를 숨긴 것. 403 은 보관된 저장소 · 조직의 앱 접근 제한 · SSO 로도 오므로 권한 탓으로 단정하지 않는다.
+    404 hides missing rights. A 403 also means archived, org app restrictions or SSO, so no single cause is claimed.
+    """
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return "webhook_failed"
+    resp = exc.response
+    if resp.status_code == 404:
+        return "admin_required"
+    # 2차 속도 제한은 헤더 없이 문구만 올 수 있다 / a secondary rate limit may carry only the message
+    limited = (resp.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in resp.headers
+               or b"rate limit" in resp.content.lower())
+    return "github_refused" if resp.status_code == 403 and not limited else "webhook_failed"
 
 
 @router.get("/repos/add", response_class=HTMLResponse)
@@ -198,12 +216,23 @@ async def add_repo(  # pylint: disable=too-many-locals
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)
     webhook_url = webhook_base_url(request) + GITHUB_WEBHOOK_PATH
-    webhook_id = await create_webhook(
-        current_user.plaintext_token or "",
-        repo_full_name,
-        webhook_url,
-        webhook_secret,
-    )
+    # 🔴 GitHub 의 거절 · 장애 · 이상한 답은 등록 화면의 안내로 돌려보낸다 — 이 폼은 hx-boost 라 오류 상태의 본문은 안 보인다.
+    # 예외 문구는 토큰이 섞일 수 있어 응답에도 로그에도 싣지 않는다.
+    # Send every failure back to the page: the form is boosted, so an error body never shows. Never echo the exception.
+    try:
+        webhook_id = await create_webhook(
+            current_user.plaintext_token or "",
+            repo_full_name,
+            webhook_url,
+            webhook_secret,
+        )
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+        logger.warning(
+            "add_repo: 웹훅 생성 실패 (%s): %s %s",
+            sanitize_for_log(repo_full_name), type(exc).__name__,
+            exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "",
+        )
+        return RedirectResponse(url=f"/repos/add?error={_failure_code(exc)}", status_code=303)
 
     def store() -> str:
         with SessionLocal() as db:
