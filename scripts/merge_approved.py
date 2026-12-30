@@ -476,15 +476,19 @@ _SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
 _CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
 # 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
 # External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
-_SCORE_HEADER = re.compile(r"^##+\s*점수에 주는 영향\s*$")
-_LIMITS_HEADER = re.compile(r"^##+\s*알려진 한계\s*$")
+# 절 제목은 사람이 쓰는 대로 받는다 — «받아들인 한계» · «점수가 움직이는 방향» / headings as people write them
+_SCORE_HEADER = re.compile(r"^##+\s*점수.*(?:영향|방향)\s*$")
+_LIMITS_HEADER = re.compile(r"^##+\s*(?:\S+\s+)?(?:한계|대가)\s*$")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?P<text>\S.*)$")
+# 게이트가 읽는 사유 줄(`doc-growth:` 등) / reason lines for other gates
+_REASON_LINE = re.compile(r"^[a-z]+(?:-[a-z]+)+: ")
 # 점수를 정하는 코드 / the code that decides scores
 _SCORING_PATHS = ("src/analyzer/", "src/scorer/", "src/constants.py")
 # SCAManager 가 단 분석 댓글(언어와 무관한 꼴) — 제목 줄과 총점 줄. 경고 인용문이 앞설 수 있다 / SCAManager's own analysis comment, in any language
 _SELF_REVIEW = re.compile(r"^## \S+ SCAManager ", re.M)
 _SELF_SCORE = re.compile(r"^\*\*[^*\n]+: (\d{1,3})/100\*\*", re.M)
 # 조건을 단 승인과 그 이행 줄 / a conditional approval, and the line that records its outcome
-_CONDITION = re.compile(r"[하되나이오]면|[한된난] (?:뒤|다음)")
+_CONDITION = re.compile(r"[하되나이오]면(?! *(?:됩|된|돼))|[한된난] (?:뒤|다음)")
 _OUTCOME_LINE = re.compile(r"^- 이행: \S", re.M)
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
 _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
@@ -925,6 +929,20 @@ def _self_review_line(state: dict) -> str:
     return f"SCAManager 자기 리뷰: {score.group(1)}점 — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
 
 
+def _limit_items(lines: list[str]) -> list[str]:
+    """한계 절의 항목 — 안쪽 목록 · 번호 · 문장도 싣고, 이어진 줄은 앞 항목에 붙인다 / every item, whatever its shape."""
+    items: list[str] = []
+    for line in lines:
+        listed = _LIST_ITEM.match(line)
+        if listed:
+            items.append(listed.group("text"))
+        elif items and line[:1].isspace() and line.strip():
+            items[-1] += " " + line.strip()
+        elif line.strip() and not _REASON_LINE.match(line):
+            items.append(line.strip())
+    return items
+
+
 def _body_facts(state: dict) -> list[str]:
     """본문에서 질문에 옮길 것 — 확인 항목 · 점수 영향 · 한계 / what the question must carry over from the body."""
     body = state.get("body") or ""
@@ -938,7 +956,7 @@ def _body_facts(state: dict) -> list[str]:
     limits = _section_lines(body, _LIMITS_HEADER)
     if limits is None:
         return lines + ["알려진 한계: 본문에 절이 없다"]
-    limits = [line.strip()[2:] for line in limits if line.startswith("- ")]
+    limits = _limit_items(limits)
     return lines + [f"알려진 한계 {len(limits)}개 — 받아들일 대가로 질문에 싣는다:", *(f"  - {_shown(line)}" for line in limits)]
 
 
@@ -956,13 +974,16 @@ def _main_ci_line(run) -> str:
         if latest["status"] != "completed":
             return "⚠️ main 의 CI: 도는 중"
         return "main 의 CI: 초록" if latest["conclusion"] == "success" else f"⚠️ main 의 CI: {latest['conclusion']}"
-    except _SEND_ERRORS:
+    except (*_UNREADABLE, *_SEND_ERRORS):
         return "⚠️ main 의 CI: 못 읽었다"
 
 
-def _condition_notes(approval: str, record: dict | None) -> list[str]:
-    """조건을 달아 받은 승인인데 기록에 이행 줄이 없으면 알린다 / a conditional approval needs its outcome on record."""
-    if not record or not _CONDITION.search(approval) or _OUTCOME_LINE.search(record.get("body") or ""):
+def _condition_notes(state: dict, approval: str, recorded: bool) -> list[str]:
+    """조건을 달아 받은 승인인데 맞는 기록 어디에도 이행 줄이 없으면 알린다(다시 올린 기록도 본다).
+    A conditional approval needs its outcome on some matching record, a reposted one included."""
+    if not recorded or not _CONDITION.search(approval):
+        return []
+    if any(_OUTCOME_LINE.search(rec["body"]) for rec, _lines, _posted in _candidates(state, state["head"], approval.strip())):
         return []
     return ["⚠️ 조건이 달린 승인인데 승인 기록에 이행 줄이 없다 — 조건마다 적어 기록을 다시 올린다:\n- 이행: <조건> → <결과>"]
 
@@ -1070,7 +1091,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
             out(line)
     elif main_ci.startswith("⚠️"):
         out(main_ci)
-    for note in _condition_notes(args.approval, evidence):
+    for note in _condition_notes(state, args.approval, evidence is not None):
         out(note)
     if problems:
         out(f"⛔ PR #{args.pr} 머지하지 않는다:")

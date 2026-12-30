@@ -1882,7 +1882,7 @@ def test_the_state_of_main_ci_is_told_but_never_refuses(runs, needle, extra):
     ("CI 통과하면 머지 (Recommended)", "", True),
     ("화면 확인했습니다, CI 끝나면 머지 진행해주세요", "", True), ("CI 초록이면 머지", "", True),
     ("CI 통과하면 머지 (Recommended)", "- 이행: CI 통과 → 19개 통과", False),
-    ("화면 확인 · 머지 승인 (Recommended)", "", False),
+    ("화면 확인 · 머지 승인 (Recommended)", "", False), ("권장안대로 하면 됩니다", "", False),
     ("머지 승인 (Recommended)", "", False),
 ])
 def test_a_conditional_approval_without_its_outcome_is_named(approval, line, warned):
@@ -1899,7 +1899,50 @@ _MISSED_CONDITIONS = ["배포 확인 후 머지", "CI 초록 확인되는 대로
 @pytest.mark.parametrize("approval", _MISSED_CONDITIONS)
 def test_a_condition_worded_another_way_is_not_seen(approval):
     """알려진 한계 — 이 꼴은 사람이 이행 줄을 챙긴다. 막는 판정이 아니라 알림이라 놓쳐도 머지 조건은 그대로다."""
-    assert ma._condition_notes(approval, _record(_approval_body(approval=approval))) == []
+    code, out = _main(_Fake(comments=[_raw_comment(_approval_body(approval=approval))]), approval=approval)
+    assert code == 0 and "- 이행:" not in out, out
+
+
+@pytest.mark.parametrize("extra", [["--check"], []], ids=["check", "merge"])
+def test_an_outcome_on_a_reposted_record_counts(extra):
+    """🔴 안내대로 기록을 다시 올리면 알림이 사라진다 — 가장 이른 기록만 보면 계속 뜬다(#2150 고정 검토)."""
+    said = "CI 통과하면 머지 (Recommended)"
+    fake = _Fake(comments=[
+        _raw_comment(_approval_body(approval=said), ident=1, created_at="2026-11-27T01:02:03Z"),
+        _raw_comment(_approval_body(approval=said) + "\n- 이행: CI 통과 → 19개 통과", ident=2, created_at="2026-11-27T01:12:03Z")])
+    code, out = _main(fake, *extra, approval=said)
+    assert code == 0 and "이행 줄이 없다" not in out, out
+
+
+# witness-corpus: 최근 머지된 PR 60개가 한계 · 점수 절에 실제로 쓴 제목 — 규칙이 정한 이름이 아니다(#2150 고정 검토가 셈)
+_REAL_LIMIT_HEADINGS = ["알려진 한계", "받아들인 한계", "받아들일 대가", "남긴 한계"]
+_REAL_SCORE_HEADINGS = ["점수에 주는 영향", "점수에 미치는 영향", "점수가 움직이는 방향"]
+
+
+@pytest.mark.parametrize("heading", _REAL_LIMIT_HEADINGS)
+def test_every_heading_used_for_limits_is_read(heading):
+    out = _question(body=f"## {heading}\n\n- 첫 한계\n")
+    assert "첫 한계" in out and "절이 없다" not in out, out
+
+
+@pytest.mark.parametrize("heading", _REAL_SCORE_HEADINGS)
+def test_every_heading_used_for_the_score_is_read(heading):
+    out = _question(files=["src/analyzer/x.py"], body=f"## {heading}\n\n오른다. 비교했다.\n")
+    assert "오른다. 비교했다." in out and "점수를 움직일 수 있는 파일" not in out, out
+
+
+@pytest.mark.parametrize("limits", ["- 첫 한계\n  - 안쪽 한계\n", "1. 첫 한계\n2. 안쪽 한계\n", "* 첫 한계\n* 안쪽 한계\n", "첫 한계\n안쪽 한계\n",
+                                    "- 첫 한계\n  안쪽 한계\n"], ids=["nested", "numbered", "star", "prose", "wrapped"])
+def test_no_limit_is_dropped_by_its_shape(limits):
+    """🔴 안쪽 항목 · 번호 · 문장 · 이어진 줄도 싣는다 — 사유 줄은 한계가 아니다."""
+    out = _question(body=f"## 알려진 한계\n\n{limits}\ndoc-growth: 사유 줄은 한계가 아니다\n")
+    assert "첫 한계" in out and "안쪽 한계" in out and "사유 줄" not in out, out
+
+
+@pytest.mark.parametrize("error", [RecursionError("deep"), AttributeError("x"), OSError("gone")])
+def test_a_failing_ci_lookup_never_stops_the_merge(error):
+    code, out = _main(_Fake(raise_on=(["gh", "run", "list"], error)))
+    assert code == 0 and "main 의 CI: 못 읽었다" in out, out
 
 
 # witness-corpus: 점수를 움직일 수 있지만 경로로는 못 알아보는 파일 — 분석기 판과 설정을 담는다
