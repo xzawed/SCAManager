@@ -633,6 +633,24 @@ async def test_merge_pr_put_catches_newly_reachable_classes(exc):
     assert head_sha == "abc123"
 
 
+@pytest.mark.parametrize(("exc", "expected"), [
+    (httpx.LocalProtocolError("some detail"), "github_unanswered: LocalProtocolError"),
+    (httpx.InvalidURL("some detail"), "network_error: InvalidURL"),
+])
+async def test_merge_pr_transport_failure_reason_names_only_the_exception(exc, expected):
+    """전송 실패의 사유는 태그와 예외 종류뿐이다 — 알림 · 이슈 · DB 가 이 글을 그대로 쓴다.
+    The reason is the tag and the exception type: notifications, issues and the database carry it as is."""
+    with patch("src.gate.github_review.get_http_client") as mock_get, \
+         patch("src.gate.github_review.settings.merge_unknown_retry_delay", 0):
+        mock_client = AsyncMock()
+        mock_get.return_value = mock_client
+        mock_client.get = AsyncMock(return_value=_mk_state_response("clean", "abc123"))
+        mock_client.put = AsyncMock(side_effect=exc)
+        ok, reason, _ = await merge_pr("token", "owner/repo", 5)
+
+    assert (ok, reason) == (False, expected)
+
+
 async def test_merge_pr_put_does_not_swallow_unrelated_runtime_error():
     """대조군 — 확대가 무관한 `RuntimeError` 까지 삼키면 안 된다.
 

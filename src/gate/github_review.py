@@ -348,7 +348,7 @@ async def merge_pr(  # pylint: disable=too-many-locals
     except HTTPX_SEND_ERRORS as exc:
         unanswered = is_unanswered(exc)
         tag = merge_reasons.GITHUB_UNANSWERED if unanswered else merge_reasons.NETWORK_ERROR
-        reason = f"{tag}: {exc}"
+        reason = f"{tag}: {failure_reason(exc)}"
         logger.warning(
             "PR Merge 실패 (repo=%s, pr=%d): %s: %s",
             sanitize_for_log(repo_full_name), pr_number, tag, failure_reason(exc),
