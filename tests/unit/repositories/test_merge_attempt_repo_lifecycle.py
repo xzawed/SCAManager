@@ -1,6 +1,6 @@
 """Phase 3 PR-B1 — MergeAttempt lifecycle 함수 단위 테스트.
 
-find_latest_for_pr / mark_actually_merged / mark_disabled_externally 의
+list_armed_for_pr / mark_actually_merged / mark_disabled_externally 의
 멱등 전이 가드를 검증한다 (in-memory SQLite).
 """
 # pylint: disable=redefined-outer-name
@@ -37,32 +37,6 @@ def _seed_analysis(db, repo_name="o/r", commit_sha="abc123"):
     db.add(analysis)
     db.commit()
     return analysis
-
-
-def test_find_latest_for_pr_returns_none_when_no_rows(db_session):
-    """PR 에 MergeAttempt 없으면 None 반환."""
-    assert merge_attempt_repo.find_latest_for_pr(db_session, "o/r", 7) is None
-
-
-def test_find_latest_for_pr_returns_most_recent(db_session):
-    """동일 PR 의 여러 시도 중 attempted_at 가장 최근 행 반환."""
-    analysis = _seed_analysis(db_session)
-    older = MergeAttempt(
-        analysis_id=analysis.id, repo_name="o/r", pr_number=7,
-        score=80, threshold=75, success=True,
-        attempted_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-    )
-    newer = MergeAttempt(
-        analysis_id=analysis.id, repo_name="o/r", pr_number=7,
-        score=82, threshold=75, success=True,
-        attempted_at=datetime(2026, 4, 29, tzinfo=timezone.utc),
-    )
-    db_session.add_all([older, newer])
-    db_session.commit()
-
-    found = merge_attempt_repo.find_latest_for_pr(db_session, "o/r", 7)
-    assert found is not None
-    assert found.score == 82  # 최신 행
 
 
 def test_mark_actually_merged_transitions_pending_row(db_session):

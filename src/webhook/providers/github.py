@@ -240,24 +240,22 @@ async def _record_actual_merge(repo_name: str, pr_number: int) -> None:
     """Phase 3 PR-B1: MergeAttempt state 를 actually_merged 로 전이.
     Phase 3 PR-B1: transition MergeAttempt state to actually_merged.
 
-    enabled_pending_merge 행만 갱신 (mark_actually_merged 의 WHERE 절 가드).
-    legacy / direct_merged / 기존 actually_merged 행은 idempotent no-op.
-    Only updates rows currently in enabled_pending_merge (idempotent).
+    걸어 둔 예약(enabled_pending_merge)을 모두 닫는다 — 가장 새 행만 보면 뒤에 쌓인 기록에 가려
+    예약이 «대기 중» 으로 남는다. 다른 상태의 행은 건드리지 않는다.
+    Closes every armed row; looking only at the newest one left an armed row pending behind later records.
+    Rows in any other state stay as they are.
     """
     try:
         with SessionLocal() as db:
-            latest = merge_attempt_repo.find_latest_for_pr(db, repo_name, pr_number)
-            if latest is None:
-                return
-            updated = merge_attempt_repo.mark_actually_merged(
-                db, attempt_id=latest.id,
-                merged_at=datetime.now(timezone.utc),
-            )
-            if updated:
-                logger.info(
-                    "merge_attempt %d: enabled_pending_merge → actually_merged (repo=%s, pr=%d)",
-                    latest.id, sanitize_for_log(repo_name), pr_number,
-                )
+            # id 를 먼저 뽑는다 — 전이마다 커밋해 행 객체가 만료된다 / each transition commits and expires the rows
+            armed = [row.id for row in merge_attempt_repo.list_armed_for_pr(db, repo_name, pr_number)]
+            merged_at = datetime.now(timezone.utc)
+            for attempt_id in armed:
+                if merge_attempt_repo.mark_actually_merged(db, attempt_id=attempt_id, merged_at=merged_at):
+                    logger.info(
+                        "merge_attempt %d: enabled_pending_merge → actually_merged (repo=%s, pr=%d)",
+                        attempt_id, sanitize_for_log(repo_name), pr_number,
+                    )
     except (SQLAlchemyError, KeyError, AttributeError) as exc:
         # 관측 실패가 webhook 응답을 막지 않도록 격리 — Phase 3 PR-B1
         # Isolated so observability failure doesn't block the webhook response
