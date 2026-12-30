@@ -700,10 +700,14 @@ async def _tell_owner_to_log_in(repo_name: str) -> None:
             language = resolve_notification_language(db, config=config)
         chat_id = config.notify_chat_id or settings.telegram_chat_id
         text = get_text("notifier.gate.owner_login_needed", language, repo=escape(repo_name))
-        await telegram_post_message(settings.telegram_bot_token, chat_id, {"text": text, "parse_mode": "HTML"})
+        sent = await telegram_post_message(
+            settings.telegram_bot_token, chat_id, {"text": text, "parse_mode": "HTML"},
+        )
     except (*HTTPX_SEND_ERRORS, SQLAlchemyError, KeyError, ValueError) as exc:
-        _login_notice_at.pop(repo_name, None)  # 못 보냈으면 다음 이벤트가 다시 알린다 / let the next event retry
+        sent = False
         logger.warning("owner login notice failed: %s", type(exc).__name__)
+    if not sent:
+        _login_notice_at.pop(repo_name, None)  # 못 보냈으면 다음 이벤트가 다시 알린다 / let the next event retry
 
 
 def _claim_and_supersede(

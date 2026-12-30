@@ -16,6 +16,7 @@ from github import BadCredentialsException, GithubException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import src.notifier.telegram as telegram
 import src.worker.pipeline as pipeline
 from src.analyzer.io.ai_review import AiReviewResult
 from src.database import Base
@@ -43,10 +44,11 @@ def world(tmp_path, monkeypatch):
     ai = AiReviewResult(commit_score=13, ai_score=18, test_score=7, summary="s", suggestions=[])
     told = []
 
-    async def telegram(*args, **_kwargs):
+    async def send(*args, **_kwargs):
         told.append((engine.pool.checkedout(), args[2]["text"]))
+        return True
 
-    monkeypatch.setattr(pipeline, "telegram_post_message", telegram)
+    monkeypatch.setattr(pipeline, "telegram_post_message", send)
     with (patch.object(pipeline, "get_push_files", return_value=[ChangedFile("a.py", "x = 1\n", "@@ +1 @@")]) as files,
           patch.object(pipeline, "review_code", new_callable=AsyncMock, return_value=ai) as review,
           patch.object(pipeline, "calculate_score", return_value=score),
@@ -169,10 +171,24 @@ async def test_a_login_that_breaks_again_is_told_at_once(world):
 async def test_a_notice_that_was_not_sent_is_tried_again(world, monkeypatch):
     """전송에 실패한 알림은 보낸 것으로 세지 않는다. / A failed send does not start the interval."""
     _add_repo(world, owner=True)
-    send = AsyncMock(side_effect=[httpx.ConnectError("down"), None])
+    send = AsyncMock(side_effect=[httpx.ConnectError("down"), True])
     monkeypatch.setattr(pipeline, "telegram_post_message", send)
     await _push("a", "b", "c")
     assert send.await_count == 2
+
+
+@pytest.mark.parametrize("refusal", [403, 400, 500], ids=["bot-blocked", "bad-request", "server-error"])
+async def test_a_notice_telegram_refused_is_tried_again(world, monkeypatch, refusal):
+    """진짜 전송 함수로 잰다 — 봇 차단(403)은 예외 없이 끝나지만 전달된 것이 아니다.
+    Measured with the real sender: a blocked bot (403) raises nothing, yet nothing was delivered."""
+    _add_repo(world, owner=True)
+    request = httpx.Request("POST", "https://telegram.test")
+    client = SimpleNamespace(post=AsyncMock(side_effect=[httpx.Response(code, request=request) for code in (refusal, 200)]))
+    monkeypatch.setattr(pipeline, "telegram_post_message", telegram.telegram_post_message)
+    monkeypatch.setattr(telegram, "get_http_client", lambda: client)
+    monkeypatch.setattr(telegram, "_telegram_bot_blocked_streak", 0)
+    await _push("a", "b", "c")
+    assert client.post.await_count == 2
 
 
 async def test_events_that_arrive_together_send_one_notice(world, monkeypatch):
@@ -183,6 +199,7 @@ async def test_events_that_arrive_together_send_one_notice(world, monkeypatch):
     async def slow(*_args, **_kwargs):
         sent.append(1)
         await asyncio.sleep(0.05)
+        return True
 
     monkeypatch.setattr(pipeline, "telegram_post_message", slow)
     await asyncio.gather(*(pipeline._tell_owner_to_log_in(_REPO) for _ in range(3)))
