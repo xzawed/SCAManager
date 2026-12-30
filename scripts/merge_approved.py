@@ -474,8 +474,6 @@ _CHECKS_HEADER = re.compile(r"^##+\s*(?:🔍\s*)?(?:사용자 검증 필요|사�
 _SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
 # CommonMark 목록 표지 — 글머리 `-` · `*` · `+`(체크 상자 포함) · 번호 `1.` · `1)` / CommonMark list markers
 _CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
-# 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
-# External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
 # 질문에 그대로 옮길 절 — 제목은 사람이 쓰는 대로 넓게 받는다. 원장 대조는 `_CHECKS_HEADER` 만 쓴다
 # Sections quoted into the question; headings are matched loosely. The ledger check keeps using `_CHECKS_HEADER`.
 _ASK_CHECKS = re.compile(r"^##+\s.*(?:사람|사용자).*(?:확인|검증)")
@@ -487,8 +485,10 @@ _SCORING_PATHS = ("src/analyzer/", "src/scorer/", "src/constants.py")
 _SELF_REVIEW = re.compile(r"^## \S+ SCAManager ", re.M)
 _SELF_SCORE = re.compile(r"^\*\*[^*\n]+: (\d{1,3})/100\*\*", re.M)
 # 조건을 단 승인과 그 이행 줄 / a conditional approval, and the line that records its outcome
-_CONDITION = re.compile(r"[하되나이오]면(?! *(?:됩|된|돼))|[한된난] (?:뒤|다음)")
+_CONDITION = re.compile(r"[하되나이오으]면(?! *(?:됩|된|돼))|[한된난] (?:뒤|다음)")
 _OUTCOME_LINE = re.compile(r"^- 이행: \S", re.M)
+# 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
+# External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
 _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
 _GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}")
@@ -925,7 +925,7 @@ def _self_review_line(state: dict) -> str:
     if not found:
         return "SCAManager 자기 리뷰: 없음 — 없다고 질문에 적는다"
     rec, score = max(found, key=lambda pair: pair[0].get("created_at") or "")
-    return f"SCAManager 자기 리뷰: {score.group(1)}점 — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
+    return f"SCAManager 자기 리뷰: {score.group(1)}점(올린 계정 {rec.get('author') or '?'}) — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
 
 
 def _quoted_section(body: str, header: re.Pattern) -> list[str]:
@@ -960,9 +960,9 @@ def _main_ci_line(run) -> str:
         runs = _json(run, ["gh", "run", "list", "--branch", _BASE, "--workflow=ci.yml", "--limit", "1", "--json",
                            "status,conclusion,headSha"])
         tip = run(["git", "rev-parse", f"origin/{_BASE}"]).strip()
-        latest = runs[0] if runs else {}
         if not isinstance(runs, list):
             raise ValueError("실행 목록이 배열이 아니다")
+        latest = runs[0] if runs else {}
         if not runs or latest["headSha"] != tip:
             return "⚠️ main 의 CI: 끝 커밋의 실행이 아직 없다"
         if latest["status"] != "completed":

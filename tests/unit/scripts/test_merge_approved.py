@@ -1851,6 +1851,12 @@ def test_a_self_review_that_starts_with_a_warning_is_found():
     assert "SCAManager 자기 리뷰: 92점" in _question(comments=[_record(warned)])
 
 
+def test_the_self_review_line_names_who_posted_it():
+    """꼴만 보고 고르므로 누가 올렸는지 함께 적는다 — 남이 흉내 낸 점수를 알아볼 수 있게."""
+    posted = {**_record("## 🟢 SCAManager 분석 결과\n\n**총점: 92/100** (등급 A)"), "author": "someone"}
+    assert "92점(올린 계정 someone)" in _question(comments=[posted])
+
+
 _TIP = "a" * 40
 
 
@@ -1880,7 +1886,7 @@ def test_the_state_of_main_ci_is_told_but_never_refuses(runs, needle, extra):
 
 @pytest.mark.parametrize(("approval", "line", "warned"), [
     ("CI 통과하면 머지 (Recommended)", "", True),
-    ("화면 확인했습니다, CI 끝나면 머지 진행해주세요", "", True), ("CI 초록이면 머지", "", True),
+    ("화면 확인했습니다, CI 끝나면 머지 진행해주세요", "", True), ("CI 초록이면 머지", "", True), ("문제 없으면 머지", "", True),
     ("CI 통과하면 머지 (Recommended)", "- 이행: CI 통과 → 19개 통과", False),
     ("화면 확인 · 머지 승인 (Recommended)", "", False), ("권장안대로 하면 됩니다", "", False),
     ("머지 승인 (Recommended)", "", False),
