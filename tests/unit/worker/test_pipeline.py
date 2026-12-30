@@ -647,6 +647,24 @@ async def test_pipeline_no_incomplete_marker_when_static_ok(mock_deps):
         "정상 완료인데 static_analysis_incomplete 마커가 잘못 설정됨"
 
 
+@pytest.mark.parametrize("event, data, incomplete, expected", [
+    ("pull_request", PR_DATA, True, "pr=7 sha=def456ab "),
+    ("push", PUSH_DATA, False, "pr=None sha=abc123de "),
+])
+async def test_an_analysis_logs_one_changed_lines_measurement(mock_deps, caplog, event, data, incomplete, expected):
+    """분석 한 번이 측정 한 줄을 남기고, 어느 커밋인지와 정적 분석이 끝까지 됐는지를 싣는다 ([WBS] #2119 P2-67)."""
+    from src.worker import pipeline
+
+    with (caplog.at_level("INFO", logger=pipeline.logger.name),
+          patch("src.worker.pipeline._run_static_with_timeout", new=AsyncMock(return_value=([], incomplete))),
+          patch("src.worker.pipeline.run_gate_check", new_callable=AsyncMock)):
+        await pipeline.run_analysis_pipeline(event, data)
+
+    [line] = [m for m in caplog.messages if m.startswith("changed_lines_score")]
+    assert f" {expected}" in line
+    assert f" incomplete={incomplete} " in line
+
+
 async def test_pipeline_persists_static_provenance_read_off_the_loop(mock_deps, monkeypatch):
     """저장된 `Analysis.result` 에 그 분석에서 부른 분석기의 판이 실린다 (회고 원장 L03 P2-104).
 
