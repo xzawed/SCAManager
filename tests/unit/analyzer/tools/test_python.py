@@ -344,7 +344,9 @@ class TestFlake8IgnoresTheWorkingFolder:
         monkeypatch.chdir(folder)
         plain = [i.message for i in _Flake8Analyzer().run(ctx)]
         assert len(plain) == 1 and "None" in plain[0], "대조가 서지 않으면 아래 비교가 공허하다"
-        (folder / config).write_text("[flake8]\nextend-ignore = E711\n", encoding="utf-8")
+        # 명령줄이 덮어쓰지 않는 키여야 한다 — 시험 파일에는 `--extend-ignore` 를 주므로 그 키를 심으면 늘 통과한다.
+        # The key must not be one the command line overrides (test files get --extend-ignore).
+        (folder / config).write_text("[flake8]\nper-file-ignores = *:E711\n", encoding="utf-8")
         assert [i.message for i in _Flake8Analyzer().run(ctx)] == plain
 
 
