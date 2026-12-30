@@ -7,7 +7,7 @@ from src.github_client.helpers import github_api_headers
 from src.notifier.github_comment import _build_comment_from_result
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ async def post_commit_comment(
     except HTTPX_SEND_ERRORS as exc:
         logger.warning(
             "post_commit_comment 실패 (%s@%s): %s",
-            sanitize_for_log(repo_name), sanitize_for_log(commit_sha), exc,
+            sanitize_for_log(repo_name), sanitize_for_log(commit_sha), failure_reason(exc),
         )
 
 

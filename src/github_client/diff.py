@@ -1,6 +1,7 @@
 """GitHub API client for fetching changed files from PRs and push commits."""
 import logging
 import re
+import time
 from collections.abc import Callable
 from pathlib import PurePosixPath
 
@@ -38,6 +39,13 @@ class _BoundedRetry(GithubRetry):
         return super().increment(method, url, response, *args, **kwargs)
 
 
+# PR 의 head 가 웹훅의 커밋과 다를 때 다시 묻기 전에 기다리는 시간(초). 웹훅이 GitHub API 보다 먼저 와 옛 head 가 보일 수
+# 있어, 한 번 보고 그만두면 최신 커밋의 분석을 잃는다.
+# Waits (s) before asking again when the PR head is not the webhook's commit: the webhook can outrun the API, and
+# giving up on a stale head would lose the newest commit's analysis.
+_HEAD_WAITS = (5, 5)
+
+
 def _make_github_client(token: str) -> Github:
     return Github(
         auth=Auth.Token(token),
@@ -46,14 +54,28 @@ def _make_github_client(token: str) -> Github:
     )
 
 
-def get_pr_files(github_token: str, repo_name: str, pr_number: int) -> list[ChangedFile]:
-    """Fetch all changed files for a given pull request."""
-    g = _make_github_client(github_token)
-    repo = g.get_repo(repo_name)
-    pr = repo.get_pull(pr_number)
-    files = list(pr.get_files())
-    changed = _collect_changed_files(repo, files, pr.head.sha)
-    return _mark_omitted_patches(changed, files, lambda: pr.additions + pr.deletions)
+def get_pr_files(github_token: str, repo_name: str, pr_number: int, commit_sha: str | None = None) -> list[ChangedFile]:
+    """PR 의 변경 파일을 모두 가져온다. `commit_sha` 를 주면 그것이 PR 의 head 일 때만 읽고, 아니면 `CommitSupersededError`.
+
+    GitHub 은 PR 의 파일을 지금 head 것으로만 준다 — 앞 커밋의 이름으로 뒤 커밋을 재지 않게 한다. 목록을 받는 사이의
+    push 도 보이도록 목록 뒤에 head 를 한 번 더 본다.
+    Fetch all changed files of a PR; with `commit_sha`, only while it is the PR head. GitHub serves PR files for the
+    current head only, so an older commit must not be scored on them. The head is read again after the list to notice
+    a push that landed in between.
+    """
+    repo = _make_github_client(github_token).get_repo(repo_name)
+    for wait in (*_HEAD_WAITS, None):
+        pr = repo.get_pull(pr_number)
+        head = pr.head.sha
+        if commit_sha in (None, head):
+            files = list(pr.get_files())
+            head = repo.get_pull(pr_number).head.sha if commit_sha else head
+            if commit_sha in (None, head):
+                changed = _collect_changed_files(repo, files, head)
+                return _mark_omitted_patches(changed, files, lambda: pr.additions + pr.deletions)
+        if wait is not None:
+            time.sleep(wait)
+    raise CommitSupersededError(head)
 
 
 def get_pr_filenames(github_token: str, repo_name: str, pr_number: int) -> list[str]:
@@ -72,6 +94,10 @@ def get_pr_filenames(github_token: str, repo_name: str, pr_number: int) -> list[
 
 class CommitNotFoundError(Exception):
     """push 의 커밋이 GitHub 에 없다 — 강제 push 로 사라진 커밋처럼 / the pushed commit is not on GitHub."""
+
+
+class CommitSupersededError(Exception):
+    """PR 의 head 가 이 커밋이 아니다 — 뒤에 다른 커밋이 push 됐다. 인자는 지금 head / the PR head has moved on."""
 
 
 def _is_missing_commit(exc: GithubException) -> bool:

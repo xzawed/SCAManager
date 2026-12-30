@@ -40,7 +40,7 @@ from src.notifier.telegram import telegram_post_message
 from src.repositories import analysis_repo, merge_attempt_repo, merge_retry_repo
 from src.shared.log_safety import sanitize_for_log
 from src.shared.merge_metrics import log_merge_attempt
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +260,7 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
     try:
         _state, head_sha = await get_pr_mergeable_state(github_token, repo_name, pr_number)
     except HTTPX_SEND_ERRORS as exc:
-        logger.warning("get_pr_mergeable_state 실패 (pr=%d): %s", pr_number, exc)
+        logger.warning("get_pr_mergeable_state 실패 (pr=%d): %s", pr_number, failure_reason(exc))
         head_sha = ""
 
     # 1-1. 🔴 SHA 결속 가드 (fail-closed) — score 를 산출한 커밋과 현재 head 가 다르면 머지 금지.

@@ -20,7 +20,7 @@ import logging
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.github_client.diff import CommitNotFoundError
+from src.github_client.diff import CommitNotFoundError, CommitSupersededError
 from src.worker.pipeline import run_analysis_pipeline
 
 # begin/finish patch 대상 — string-path 우선 (testing.md: 이중 import 회피)
@@ -453,3 +453,18 @@ async def test_a_push_whose_commit_github_no_longer_has_is_skipped_quietly(pipel
     ours = [r for r in caplog.records if r.name == "src.worker.pipeline" and r.levelno >= logging.WARNING]
     assert [(r.levelname, r.exc_info) for r in ours] == [("WARNING", None)]
     finish.assert_called_once()
+
+
+async def test_a_pr_commit_replaced_by_a_newer_push_is_skipped(pipeline_deps, caplog):
+    """연달아 push 하면 앞 커밋은 점수도 알림도 남기지 않고 끝난다 — 잃은 분석이 아니라 흔적도 지운다.
+    A PR commit replaced by a newer push ends without a score, a notification or a leftover breadcrumb."""
+    pipeline_deps["pr"].side_effect = CommitSupersededError("fed987")
+    with patch(_BEGIN), patch(_FINISH) as finish, caplog.at_level("INFO"):
+        await run_analysis_pipeline("pull_request", PR_DATA)
+    assert pipeline_deps["pr"].call_args.args == ("ghp_test", "owner/repo", 7, "def456abc123")
+    pipeline_deps["ai"].assert_not_called()
+    pipeline_deps["telegram"].assert_not_called()
+    finish.assert_called_once()
+    ours = [r for r in caplog.records if r.name == "src.worker.pipeline"]
+    assert [r for r in ours if r.levelno >= logging.WARNING] == []
+    assert [m for m in (r.getMessage() for r in ours) if "def456abc123" in m and "fed987" in m]

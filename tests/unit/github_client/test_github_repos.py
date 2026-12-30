@@ -504,3 +504,27 @@ async def test_the_bearer_token_only_ever_goes_to_our_own_host():
         assert all(token not in str(v) for v in params.values()), (
             f"토큰이 쿼리 파라미터로 샜다: {params}"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, reason", [
+    (httpx.Response(403, request=httpx.Request("GET", "https://api.github.com")), "HTTPStatusError 403"),
+    (httpx.LocalProtocolError("Illegal header value b'Bearer gho_test'"), "LocalProtocolError"),
+])
+async def test_failed_repository_calls_log_the_reason_and_not_the_message(answer, reason, caplog):
+    """공개 여부 조회와 설정 파일 커밋이 실패하면 예외 종류와 상태 코드만 남긴다 — httpx 는 깨진 헤더 값을 문구에 싣는다.
+    Only the exception type and the status are logged; httpx puts a malformed header value into its message."""
+    from src.github_client.repos import commit_scamanager_files, is_public_repo  # noqa: PLC0415
+
+    with patch("src.github_client.repos.get_http_client") as get_client:
+        http = get_client.return_value = AsyncMock()
+        http.get.side_effect = [answer]
+        assert await is_public_repo("gho_test", "owner/repo") is None
+        private = httpx.Response(200, json={"private": True}, request=httpx.Request("GET", "https://api.github.com"))
+        http.get.side_effect = [private, httpx.Response(404)]
+        http.put.side_effect = [answer]
+        assert await commit_scamanager_files("gho_test", "owner/repo", "https://s.test", "hook") is False
+    logged = [r.getMessage() for r in caplog.records]
+    assert f"repo visibility 조회 실패 (owner/repo): {reason}" in logged
+    assert f"commit_scamanager_files 실패 (owner/repo): {reason}" in logged
+    assert "gho_test" not in caplog.text

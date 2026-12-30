@@ -10,7 +10,7 @@ from src.gate import merge_reasons
 from src.github_client.helpers import github_api_headers
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS, is_unanswered
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason, is_unanswered
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +303,7 @@ async def merge_pr(  # pylint: disable=too-many-locals
             unanswered = False
             state, head_sha = await get_pr_mergeable_state(github_token, repo_full_name, pr_number)
         except HTTPX_SEND_ERRORS as exc:
-            logger.warning("mergeable_state 조회 실패 (pr=%d): %s", pr_number, exc)
+            logger.warning("mergeable_state 조회 실패 (pr=%d): %s", pr_number, failure_reason(exc))
             unanswered = is_unanswered(exc)
             state = "unknown"
             head_sha = ""
@@ -347,10 +347,11 @@ async def merge_pr(  # pylint: disable=too-many-locals
         unanswered = is_unanswered(exc)
     except HTTPX_SEND_ERRORS as exc:
         unanswered = is_unanswered(exc)
-        reason = f"{merge_reasons.GITHUB_UNANSWERED if unanswered else merge_reasons.NETWORK_ERROR}: {exc}"
+        tag = merge_reasons.GITHUB_UNANSWERED if unanswered else merge_reasons.NETWORK_ERROR
+        reason = f"{tag}: {exc}"
         logger.warning(
-            "PR Merge 실패 (repo=%s, pr=%d): %s",
-            sanitize_for_log(repo_full_name), pr_number, sanitize_for_log(reason),
+            "PR Merge 실패 (repo=%s, pr=%d): %s: %s",
+            sanitize_for_log(repo_full_name), pr_number, tag, failure_reason(exc),
         )
     if unanswered and await _went_through(github_token, repo_full_name, pr_number):
         return (True, None, head_sha)

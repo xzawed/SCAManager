@@ -42,7 +42,7 @@ from src.ui._helpers import (
     templates,
     webhook_base_url,
 )
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 from src.webhook._helpers import forget_webhook_secret
 
 router = APIRouter()
@@ -106,7 +106,7 @@ async def _detect_stale_webhook(
         return False
     except (*HTTPX_SEND_ERRORS, KeyError, ValueError) as exc:
         safe_repo_full_name = sanitize_for_log(repo_full_name)
-        logger.debug("_detect_stale_webhook: API call failed for %s: %s", safe_repo_full_name, exc)
+        logger.debug("_detect_stale_webhook: API call failed for %s: %s", safe_repo_full_name, failure_reason(exc))
         return False
 
 
@@ -481,7 +481,7 @@ async def reinstall_webhook(  # pylint: disable=too-many-locals  # 3분기 보�
                 logger.info("Deleted duplicate webhook id=%d url=%s", hook["id"], hook_url)
     except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
         cleanup_ok = False
-        logger.warning("Webhook cleanup failed, proceeding with reinstall: %s", exc)
+        logger.warning("Webhook cleanup failed, proceeding with reinstall: %s", failure_reason(exc))
 
     # create_webhook 실패(빈 토큰·GitHub API 오류 등) 시 hook_fail 리다이렉트
     # Redirect to hook_fail on create_webhook failure (empty token, GitHub API error, etc.)
@@ -489,7 +489,7 @@ async def reinstall_webhook(  # pylint: disable=too-many-locals  # 3분기 보�
         new_secret = secrets.token_hex(32)
         new_id = await create_webhook(token, repo_name, webhook_url, new_secret)
     except (*HTTPX_SEND_ERRORS, KeyError, ValueError, OSError) as exc:
-        logger.warning("Webhook reinstall failed: %s", exc)
+        logger.warning("Webhook reinstall failed: %s", failure_reason(exc))
         # DB 가 돌려준 이름 사용 — CodeQL py/url-redirection 차단
         # Use the name read back from the DB to prevent CodeQL py/url-redirection
         safe_repo_name = quote(full_name, safe="")

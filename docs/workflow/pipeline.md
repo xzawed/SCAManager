@@ -5,7 +5,7 @@
 1. 메타 추출(`::def _extract_event_metadata`). sha 가 비었거나 all-zeros 면 슬롯 없이 반환(`::def _is_blank_sha`).
 2. 소유자 · 토큰 확인 + sha 중복 판정(`::def _ensure_repo`). 등록하지 않는다 — 소유자나 토큰이 없으면 분석 없이 끝낸다. 중복이면 흔적만 지운다(`::def _clear_trace_of_analyzed_commit`). 이벤트보다 좁게 본 행 — CLI 훅 행, PR 이벤트가 만난 push 행, 대상 브랜치가 바뀐(`::def is_base_change`) 그 PR 의 행 — 은 중복이 아니라 제자리 교체 대상(`::def _yields_to`).
 3. `_begin_attempt`(`::_begin_attempt(_review_repo_id`) 는 비싼 작업 **앞**, `_finish_attempt`(`::def _finish_attempt`) 는 정상 종료에서만 — 이 실행이 대신하는 흔적만 지운다(`src/repositories/analysis_attempt_repo.py::def _covered_by`).
-4. 파일 수집(`::def _collect_files`) — 동기 I/O 는 `asyncio.to_thread` offload.
+4. 파일 수집(`::def _collect_files`) — 동기 I/O 는 `asyncio.to_thread` offload. PR 의 head 가 이 커밋이 아니면 다시 물은 뒤 건너뛴다(`src/github_client/diff.py::_HEAD_WAITS =`).
 5. 병렬 실행(`::asyncio.gather(*`) — `_run_static_with_timeout` + `review_code`.
    - 정적: 파일별 순차(semgrep · pylint 는 여러 파일을 한 번에 — `src/analyzer/io/static.py::def tool_batches`), deadline(`::PIPELINE_ANALYSIS_TIMEOUT =`), 도구당(`src/constants.py::STATIC_ANALYSIS_TIMEOUT`). 초과 시 완료분 보존 + `incomplete`.
    - AI: `src/analyzer/io/ai_review.py::async def review_code`. diff 절단(`src/analyzer/pure/review_prompt.py::def _fit_diff`) · GitHub 이 빼고 준 diff(`src/github_client/diff.py::def _mark_omitted_patches`) → `truncated`, 모델 = 저장값을 푼 판(`src/shared/model_catalog.py::def resolve_model` · 기본값 `src/config.py::claude_review_model:`) · effort = 리포 값 → `CLAUDE_CALL_EFFORT`.
