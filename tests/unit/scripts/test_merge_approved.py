@@ -1628,8 +1628,9 @@ def _direct(*, checks=("1. 첫째 확인 항목", "2. 옮기지 않은 항목"),
 def test_a_direct_merge_says_which_human_checks_are_not_in_the_ledger(extra):
     code, out = _main(_direct(), *extra)
     assert code == 0, out
-    assert "- (#1836) 옮기지 않은 항목" in out and "#1963" in out, out
-    assert "첫째 확인 항목" not in out, out
+    note = out.partition("⚠️ 직접 승인")[2]  # --check 는 그 앞에 확인 항목을 모두 싣는다 / --check lists every item before it
+    assert "- (#1836) 옮기지 않은 항목" in note and "#1963" in note, out
+    assert "첫째 확인 항목" not in note, out
 
 
 def test_a_direct_merge_with_nothing_left_to_carry_is_silent():
@@ -1794,3 +1795,95 @@ def test_the_plain_merge_command_is_denied_to_the_agent():
     """관문을 거치지 않는 `gh pr merge` 를 두 셸 모두에서 막는다(#2053 «정할 것» 19) — 관문은 제 안에서 부르므로 걸리지 않는다."""
     settings = json.loads((Path(__file__).resolve().parents[3] / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert {"Bash(gh pr merge:*)", "PowerShell(gh pr merge:*)"} <= set(settings["permissions"]["deny"])
+
+
+# --- 승인 질문에 실을 사실 — 확인 항목 · 판정 출처 · 자기 리뷰 · 점수 영향 · 한계 · main 의 CI (원장 #2119) ---
+_QUESTION_BODY = (
+    "## 점수에 주는 영향\n\n주로 오르는 방향이다. 폭은 재지 않았다.\n\n## 알려진 한계\n\n- **첫 한계** 는 이렇다.\n- 둘째 한계\n\n"
+    "## Grok claim-review\n\n- session: wf_a892d3a1-fe0\n- claim: 주장 하나를 열여섯 자 넘게 적는다\n- verdict: BROKEN — 고쳤다\n\n"
+    "## 사람이 눈으로 확인할 것\n\n1. 새 표가 읽기에 자연스러운지 (화면)\n")
+_SELF_REVIEW = "## 🔵 SCAManager 분석 결과\n\n**총점: {}/100** (등급 B)\n"
+
+
+def _question(**over):
+    return "\n".join(ma.review_summary(_state(**{"body": _QUESTION_BODY, **over}), _NOW))
+
+
+@pytest.mark.parametrize("needle", [
+    "외부 판정: BROKEN(고정 검토 워크플로)", "새 표가 읽기에 자연스러운지 (화면)", "주로 오르는 방향이다. 폭은 재지 않았다.",
+    "**첫 한계** 는 이렇다.", "둘째 한계",
+])
+def test_the_question_carries_what_the_body_says(needle):
+    """🔴 묻는 쪽이 본문을 다시 열지 않아도 질문에 실을 것이 한자리에 나온다."""
+    assert needle in _question()
+
+
+def test_a_body_without_the_sections_says_so():
+    out = _question(body="")
+    for needle in ("확인 항목: 못 찾았다", "알려진 한계: 본문에 절이 없다", "외부 판정: 없음"):
+        assert needle in out, out
+
+
+@pytest.mark.parametrize(("files", "body", "warned"), [
+    (["src/scorer/calculator.py"], "", True), (["src/analyzer/io/ai_review.py"], "", True),
+    (["src/ui/routes/settings.py"], "", False), (["tests/unit/analyzer/test_x.py"], "", False),
+    (["src/scorer/calculator.py"], _QUESTION_BODY, False),
+])
+def test_a_scoring_change_without_the_score_section_is_named(files, body, warned):
+    """점수를 움직일 수 있는 파일인데 본문이 방향을 말하지 않으면 알린다."""
+    assert ("점수를 움직일 수 있는 파일" in _question(files=files, body=body)) is warned
+
+
+def test_the_latest_self_review_score_is_shown():
+    """🔴 자기 리뷰는 가장 늦은 것의 점수와 주소를 싣는다 — 없으면 없다고 적는다."""
+    reviews = [_record(_SELF_REVIEW.format(61), ident=1, when="2026-11-27T01:10:00Z", url=_COMMENT_URL + "1"),
+               _record(_SELF_REVIEW.format(82), ident=2, when="2026-11-27T01:20:00Z", url=_COMMENT_URL + "2"),
+               _record("점수 이야기: **총점: 99/100**", ident=3, when="2026-11-27T01:25:00Z")]
+    out = _question(comments=reviews)
+    assert "SCAManager 자기 리뷰: 82점" in out and _COMMENT_URL + "2" in out and "99" not in out, out
+    assert "SCAManager 자기 리뷰: 없음" in _question()
+
+
+def test_a_self_review_that_starts_with_a_warning_is_found():
+    """🔴 일부만 분석한 댓글은 경고 인용문이 제목보다 앞선다(#2147 실측) — 그것도 자기 리뷰다."""
+    warned = "> ⚠️ **변경의 일부만 분석해 자동 승인과 자동 머지를 하지 않습니다** — 직접 확인하세요\n\n" + _SELF_REVIEW.format(92)
+    assert "SCAManager 자기 리뷰: 92점" in _question(comments=[_record(warned)])
+
+
+_TIP = "a" * 40
+
+
+@pytest.mark.parametrize(("runs", "needle"), [
+    ([{"status": "completed", "conclusion": "success", "headSha": _TIP}], "main 의 CI: 초록"),
+    ([{"status": "in_progress", "conclusion": "", "headSha": _TIP}], "⚠️ main 의 CI: 도는 중"),
+    ([{"status": "completed", "conclusion": "failure", "headSha": _TIP}], "⚠️ main 의 CI: failure"),
+    ([{"status": "completed", "conclusion": "success", "headSha": "b" * 40}], "⚠️ main 의 CI: 끝 커밋의 실행이 아직 없다"),
+    ([], "⚠️ main 의 CI: 끝 커밋의 실행이 아직 없다"),
+    ({"message": "x"}, "⚠️ main 의 CI: 못 읽었다"),
+])
+@pytest.mark.parametrize("extra", [["--check"], []], ids=["check", "merge"])
+def test_the_state_of_main_ci_is_told_but_never_refuses(runs, needle, extra):
+    """🔴 main 끝 커밋의 CI 가 초록이 아니면 질문할 때와 머지할 때 알린다 — 막지는 않는다."""
+    class _Ci(_Fake):
+        def __call__(self, args, ok_codes=frozenset({0})):
+            if args[:3] == ["gh", "run", "list"]:
+                return json.dumps(runs)
+            if args[:3] == ["git", "rev-parse", "origin/main"]:
+                return _TIP + "\n"
+            return super().__call__(args, ok_codes)
+
+    code, out = _main(_Ci(), *extra)
+    assert code == 0, out
+    assert (needle in out) is (bool(extra) or needle.startswith("⚠️")), out
+
+
+@pytest.mark.parametrize(("approval", "line", "warned"), [
+    ("CI 통과하면 머지 (Recommended)", "", True),
+    ("CI 통과하면 머지 (Recommended)", "- 이행: CI 통과 → 19개 통과", False),
+    ("머지 승인 (Recommended)", "", False),
+])
+def test_a_conditional_approval_without_its_outcome_is_named(approval, line, warned):
+    """🔴 조건을 달아 받은 승인인데 기록에 이행 줄이 없으면 알린다."""
+    fake = _Fake(comments=[_raw_comment(_approval_body(approval=approval) + "\n" + line)])
+    code, out = _main(fake, approval=approval)
+    assert code == 0 and ("- 이행:" in out) is warned, out
