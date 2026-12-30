@@ -476,12 +476,11 @@ _SHARE_HEADER = re.compile(r"^##\s*사용자 몫\s*$")
 _CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text>\S.*)$")
 # 외부 판정 — CI 가드(check_claim_review_trace.py)와 같은 꼴: session 이 Grok sessionId 나 워크플로 run id 인 항목만 센다
 # External verdicts, same shapes as the CI guard: only entries whose session is a Grok id or a workflow run id count.
-# 절 제목은 사람이 쓰는 대로 받는다 — «받아들인 한계» · «점수가 움직이는 방향» / headings as people write them
-_SCORE_HEADER = re.compile(r"^##+\s*점수.*(?:영향|방향)\s*$")
-_LIMITS_HEADER = re.compile(r"^##+\s*(?:\S+\s+)?(?:한계|대가)\s*$")
-_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?P<text>\S.*)$")
-# 게이트가 읽는 사유 줄(`doc-growth:` 등) / reason lines for other gates
-_REASON_LINE = re.compile(r"^[a-z]+(?:-[a-z]+)+: ")
+# 질문에 그대로 옮길 절 — 제목은 사람이 쓰는 대로 넓게 받는다. 원장 대조는 `_CHECKS_HEADER` 만 쓴다
+# Sections quoted into the question; headings are matched loosely. The ledger check keeps using `_CHECKS_HEADER`.
+_ASK_CHECKS = re.compile(r"^##+\s.*(?:사람|사용자).*(?:확인|검증)")
+_ASK_SCORE = re.compile(r"^##+\s.*점수")
+_ASK_LIMITS = re.compile(r"^##+\s.*(?:한계|대가|남긴 것)")
 # 점수를 정하는 코드 / the code that decides scores
 _SCORING_PATHS = ("src/analyzer/", "src/scorer/", "src/constants.py")
 # SCAManager 가 단 분석 댓글(언어와 무관한 꼴) — 제목 줄과 총점 줄. 경고 인용문이 앞설 수 있다 / SCAManager's own analysis comment, in any language
@@ -929,35 +928,30 @@ def _self_review_line(state: dict) -> str:
     return f"SCAManager 자기 리뷰: {score.group(1)}점 — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
 
 
-def _limit_items(lines: list[str]) -> list[str]:
-    """한계 절의 항목 — 안쪽 목록 · 번호 · 문장도 싣고, 이어진 줄은 앞 항목에 붙인다 / every item, whatever its shape."""
-    items: list[str] = []
-    for line in lines:
-        listed = _LIST_ITEM.match(line)
-        if listed:
-            items.append(listed.group("text"))
-        elif items and line[:1].isspace() and line.strip():
-            items[-1] += " " + line.strip()
-        elif line.strip() and not _REASON_LINE.match(line):
-            items.append(line.strip())
-    return items
+def _quoted_section(body: str, header: re.Pattern) -> list[str]:
+    """`header` 절을 제목까지 그대로 — 항목을 고르거나 세지 않는다. 도입 문장 · 안쪽 목록도 뜻의 일부다.
+    The section verbatim, heading included: picking or counting items is what loses meaning."""
+    out, inside = [], False
+    for line in _visible_lines(body):
+        if header.match(line.strip()):
+            inside = True
+        elif _HEADING.match(line) or line.startswith("🤖 Generated with"):
+            inside = False  # 서명 뒤는 봇이 붙인 글이다 / past the signature is bot text
+        if inside and line.strip():
+            out.append(f"  {line[:len(line) - len(line.lstrip())]}{_shown(line, 400)}")
+    return out
 
 
 def _body_facts(state: dict) -> list[str]:
-    """본문에서 질문에 옮길 것 — 확인 항목 · 점수 영향 · 한계 / what the question must carry over from the body."""
+    """본문에서 질문에 옮길 절 — 확인 항목 · 점수 영향 · 한계 / the body sections the question must carry over."""
     body = state.get("body") or ""
-    items = _check_items(body)
-    lines = [f"확인 항목 {len(items)}개:", *(f"  - {_shown(item)}" for item in items)] if items else ["확인 항목: 못 찾았다"]
-    score = next((line for line in _section_lines(body, _SCORE_HEADER) or [] if line.strip()), None)
+    checks, score, limits = (_quoted_section(body, header) for header in (_ASK_CHECKS, _ASK_SCORE, _ASK_LIMITS))
+    lines = ["확인 항목(본문 그대로):", *checks] if checks else ["확인 항목: 못 찾았다"]
     if score:
-        lines.append(f"점수에 주는 영향: {_shown(score)}")
+        lines += ["점수에 주는 영향(본문 그대로):", *score]
     elif any(str(path).startswith(_SCORING_PATHS) for path in state.get("files") or []):
         lines.append("⚠️ 점수를 움직일 수 있는 파일인데 본문에 «## 점수에 주는 영향» 이 없다 — 방향과 «쟀다 / 안 쟀다» 를 적는다")
-    limits = _section_lines(body, _LIMITS_HEADER)
-    if limits is None:
-        return lines + ["알려진 한계: 본문에 절이 없다"]
-    limits = _limit_items(limits)
-    return lines + [f"알려진 한계 {len(limits)}개 — 받아들일 대가로 질문에 싣는다:", *(f"  - {_shown(line)}" for line in limits)]
+    return lines + (["한계(본문 그대로) — 받아들일 대가로 질문에 싣는다:", *limits] if limits else ["알려진 한계: 본문에 절이 없다"])
 
 
 def _main_ci_line(run) -> str:

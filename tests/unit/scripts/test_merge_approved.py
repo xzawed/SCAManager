@@ -1915,14 +1915,37 @@ def test_an_outcome_on_a_reposted_record_counts(extra):
 
 
 # witness-corpus: 최근 머지된 PR 60개가 한계 · 점수 절에 실제로 쓴 제목 — 규칙이 정한 이름이 아니다(#2150 고정 검토가 셈)
-_REAL_LIMIT_HEADINGS = ["알려진 한계", "받아들인 한계", "받아들일 대가", "남긴 한계"]
+_REAL_LIMIT_HEADINGS = ["알려진 한계", "받아들인 한계", "받아들일 대가", "남긴 한계", "남긴 것", "이 PR 이 남긴 한계"]
+_REAL_CHECK_HEADINGS = ["사람이 눈으로 확인할 것", "사람이 확인할 것", "🔍 사용자 검증 필요", "사용자 확인"]
 _REAL_SCORE_HEADINGS = ["점수에 주는 영향", "점수에 미치는 영향", "점수가 움직이는 방향"]
 
 
 @pytest.mark.parametrize("heading", _REAL_LIMIT_HEADINGS)
 def test_every_heading_used_for_limits_is_read(heading):
     out = _question(body=f"## {heading}\n\n- 첫 한계\n")
+    assert f"## {heading}" in out, out
     assert "첫 한계" in out and "절이 없다" not in out, out
+
+
+@pytest.mark.parametrize("heading", _REAL_CHECK_HEADINGS)
+def test_every_heading_used_for_the_human_checks_is_read(heading):
+    out = _question(body=f"## {heading}\n\n1. 표가 읽히는지\n")
+    assert "표가 읽히는지" in out and "못 찾았다" not in out, out
+
+
+def test_a_section_is_quoted_whole_and_not_counted():
+    """🔴 도입 문장을 한계로 세거나 점수 절의 첫 줄만 실으면 뜻이 뒤집힌다 — 절을 그대로 싣는다(#2150 고정 검토)."""
+    out = _question(body="## 점수에 미치는 영향\n\n- 이 꼴은 점수가 바뀌지 않는다\n- 저 꼴은 게이트가 움직인다\n\n"
+                         "## 알려진 한계\n\n둘 다 전부터 있던 틈이다.\n\n- 하나\n- 둘\n\n## 다음 절\n\n싣지 않는 줄\n")
+    for needle in ("- 이 꼴은 점수가 바뀌지 않는다", "- 저 꼴은 게이트가 움직인다", "둘 다 전부터 있던 틈이다.", "- 하나", "- 둘"):
+        assert needle in out, out
+    assert "한계 3개" not in out and "한계 2개" not in out and "싣지 않는 줄" not in out, out
+
+
+def test_the_signature_and_what_bots_append_are_not_quoted():
+    """본문 끝의 서명 뒤는 봇이 붙인 글이다 — 확인 항목으로 싣지 않는다(#2131 의 실제 꼴)."""
+    out = _question(body="## 사람이 눈으로 확인할 것\n\n1. 표가 읽히는지\n\n🤖 Generated with [Claude Code](https://x)\n\n---\n\n> [!NOTE]\n> **Medium Risk**\n")
+    assert "표가 읽히는지" in out and "Generated with" not in out and "Medium Risk" not in out, out
 
 
 @pytest.mark.parametrize("heading", _REAL_SCORE_HEADINGS)
@@ -1934,9 +1957,9 @@ def test_every_heading_used_for_the_score_is_read(heading):
 @pytest.mark.parametrize("limits", ["- 첫 한계\n  - 안쪽 한계\n", "1. 첫 한계\n2. 안쪽 한계\n", "* 첫 한계\n* 안쪽 한계\n", "첫 한계\n안쪽 한계\n",
                                     "- 첫 한계\n  안쪽 한계\n"], ids=["nested", "numbered", "star", "prose", "wrapped"])
 def test_no_limit_is_dropped_by_its_shape(limits):
-    """🔴 안쪽 항목 · 번호 · 문장 · 이어진 줄도 싣는다 — 사유 줄은 한계가 아니다."""
-    out = _question(body=f"## 알려진 한계\n\n{limits}\ndoc-growth: 사유 줄은 한계가 아니다\n")
-    assert "첫 한계" in out and "안쪽 한계" in out and "사유 줄" not in out, out
+    """🔴 안쪽 항목 · 번호 · 문장 · 이어진 줄도 싣는다."""
+    out = _question(body=f"## 알려진 한계\n\n{limits}")
+    assert "첫 한계" in out and "안쪽 한계" in out, out
 
 
 @pytest.mark.parametrize("error", [RecursionError("deep"), AttributeError("x"), OSError("gone")])
