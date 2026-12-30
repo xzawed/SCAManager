@@ -284,22 +284,29 @@ def _extract_pr_head_ref(event: str, data: dict) -> str | None:
 
 
 def _log_changed_lines_score(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    repo_log: str, pr_number: int | None, analysis_results: list[StaticAnalysisResult],
-    files: list[ChangedFile], ai_review: AiReviewResult | None, score: ScoreResult,
+    repo_log: str, pr_number: int | None, commit_sha: str, analysis_results: list[StaticAnalysisResult],
+    files: list[ChangedFile], ai_review: AiReviewResult | None, score: ScoreResult, *, incomplete: bool,
 ) -> None:
     """코드 품질을 바뀐 줄만 셌다면 몇 점인지 로그에만 남긴다 — 저장 · 게이트의 점수는 그대로다. 실패해도 분석은 간다.
+
+    모을 때 가려낼 것도 싣는다: 같은 커밋을 다시 잰 줄(`sha`), 정적 분석이 끝까지 가지 못한 줄(`incomplete`),
+    diff 를 받지 못해 지적을 모두 센 파일의 수(`no_diff`).
     Log what the score would be with code quality counted on changed lines only; the real score is untouched and a
-    failure here never reaches the analysis.
+    failure here never reaches the analysis. The line also carries what is needed to drop repeats of one commit,
+    runs whose static analysis was incomplete, and files whose missing diff made every issue count.
     """
     try:
         other, counted = changed_lines_score(analysis_results, files, ai_review)
         logger.info(
-            "changed_lines_score repo=%s pr=%s quality=%d->%d total=%d->%d issues=%d->%d", repo_log, pr_number,
+            "changed_lines_score repo=%s pr=%s sha=%.8s quality=%d->%d total=%d->%d issues=%d->%d "
+            "incomplete=%s no_diff=%d",
+            repo_log, pr_number, commit_sha,
             score.code_quality_score, other.code_quality_score, score.total, other.total,
-            sum(len(r.issues) for r in analysis_results), counted,
+            sum(len(r.issues) for r in analysis_results), counted, incomplete, sum(f.patch_omitted for f in files),
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        logger.warning("changed_lines_score 를 재지 못했다: %s", type(exc).__name__)
+        logger.warning("changed_lines_score 를 재지 못했다: %s repo=%s pr=%s sha=%.8s",
+                       type(exc).__name__, repo_log, pr_number, commit_sha)
 
 
 async def _run_static_analysis(
@@ -1349,7 +1356,10 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
             with stage_timer("score_and_save", repo=repo_log) as ctx:
                 score_result = calculate_score(analysis_results, ai_review=ai_review)
                 ctx["score"] = score_result.total
-                _log_changed_lines_score(repo_log, pr_number, analysis_results, files, ai_review, score_result)
+                _log_changed_lines_score(
+                    repo_log, pr_number, commit_sha, analysis_results, files, ai_review, score_result,
+                    incomplete=static_timed_out,
+                )
                 # 정적 분석 제한 시간 밖 · 저장 직전 — 행에 실을 판을 읽어 둔다(회고 원장 L03 P2-104)
                 # Outside the static deadline, right before the save: read the versions the row records.
                 await _probe_static_provenance(analysis_results)
