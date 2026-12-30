@@ -718,6 +718,18 @@ def test_watch_does_not_wait_forever_for_a_last_line_and_without_it_never_waits(
     assert "덜 셌을" in out and not naps
 
 
+def test_a_deploy_that_dies_while_watch_waits_is_not_called_healthy():
+    """🔴 기다린 뒤에는 목록부터 다시 읽는다 — 기다리기 전의 목록으로 «떠 있다» 고 하지 않는다."""
+    fake = _Ending(1)
+
+    def nap(_seconds):
+        fake.deployments = [_deployment("CRASHED"), _before()]
+
+    lines = []
+    code = vd.main([_SHA, "--watch"], run=fake, out=lines.append, now=_NOW, railway_exe="railway", sleep=nap)
+    assert code == 1 and "CRASHED" in "\n".join(lines), lines
+
+
 class _Flaky(_Turns):
     """목록 조회가 정한 차례에 실패한다 / the listing fails on the given turns."""
 

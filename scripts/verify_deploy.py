@@ -45,6 +45,7 @@ LIST_LIMIT = 100
 LOG_LINES = 4000
 WATCH_SECONDS = 60
 TRIES = 3  # `--watch` 가 못 읽은 목록 · 앞 배포의 종료 줄을 참는 횟수 / how often --watch tolerates a miss
+_WAITED = -1  # 종료 코드가 아니다 — 기다렸으니 목록부터 다시 읽는다 / not an exit code: re-read the listing
 IN_A_ROW = timedelta(hours=1)  # 이 안에 만든 배포는 이어 머지한 것으로 본다 / deployments this close were merged in a row
 _UNFINISHED = frozenset({"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"})
 _JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
@@ -281,14 +282,15 @@ def _previous(found: dict, items: list) -> list[dict]:
     return earlier
 
 
-def _let_it_finish(run, railway: str, earlier: list[dict], sleep) -> None:
-    """방금 교체된 배포가 끝날 때까지 잠깐 기다린다 — 종료 줄이 나오거나 `TRIES` 번이면 그만둔다.
-    Wait briefly for the just-replaced deployment to write its last line."""
+def _let_it_finish(run, railway: str, earlier: list[dict], sleep) -> bool:
+    """방금 교체된 배포가 끝날 때까지 잠깐 기다린다 — 종료 줄이 나오거나 `TRIES` 번이면 그만둔다. 기다렸으면 True.
+    Wait briefly for the just-replaced deployment to write its last line; True when it had to wait."""
     item = next((one for one in earlier if one.get("status") != "CRASHED"), None)
-    for _ in range(TRIES if item else 0):
+    for turn in range(TRIES if item else 0):
         if any(_FINISHED in row["message"] for row in _read_rows(run, railway, item["id"]) or []):
-            return
+            return turn > 0
         sleep(WATCH_SECONDS)
+    return item is not None
 
 
 def _whole_life(run, railway: str, item: dict) -> str:
@@ -367,7 +369,7 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
     if not _SHA.fullmatch(sha):
         out("⛔ 머지 커밋은 40자리 16진수다(짧은 SHA 는 다른 배포와 헷갈린다)")
         return 2
-    missed = 0
+    missed, settle = 0, sleep if args.watch else None
     while True:
         try:
             railway = railway_exe or _railway_exe()
@@ -382,15 +384,18 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
             out(f"⏳ 배포 목록을 못 읽었다({missed}/{TRIES}) — 다시 읽는다")
         else:
             missed = 0
-            code = _check(sha, args.wait_minutes, run, out, now or datetime.now(timezone.utc), railway, items,
-                          sleep if args.watch else None)
+            code = _check(sha, args.wait_minutes, run, out, now or datetime.now(timezone.utc), railway, items, settle)
+            if code == _WAITED:
+                settle = None
+                continue
             if code != 5 or not args.watch:
                 return code
         sleep(WATCH_SECONDS)
 
 
 def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items, settle) -> int:
-    """읽은 목록으로 한 번 잰 판정 — 종료 코드를 돌려준다. `settle` 은 앞 배포가 끝나기를 기다릴 때 쓰는 sleep(없으면 안 기다린다).
+    """읽은 목록으로 한 번 잰 판정 — 종료 코드를 돌려준다. `settle` 은 앞 배포가 끝나기를 기다릴 때 쓰는 sleep(없으면 안 기다린다)이고,
+    기다렸으면 목록이 낡았으니 `_WAITED` 를 돌려 처음부터 다시 재게 한다.
     One measurement from a listing, returned as the exit code; `settle` is the sleep used to let the old one finish."""
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         out("⛔ 배포 목록의 꼴을 못 읽었다(판정 불가)")
@@ -452,8 +457,8 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items, se
                 what = f"앞 커밋 {_commit(item)[:8]} 의 배포 {str(item.get('id'))[:8]} 가 {item['status']} — 늦게 뜰 수 있다"
                 return _not_yet_or_late(run, sha, now, wait, out, what)
     earlier = _previous(found, items)
-    if settle:
-        _let_it_finish(run, railway, earlier, settle)
+    if settle and _let_it_finish(run, railway, earlier, settle):
+        return _WAITED
     rows = _read_rows(run, railway, dep_id)
     if rows is None:
         out("⛔ 배포 로그를 못 읽었다 — 명령 실패거나, 빈 출력이거나, JSON 이 아닌 줄(«Deployment not found» 등)이 있다(판정 불가)")
