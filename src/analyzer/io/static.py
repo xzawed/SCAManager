@@ -272,17 +272,21 @@ def temp_suffix(filename: str, language: str) -> str:
 
 
 def has_analyzer(filename: str, language: str) -> bool:
-    """이 파일을 읽을 분석기가 등록돼 있는가 — `analyze_file` 이 «미커버» 를 정하는 것과 같은 `supports` 에 묻는다.
+    """이 파일을 읽었다면 돌았을 분석기가 있는가 — 내용을 얻지 못한 파일에 쓴다.
 
-    내용을 얻지 못한 파일에 쓴다. 바이너리가 있는지는 보지 않는다.
-    Whether any registered analyzer would read this file, asked of the same `supports` that `analyze_file` uses;
-    for files whose content could not be obtained. Does not check binaries.
+    `analyze_file` 이 «미커버» 를 정하는 것과 같은 답을 낸다: 파일을 보는(`supports`) 분석기 가운데 조달하기로 한 것은
+    지금 없어도 센다(부재는 배포 회귀다). 조달하지 않은 것은 실제로 깔려 있을 때만 센다.
+    Whether an analyzer would have run on this file had we read it. Agrees with how `analyze_file` decides that a
+    language is uncovered: a provisioned analyzer counts even when missing, any other only when it is installed.
     """
     ctx = AnalyzeContext(
         filename=filename, content="", language=language, is_test=is_test_file(filename, language),
         tmp_path=f"analyze{temp_suffix(filename, language)}",
     )
-    return any(analyzer.supports(ctx) for analyzer in REGISTRY)
+    return any(
+        analyzer.supports(ctx) and (analyzer.name in PROVISIONED_ANALYZERS or analyzer.is_enabled(ctx))
+        for analyzer in REGISTRY
+    )
 
 
 def tool_batches(files: list) -> dict[str, SemgrepBatch | PylintBatch]:

@@ -18,8 +18,8 @@ class ChangedFile:
     # When True the pipeline marks the analysis
     # incomplete (fail-closed). Deleted files (404) and non-source files without text are legitimate — False.
     fetch_failed: bool = False
-    # 글을 얻지 못했고 등록된 분석기도 없는 언어의 이름 — 막지 않고 `static_uncovered_languages` 로 드러낸다.
-    # Language of a file without text that no registered analyzer covers; surfaced, never blocking.
+    # 글을 얻지 못했고 돌릴 분석기도 없는 언어의 이름 — 막지 않고 `static_uncovered_languages` 로 드러낸다.
+    # Language of a file without text that no available analyzer covers; surfaced, never blocking.
     uncovered_language: str | None = None
     # GitHub 이 diff 를 빼고 준 파일인가 — `patch=''` 가 «바뀐 줄이 없다» 가 아니라 «못 받았다» 다.
     # GitHub left this file's diff out: an empty `patch` means "not delivered", not "nothing changed".

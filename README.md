@@ -403,7 +403,7 @@ covers that file. A run that could not analyze what it was given should not be a
 | Why it is incomplete | What to do |
 |---|---|
 | A required analyzer is not installed | Run the Docker image, which installs the whole contract |
-| An analyzer timed out or failed | The server log names it. Fix any syntax error and split a large file or change; if it still fails, review and merge it yourself |
+| An analyzer timed out or failed | The server log names the analyzer, or, when the whole run passed its time limit, the file it was on. Fix any syntax error and split a large file or change; if it still fails, review and merge it yourself |
 | A SQL file is over 20000 bytes, which sqlfluff skips | Split the file, or review and merge it yourself |
 | A Solidity contract asks for a compiler the image does not carry | Pin a pragma one of the image's compilers satisfies |
 | A Solidity contract imports another file | It stays incomplete; review and merge it yourself |
@@ -413,6 +413,11 @@ covers that file. A run that could not analyze what it was given should not be a
 | The change is too large to read in full (SCAManager stops after 200 files or 10 MB) | Split the change, or review and merge it yourself |
 | A Terraform file, or a Python file other than a test, has broken syntax | Fix the syntax |
 | A submodule changed | Review and merge the change yourself |
+
+The rows about files that could not be read apply to languages with an analyzer in your deployment.
+The Docker image has none for Rust, PHP, PowerShell, CSS, Dart, Protobuf and HTML: a file in one of
+those is reported as not checked and does not make the analysis incomplete, unless GitHub gives no diff for
+it either. If its diff is too large for the AI review, that still holds the gate back.
 
 One large image, CSV or JSON file does not make the analysis incomplete by itself.
 
