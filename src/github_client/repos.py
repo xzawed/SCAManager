@@ -93,7 +93,7 @@ async def list_user_repos(token: str) -> list[dict]:
     # 🔴 상한에 걸리면 **던진다** — 잘린 목록을 완전한 것처럼 주면 안 된다.
     #   이 목록은 `POST /repos/add` 의 소유권 획득 검증에 쓰인다. 잘린 채로 주면
     #   뒤쪽 페이지의 org 저장소가 「접근 권한 없음」으로 **거짓 거부**된다 —
-    #   호출부 2곳 모두 `except Exception` 이라 던지면 502(재시도 가능)로 정직하게 나간다.
+    #   호출부 2곳 모두 `except Exception` 이라 던지면 «확인하지 못했다» 로 정직하게 나간다(목록은 502 · 등록은 화면의 안내).
     #   그리고 이것은 liveness 상한이기도 하다: 서버가 `next` 를 영원히 준다고 해도
     #   우리 URL 로 page=1,2,3… 을 무한히 돌지 않는다.
     # Raising beats truncating: the caller treats the list as complete and would deny

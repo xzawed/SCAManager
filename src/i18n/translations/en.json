@@ -253,8 +253,10 @@
     "api_error_prefix": "API error: ",
     "error_already_registered": "This repository is already registered by another user",
     "error_admin_required": "Registering this repository needs GitHub admin rights on it. Check that you are signed in with an account that has them.",
-    "error_github_refused": "GitHub refused to create the webhook. Check whether the repository is archived (read-only), whether the organization restricts this app, and whether you have admin rights.",
-    "error_webhook_failed": "Could not create the GitHub webhook. Please try again shortly. If it keeps failing, sign in again and check whether the repository's Settings → Webhooks already lists one for this service.",
+    "error_github_refused": "GitHub refused to create the webhook. Check whether the repository is archived (read-only), whether the organization restricts this app, whether you have authorized this app for SSO if the organization uses it, and whether you have admin rights.",
+    "error_webhook_failed": "Could not create the GitHub webhook. Please try again shortly. If it keeps failing, sign in again. If the repository's Settings → Webhooks already lists one for this service, delete it and register again.",
+    "error_github_unavailable": "Could not check your admin rights on GitHub. Please try again shortly. If it keeps failing, sign in again.",
+    "error_unknown": "Your request could not be completed. Please try again shortly.",
     "submit": "Create Webhook + Add Repository"
   },
   "repo_detail": {
@@ -706,7 +708,6 @@
     "github_api_error": "GitHub API error",
     "invalid_url": "Invalid URL: {field}. Internal network addresses are not allowed.",
     "repo_name_required": "Repository name is required",
-    "github_unavailable": "Could not reach GitHub to verify your access. Please try again shortly.",
     "hook_token_required": "Token is required",
     "hook_invalid_repo_or_token": "Unregistered repository or invalid token",
     "hook_invalid_token": "Invalid token",

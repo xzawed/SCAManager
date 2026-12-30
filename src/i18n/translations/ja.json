@@ -253,8 +253,10 @@
     "api_error_prefix": "APIエラー: ",
     "error_already_registered": "既に他のユーザーが登録したリポジトリです",
     "error_admin_required": "このリポジトリを登録するには GitHub の管理者権限(admin)が必要です。権限のあるアカウントでログインしているか確認してください。",
-    "error_github_refused": "GitHub が Webhook の作成を拒否しました。リポジトリがアーカイブ済み(読み取り専用)でないか、組織がこのアプリのアクセスを制限していないか、管理者権限(admin)があるかを確認してください。",
-    "error_webhook_failed": "GitHub に Webhook を作成できませんでした。しばらくしてからもう一度お試しください。解決しない場合は、ログインし直し、リポジトリの Settings → Webhooks にこのサービスの Webhook が既にないか確認してください。",
+    "error_github_refused": "GitHub が Webhook の作成を拒否しました。リポジトリがアーカイブ済み(読み取り専用)でないか、組織がこのアプリのアクセスを制限していないか、組織が SSO を使っている場合はこのアプリを SSO で承認したか、管理者権限(admin)があるかを確認してください。",
+    "error_webhook_failed": "GitHub に Webhook を作成できませんでした。しばらくしてからもう一度お試しください。解決しない場合は、ログインし直してください。リポジトリの Settings → Webhooks にこのサービスの Webhook が既にある場合は、削除してからもう一度登録してください。",
+    "error_github_unavailable": "GitHub で管理者権限を確認できませんでした。しばらくしてからもう一度お試しください。解決しない場合は、ログインし直してください。",
+    "error_unknown": "リクエストを処理できませんでした。しばらくしてからもう一度お試しください。",
     "submit": "Webhook生成 + リポ追加"
   },
   "repo_detail": {
@@ -706,7 +708,6 @@
     "github_api_error": "GitHub APIエラー",
     "invalid_url": "無効なURL: {field}。内部ネットワークアドレスは使用できません。",
     "repo_name_required": "リポジトリ名が必要です",
-    "github_unavailable": "GitHubに接続できず、権限を確認できませんでした。しばらくしてからもう一度お試しください。",
     "hook_token_required": "トークンが必要です",
     "hook_invalid_repo_or_token": "未登録のリポジトリまたは無効なトークン",
     "hook_invalid_token": "無効なトークン",

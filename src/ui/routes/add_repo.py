@@ -189,29 +189,25 @@ async def add_repo(  # pylint: disable=too-many-locals
     if registered:
         # 🔴 소유권은 그 저장소의 GitHub 관리 권한이 있어야 얻는다 — 읽기만 되는 사람이 남의 저장소를 가져가지 못한다.
         # 새 리포는 웹훅 생성이 같은 권한을 요구한다. / Claiming needs admin rights; a new repo's webhook needs them too.
-        # 🔴 try 범위는 이 호출 한 줄 — 아래 거절까지 감싸면 "권한 없음"이 502 로 삼켜진다.
-        # 🔴 Scope the try to this call only — wrapping the refusal below would mask it as a 502.
+        # 🔴 try 범위는 이 호출 한 줄 — 아래까지 감싸면 우리 쪽 오류가 GitHub 탓으로 나간다.
+        # 🔴 Scope the try to this call only — wrapping more would blame GitHub for our own errors.
         try:
             accessible = await list_user_repos(current_user.plaintext_token or "")
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
-            # GitHub 상류 장애(401/403/429/timeout)는 서버 버그가 아니므로 500 이 아닌 502.
+            # 오류 상태로 답하면 안내가 안 보인다(아래 웹훅 생성과 같다) — 등록 화면으로 돌려보낸다.
             # 🔴 원시 예외 문구는 토큰이 섞일 수 있어 응답에 절대 노출하지 않는다.
-            # GitHub upstream failure is not a server bug → 502, not 500.
+            # An error status would hide the guidance (same as the webhook below), so go back to the page.
             # 🔴 Never surface the raw exception — it can embed the token.
             logger.warning(
                 "add_repo: GitHub 리포 목록 조회 실패 (%s): %s",
                 sanitize_for_log(repo_full_name), type(exc).__name__,
             )
-            raise HTTPException(
-                status_code=502,
-                detail=get_text("errors.github_unavailable", locale),
-            ) from exc
+            return RedirectResponse(url="/repos/add?error=github_unavailable", status_code=303)
         if repo_full_name not in {r.get("full_name") for r in accessible if r.get("admin")}:
             return RedirectResponse(url="/repos/add?error=admin_required", status_code=303)
         claimed_name = await run_in_threadpool(claim)
-        if claimed_name is None:
-            return already_registered
-        return RedirectResponse(url=f"/repos/{claimed_name}", status_code=303)
+        return already_registered if claimed_name is None else RedirectResponse(
+            url=f"/repos/{claimed_name}", status_code=303)
 
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)

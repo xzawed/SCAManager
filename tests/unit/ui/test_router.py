@@ -714,12 +714,11 @@ def test_add_repo_post_rejects_duplicate():
     # Unexpected error (e.g. GitHub schema change) — mirrors the GET path's broad catch at add_repo.py:80.
     Exception("unexpected"),
 ], ids=["http_status_error", "connect_error", "generic_exception"])
-def test_add_repo_post_returns_502_when_github_lookup_fails(exc):
-    """NULL-owner 재등록 중 list_user_repos 실패 시 500 이 아니라 502 + 소유권 미변경.
+def test_add_repo_post_returns_to_the_page_when_github_lookup_fails(exc):
+    """NULL-owner 재등록 중 list_user_repos 가 실패하면 등록 화면의 안내로 돌려보낸다 + 소유권 미변경.
 
-    🔴 add_repo.py:124 는 list_user_repos 를 감싸지 않아 토큰 만료/GitHub 장애 시 500(서버 버그 신호)이
-    난다. 같은 파일 GET 경로(:78-83)는 try/except 로 감싸므로 비대칭. 상류(GitHub) 장애이므로 502 가 옳다.
-    상태코드만 보면 부분 커밋을 놓치므로 user_id 불변도 함께 단언.
+    폼이 hx-boost 라 오류 상태의 본문은 화면에 닿지 않는다. 되돌림만 보면 부분 커밋을 놓치므로 user_id 불변도 함께 단언.
+    The form is boosted, so an error body never shows; ownership must not change either.
     """
     from src.models.repository import Repository
 
@@ -739,17 +738,15 @@ def test_add_repo_post_returns_502_when_github_lookup_fails(exc):
                 follow_redirects=False,
             )
 
-    assert r.status_code == 502, (
-        f"GitHub 상류 장애는 502 여야 함 (500=서버 버그 신호). 실제: {r.status_code}"
-    )
+    assert (r.status_code, r.headers.get("location")) == (303, "/repos/add?error=github_unavailable")
     # 🔴 상태코드만으로는 부분 커밋 결함을 못 잡는다 — 소유권이 이전되지 않았음을 함께 단언
     # Status code alone would miss a partial commit — assert ownership did not transfer.
     assert existing.user_id is None, "GitHub 조회 실패인데 소유권이 이전됨"
     assert not mock_db.commit.called, "GitHub 조회 실패인데 db.commit() 호출됨"
 
 
-def test_add_repo_post_502_detail_is_not_raw_exception():
-    """502 응답 본문이 원시 예외 문자열을 노출하지 않고 i18n 안내 메시지를 담는다."""
+def test_add_repo_post_never_echoes_the_raw_exception():
+    """되돌림 응답의 본문 · 헤더 어디에도 원시 예외 문자열이 없다. / Neither body nor headers carry the raw exception."""
     from src.models.repository import Repository
 
     existing = MagicMock(spec=Repository)
@@ -769,10 +766,8 @@ def test_add_repo_post_502_detail_is_not_raw_exception():
                 follow_redirects=False,
             )
 
-    assert r.status_code == 502
-    detail = r.json()["detail"]
-    assert detail, "502 detail 이 비어 있음 — 재시도 안내 메시지 필요"
-    assert "gho_leaked_token_in_message" not in detail, "원시 예외 문자열이 응답에 노출됨"
+    assert r.status_code == 303
+    assert "gho_leaked_token_in_message" not in r.text + str(r.headers), "원시 예외 문자열이 응답에 노출됨"
 
 
 # ── 분석 상세 페이지 테스트 ──────────────────────────
