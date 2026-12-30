@@ -681,6 +681,8 @@ def test_a_previous_deploy_without_its_last_line_is_said_to_be_partly_measured(s
 def test_a_crashed_previous_deploy_is_not_expected_to_have_a_last_line():
     _, out = _main(_Fake(deployments=[_deployment(), _before("CRASHED")], logs_of={_OLD_ID: _started_at("14:05:00")}))
     assert "CRASHED" in _previous_line(out) and "덜 셌을" not in out, out
+    _, _, naps = _watch(_Fake(deployments=[_deployment(), _before("CRASHED")]), "--watch")
+    assert not naps  # 죽은 배포는 기다려도 종료 줄이 나오지 않는다 / a crashed one never writes it
 
 
 def test_secret_shapes_in_the_previous_deploy_are_counted_never_printed():
