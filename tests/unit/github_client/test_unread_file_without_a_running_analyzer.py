@@ -88,6 +88,29 @@ async def test_the_whole_run_is_incomplete_only_for_a_language_we_analyze(unread
     assert got is incomplete
 
 
+_BUMP = "@@ -1 +1 @@\n-Subproject commit " + "a" * 40 + "\n+Subproject commit " + "b" * 40
+
+
+@pytest.mark.parametrize("patch, blocked", [
+    (_BUMP, True),
+    ("@@ -0,0 +1 @@\n+Subproject commit " + "b" * 40, True),
+    ("@@ -1 +1,2 @@\n a{}\n+/* Subproject commit */", False),
+], ids=["bumped", "added", "a-stylesheet-that-mentions-it"])
+@pytest.mark.parametrize("name", ["vendor/normalize.css", "vendor/highlight.php"])
+@pytest.mark.parametrize("position", ["error", "after-an-outage", "over-the-limit"])
+def test_a_submodule_named_like_a_file_blocks_even_unread(position, name, patch, blocked):
+    """서브모듈의 코드는 이 리포 밖에 있다 — GitHub 에 묻지 못했어도 diff 로 알아보고 막는다."""
+    before = {"error": 0, "after-an-outage": 2, "over-the-limit": 200}[position]
+    answer = SimpleNamespace(type="file", decoded_content=b"a") if before == 200 else GithubException(502, {}, {})
+    repo = MagicMock()
+    repo.get_contents.side_effect = lambda *_a, **_k: _give(answer)
+    files = [SimpleNamespace(filename=f"notes{i}.txt", patch="+x", status="modified") for i in range(before)]
+    files.append(SimpleNamespace(filename=name, patch=patch, status="modified"))
+    got = diff._collect_changed_files(repo, files, "sha")[-1]  # pylint: disable=protected-access
+    assert got.fetch_failed is blocked
+    assert bool(got.uncovered_language) is not blocked
+
+
 # witness-corpus: 조달 목록에 없지만 자가 호스팅이 직접 깔 수 있는 도구 — 목록만 보면 «분석기 없음» 으로 잘못 센다
 _SELF_INSTALLED = {"cargo": "src/lib.rs", "phpstan": "web/index.php", "stylelint": "web/site.css", "htmlhint": "web/index.html",
                    "dart": "app/main.dart", "buf": "api/a.proto"}

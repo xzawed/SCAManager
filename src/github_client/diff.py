@@ -1,5 +1,6 @@
 """GitHub API client for fetching changed files from PRs and push commits."""
 import logging
+import re
 from collections.abc import Callable
 from pathlib import PurePosixPath
 
@@ -141,6 +142,11 @@ _MAX_FILE_BYTES = 512 * 1024
 _MAX_TOTAL_BYTES = 10 * 1024 * 1024
 
 
+# 서브모듈이 가리키는 커밋을 바꾸는 diff 줄 — 파일의 종류를 GitHub 에 묻지 못했을 때 이것으로 안다.
+# The diff line that moves a submodule; tells one apart when GitHub never said what the entry is.
+_SUBMODULE_PATCH = re.compile(r"^\+Subproject commit [0-9a-f]{40}", re.MULTILINE)
+
+
 def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> ChangedFile:
     """글을 얻지 못한 파일 — 분석기가 읽었을 파일이면 «미분석» 이고, 돌릴 분석기가 없는 언어면 막지 않고 «미커버» 다.
 
@@ -148,8 +154,10 @@ def _unread(filename: str, patch: str, *, answered: bool, head: str = "") -> Cha
     가른다: 답했으면 소스가 아닌 파일이고, 답하지 않았으면(내용도 확장자도 없는 답 포함) 무엇인지 보지 못했으므로 미분석이다.
     A file without text: unanalyzed if an analyzer would have read it, merely uncovered if none exists for its
     language. When the language stays unknown, an answered request means a non-source file; an unanswered one
-    means we never saw what it was, so it counts as unanalyzed.
+    means we never saw what it was, so it counts as unanalyzed. A submodule is unanalyzed whatever its name.
     """
+    if not answered and _SUBMODULE_PATCH.search(patch):  # 이름이 `normalize.css` 같아도 / even if named like a file
+        return ChangedFile(filename=filename, content="", patch=patch, fetch_failed=True)
     language = detect_language(filename, head)
     if language == "unknown":
         failed, uncovered = not answered, None
