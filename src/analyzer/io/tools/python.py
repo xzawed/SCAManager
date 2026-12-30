@@ -262,7 +262,9 @@ class _Flake8Analyzer:
 
     def run(self, ctx: AnalyzeContext) -> list[AnalysisIssue]:
         """flake8 출력을 파싱해 AnalysisIssue 목록 반환."""
-        cmd = ["flake8", ctx.tmp_path, "--max-line-length=120",
+        # `--isolated`: 실행 폴더의 설정(이 리포의 setup.cfg 등)이 모든 저장소의 점수를 바꾸지 않게 한다.
+        # --isolated: a config in the working folder must not change every repository's score.
+        cmd = ["flake8", "--isolated", ctx.tmp_path, "--max-line-length=120",
                "--format=%(row)d:%(col)d: %(text)s"]
         if ctx.is_test:
             # `--ignore` 는 기본 제외 목록(W503 · W504 · E126 등)을 덮어써 되살린다 — 더하기만 한다.

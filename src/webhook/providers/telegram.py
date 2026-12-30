@@ -157,12 +157,12 @@ async def handle_gate_callback(  # pylint: disable=too-many-locals
             # 동시 리플레이(더블클릭/Telegram 재전송) 패자는 IntegrityError→False 로 부수효과를 skip.
             # callback_data HMAC 은 gate:{analysis_id} 만 서명(nonce 무관)이라 동일 버튼이 무한 재사용
             # 가능 → claim 이 단일 동기화 지점. upsert 대신 insert-only claim 으로
-            # 결정 뒤집기까지 차단(#780 save_new / #787 _ensure_repo 동형 race-safe 패턴).
+            # 결정 뒤집기까지 차단(#780 `analysis_repo.save_new` 동형 race-safe 패턴).
             # Replay guard (#11): atomically claim the decision before any side effect. A UNIQUE
             # (analysis_id) INSERT makes it first-writer-wins; an existing decision or a concurrent
             # replay (double-click / Telegram retry) loses with IntegrityError→False and skips side
             # effects. The HMAC signs only gate:{analysis_id} (no nonce), so the claim is the single
-            # synchronization point — insert-only (no flip), mirroring #780/#787 race-safe pattern.
+            # synchronization point — insert-only (no flip), mirroring #780's race-safe pattern.
             gate_decision_repo.claim_decision(db, analysis_id, decision, "manual", decided_by)
             # 🔴 클레임에 **졌다고 곧바로 리플레이가 아니다** (#1504 R2). 결정은 기록됐는데
             #    게시가 전송 오류로 실패한 행(`pending_post`)이 있고, 그때는 **재시도가 맞다**.

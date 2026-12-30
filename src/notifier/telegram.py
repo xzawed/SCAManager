@@ -31,7 +31,7 @@ TELEGRAM_BOT_BLOCKED_STREAK_THRESHOLD = 5
 _telegram_bot_blocked_streak: int = 0  # process restart 시 reset (정책 16 단순화)  # pylint: disable=invalid-name
 
 
-async def telegram_post_message(bot_token: str, chat_id: str, payload: dict) -> None:
+async def telegram_post_message(bot_token: str, chat_id: str, payload: dict) -> bool:
     """Telegram Bot API sendMessage 엔드포인트에 JSON 페이로드를 POST한다.
 
     429 Too Many Requests 응답 시 `parameters.retry_after` 만큼 sleep 후 1회 재시도.
@@ -45,6 +45,10 @@ async def telegram_post_message(bot_token: str, chat_id: str, payload: dict) -> 
         bot_token: Telegram Bot API 토큰
         chat_id:   대상 채팅 ID (사용자·그룹·채널)
         payload:   sendMessage JSON 페이로드 (text, parse_mode 등)
+
+    Returns:
+        전달했으면 True, 봇이 차단돼(403) 건너뛰었으면 False. 다른 실패는 예외다.
+        True if delivered, False if skipped because the bot is blocked (403); other failures raise.
     """
     global _telegram_bot_blocked_streak  # pylint: disable=global-statement
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
@@ -83,13 +87,14 @@ async def telegram_post_message(bot_token: str, chat_id: str, payload: dict) -> 
                 _telegram_bot_blocked_streak,
             )
             _telegram_bot_blocked_streak = 0  # reset (재 alert 방지)
-        return
+        return False
 
     # 정상 응답 — streak reset
     if status and status < 400:
         _telegram_bot_blocked_streak = 0
 
     r.raise_for_status()
+    return True
 
 
 def _parse_retry_after(response) -> int:

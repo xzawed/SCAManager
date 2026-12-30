@@ -328,6 +328,26 @@ class TestFlake8RunSubprocessCall:
         assert flags[0][2].split(",") == ["E302", "E402", "E128", "E127", "F401", "F841", "E305"]
 
 
+class TestFlake8IgnoresTheWorkingFolder:
+    @pytest.mark.parametrize("config", ["setup.cfg", "tox.ini", ".flake8"])
+    @pytest.mark.parametrize("is_test", [False, True], ids=["source", "test"])
+    def test_a_config_in_the_working_folder_changes_nothing(self, tmp_path, monkeypatch, config, is_test):
+        """실행 폴더의 flake8 설정은 모든 저장소의 점수를 바꾸므로 읽지 않는다 — 진짜 flake8 로 잰다.
+        A config in the working folder would change every repository's score, so it is not read (real flake8)."""
+        source = tmp_path / "code.py"
+        content = "x = None\nif x == None:\n    pass\n"
+        source.write_text(content, encoding="utf-8")
+        ctx = AnalyzeContext(filename="code.py", content=content, language="python", is_test=is_test,
+                             tmp_path=str(source))
+        folder = tmp_path / "cwd"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        plain = [i.message for i in _Flake8Analyzer().run(ctx)]
+        assert len(plain) == 1 and "None" in plain[0], "대조가 서지 않으면 아래 비교가 공허하다"
+        (folder / config).write_text("[flake8]\nextend-ignore = E711\n", encoding="utf-8")
+        assert [i.message for i in _Flake8Analyzer().run(ctx)] == plain
+
+
 class TestFlake8RunOutputParsing:
     def test_parses_row_col_text_format(self, py_ctx):
         stdout = "10:5: E501 line too long\n3:1: F401 unused import\n"

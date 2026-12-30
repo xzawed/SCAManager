@@ -69,12 +69,6 @@ def find_by_id(db: Session, repo_id: int) -> Repository | None:
     return db.query(Repository).filter_by(id=repo_id).first()
 
 
-def save_new(db: Session, repo: Repository) -> Repository:
-    """신규 리포를 저장하고 반환한다. commit은 호출자 책임."""
-    db.add(repo)
-    return repo
-
-
 def find_all_by_user(db: Session, user_id: int) -> list[Repository]:
     """사용자 소유 리포 전체 (생성일 내림차순). / The user's own repos, newest first."""
     # PR-2 Dashboard repos 모드(_build_repo_summary)에서 사용

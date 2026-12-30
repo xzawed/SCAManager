@@ -287,6 +287,6 @@ def test_dockerignore_keeps_secrets_out_of_the_image():
     *(path for path in NOT_ENV_FILES if path.startswith("src/")),
 ])
 def test_dockerignore_keeps_what_the_runtime_reads(needed):
-    """런타임·빌드가 읽는 경로를 빼면 이미지가 조용히 달라진다(setup.cfg = flake8·pylint 설정)."""
+    """런타임·빌드가 읽는 경로를 빼면 이미지가 조용히 달라진다(setup.cfg = pylint 설정)."""
     assert DOCKERIGNORE.is_file(), ".dockerignore 가 없다"
     assert not _excluded(needed, dockerignore_patterns()), f"{needed} 이 빌드 컨텍스트에서 빠진다"

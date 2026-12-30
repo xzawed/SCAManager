@@ -1434,22 +1434,6 @@ def test_is_blank_sha_classifies_zero_and_empty(sha, expected_blank):
     assert _is_blank_sha(sha) is expected_blank
 
 
-# ---------------------------------------------------------------------------
-# _ensure_repo 동시 INSERT race (IntegrityError) 복구 회귀 테스트 (정합성 감사 area=gate P2)
-# _ensure_repo concurrent-INSERT race (IntegrityError) recovery regression tests
-# (integrity audit area=gate P2 — pipeline.py:263)
-#
-# 동시 webhook 2건이 같은 신규 repo 를 처리하면 둘 다 find_by_full_name → None →
-# save_new → db.commit() 시도 → Repository.full_name unique 제약으로 한 워커가
-# IntegrityError 를 맞는다. 곧 추가할 수정은 save_new+commit 을 try/except IntegrityError
-# 로 감싸 — IntegrityError 시 db.rollback() + find_by_full_name 재조회로 복구한다.
-# When two concurrent webhooks process the same new repo, both find_by_full_name → None →
-# save_new → db.commit(); one worker hits IntegrityError on the full_name unique constraint.
-# The upcoming fix wraps save_new+commit in try/except IntegrityError — on IntegrityError it
-# rolls back and re-queries find_by_full_name to recover the row another worker created.
-# ---------------------------------------------------------------------------
-
-
 async def test_repo_config_fetch_failure_is_logged_at_warning(mock_deps, caplog):
     """🔴 조회 실패가 **운영 로그에 보여야** 한다 — 기본 INFO 에서 `debug` 는 보이지 않는다.
 
