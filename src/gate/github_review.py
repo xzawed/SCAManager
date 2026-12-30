@@ -222,6 +222,20 @@ async def get_pr_base_ref(
         return fallback
 
 
+async def is_pr_merged(github_token: str, repo_full_name: str, pr_number: int) -> bool:
+    """PR 이 이미 머지됐는가 — 읽지 못하면 False.
+    Has the PR been merged already? False when GitHub gives no readable answer."""
+    url = f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}"
+    try:
+        r = await get_http_client().get(url, headers=github_api_headers(github_token))
+        r.raise_for_status()
+        return r.json().get("merged") is True
+    except (*HTTPX_SEND_ERRORS, ValueError, AttributeError) as exc:
+        logger.warning("could not read whether the PR is merged (repo=%s, pr=%d): %s",
+                       sanitize_for_log(repo_full_name), pr_number, type(exc).__name__)
+        return False
+
+
 def _interpret_merge_error(exc: httpx.HTTPStatusError) -> str:
     """HTTP 코드와 GitHub 메시지를 정규 reason tag + user-facing 사유로 변환.
 

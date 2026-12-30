@@ -20,7 +20,7 @@ import src.gate.actions.review_comment  # noqa: F401 — registers ReviewComment
 import src.gate.actions.approve  # noqa: F401 — registers ApproveAction  # pylint: disable=cyclic-import,unused-import
 import src.gate.actions.auto_merge  # noqa: F401 — registers AutoMergeAction  # pylint: disable=cyclic-import,unused-import
 from src.gate.github_review import (
-    get_pr_mergeable_state, get_pr_base_ref,
+    get_pr_mergeable_state, get_pr_base_ref, is_pr_merged,
 )
 from src.gate import _merge_attempt_states as _states
 from src.gate.merge_failure_advisor import get_advice
@@ -37,7 +37,7 @@ from src.github_client.checks import get_ci_status, get_required_check_contexts
 from src.i18n.loader import get_text
 from src.notifier.merge_failure_issue import create_merge_failure_issue
 from src.notifier.telegram import telegram_post_message
-from src.repositories import analysis_repo, merge_retry_repo
+from src.repositories import analysis_repo, merge_attempt_repo, merge_retry_repo
 from src.shared.log_safety import sanitize_for_log
 from src.shared.merge_metrics import log_merge_attempt
 from src.shared.http_client import HTTPX_SEND_ERRORS
@@ -330,6 +330,8 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
                     threshold=config.merge_threshold, success=True, reason=None,
                     state=new_state, enabled_at=enabled_at,
                 )
+                if new_state == _states.ENABLED_PENDING_MERGE:
+                    await _close_if_already_merged(db, github_token, repo_name, pr_number)
             except Exception as log_exc:  # pylint: disable=broad-except
                 logger.warning("merge_attempt 기록 실패: %s", log_exc)
         logger.info(
@@ -514,6 +516,25 @@ async def _enqueue_merge_retry(  # pylint: disable=too-many-arguments,too-many-l
         )
 
 
+async def _close_if_already_merged(db: Session, github_token: str, repo_name: str, pr_number: int) -> None:
+    """예약 기록을 커밋한 뒤 부른다 — 그 사이 PR 이 머지됐으면 예약을 «머지됨» 으로 닫는다.
+
+    머지 웹훅은 처리할 때 있는 기록만 닫으므로, 우리 기록보다 먼저 왔으면 닫을 것이 없었다. 커밋한 뒤에 읽으면
+    그 뒤의 머지는 웹훅이, 그 전의 머지는 여기서 닫는다. 읽지 못하면 «대기 중» 그대로 둔다.
+    Call after committing an armed record. The merge webhook closes only rows that exist when it runs, so a merge
+    handled before our commit found nothing. Reading afterwards covers it: later merges belong to the webhook,
+    earlier ones are closed here. An unreadable answer leaves the row pending.
+    """
+    if not await is_pr_merged(github_token, repo_name, pr_number):
+        return
+    # id 를 먼저 뽑는다 — 전이마다 커밋해 행 객체가 만료된다 / each transition commits and expires the rows
+    armed = [row.id for row in merge_attempt_repo.list_armed_for_pr(db, repo_name, pr_number)]
+    for attempt_id in armed:
+        if merge_attempt_repo.mark_actually_merged(db, attempt_id=attempt_id, merged_at=datetime.now(timezone.utc)):
+            logger.info("merge_attempt %d: merged before it was recorded → actually_merged (repo=%s, pr=%d)",
+                        attempt_id, sanitize_for_log(repo_name), pr_number)
+
+
 def _resolve_legacy_merge_state(ok: bool, outcome) -> tuple[str, "datetime | None"]:
     """legacy auto-merge state 분류 — 사이클 93 PR-B (S3776 분리).
 
@@ -590,6 +611,8 @@ async def _run_auto_merge_legacy(  # pylint: disable=too-many-arguments,too-many
                     state=new_state,
                     enabled_at=enabled_at,
                 )
+                if new_state == _states.ENABLED_PENDING_MERGE:
+                    await _close_if_already_merged(db, github_token, repo_name, pr_number)
             except Exception as log_exc:  # pylint: disable=broad-except
                 logger.warning(
                     "merge_attempt 기록 실패 (repo=%s, pr=%d): %s",
