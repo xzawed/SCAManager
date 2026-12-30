@@ -28,10 +28,35 @@ export const globals = {
   React: "readonly",
 };
 
+// TypeScript 에서 바꿔 끼운 룰은 이름이 달라 원래 이름으로 끈 `eslint-disable` 주석을 eslint 가 잇지 못한다 — 룰이 직접 본다.
+// 바꿔 끼운 이름으로 적은 주석과 이름 없이 모두 끈 주석도 본다: 이름마다 한 번만 알리는 룰이 꺼진 자리에서 그 한 번을 쓰지 않게 한다.
+// Replaced rules have another id, so eslint cannot match `eslint-disable <core name>`; the rule checks it itself.
+// Directives naming the replacement and blanket ones count too, so a rule that reports once per name does not spend
+// that report on a disabled line.
+function disabledAt({ id, sourceCode }, rule) {
+  const unquoted = (name) => name.trim().replace(/^(['"]?)(.*)\1$/su, "$2");
+  const covers = ({ value }) => !value.trim() || value.split(",").some((name) => [rule, id].includes(unquoted(name)));
+  const directives = sourceCode.getDisableDirectives().directives.filter(covers);
+  return ({ line, column }) => {
+    let off = false; // 앞선 disable · enable 가운데 마지막 것이 정한다 / the last block directive before the spot decides
+    for (const { type, node } of directives) {
+      const { start, end } = node.loc;
+      if (type === "disable-line" && start.line === line) return true;
+      if (type === "disable-next-line" && end.line + 1 === line) return true;
+      const before = start.line < line || (start.line === line && start.column <= column);
+      if (before && (type === "disable" || type === "enable")) off = type === "disable";
+    }
+    return off;
+  };
+}
+
 // 모듈 선언(`namespace A.B` · `declare global` · `declare module "x"`)의 자리 — 바깥 선언의 이름부터 잇는다. 자리가 같으면 한 namespace 다.
-// Where a module declaration lives, outer declarations first; blocks with the same place are one namespace.
-const nameParts = (id) => (id.type === "TSQualifiedName" ? [...nameParts(id.left), id.right.name] : [id.name ?? id.raw]);
-const placeOf = (modules) => modules.flatMap((m) => (m.kind === "global" ? ["declare global"] : nameParts(m.id)));
+// 모듈 선언 안의 `global` 은 전역을 넓히므로 바깥 자리를 버린다.
+// Where a module declaration lives, outer declarations first; blocks with the same place are one namespace. A `global`
+// inside a module declaration widens the global scope, so it drops the outer place.
+const nameParts = (id) => (id.type === "TSQualifiedName" ? [...nameParts(id.left), id.right.name] : [id.name ?? JSON.stringify(id.value)]);
+const placeOf = (modules) =>
+  modules.reduce((place, m) => (m.kind === "global" ? ["declare global"] : [...place, ...nameParts(m.id)]), []);
 const key = (place) => JSON.stringify(place);
 function enclosing(node) {
   const found = [];
@@ -67,17 +92,20 @@ const noUndefinedValue = {
       TSModuleDeclaration: (node) => modules.push(node),
       "Program:exit"(node) {
         const seen = new Set(); // 이름마다 한 번만 / once per name
+        const disabled = disabledAt(context, "no-undef");
         const declares = namesByPlace(context.sourceCode, modules, context.filename.endsWith(".d.ts"));
         const declaredElsewhere = ({ name, parent }) => {
-          const place = placeOf(enclosing(parent));
-          return declares(["declare global"], name) || place.some((_, i) => declares(place.slice(0, i + 1), name));
+          // 쓰는 쪽에서는 `global` 안이라도 바깥 모듈의 이름이 보인다 / a use inside `global` still sees the outer module
+          const outer = enclosing(parent);
+          const places = [["declare global"], ...outer.map((_, i) => placeOf(outer.slice(0, i + 1)))];
+          return places.some((place) => place.some((_, i) => declares(place.slice(0, i + 1), name)));
         };
         for (const { identifier, isValueReference } of context.sourceCode.getScope(node).through) {
           const { parent } = identifier;
           const asksIfDefined = parent.type === "UnaryExpression" && parent.operator === "typeof";
           const inTypeQuery = parent.type === "TSTypeQuery" || parent.type === "TSQualifiedName";
           if (!isValueReference || asksIfDefined || inTypeQuery || seen.has(identifier.name)) continue;
-          if (!declaredElsewhere(identifier)) {
+          if (!disabled(identifier.loc.start) && !declaredElsewhere(identifier)) {
             seen.add(identifier.name);
             context.report({ node: identifier, messageId: "undef", data: { name: identifier.name } });
           }
@@ -107,7 +135,9 @@ const pluginUnused = tsPlugin.rules["no-unused-vars"];
 const noUnusedVars = {
   ...pluginUnused,
   create(context) {
-    const report = (found) => found.messageId === "usedOnlyAsType" || context.report(found);
+    const disabled = disabledAt(context, "no-unused-vars");
+    const report = (found) =>
+      found.messageId === "usedOnlyAsType" || disabled((found.loc ?? found.node.loc).start) || context.report(found);
     return pluginUnused.create(Object.create(context, { report: { value: report } }));
   },
 };
