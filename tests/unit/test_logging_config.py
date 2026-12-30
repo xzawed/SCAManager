@@ -15,6 +15,7 @@ import copy
 import io
 import logging
 import logging.config
+import sys
 
 import pytest
 from uvicorn.config import LOGGING_CONFIG as UVICORN_LOGGING_CONFIG
@@ -713,8 +714,10 @@ def _emit_access_line(method, path):
             f"/auth/callback?code=***&iss={_OAUTH_ISSUER}&state=***",
         ),
         ("POST", "/webhooks/railway/FAKERAILWAYTOKEN0042", ["FAKERAILWAYTOKEN0042"], "/webhooks/railway/***"),
+        # 경로 끝의 낱말과 `HTTP/1.1` 에 걸친 패턴은 이 줄을 깨뜨린다 / a pattern spanning into `HTTP/1.1` loses the line
+        ("GET", "/x?token_type=bearer", [], "/x?token_type=bearer"),
     ],
-    ids=["hook-token", "oauth-callback", "railway-webhook-path"],
+    ids=["hook-token", "oauth-callback", "railway-webhook-path", "ends-with-bearer"],
 )
 def test_masked_access_line_is_still_printed_with_its_fields(logging_isolation, capsys, case):
     """🔴 운영 축 그대로 — 값을 가린 접근 로그 줄도 **한 줄로 그대로 찍힌다**(주소 · 요청 줄 · 상태 문구).
@@ -828,6 +831,27 @@ def test_appended_patterns_never_reveal_what_the_older_chain_hid():
     ):
         out = _redact(line)
         assert "FAKEPASSWORD" not in out, f"전에 가려지던 비밀번호가 드러났다.\n입력: {line!r}\n출력: {out!r}"
+
+
+@pytest.mark.parametrize("line, masked", [
+    ("Illegal header value b'Bearer FAKE GITHUB\\\\n'", "Illegal header value ***"),
+    ('Illegal header value b"it\'s FAKE"', "Illegal header value ***"),
+    ("Illegal header name", "Illegal header name"),
+])
+def test_a_broken_header_value_is_masked(line, masked):
+    """httpx 는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값을 가린다.
+    httpx puts a malformed header value into its message; that value is masked."""
+    assert _redact(line) == masked
+
+
+def test_a_broken_header_in_a_traceback_is_masked():
+    """`logger.exception` 은 예외 문구를 트레이스백 끝에 싣는다 / the message ends the traceback."""
+    try:
+        raise ValueError("Illegal header value b'Bearer FAKEGITHUB'")
+    except ValueError:
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", (), sys.exc_info())
+    _RedactSecretsFilter().filter(record)
+    assert record.exc_text.endswith("ValueError: Illegal header value ***")
 
 
 def test_kept_args_print_exactly_the_whole_message_masking(logging_isolation):

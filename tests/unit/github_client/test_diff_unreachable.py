@@ -24,6 +24,7 @@ class _FakeGitHub:
 
     def __init__(self):
         self.answers, self.files, self.asked = {}, [], []
+        self.heads, self.pr_calls = ["abc123"], []  # head 는 앞에서부터 하나씩, 마지막 것을 되풀이 / last one repeats
         self.release = threading.Event()
         owner = self
 
@@ -51,8 +52,11 @@ class _FakeGitHub:
         if path == "/repos/o/r":
             body = {"url": repo, "full_name": "o/r"}
         elif path == "/repos/o/r/pulls/1":
-            body = {"url": f"{repo}/pulls/1", "number": 1, "head": {"sha": "abc123"}}
+            self.pr_calls.append("head")
+            head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
+            body = {"url": f"{repo}/pulls/1", "number": 1, "head": {"sha": head}}
         elif path == "/repos/o/r/pulls/1/files":
+            self.pr_calls.append("files")
             body = [{"filename": n, "patch": "@@"} for n in self.files]
         else:
             name = path.removeprefix("/repos/o/r/contents/")
@@ -176,3 +180,45 @@ def test_an_unreachable_file_blocks_only_when_an_analyzer_would_read_it(hub, nam
     hub.answers[name] = [_BAD_GATEWAY]
     got = _collect(hub, name)[name]
     assert (got.fetch_failed, got.uncovered_language) == (failed, uncovered)
+
+
+def test_a_pr_commit_that_is_no_longer_the_head_is_not_read(hub, slept):
+    """앞 커밋의 웹훅이 뒤 커밋의 파일을 읽지 않는다 — 다시 물어도 head 가 다르면 파일 내용은 하나도 받지 않는다.
+    An older commit's webhook never reads the newer commit's files."""
+    hub.files, hub.heads = ["a.py"], ["newer"]
+    with pytest.raises(diff.CommitSupersededError):
+        diff.get_pr_files("token", "o/r", 1, "abc123")
+    assert hub.asked == []
+    assert 0 < sum(slept) <= 15
+
+
+def test_a_head_that_github_reports_late_is_asked_again(hub, slept):
+    """웹훅이 GitHub API 보다 먼저 온 경우 — 옛 head 를 받고 그만두면 최신 커밋의 분석을 잃는다. 파일 목록도 다시 받는다.
+    The webhook can outrun the API: giving up on the stale head would lose the newest commit's analysis."""
+    hub.files, hub.heads = ["a.py"], ["older", "abc123"]
+    assert [f.filename for f in diff.get_pr_files("token", "o/r", 1, "abc123")] == ["a.py"]
+    assert hub.pr_calls == ["head", "head", "files", "head"]
+    assert len(slept) == 1
+
+
+def test_a_push_during_the_file_list_is_noticed(hub, slept):
+    """목록을 받는 사이에 push 되면 그 목록은 뒤 커밋의 것일 수 있다 — 목록 뒤에 head 를 다시 본다.
+    A push that lands while the list is fetched makes that list suspect, so the head is read again afterwards."""
+    hub.files, hub.heads = ["a.py"], ["abc123", "newer"]
+    with pytest.raises(diff.CommitSupersededError):
+        diff.get_pr_files("token", "o/r", 1, "abc123")
+    assert hub.asked == []
+
+
+def test_a_commit_that_is_still_the_head_is_read_without_waiting(hub, slept):
+    """평범한 PR 은 기다리지 않는다 / an ordinary PR never waits."""
+    hub.files = ["a.py"]
+    diff.get_pr_files("token", "o/r", 1, "abc123")
+    assert (hub.pr_calls, slept, hub.asked) == (["head", "files", "head"], [], ["a.py"])
+
+
+def test_without_a_commit_the_current_head_is_read(hub, slept):
+    """커밋을 주지 않는 호출(2차 검증)은 지금 head 를 읽는다 / callers that pass no commit get the current head."""
+    hub.files, hub.heads = ["a.py"], ["newer"]
+    assert [f.filename for f in diff.get_pr_files("token", "o/r", 1)] == ["a.py"]
+    assert slept == []

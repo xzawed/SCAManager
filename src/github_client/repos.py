@@ -9,7 +9,7 @@ from src.constants import GITHUB_API
 from src.github_client.helpers import repo_path as _repo_path
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import safe_repo_full_name, sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -424,7 +424,7 @@ async def is_public_repo(token: str, repo_full_name: str) -> bool | None:
     except (*HTTPX_SEND_ERRORS, OSError, ValueError) as exc:
         # 🔴 사용자 제어 값은 `sanitize_for_log` 경유 — 원문 보간은 py/log-injection.
         logger.warning(
-            "repo visibility 조회 실패 (%s): %s", sanitize_for_log(repo_full_name), exc,
+            "repo visibility 조회 실패 (%s): %s", sanitize_for_log(repo_full_name), failure_reason(exc),
         )
         return None
     private = payload.get("private")
@@ -505,6 +505,6 @@ async def commit_scamanager_files(
     except HTTPX_SEND_ERRORS as exc:
         logger.warning(
             "commit_scamanager_files 실패 (%s): %s",
-            sanitize_for_log(repo_full_name), exc,
+            sanitize_for_log(repo_full_name), failure_reason(exc),
         )
         return False

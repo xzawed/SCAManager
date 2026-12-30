@@ -8,7 +8,7 @@ from src.constants import GITHUB_API
 from src.github_client.helpers import github_api_headers
 from src.i18n.loader import get_text
 from src.shared.http_client import get_http_client
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -117,9 +117,6 @@ async def create_merge_failure_issue(  # pylint: disable=too-many-locals
         number = create_resp.json().get("number")
         logger.info("Auto-merge failure Issue 생성 완료 #%s (pr=%d)", number, pr_number)
         return number
-    except HTTPX_SEND_ERRORS:
-        # Phase H PR-6A: logger.exception 으로 stack trace 보존
-        logger.exception(
-            "create_merge_failure_issue 실패 (%s, pr=%d)", repo_name, pr_number,
-        )
+    except HTTPX_SEND_ERRORS as exc:
+        logger.error("create_merge_failure_issue 실패 (%s, pr=%d): %s", repo_name, pr_number, failure_reason(exc))
         return None

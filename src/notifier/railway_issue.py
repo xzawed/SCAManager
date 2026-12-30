@@ -6,7 +6,7 @@ from src.i18n.loader import get_text
 from src.railway_client.models import RailwayDeployEvent
 from src.shared.http_client import get_http_client
 from src.shared.log_safety import sanitize_for_log
-from src.shared.http_client import HTTPX_SEND_ERRORS
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def _build_issue_body(
     ])
 
 
-async def create_deploy_failure_issue(
+async def create_deploy_failure_issue(  # pylint: disable=too-many-locals
     *,
     github_token: str,
     repo_full_name: str,
@@ -98,7 +98,6 @@ async def create_deploy_failure_issue(
         number = create_resp.json().get("number")
         logger.info("Railway Issue 생성 완료 #%s (%s)", number, sanitize_for_log(repo_full_name))
         return number
-    except HTTPX_SEND_ERRORS:
-        # Phase H PR-6A: logger.exception 으로 stack trace 보존
-        logger.exception("create_deploy_failure_issue 실패 (%s)", sanitize_for_log(repo_full_name))
+    except HTTPX_SEND_ERRORS as exc:
+        logger.error("create_deploy_failure_issue 실패 (%s): %s", sanitize_for_log(repo_full_name), failure_reason(exc))
         return None

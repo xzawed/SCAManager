@@ -55,6 +55,15 @@ def is_unanswered(exc: BaseException) -> bool:
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     return isinstance(exc, httpx.RequestError)
 
+
+def failure_reason(exc: BaseException) -> str:
+    """로그에 남길 실패 까닭 — 예외 종류와, 답이 왔으면 상태 코드. 문구는 싣지 않는다: httpx 는 깨진 헤더 값(토큰)과 URL 을 문구에 넣는다.
+    The failure for the log: the exception type, plus the status if one came back. Never the message, in which httpx
+    may put a malformed header value (the token) or the URL."""
+    name = type(exc).__name__
+    return f"{name} {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else name
+
+
 # Phase 2 — 명시적 connection pool 한도 (httpx 기본값 100/20 보다 여유)
 # Phase 2 — explicit connection-pool limits (more headroom than httpx default 100/20)
 # 폭주 시나리오 (monorepo check_suite 50개 동시 + 알림 6채널 fan-out + retry queue):
