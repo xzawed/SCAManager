@@ -153,6 +153,17 @@ def test_what_is_not_surely_a_get_is_still_denied(command, work, monkeypatch, ca
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
+# witness-corpus: `gh api` 에는 없고 다른 gh 명령에는 있는 플래그 — 목록 밖이면 메서드를 모르는 것으로 본다(막는 쪽)
+_FLAGS_API_DOES_NOT_HAVE = ["--limit 5", "--json number", "--web"]
+
+
+@pytest.mark.parametrize("flag", _FLAGS_API_DOES_NOT_HAVE)
+def test_a_flag_outside_the_list_makes_the_method_unknown(flag, work, monkeypatch, capsys):
+    """🔴 모르는 플래그는 값을 먹는지 알 수 없다 — 뒤의 `-X GET` 이 그 값일 수 있으니 막는다."""
+    command = f'gh api {flag} -X GET search/code -f q="$Q"'
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 # --- 4. 게시 앞의 거름 명령 (P2-78) / filters before a publish ------------------------------------------------------
 
 _FILTERS = [
