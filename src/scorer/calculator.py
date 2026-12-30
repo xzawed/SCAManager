@@ -1,6 +1,7 @@
 """Score calculator — converts static analysis and AI review results into a 0–100 score."""
 from __future__ import annotations
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from src.analyzer.io.static import StaticAnalysisResult
 from src.analyzer.io.ai_review import AiReviewResult
 from src.analyzer.pure.registry import Category, Severity
@@ -15,6 +16,7 @@ from src.constants import (
     BREAKDOWN_KEY_CODE_QUALITY, BREAKDOWN_KEY_SECURITY,
     BREAKDOWN_KEY_COMMIT_MESSAGE, BREAKDOWN_KEY_AI_REVIEW, BREAKDOWN_KEY_TEST_COVERAGE,
 )
+from src.github_client.models import ChangedFile
 
 
 @dataclass
@@ -106,3 +108,47 @@ def calculate_grade(score: int) -> str:
         if score >= threshold:
             return grade
     return "F"
+
+
+_HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _added_lines(patch: str) -> set[int]:
+    """patch 가 더한 줄의 번호(새 파일 기준). / Line numbers, in the new file, that the patch adds."""
+    added: set[int] = set()
+    number = 0
+    for line in patch.split("\n"):
+        if header := _HUNK.match(line):
+            number = int(header[1])
+        elif line.startswith("+"):
+            added.add(number)
+            number += 1
+        elif line.startswith(" "):
+            number += 1
+    return added
+
+
+def on_changed_lines(
+    analysis_results: list[StaticAnalysisResult], files: list[ChangedFile],
+) -> list[StaticAnalysisResult]:
+    """코드 품질 지적을 바뀐 줄의 것만 남긴 사본 — 보안 지적은 모두 남는다. 점수를 바꿀지 정하려고 재는 데만 쓴다.
+
+    바뀐 줄인지 모르면(줄 번호 없음 · GitHub 이 diff 를 빼고 줌) 남긴다.
+    A copy that keeps code-quality issues only on changed lines and every security issue; used only to measure what
+    such a score would be. An issue stays when we cannot tell (no line number, or GitHub left the diff out).
+    """
+    added = {f.filename: _added_lines(f.patch) for f in files if not f.patch_omitted}
+
+    def counts(filename: str, issue) -> bool:
+        return (issue.category != Category.CODE_QUALITY or issue.line <= 0
+                or filename not in added or issue.line in added[filename])
+
+    return [replace(r, issues=[i for i in r.issues if counts(r.filename, i)]) for r in analysis_results]
+
+
+def changed_lines_score(
+    analysis_results: list[StaticAnalysisResult], files: list[ChangedFile], ai_review: AiReviewResult | None,
+) -> tuple[ScoreResult, int]:
+    """`on_changed_lines` 로 좁혀 셌다면의 점수와 남은 지적 수. / That score, and how many issues it would count."""
+    narrowed = on_changed_lines(analysis_results, files)
+    return calculate_score(narrowed, ai_review=ai_review), sum(len(r.issues) for r in narrowed)
