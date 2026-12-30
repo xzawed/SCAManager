@@ -140,7 +140,7 @@ def on_changed_lines(
     added = {f.filename: _added_lines(f.patch) for f in files if not f.patch_omitted}
 
     def counts(filename: str, issue) -> bool:
-        return (issue.category != Category.CODE_QUALITY or issue.line <= 0
+        return (issue.category != Category.CODE_QUALITY or (issue.line or 0) <= 0
                 or filename not in added or issue.line in added[filename])
 
     return [replace(r, issues=[i for i in r.issues if counts(r.filename, i)]) for r in analysis_results]

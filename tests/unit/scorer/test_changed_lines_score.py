@@ -34,8 +34,9 @@ def test_security_counts_the_whole_file():
     assert _kept(_PATCH, _issue(1, Category.SECURITY), _issue(1)) == [1]
 
 
-@pytest.mark.parametrize("line", [0, -1])
+@pytest.mark.parametrize("line", [0, -1, None])
 def test_an_issue_without_a_line_is_counted(line):
+    """도구가 줄 번호를 null 로 주면 None 이 그대로 온다."""
     assert _kept(_PATCH, _issue(line)) == [line]
 
 
