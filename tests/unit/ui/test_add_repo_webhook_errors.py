@@ -1,6 +1,6 @@
-"""새 저장소 등록에서 GitHub 이 웹훅을 거절하거나 닿지 않을 때 — 까닭 없는 500 이 아니라 안내를 준다 ([WBS] #2119 P2-7).
+"""저장소 등록에서 GitHub 이 거절하거나 닿지 않을 때 — 오류 상태가 아니라 등록 화면의 안내를 준다 ([WBS] #2119 P2-7 · P2-63).
 
-웹훅 생성 함수를 바꿔치지 않고 GitHub 의 응답만 흉내 낸다 — 실제 예외 종류가 그대로 라우트에 닿는다.
+GitHub 을 부르는 함수를 바꿔치지 않고 GitHub 의 응답만 흉내 낸다 — 실제 예외 종류가 그대로 라우트에 닿는다.
 Only GitHub's response is faked, so the route sees the exceptions the real client raises.
 """
 # pylint: disable=redefined-outer-name
@@ -24,6 +24,7 @@ from src.ui.routes import add_repo
 
 _TOKEN = "tok-in-memory-only"
 _NAME = "org/new"
+_UNOWNED = "org/unowned"
 _ME = CurrentUser(id=1, github_login="me", email="me@x.test", display_name="Me", plaintext_token=_TOKEN)
 _client = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
 
@@ -46,9 +47,9 @@ def github(tmp_path, monkeypatch):
 
     monkeypatch.setattr(add_repo, "commit_scamanager_files", no_files)
 
-    def answer(result):
+    def answer(result, *, call=("POST", f"/repos/{_NAME}/hooks")):
         def handle(request):
-            assert request.method == "POST" and request.url.path == f"/repos/{_NAME}/hooks"
+            assert (request.method, request.url.path) == call
             if isinstance(result, Exception):
                 raise result
             return result
@@ -65,8 +66,8 @@ def github(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def _register():
-    return _client.post("/repos/add", data={"repo_full_name": _NAME})
+def _register(name=_NAME):
+    return _client.post("/repos/add", data={"repo_full_name": name})
 
 
 def test_a_hidden_repository_means_missing_admin_rights(github):
@@ -96,7 +97,7 @@ def test_a_refusal_does_not_claim_a_single_cause(github, case):
     assert stored() == []
 
 
-@pytest.mark.parametrize("code", ("github_refused", "webhook_failed"))
+@pytest.mark.parametrize("code", ("github_refused", "webhook_failed", "github_unavailable", "unknown"))
 @pytest.mark.parametrize("locale", ("ko", "en", "ja"))
 def test_the_page_turns_the_error_code_into_words(github, locale, code):
     """화면이 코드를 글로 바꾼다 — 짝이 없으면 토스트에 코드가 그대로 보인다. / An unmapped code would show raw."""
@@ -104,7 +105,7 @@ def test_the_page_turns_the_error_code_into_words(github, locale, code):
     page = _client.get("/repos/add", cookies={"preferred_language": locale}).text
     name = "".join(part.capitalize() for part in code.split("_"))
     assert f'data-i18n-error-{code.replace("_", "-")}="{escape(get_text(f"add_repo.error_{code}", locale))}"' in page
-    assert f"{code}: I18N.error{name}" in page
+    assert (f"{code}: I18N.error{name}" if code != "unknown" else ": I18N.errorUnknown;") in page
     assert f"error{name}: i18nForm.dataset.i18nError{name}" in page
 
 
@@ -161,3 +162,31 @@ def test_a_created_webhook_still_registers_the_repository(github):
     resp = _register()
     assert (resp.status_code, resp.headers["location"]) == (303, "/repos/org%2Fnew")
     assert stored() == [_NAME]
+
+
+_LOOKUP_FAILURES = {
+    "만료된 토큰": httpx.Response(401, json={"message": "Bad credentials"}),
+    "속도 제한 403": httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, json={}),
+    "서버 오류": httpx.Response(500),
+    "시간 초과": httpx.ReadTimeout(f"timed out {_TOKEN}"),
+    "연결 실패": httpx.ConnectError(f"refused {_TOKEN}"),
+    "JSON 이 아닌 답": httpx.Response(200, text="<html>"),
+    "목록이 아닌 답": httpx.Response(200, json={"message": "x"}),
+}
+
+
+@pytest.mark.parametrize("case", _LOOKUP_FAILURES)
+def test_a_claim_that_cannot_check_rights_returns_to_the_page_and_changes_no_owner(github, case, caplog):
+    """소유자 없는 저장소를 넘겨받을 때도 같다 — 권한을 확인하지 못하면 안내로 돌려보내고 소유자는 그대로다.
+    Claiming an ownerless repository follows the same rule, and the owner must not change."""
+    github(_LOOKUP_FAILURES[case], call=("GET", "/user/repos"))
+    with add_repo.WorkerSessionLocal() as db:
+        db.add(Repository(full_name=_UNOWNED, user_id=None))
+        db.commit()
+    resp = _register(_UNOWNED)
+    assert (resp.status_code, resp.headers.get("location")) == (303, "/repos/add?error=github_unavailable")
+    assert _TOKEN not in resp.text
+    assert "리포 목록 조회 실패" in caplog.text, "로그가 비어 있으면 아래 단언이 공허하다"
+    assert _TOKEN not in caplog.text
+    with add_repo.WorkerSessionLocal() as db:
+        assert db.query(Repository).filter_by(full_name=_UNOWNED).one().user_id is None

@@ -30,6 +30,8 @@
     /* 🔴 danger 면 위 글자는 danger 전용 on-토큰을 쓴다 — accent 용을 빌리면
        면이 달라 테마마다 우연히 맞거나 틀린다(pastel 4.28 이었다). */
     background: var(--danger, #f87171); color: var(--danger-text-on, #fff);
+    /* left:50% 만 두면 폭이 화면 절반으로 눌려 긴 안내가 폰에서 길게 늘어진다 / left:50% alone caps the width at half the screen */
+    box-sizing: border-box; width: max-content; max-width: min(560px, calc(100vw - 2rem));
     padding: .75rem 1.5rem; border-radius: var(--radius-btn, 8px);
     font-size: 14px; font-weight: 600;
     box-shadow: 0 4px 16px color-mix(in srgb, var(--danger, #f87171) 40%, transparent);
@@ -195,7 +197,9 @@
         data-i18n-error-already-registered="{{ 'add_repo.error_already_registered' | i18n_args(locale | default('ko')) }}"
         data-i18n-error-admin-required="{{ 'add_repo.error_admin_required' | i18n_args(locale | default('ko')) }}"
         data-i18n-error-github-refused="{{ 'add_repo.error_github_refused' | i18n_args(locale | default('ko')) }}"
-        data-i18n-error-webhook-failed="{{ 'add_repo.error_webhook_failed' | i18n_args(locale | default('ko')) }}">
+        data-i18n-error-webhook-failed="{{ 'add_repo.error_webhook_failed' | i18n_args(locale | default('ko')) }}"
+        data-i18n-error-github-unavailable="{{ 'add_repo.error_github_unavailable' | i18n_args(locale | default('ko')) }}"
+        data-i18n-error-unknown="{{ 'add_repo.error_unknown' | i18n_args(locale | default('ko')) }}">
 
     {# Step 1: GitHub 리포지터리 선택
        Step 1: Select GitHub repository #}
@@ -243,6 +247,8 @@
     errorAdminRequired: i18nForm.dataset.i18nErrorAdminRequired,
     errorGithubRefused: i18nForm.dataset.i18nErrorGithubRefused,
     errorWebhookFailed: i18nForm.dataset.i18nErrorWebhookFailed,
+    errorGithubUnavailable: i18nForm.dataset.i18nErrorGithubUnavailable,
+    errorUnknown: i18nForm.dataset.i18nErrorUnknown,
   };
 
   // 페이지 이탈 시 fetch abort 제어 — hx-boost 뒤로가기 freezing 방지
@@ -311,15 +317,16 @@
   var params = new URLSearchParams(window.location.search);
   var errorMsg = params.get('error');
   if (errorMsg) {
-    // 알려진 에러 코드면 i18n 메시지로 매핑, 아니면 raw 표시 (하위 호환)
-    // Map known error codes to i18n messages, else show raw (backward compatible)
+    // 모르는 코드는 일반 문구로 — 주소에 적힌 글을 그대로 띄우면 남이 만든 링크가 이 화면의 말이 된다.
+    // Unknown codes get the generic text: echoing the address would let a crafted link speak for this page.
     var ERROR_MAP = {
       already_registered: I18N.errorAlreadyRegistered,
       admin_required: I18N.errorAdminRequired,
       github_refused: I18N.errorGithubRefused,
-      webhook_failed: I18N.errorWebhookFailed
+      webhook_failed: I18N.errorWebhookFailed,
+      github_unavailable: I18N.errorGithubUnavailable
     };
-    var displayMsg = ERROR_MAP[errorMsg] || errorMsg;
+    var displayMsg = Object.prototype.hasOwnProperty.call(ERROR_MAP, errorMsg) ? ERROR_MAP[errorMsg] : I18N.errorUnknown;
     const toast = document.getElementById('errorToast');
     toast.textContent = displayMsg;
     toast.classList.add('show');
