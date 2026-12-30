@@ -1826,6 +1826,7 @@ def test_a_body_without_the_sections_says_so():
 
 @pytest.mark.parametrize(("files", "body", "warned"), [
     (["src/scorer/calculator.py"], "", True), (["src/analyzer/io/ai_review.py"], "", True),
+    (["src/constants.py"], "", True),
     (["src/ui/routes/settings.py"], "", False), (["tests/unit/analyzer/test_x.py"], "", False),
     (["src/scorer/calculator.py"], _QUESTION_BODY, False),
 ])
@@ -1879,7 +1880,9 @@ def test_the_state_of_main_ci_is_told_but_never_refuses(runs, needle, extra):
 
 @pytest.mark.parametrize(("approval", "line", "warned"), [
     ("CI 통과하면 머지 (Recommended)", "", True),
+    ("화면 확인했습니다, CI 끝나면 머지 진행해주세요", "", True), ("CI 초록이면 머지", "", True),
     ("CI 통과하면 머지 (Recommended)", "- 이행: CI 통과 → 19개 통과", False),
+    ("화면 확인 · 머지 승인 (Recommended)", "", False),
     ("머지 승인 (Recommended)", "", False),
 ])
 def test_a_conditional_approval_without_its_outcome_is_named(approval, line, warned):
@@ -1887,3 +1890,23 @@ def test_a_conditional_approval_without_its_outcome_is_named(approval, line, war
     fake = _Fake(comments=[_raw_comment(_approval_body(approval=approval) + "\n" + line)])
     code, out = _main(fake, approval=approval)
     assert code == 0 and ("- 이행:" in out) is warned, out
+
+
+# witness-corpus: 조건을 단 승인이지만 어미가 달라 글자로는 못 알아보는 꼴 — 알림이 빠진다는 한계를 기록한다
+_MISSED_CONDITIONS = ["배포 확인 후 머지", "CI 초록 확인되는 대로 머지", "단위 시험까지 보고 머지"]
+
+
+@pytest.mark.parametrize("approval", _MISSED_CONDITIONS)
+def test_a_condition_worded_another_way_is_not_seen(approval):
+    """알려진 한계 — 이 꼴은 사람이 이행 줄을 챙긴다. 막는 판정이 아니라 알림이라 놓쳐도 머지 조건은 그대로다."""
+    assert ma._condition_notes(approval, _record(_approval_body(approval=approval))) == []
+
+
+# witness-corpus: 점수를 움직일 수 있지만 경로로는 못 알아보는 파일 — 분석기 판과 설정을 담는다
+_MISSED_SCORING_FILES = ["package.json", "requirements.txt", "Dockerfile"]
+
+
+@pytest.mark.parametrize("path", _MISSED_SCORING_FILES)
+def test_a_dependency_file_that_can_move_scores_is_not_seen(path):
+    """알려진 한계 — 분석기 판을 올리면 점수가 달라질 수 있지만 이 알림은 코드 경로만 본다."""
+    assert "점수를 움직일 수 있는 파일" not in _question(files=[path], body="")

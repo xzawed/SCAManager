@@ -479,12 +479,12 @@ _CHECK_ITEM = re.compile(r"^(?:[-*+]\s*\[[ xX]\]\s*|\d+[.)]\s+|[-*+]\s+)(?P<text
 _SCORE_HEADER = re.compile(r"^##+\s*점수에 주는 영향\s*$")
 _LIMITS_HEADER = re.compile(r"^##+\s*알려진 한계\s*$")
 # 점수를 정하는 코드 / the code that decides scores
-_SCORING_PATHS = ("src/analyzer/", "src/scorer/")
+_SCORING_PATHS = ("src/analyzer/", "src/scorer/", "src/constants.py")
 # SCAManager 가 단 분석 댓글(언어와 무관한 꼴) — 제목 줄과 총점 줄. 경고 인용문이 앞설 수 있다 / SCAManager's own analysis comment, in any language
 _SELF_REVIEW = re.compile(r"^## \S+ SCAManager ", re.M)
 _SELF_SCORE = re.compile(r"^\*\*[^*\n]+: (\d{1,3})/100\*\*", re.M)
 # 조건을 단 승인과 그 이행 줄 / a conditional approval, and the line that records its outcome
-_CONDITION = re.compile(r"하면|되면|(?:한|된|난) (?:뒤|다음)")
+_CONDITION = re.compile(r"[하되나이오]면|[한된난] (?:뒤|다음)")
 _OUTCOME_LINE = re.compile(r"^- 이행: \S", re.M)
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
 _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
