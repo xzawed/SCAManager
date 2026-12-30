@@ -28,6 +28,8 @@ def work(tmp_path):
     pytest.param(f"for n in 1 2; do {_COMMENTS}; done; for n in 3 4; do {_COMMENTS}; done", id="two-loops"),
     pytest.param(f"for n in 1 2; do {_COMMENTS} --jq '.[]|\"\\(.id)\\n\"'; done", id="newline-escape-in-jq"),
     pytest.param(f"for n in 1 2; do {_COMMENTS} -f body='clean text'; done", id="measured-write"),
+    pytest.param(f"for n in 1 2; do for m in 3 4; do true; done; {_COMMENTS}; done", id="after-an-inner-loop"),
+    pytest.param(f"for n in 1 2; do ({_COMMENTS}) | head -3; done", id="a-subshell-inside-the-loop"),
 ])
 def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatch, capsys):
     """값이 숫자뿐이면 플래그도 파일도 될 수 없다."""
@@ -51,6 +53,13 @@ def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatc
     pytest.param(f"echo for n in 1 2; {_COMMENTS}", id="the-loop-is-only-text"),
     pytest.param("for n in 1 2; do gh api repos/o/r/issues/${n:-$X}/comments; done", id="another-expansion-of-it"),
     pytest.param(f"for n in 1 2; do {_COMMENTS} $X; done", id="another-variable-in-the-call"),
+    # 반복문 밖의 `$n` 은 마지막 값이 아닐 수 있다 — 서브셸 · 파이프 · 백그라운드의 반복 변수는 밖에 남지 않는다
+    pytest.param(f"(for n in 1 2; do true; done); {_COMMENTS}", id="after-a-subshell-loop"),
+    pytest.param(f"for n in 1 2; do true; done | cat; {_COMMENTS}", id="after-a-piped-loop"),
+    pytest.param(f"for n in 1 2; do for m in 3; do true; done; done; {_COMMENTS}", id="after-a-nested-loop"),
+    pytest.param(f"# x; for n in 1 2; do\n{_COMMENTS}", id="the-loop-is-in-a-comment"),
+    pytest.param(f"cat <<'E'\nfor n in 1 2; do\nE\n{_COMMENTS}", id="the-loop-is-in-a-heredoc"),
+    pytest.param(f"echo '\nfor n in 1 2; do\n'; {_COMMENTS}", id="the-loop-is-quoted-text"),
 ])
 def test_a_loop_variable_that_may_be_something_else_is_still_denied(command, work, monkeypatch, capsys):
     """🔴 숫자가 아닐 수 있거나 다시 묶일 수 있으면 — 값이 `-F body=@파일` 이 될 수 있다."""
@@ -124,6 +133,8 @@ def test_quoted_text_is_kept_when_output_files_are_dropped():
     pytest.param('gh api search/code --method GET --raw-field q="$Q"', id="long-flags"),
     pytest.param('gh api search/code --method=GET -fq="$Q" --paginate --jq .items', id="attached-values"),
     pytest.param('gh api -XGET search/code -f q="$Q" | sort -u > list.tsv', id="glued-method"),
+    pytest.param('N=$(gh api -X GET search/code -f q="$Q" --jq .total_count); echo "$N"', id="inside-a-substitution"),
+    pytest.param('gh api -X GET search/code -f q="$Q" --jq \'.items[]|select(.a)|"#\\(.n)"\'', id="quoted-hash-and-parens"),
 ])
 def test_an_explicit_get_with_fields_passes(command, work, monkeypatch, capsys):
     """GET 의 필드는 주소의 조회 문자열이 된다 — 리포에 글이 남지 않는다."""
@@ -143,6 +154,12 @@ def test_an_explicit_get_with_fields_passes(command, work, monkeypatch, capsys):
     pytest.param('gh api repos/o/r/issues/1/comments -q>o.txt -X GET -f body="$X"', id="a-redirection-glued-to-a-flag"),
     pytest.param('gh api repos/o/r/issues/1/comments --jq>o.txt -X GET -f body="$X"', id="a-redirection-glued-to-a-long-flag"),
     pytest.param('gh api repos/o/r/issues/1/comments -q 2>&1 -X GET -f body="$X"', id="a-duplicated-fd-before-the-method"),
+    pytest.param('gh api repos/o/r/issues/1/comments -f body="$X"  # -X GET', id="a-comment-names-the-method"),
+    pytest.param("gh api repos/o/r/issues/1/comments -f body=\"$X\" # don't: -X GET", id="a-comment-with-an-apostrophe"),
+    pytest.param('gh api repos/o/r/issues/1/comments -f body="$X" #\t-X GET', id="a-comment-with-a-tab"),
+    pytest.param('gh api repos/o/r/issues/1/comments \\\n -f body="$X" \\\n # -X GET', id="a-comment-after-continuations"),
+    pytest.param('diff <(gh api repos/o/r/issues/1/comments -f body="$X") -X GET', id="after-a-process-substitution"),
+    pytest.param('(gh api repos/o/r/issues/1/comments -f body="$X") -X GET', id="after-a-subshell"),
     pytest.param("gh api -X GET search/code -F q=@dirty.md", id="a-file-field"),
     pytest.param("gh api -X GET search/code --input dirty.md", id="an-input-file"),
     pytest.param('gh api -X GET graphql -f query="$X"', id="graphql"),
@@ -162,6 +179,13 @@ def test_a_flag_outside_the_list_makes_the_method_unknown(flag, work, monkeypatc
     """🔴 모르는 플래그는 값을 먹는지 알 수 없다 — 뒤의 `-X GET` 이 그 값일 수 있으니 막는다."""
     command = f'gh api {flag} -X GET search/code -f q="$Q"'
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+def test_a_secret_beside_a_comment_naming_get_is_still_counted(work, monkeypatch, capsys):
+    """🔴 주석은 gh 에 닿지 않는다 — 읽기로 보면 글자로 적힌 토큰까지 세지 않고 지나간다."""
+    command = f"gh api repos/o/r/issues/1/comments -f body='{_PLANTED['github-token']}' # -X GET"
+    result = _hook(monkeypatch, capsys, command, work)
+    assert _denied(result) and "github-token 1" in _reason(result), result
 
 
 # --- 4. 게시 앞의 거름 명령 (P2-78) / filters before a publish ------------------------------------------------------
