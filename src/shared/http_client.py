@@ -57,9 +57,9 @@ def is_unanswered(exc: BaseException) -> bool:
 
 
 def failure_reason(exc: BaseException) -> str:
-    """로그에 남길 실패 까닭 — 예외 종류와, 답이 왔으면 상태 코드. 문구는 싣지 않는다: httpx 는 깨진 헤더 값(토큰)과 URL 을 문구에 넣는다.
-    The failure for the log: the exception type, plus the status if one came back. Never the message, in which httpx
-    may put a malformed header value (the token) or the URL."""
+    """로그 · 알림 · DB 에 남길 실패 까닭 — 예외 종류와, 답이 왔으면 상태 코드. 문구는 싣지 않는다: httpx 는 깨진 헤더 값(토큰)과 URL 을 문구에 넣는다.
+    The failure as recorded in logs, notifications and the database: the exception type, plus the status if one came
+    back. Never the message, in which httpx may put a malformed header value (the token) or the URL."""
     name = type(exc).__name__
     return f"{name} {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else name
 

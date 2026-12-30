@@ -289,6 +289,9 @@ class TestProcessPendingRetries:
         assert row1.id in calls and row2.id in calls
         # 실패 행은 격리되어 released 카운트 증가
         assert result["released"] >= 1
+        # 남기는 상세는 예외 종류뿐이다 / the stored detail is the exception type only
+        db_session.refresh(row1)
+        assert row1.last_detail_message == "ValueError"
         # 실패 행 클레임 해제 확인 (다음 사이클 재시도 가능)
         db_session.refresh(row1)
         assert row1.claimed_at is None

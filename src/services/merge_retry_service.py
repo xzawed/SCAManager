@@ -42,7 +42,7 @@ from src.gate import _merge_attempt_states as _states
 from src.shared.merge_metrics import log_merge_attempt
 from src.shared.off_loop import run_blocking
 from src.shared.time_utils import to_naive_utc
-from src.shared.http_client import HTTPX_SEND_ERRORS, is_unanswered
+from src.shared.http_client import HTTPX_SEND_ERRORS, failure_reason, is_unanswered
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +237,7 @@ def _recover_and_release(db: Session, row, now: datetime, counts: dict[str, int]
                 row.id,
                 next_retry_at=to_naive_utc(now) + timedelta(seconds=30),
                 last_failure_reason=None if refund and row.last_failure_reason else reason,
-                last_detail_message=str(exc)[:200],
+                last_detail_message=failure_reason(exc),
                 expected_claim_token=expected_claim_token,
                 refund_attempt=refund,
             )
