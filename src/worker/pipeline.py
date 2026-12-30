@@ -19,7 +19,9 @@ from src.analyzer.pure.suppressions import count_added_suppressions
 from src.shared.log_safety import sanitize_for_log
 from src.shared.stage_metrics import stage_timer
 from src.shared.time_utils import now_naive_utc
-from src.github_client.diff import CommitNotFoundError, get_pr_files, get_push_files, ChangedFile
+from src.github_client.diff import (
+    ChangedFile, CommitNotFoundError, CommitSupersededError, get_pr_files, get_push_files,
+)
 from src.analyzer.io.static import analyze_file, StaticAnalysisResult, tool_batches
 from src.analyzer.io.static_provenance import ensure_probed, invoked_tools, static_provenance
 from src.analyzer.io.ai_review import AiReviewResult, review_code
@@ -938,7 +940,7 @@ def _collect_files(
 ) -> list:
     """이벤트 타입에 따라 변경 파일 목록을 수집한다."""
     if event == "pull_request":
-        return get_pr_files(owner_token, repo_name, pr_number)
+        return get_pr_files(owner_token, repo_name, pr_number, commit_sha)
     return get_push_files(owner_token, repo_name, commit_sha)
 
 
@@ -1270,6 +1272,13 @@ async def _run_pipeline_body(event: str, data: dict) -> None:  # pylint: disable
                     # 강제 push 등으로 커밋이 사라졌다 — 잃은 분석이 아니라 볼 것이 없는 push 다.
                     # The commit is gone (e.g. a force push): nothing to analyse, not a lost analysis.
                     logger.warning("GitHub 에 커밋이 없어 분석을 건너뛴다: %s @ %s", repo_log, sanitize_for_log(commit_sha))
+                    _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
+                    return
+                except CommitSupersededError as exc:
+                    # 뒤에 push 된 커밋은 자기 웹훅이 분석한다. 여기서 이으면 앞 커밋의 이름으로 뒤 커밋을 잰다.
+                    # The newer commit's own webhook analyses it; going on would score that code under this commit.
+                    logger.info("PR 의 head 가 바뀌어 앞 커밋의 분석을 건너뛴다: %s #%s @ %s → %s", repo_log, pr_number,
+                                sanitize_for_log(commit_sha), sanitize_for_log(str(exc)))
                     _finish_attempt(_review_repo_id, commit_sha, pr_number, trace_event)
                     return
                 except GithubException as exc:
