@@ -298,15 +298,15 @@ def _log_changed_lines_score(  # pylint: disable=too-many-arguments,too-many-pos
     try:
         other, counted = changed_lines_score(analysis_results, files, ai_review)
         logger.info(
-            "changed_lines_score repo=%s pr=%s sha=%s quality=%d->%d total=%d->%d issues=%d->%d "
+            "changed_lines_score repo=%s pr=%s sha=%.8s quality=%d->%d total=%d->%d issues=%d->%d "
             "incomplete=%s no_diff=%d",
-            repo_log, pr_number, commit_sha[:8],
+            repo_log, pr_number, commit_sha,
             score.code_quality_score, other.code_quality_score, score.total, other.total,
             sum(len(r.issues) for r in analysis_results), counted, incomplete, sum(f.patch_omitted for f in files),
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        logger.warning("changed_lines_score 를 재지 못했다: %s repo=%s pr=%s sha=%s",
-                       type(exc).__name__, repo_log, pr_number, commit_sha[:8])
+        logger.warning("changed_lines_score 를 재지 못했다: %s repo=%s pr=%s sha=%.8s",
+                       type(exc).__name__, repo_log, pr_number, commit_sha)
 
 
 async def _run_static_analysis(

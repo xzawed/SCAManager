@@ -50,3 +50,4 @@ def test_a_failure_never_reaches_the_analysis(caplog, monkeypatch):
         "owner/repo", None, "0123456789abcdef", results, files, None, calculate_score(results), incomplete=False)
     [message] = caplog.messages
     assert message == "changed_lines_score 를 재지 못했다: ValueError repo=owner/repo pr=None sha=01234567"
+    assert "bad patch" not in caplog.text  # 예외의 글은 스택으로도 남기지 않는다 / nor through a traceback
