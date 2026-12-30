@@ -57,6 +57,14 @@ def _store_user_repos(user_id: int, repos: list[dict], now: float) -> None:
     _user_repos_cache[user_id] = (repos, now + _USER_REPOS_CACHE_TTL)
 
 
+def _log_reason(exc: Exception) -> str:
+    """로그에 남길 실패 까닭 — 예외 종류와 GitHub 의 상태 코드. 예외 문구는 토큰이 섞일 수 있어 싣지 않는다.
+    The failure for the log: the exception type and GitHub's status, never the message, which may hold the token.
+    """
+    name = type(exc).__name__
+    return f"{name} {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else name
+
+
 def _failure_code(exc: Exception) -> str:
     """웹훅을 만들지 못했을 때 등록 화면에 줄 오류 코드. / The page's error code when the webhook could not be created.
 
@@ -122,7 +130,7 @@ async def github_repos_list(
             # Report the failure; the client already knows how to show it.
             logger.warning(
                 "GitHub repo list fetch failed for user %s: %s",
-                current_user.id, type(exc).__name__,
+                current_user.id, _log_reason(exc),
             )
             raise HTTPException(
                 status_code=502,
@@ -200,7 +208,7 @@ async def add_repo(  # pylint: disable=too-many-locals
             # 🔴 Never surface the raw exception — it can embed the token.
             logger.warning(
                 "add_repo: GitHub 리포 목록 조회 실패 (%s): %s",
-                sanitize_for_log(repo_full_name), type(exc).__name__,
+                sanitize_for_log(repo_full_name), _log_reason(exc),
             )
             return RedirectResponse(url="/repos/add?error=github_unavailable", status_code=303)
         if repo_full_name not in {r.get("full_name") for r in accessible if r.get("admin")}:
@@ -224,9 +232,8 @@ async def add_repo(  # pylint: disable=too-many-locals
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
         logger.warning(
-            "add_repo: 웹훅 생성 실패 (%s): %s %s",
-            sanitize_for_log(repo_full_name), type(exc).__name__,
-            exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "",
+            "add_repo: 웹훅 생성 실패 (%s): %s",
+            sanitize_for_log(repo_full_name), _log_reason(exc),
         )
         return RedirectResponse(url=f"/repos/add?error={_failure_code(exc)}", status_code=303)
 
