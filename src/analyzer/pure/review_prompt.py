@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 
-from src.analyzer.pure.language import detect_language, is_test_path
+from src.analyzer.pure.language import detect_language, is_test_file
 from src.analyzer.pure.review_guides import get_guide, get_tier
 from src.constants import (
     LANG_GUIDE_ALL_FULL_MAX,
@@ -267,6 +267,13 @@ def get_system_prompt(language: str = "en") -> str:
 _LOW_VALUE_PATH = re.compile(
     r"\.(?:md|mdx|rst|adoc|lock|snap|svg|map|po|pot)$|\.min\.(?:js|css)$"
     r"|(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|go\.sum)$", re.IGNORECASE)
+# 시험 — 폴더 이름이 통째로 시험이거나 파일 이름이 시험 꼴일 때만. 억제 주석을 셀 때의 규칙(`suppressions.py`)은 이름에 낱말만
+# 들어도 시험으로 세어, 여기 쓰면 `scripts/e2e_budget.py` 같은 제품 파일이 시험에 밀려 빠진다.
+# Tests only by a whole folder name or a test-style file name. The wider rule in suppressions.py would push product
+# files such as scripts/e2e_budget.py out with the tests.
+_TEST_PATH = re.compile(
+    r"(?:^|/)(?:(?i:tests?|__tests__|e2e|cypress)|[^/]*[A-Za-z0-9.]Tests?)/"
+    r"|(?:[._-](?i:test|spec)|[a-z0-9](?:Tests?|Spec))\.(?!(?:ya?ml|json|proto)$)[^/.]+$")
 # 시험에 남기는 몫 — 시험 점수도 이 diff 로 매긴다. / Room kept for tests: the test score is read from the same diff.
 _TEST_ROOM = MAX_DIFF_CHARS // 5
 # 한 파일의 최소 몫 — 이보다 잘게 나누느니 앞의 파일만 싣는다. / Rather drop files than cut pieces smaller than this.
@@ -312,7 +319,8 @@ def _fit_diff(patches: list[tuple[str, str]]) -> str:
         if _LOW_VALUE_PATH.search(fname):
             group = low
         else:
-            group = tests if is_test_path(fname, detect_language(fname, patch)) else product
+            is_test = _TEST_PATH.search(fname) or is_test_file(fname, detect_language(fname, patch))
+            group = tests if is_test else product
         group[index] = len(sections[index]) + 1  # 이어 붙일 줄바꿈까지 / with the newline that joins it
     given = _share(product, MAX_DIFF_CHARS - min(sum(tests.values()), _TEST_ROOM))
     for group in (tests, low):

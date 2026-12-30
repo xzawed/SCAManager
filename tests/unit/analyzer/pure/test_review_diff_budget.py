@@ -75,6 +75,25 @@ def test_a_file_the_rules_miss_cannot_hide_product_code(name):
     assert _seen(text, "P") > 100
 
 
+@pytest.mark.parametrize("name", ["scripts/e2e_budget.py", "scripts/check_test_count_sync.py", "src/ab_test/assign.py",
+                                  "src/latest/view.ts", "src/contest.go", "lib/test-runner/index.js", "specs/orders.proto"])
+def test_a_product_file_named_after_tests_is_not_dropped(name):
+    """이름에 시험 낱말이 들었을 뿐인 제품 파일이, 앞선 시험들에 밀려 통째로 빠지지 않는다.
+    A product file that merely mentions tests in its name is not pushed out by the tests before it."""
+    patches = [(f"e2e/test_{i}.py", _patch("T", 430)) for i in range(8)]
+    text = _diff([*patches, (name, _patch("N", 1_200)), ("src/worker/pipeline.py", _patch("P", 60_000))])
+    assert _seen(text, "N") == 1_200 // 50
+
+
+@pytest.mark.parametrize("name", ["tests/unit/test_a.py", "e2e/helpers/server.py", "src/__tests__/a.jsx", "pkg/a_test.go",
+                                  "src/app.spec.ts", "src/app.test.tsx", "App.Tests/OrderTests.cs", "MyAppTests/a.swift",
+                                  "spec/models/user_spec.rb", "src/test/java/AFixture.java", "tests/data/big.json"])
+def test_real_tests_do_not_take_the_product_room(name):
+    """시험은 여러 꼴로 이름이 붙어도 제 몫 안에 머문다. / Tests stay in their own part, whatever their naming style."""
+    text = _diff([(name, _patch("T", 60_000)), ("src/z.py", _patch("P", 60_000))])
+    assert _seen(text, "P") > 3 * _seen(text, "T") > 100
+
+
 def test_files_of_one_kind_share_the_room():
     """큰 파일 하나가 뒤 파일을 가리지 않고, 작은 파일은 통째로 보인다. / A big file cannot hide the ones after it."""
     text = _diff([("src/a.py", _patch("A", 60_000)), ("src/b.py", _patch("B", 1_000)), ("src/c.py", _patch("C", 60_000))])

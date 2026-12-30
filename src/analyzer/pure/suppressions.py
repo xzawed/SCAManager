@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from src.analyzer.pure.language import detect_language, is_test_path
+from src.analyzer.pure.language import detect_language, is_test_file
 
 
 def _after(opener: str, directive: str) -> str:
@@ -68,6 +68,21 @@ _BY_LANGUAGE: dict[str, re.Pattern[str]] = {
     for language in {name for langs, _ in DIRECTIVES.values() for name in langs}
 }
 
+# 언어별 시험 파일 규칙이 없는 언어(C · Swift 등)도 있어, 경로의 낱말로도 거른다 — `Tests/a.swift` · `tests.py` · `X.Tests.ps1`.
+# 붙여 쓴 이름(`FooTests.cs` · `MyAppTests/`)은 대문자로 가른다.
+# Some languages have no test-file rule, so a test word in the path counts too; joined names split at the capital.
+_TEST_PATH = re.compile(r"(?:^|[./_-])(?i:tests?|e2e|cypress)(?:[./_-]|$)|[A-Za-z0-9]Tests?(?:[./]|$)")
+# `spec` 은 이 언어들에서만 시험이다 — YAML · protobuf 의 spec 은 API 명세다.
+# `spec` means a test only in these languages; in YAML or protobuf it is an API specification.
+_SPEC_PATH = re.compile(r"(?:^|[./_-])(?i:specs?)(?:[./_-]|$)|[A-Za-z0-9]Specs?(?:[./]|$)")
+_SPEC_IS_TEST = frozenset({"ruby", "javascript", "typescript", "kotlin", "scala", "swift", "csharp", "php"})
+
+
+def _is_test_path(filename: str, language: str) -> bool:
+    if is_test_file(filename, language) or _TEST_PATH.search(filename):
+        return True
+    return language in _SPEC_IS_TEST and _SPEC_PATH.search(filename) is not None
+
 
 def count_added_suppressions(files: list) -> int:
     """더해진 줄 가운데 억제 표시가 든 줄의 수 — 시험 파일과 분석기가 보지 않는 언어는 세지 않는다.
@@ -78,7 +93,7 @@ def count_added_suppressions(files: list) -> int:
     for changed in files:
         language = detect_language(changed.filename, changed.content or "")
         pattern = _BY_LANGUAGE.get(language)
-        if pattern is None or is_test_path(changed.filename, language):
+        if pattern is None or _is_test_path(changed.filename, language):
             continue
         total += sum(
             1 for line in (changed.patch or "").splitlines()
