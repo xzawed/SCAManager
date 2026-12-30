@@ -206,9 +206,8 @@ async def add_repo(  # pylint: disable=too-many-locals
         if repo_full_name not in {r.get("full_name") for r in accessible if r.get("admin")}:
             return RedirectResponse(url="/repos/add?error=admin_required", status_code=303)
         claimed_name = await run_in_threadpool(claim)
-        if claimed_name is None:
-            return already_registered
-        return RedirectResponse(url=f"/repos/{claimed_name}", status_code=303)
+        return already_registered if claimed_name is None else RedirectResponse(
+            url=f"/repos/{claimed_name}", status_code=303)
 
     webhook_secret = secrets.token_hex(32)
     hook_token = secrets.token_hex(32)
