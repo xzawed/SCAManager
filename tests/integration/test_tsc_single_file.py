@@ -71,8 +71,10 @@ _CORRECT = {
         "export abstract class A { abstract m(): void; abstract m(a: number): void; }\ndeclare class Z { constructor(); m(): void }\n"),
     "catch 변수와 같은 이름의 var": ("h.ts", "export function f() { try { f(); } catch (e) { var e = 1; } }\n"),
     "겹쳐 보이는 내보내기": ("q.ts", "export * from './k';\nexport const a = 1;\nexport type b = 1;\nconst b = 2;\nexport { b as c };\n"),
-    "가져온 이름으로 만든 색인": (
-        "z.ts", "import { A, B } from './k';\nexport interface M { [k: `${A}`]: number; [j: `${B}`]: number; [s: string]: number }\n"),
+    "가져온 타입의 keyof 색인": (
+        "z.ts", "import type { Row } from './k';\nexport interface M { [k: keyof Row]: unknown; [s: symbol]: unknown }\n"),
+    "가운데 이름이 있는 선언 파일": ("m.d.wasm.ts", "export function add(a: number, b: number): number;\n"),
+    "가운데 이름이 둘인 선언 파일": ("m.d.a.b.ts", "export function add(a: number, b: number): number;\n"),
     "생성자 안의 new.target": ("g.ts", "export class A { constructor() { const f = () => new.target; f(); } }\n"),
 }
 
@@ -97,6 +99,7 @@ _BROKEN = {
     "부모 없는 JSX": ("p.tsx", "export const A = () => (\n  <b /> <i />\n);\n", [2]),
     "숫자 구분자": ("u.ts", "export const n = 1__0;\n", [1]),
     "선언 파일": ("s.d.ts", "export const a string;\n", [1]),
+    "선언 파일처럼 보이는 폴더": ("x.d.lib/a.ts", "export function f(): void;\n", [1]),
 }
 
 
@@ -118,18 +121,22 @@ _COUNTED = {
     "구현의 이름이 다름": ("j.ts", "function a(): void;\nfunction b() {}\nexport { b };\n", [2]),
     "구현 없는 생성자": ("k.ts", "export class A {\n  constructor();\n}\n", [2]),
     "catch 변수 재선언": ("c.ts", "export function f() {\n  try { f(); } catch (e) {\n    const e = 1;\n  }\n}\n", [3]),
+    "콜백 안의 super()": (
+        "a.ts", "class A {}\nexport class B extends A {\n  constructor() {\n    [1].map(() => { super(); });\n  }\n}\n", [4]),
+    "super() 를 맨 뒤에": (
+        "o.ts", "class A { f() {} }\nexport class B extends A {\n  x = 1;\n  constructor() {\n    this.x = 2;\n    this.x = 3;\n"
+        "    super.f();\n    super();\n  }\n}\n", [5]),
     "두 번 내보냄": ("e.ts", "export const a = 1;\nexport { a };\n", [1, 2]),
     "타입을 두 번 내보냄": ("y.ts", "export type a = 1;\nexport { a };\n", [2]),
     "내보낸 함수를 두 번": ("d.ts", "export function a() {}\nexport function a() {}\n", [1, 2]),
-    "겹친 색인 서명": ("x.ts", "export interface A {\n  [k: string]: number;\n  [j: string]: number;\n}\n", [2, 3]),
-    "겹친 색인 서명 — number · symbol": (
-        "a.ts", "export interface A {\n  [k: number]: 1;\n  [j: number]: 1;\n  [m: symbol]: 1;\n  [n: symbol]: 1;\n}\n",
-        [2, 3, 4, 5]),
     "super 없이 super.f": (
         "b.ts", "class A { f() {} }\nexport class B extends A {\n  constructor() {\n    super.f();\n  }\n}\n", [3]),
     "매개변수 기본값의 await": ("w.ts", "export async function f(a = await 1) {}\n", [1]),
     "async 도 아닌 함수의 기본값 await": ("v.ts", "export function f(a = await 1) {}\n", [1]),
     "매개변수 기본값의 yield": ("g.ts", "export function* f(a = yield) {}\n", [1]),
+    "제너레이터가 아닌 함수의 기본값 yield": ("z.ts", "export function f(a = yield 1) { return a; }\n", [1]),
+    "정규식 — 빠뜨린 <": ("u.ts", "export const r = /(?year>\\d{4})/;\n", [1]),
+    "정규식 — 따옴표 없는 경로": ("l.ts", "export const r = /usr/local/bin;\n", [1]),
     "함수 밖 new.target": ("n.ts", "export const a = () => new.target;\n", [1]),
     "정규식 — 닫지 않은 괄호": ("r.ts", "export const r = /a)/;\n", [1]),
     "정규식 — 반복할 것이 없음": ("q.ts", "export const r = /+/;\nexport const s = /a**/;\n", [1, 2]),

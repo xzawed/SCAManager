@@ -134,12 +134,13 @@ class TestTscSpawnAxisFailClosed:
     ("(2,4): error TS1005: ')' expected.", "(2,4): error TS1005: ')' expected.", [2], 2),
     ("(4,3): error TS2377: Constructors must.\n(5,5): error TS17009: 'super' must.", None, [4], 1),
     ("(5,5): error TS17009: 'super' must be called.", None, [5], 1),
-    ("(2,3): error TS2374: Duplicate index signature for type 'string'.", None, [2], 1),
-    ("(2,3): error TS2374: Duplicate index signature for type '`x${any}`'.", None, [], 1),
+    ("(3,3): error TS2377: Must.\n(4,9): error TS2337: Super calls.\n(5,5): error TS17009: 'super' must.", None, [4], 1),
+    ("(1,9): error TS2300: Duplicate identifier.\n(1,9): error TS2391: Implementation is missing.", None, [1], 1),
+    ("(2,3): error TS2374: Duplicate index signature for type 'string'.", None, [], 1),
     ("(1,20): error TS1508: Unexpected ')'. Did you mean to escape it with backslash?", "", [1], 2),
     ("(1,20): error TS1508: Unexpected '&'. Did you mean to escape it with backslash?", "", [], 2),
 ], ids=["깨끗함", "타입", "타입과 중복 선언", "설정에 달린 번호", "문법", "겹친 번호", "겹치지 않은 번호",
-        "색인 서명", "재지 않은 색인 서명", "정규식의 짝 없는 괄호", "맞는 정규식에서도 나오는 글"])
+        "콜백 안의 super", "같은 줄에 이미 센 것", "색인 서명 — 가져온 타입에 달림", "정규식의 짝 없는 괄호", "맞는 정규식에서도 나오는 글"])
 def test_only_settled_errors_count_and_the_second_run_is_rare(checked, parsed, lines, runs):
     """🔴 정상 파일에 tsc 를 두 번 돌리면 파일이 많은 PR 이 분석 기한을 넘긴다 — 파서 오류와 헷갈릴 때만 다시 돌린다."""
     from src.analyzer.io.tools.tsc import _TscAnalyzer
