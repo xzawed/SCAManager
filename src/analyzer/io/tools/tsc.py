@@ -45,12 +45,36 @@ _SETTLED_CODES = frozenset({
     "1231", "1232", "1233", "1235", "1258", "2337",  # 놓인 자리 / placement
     "2427", "2457", "2657", "2754", "2809", "2819", "6188", "6189",  # 1xxx 가 아닌 파서 번호 / parser codes outside 1xxx
     "2300", "2451", "2392", "2393", "2528", "2567", "2588",  # 중복 선언 · const 재대입 / duplicates, const writes
+    "2323", "2484", "2492",  # 두 번 내보냄 · catch 변수 재선언 / double exports, catch variables
+    "2377", "17009", "17011", "17013", "2389", "2390", "2391", "2523", "2524",  # super · 빠진 구현 · 기본값 / bodies
+    # 정규식 — 옛 TypeScript 는 검사하지 않으므로 JS 엔진도 거절하는 번호만 / regex: only what JS engines reject too
+    "1499", "1500", "1502", "1504", "1505", "1506", "1507", "1509", "1510", "1511", "1512", "1515", "1516", "1518",
+    "1519", "1520", "1521", "1522", "1531", "1535",
 })
+# 글까지 맞아야 세는 번호 — 나머지 글은 맞는 코드(`/[a&]/v`)에서도 나오거나 재지 않았다.
+# Codes that count only with these messages; the others also hit correct code (`/[a&]/v`) or were not measured.
+_SETTLED_MESSAGES = {
+    "1508": ("Unexpected ')'",),
+    "2374": ("Duplicate index signature for type 'string'", "Duplicate index signature for type 'number'",
+             "Duplicate index signature for type 'symbol'"),
+}
+# 뒤 번호가 있으면 앞 번호는 같은 실수를 다시 말한 것이다. / The key repeats the mistake its value already reported.
+_REPEATS = {"17009": "2377", "17011": "2377", "2484": "2323", "2323": "2393", "2524": "1308"}
 
 _TSC_DIAG_RE = re.compile(
     r'^[^\n(]+\((\d+),\d+\):\s+(error|warning)\s+TS(\d+):[ \t]+(\S[^\n]*)$',
     re.MULTILINE,
 )
+
+
+def _settled(found: list[tuple[int, str, str, str]]) -> list[tuple[int, str, str, str]]:
+    """어느 저장소에서나 오류인 진단만, 한 실수는 한 번만. / Diagnostics wrong in every repository, once per mistake."""
+    codes = {code for _line, _level, code, _message in found}
+    return [
+        d for d in found
+        if (d[2] in _SETTLED_CODES or d[3].startswith(_SETTLED_MESSAGES.get(d[2], ())))
+        and _REPEATS.get(d[2]) not in codes
+    ]
 
 
 class _TscAnalyzer:
@@ -117,7 +141,7 @@ class _TscAnalyzer:
         """
         try:
             found = self._diagnose(ctx, *_CHECK_FLAGS)
-            settled = [d for d in found if d[2] in _SETTLED_CODES]
+            settled = _settled(found)
             if any(code.startswith("1") and code not in _SETTLED_CODES for _line, _level, code, _message in found):
                 settled = self._diagnose(ctx, "--noCheck") or settled
             return [
