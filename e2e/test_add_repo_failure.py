@@ -25,9 +25,9 @@ def test_a_failed_registration_shows_guidance_on_the_page(seeded_page, base_url,
     page.locator('option[value="org/new"]').wait_for(state="attached")
     page.locator("select").first.select_option("org/new")
     page.locator('form[action="/repos/add"] [type="submit"]').click()
-    toast = page.locator("#errorToast.show")
-    expect(toast).to_be_visible()
-    shown = toast.inner_text()
+    notice = page.locator("#registerError .alert__body")
+    expect(notice).to_be_visible()
+    shown = notice.inner_text()
     assert shown in {get_text("add_repo.error_webhook_failed", loc) for loc in ("ko", "en", "ja")}
     assert page.locator("#stayNotice").is_hidden()
 
@@ -54,9 +54,9 @@ def test_a_failed_claim_shows_guidance_on_the_page(seeded_page, base_url, monkey
         page.locator('option[value="org/ownerless"]').wait_for(state="attached")
         page.locator("select").first.select_option("org/ownerless")
         page.locator('form[action="/repos/add"] [type="submit"]').click()
-        toast = page.locator("#errorToast.show")
-        expect(toast).to_be_visible()
-        assert toast.inner_text() in {get_text("add_repo.error_github_unavailable", loc) for loc in ("ko", "en", "ja")}
+        notice = page.locator("#registerError .alert__body")
+        expect(notice).to_be_visible()
+        assert notice.inner_text() in {get_text("add_repo.error_github_unavailable", loc) for loc in ("ko", "en", "ja")}
         assert page.locator("#stayNotice").is_hidden()
     finally:
         with WorkerSessionLocal() as db:
@@ -74,6 +74,59 @@ def test_an_unknown_code_never_reaches_the_screen(seeded_page, base_url, code):
 
     page = seeded_page
     page.goto(f"{base_url}/repos/add?error={quote(code)}")
-    toast = page.locator("#errorToast.show")
-    expect(toast).to_be_visible()
-    assert toast.inner_text() in {get_text("add_repo.error_unknown", loc) for loc in ("ko", "en", "ja")}
+    notice = page.locator("#registerError .alert__body")
+    expect(notice).to_be_visible()
+    assert notice.inner_text() in {get_text("add_repo.error_unknown", loc) for loc in ("ko", "en", "ja")}
+
+
+def test_the_guidance_is_an_alert_that_stays_until_closed(seeded_page, base_url):
+    """안내는 화면 읽기 프로그램에 알려지는 자리(role=alert)에 뜨고, 다 읽고 닫을 때까지 남는다.
+    The guidance is announced (role=alert) and stays until the user closes it."""
+    page = seeded_page
+    page.clock.install()
+    page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    notice = page.get_by_role("alert").filter(has=page.locator(".alert__body"))
+    expect(notice).to_have_count(1)
+    expect(notice).to_be_in_viewport()
+    page.clock.run_for(60_000)
+    expect(notice).to_be_visible()
+    notice.get_by_role("button").click()
+    expect(notice).to_be_hidden()
+
+
+def test_no_notice_without_a_failure(seeded_page, base_url):
+    """대조 — 실패가 없으면 상자도 없다. / Control: no failure, no box."""
+    seeded_page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
+    seeded_page.goto(f"{base_url}/repos/add")
+    expect(seeded_page.locator("#registerError")).to_be_hidden()
+
+
+def test_a_retry_clears_the_earlier_guidance(seeded_page, base_url):
+    """다시 보낸 요청이 서버에 닿지 못하면 새 안내만 남는다 — 앞선 실패의 까닭이 섞이지 않는다.
+    When the retry never reaches the server, only its own notice shows, not the earlier reason."""
+    page = seeded_page
+    page.route("**/api/github/repos", lambda route: route.fulfill(
+        json=[{"full_name": "org/new", "private": False, "description": ""}]))
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    expect(page.locator("#registerError")).to_be_visible()
+    page.route("**/repos/add", lambda route: route.abort() if route.request.method == "POST" else route.continue_())
+    page.locator('option[value="org/new"]').wait_for(state="attached")
+    page.locator("select").first.select_option("org/new")
+    page.locator('form[action="/repos/add"] [type="submit"]').click()
+    expect(page.locator("#stayNotice")).to_be_visible()
+    expect(page.locator("#registerError")).to_be_hidden()
+
+
+def test_going_back_does_not_revive_the_guidance(seeded_page, base_url):
+    """떠났다가 «뒤로» 로 돌아온 화면에 끝난 실패의 안내가 없다. / Back does not bring an old failure back."""
+    page = seeded_page
+    page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    expect(page.locator("#registerError")).to_be_visible()
+    page.locator(".container a[href='/']").first.click()
+    page.wait_for_url(f"{base_url}/")
+    page.go_back()
+    page.wait_for_url(f"{base_url}/repos/add")
+    expect(page.locator('form[action="/repos/add"]')).to_be_visible()
+    expect(page.locator("#registerError")).to_be_hidden()

@@ -100,7 +100,7 @@ def test_a_refusal_does_not_claim_a_single_cause(github, case):
 @pytest.mark.parametrize("code", ("github_refused", "webhook_failed", "github_unavailable", "unknown"))
 @pytest.mark.parametrize("locale", ("ko", "en", "ja"))
 def test_the_page_turns_the_error_code_into_words(github, locale, code):
-    """화면이 코드를 글로 바꾼다 — 짝이 없으면 토스트에 코드가 그대로 보인다. / An unmapped code would show raw."""
+    """화면이 코드를 글로 바꾼다 — 짝이 없으면 까닭 대신 일반 문구가 보인다. / An unmapped code shows only the generic text."""
     github(httpx.Response(500))
     page = _client.get("/repos/add", cookies={"preferred_language": locale}).text
     name = "".join(part.capitalize() for part in code.split("_"))

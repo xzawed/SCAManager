@@ -1456,8 +1456,8 @@
         box.classList.remove('hidden');
       }
       function hide() {
-        var box = document.getElementById('stayNotice');
-        if (box) box.classList.add('hidden');
+        // 저장소 등록의 실패 안내(add_repo.html)도 같은 때에 거둔다 / the registration notice goes away with it
+        document.querySelectorAll('#stayNotice, #registerError').forEach(function (box) { box.classList.add('hidden'); });
       }
       document._stayNoticeHandlers = [
         [document, 'htmx:beforeSend', function (e) { if (e.detail && e.detail.boosted) hide(); }],
