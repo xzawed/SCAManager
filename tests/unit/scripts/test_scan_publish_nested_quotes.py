@@ -106,6 +106,14 @@ def test_only_quotes_inside_the_braces_count(text, expected):
     'URL=$(gh issue create -t t -l "$(echo "1) x")" $(echo) -F planted.md)', 'gh issue create -t t -l "$(echo "a -- b" # c) d"\n)" -F planted.md',
     'URL=$(gh issue create -t t $(echo "a -- b") -l "$(echo "c")" -F planted.md)', 'gh issue create -t t -l "$(echo "`echo "a -- b"`")" -F planted.md',
     'gh issue create -t t -b b -l "$(echo "a; b" "$(Gh pr comment 1 -F planted.md)")"',
+    # 주석 · `$'…'` 뒤에서 본문 파일을 바꾸는 명령 — 처음 읽기가 막던 것 / the first reading already blocked these
+    "gh issue create -t t -l \"$(echo z # it's\ncp planted.md clean.md)\" -F clean.md", "gh issue create -t t -l \"$(echo $'it\\'s'; cp planted.md clean.md)\" -F clean.md",
+    # `${…}` 안의 괄호 · `#`, 백틱 안의 짝 없는 따옴표 / parentheses and `#` inside an expansion, odd quotes in backticks
+    'gh issue create -t t -l "$(echo ${x%)} "a -- b")" -F planted.md', 'gh issue create -t t -l "$(echo ${x# #} "a -- b")" -F planted.md',
+    'gh issue create -t t -l "$(cat <<\\EOF\n)\nEOF\necho "a -- b")" -F planted.md',
+    'gh issue create -t t -l "$(case x in x) echo a;; esac; case y in y) echo "a -- b";; esac)" -F planted.md',
+    'gh issue create -t t -l "$(echo a | time -p case x in x) echo "a -- b";; esac)" -F planted.md',
+    'gh issue create -t t -l "$(case x in x) true;; esac|cat; echo "a -- b")" -F planted.md', 'gh issue create -t t -l "$(echo "a; b")" &>log -F planted.md',
 ])
 def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeypatch, capsys):
     (work / "planted.md").write_text("gh" + "p_" + "A1b2C3d4" * 5, encoding="utf-8")
@@ -128,6 +136,9 @@ def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeyp
     'gh pr create -t t -F clean.md -l "$(grep -o "bug\\|fix" clean.md)"', 'gh pr create -t t -F clean.md -l "$(echo "cost \\$5 > 3")"',
     'gh pr create -t t -F clean.md -l "$(grep -c \\> clean.md)"', 'URL=$(gh issue create -t t -l "$(echo "1) bug")" -F clean.md)',
     'gh run download 1 -Dout -R "$R"', 'gh repo create o/r -sout -R "$R"', 'gh label create x -dget -R "$R"',
+    '# a ` tick\ngh run list --branch "`git branch --show-current`"', 'gh run list --branch "`git branch --show-current # now`"',
+    'gh pr list --head "$(echo ${b%%(*})"', 'gh pr create -t t -F clean.md -l "$(echo ${#})"',
+    'gh issue create -t t -b b -l "$(echo $((1 << 2)) "a b")"', 'gh issue create -t t -b b -l "$(diff <(echo "a") <(echo "b"))"',
     'gh issue create -t t -b b -l \'"$(\' -l "x)"', 'D=`date`; gh issue create -t t -b b -l "`echo "a b"`"',
 ])
 def test_ordinary_substitutions_and_glued_values_pass(command, work, monkeypatch, capsys):
@@ -161,9 +172,10 @@ def test_a_wrapped_call_still_shows_its_body_file(before, value, work, monkeypat
 @pytest.mark.parametrize("before,expected", [
     ("", False), ("x=`", True), ("x=`date`; ", False), ("x=`date`; y=`cd a && ", True), ("x=$(a `b && ", True), ("x=`a $(b && ", False),
     ("grep '`' a; ", False), ("grep '`' a; grep '`' b; ", False), ("grep '`' a; x=`", True), ("echo \\`; ", False), ("x=`" + "$(" * 3000, False),
+    ("# a ` tick\n", False), ("echo \"\\`\"; ", False), ("x=\"`cd a && ", True), ("x=`(cd a; ", True), ("x=`case a in a) ", True), ("x=`echo '`; ", False),
 ])
 def test_an_open_backtick_directly_around_the_call(before, expected):
-    assert scan._in_backticks(before) is expected
+    assert scan._calls_in_backticks(before + "gh", [len(before)]) == ({len(before)} if expected else set())
 
 
 @pytest.mark.parametrize("command", ['gh pr reopen 1 -c -R "$Y"', 'gh issue reopen 1 --comment -R "$Y"', 'gh release download v1 -D -R "$Y"'])
@@ -180,8 +192,8 @@ def test_nesting_too_deep_to_follow_is_blocked(work, monkeypatch, capsys):
     (' -l "$(echo "a b")" x', False, ' -l "$(echo _a b_)" x'),
     (" -F <(echo x) -l y) z", False, " -F <(echo x) -l y"),
     (' -l "$(echo "1) x")" -F p) z', False, ' -l "$(echo _1_ x_)" -F p'),
-    (' -l "$(echo "a"', False, None),
-    (' -l "$(echo "a")"`; echo "$x"', True, ' -l "$(echo _a_)"'), (" -l '`' x`", True, " -l '`' x"), (' -l "`echo "a"`" x', False, ' -l "`echo _a_`" x'),
+    (' -l "$(echo "a"', False, None), (' -l "$(echo "a`; x`")" y', True, None), (' -l "$(echo "a" # $(b\n)" y', False, ' -l "$(echo _a_ _____\n)" y'),
+    (' -l "$(echo "a")"`; echo "$x"', True, ' -l "$(echo _a_)"'), (" -l '`' x`", True, None), (' -l "`echo "a"`" x', False, ' -l "`echo _a_`" x'),
     (' -l "$(echo "a")" >&2 2>|x | y', False, ' -l "$(echo _a_)" >&2 2>|x '),
     (' -l "$(echo "a")"; y', False, ' -l "$(echo _a_)"'), (' -l "$(echo "a")" && y', False, ' -l "$(echo _a_)" '),
     (" -l 'a; b' <(a; b) x\ny", False, " -l 'a; b' <(a; b) x"), (' -l a#b "c" # it\'s', False, ' -l a#b "c" '),
@@ -195,3 +207,47 @@ def test_nesting_too_deep_to_follow_is_blocked(work, monkeypatch, capsys):
 ])
 def test_the_text_is_followed_as_the_shell_does(text, ticked, expected):
     assert scan._as_one_word(text, ticked) == expected
+
+
+def _read_all(text):
+    reader = scan._ShellReader(text)
+    while reader.i < len(text):
+        reader.step()
+    return reader
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("echo a", ""), ("x=$(cat", "$("), ('x="$(cat', '" $('), ("x=$(a) ", ""), ("x=`cat", "`"), ("x=`a` ", ""), ("(a; (b", "( ("), ("(a) b", ""),
+    ("cat <(a", "$("), ("cat <(a) ", ""), ("cat >(a", "$("), ('echo "<(', '"'),
+    ('echo \\" ', ""), ('echo "a\\"b', '"'), ("echo 'a\\' ", ""), ("echo $'it\\'s' ", ""), ("echo $'it\\'s", "$'"), ("echo \"$'", '"'),
+    ('x=`echo "`', ""), ("x=`echo 'a` '", "'"), ('x=$(a `b "$(c` d', "$("), ("x=`a # b` '", "'"),
+    ("echo ${x:-", "{'"), ("echo ${x:-'a", "{' '"), ("echo \"${x:-'a", '" {'), ("echo \"${x:-$'a", '" {'), ("echo \"${x%'a", "\" {' '"),
+    ("echo \"$(echo ${x:-'a", "\" $( {' '"), ("echo ${#x} ", ""), ("echo ${x%%(*} ", ""), ("echo ${x#)} ", ""), ("echo \"${a[1]#'(' } ", '"'),
+    ("echo $((1 + (2 * 3) << 1)) ", ""), ("echo $((1 << 2", "$( ("), ("echo $((a); b", "$("), ("((x)) ", ""), ("((x # 1)) '", "'"), ("((a); b", "("),
+    ("(( (x) + 1 )) ", ""), ("echo $[ a[0", "S S"), ("echo $[ a[0] ] ", ""), ("echo $[ 'a' ", "S"), ("echo $(((1) + (2) # 3)) '", "'"),
+    ("echo a # it's\n(", "("), ("echo a#'b", "'"), ("echo a\\ #'", "'"), ("echo $(date)#'", "'"), ("(a)#'", ""), ("a\\\n#'", "'"), ("a \\\n#'", ""),
+])
+def test_the_open_shell_contexts(text, expected):
+    """글자 끝에서 열려 있는 문맥 / the contexts still open at the end."""
+    assert " ".join(_read_all(text).stack) == expected
+
+
+@pytest.mark.parametrize("before", [
+    "", "true; ", "true | ", "true & ", "true\n", "(", "(true) ", "x=$(", "x=`", "if ", "if true; then ", "else ", "elif ", "while ", "until ", "do ", "{ ", "! ",
+    "time ", "time -p ", "coproc ", "f() ", "true; # c\n", "true; \\\n",
+])
+def test_a_case_command_starts_where_a_command_does(before):
+    assert _read_all(before + "case x in ").top == "case"
+
+
+@pytest.mark.parametrize("before", ["echo ", "grep -w ", "x=$(a) ", "echo do ", "echo a\\; ", '"a" ', "$x "])
+def test_a_case_argument_opens_nothing(before):
+    assert _read_all(before + "case x in ").stack == []
+
+
+@pytest.mark.parametrize("text,closed", [
+    ("case x in x) a;; esac ", True), ("case x in x) echo esac ", False), ("case x in x) a;; esac|", True), ("case x in x) a;; esac;", True),
+    ("case x in x) a;; \\\nesac ", True), ("case x in (x) a;; ", False), ("case x in x) esacs ", False), ("case x in x) (a) ;; esac ", True), ("case x in esac ", True),
+])
+def test_where_a_case_command_ends(text, closed):
+    assert ("case" not in _read_all(text).stack) is closed

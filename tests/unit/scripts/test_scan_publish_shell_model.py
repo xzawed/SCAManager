@@ -118,10 +118,9 @@ def test_commands_that_write_no_file_keep_the_body_measurable(between, bodies, m
 
 
 def test_the_substitution_end_follows_the_escape():
-    """`$(` 의 끝 — `\\` 가 이스케이프다. 백틱 치환은 닫힐 때까지 따라가고, 닫히지 않으면 끝을 모른다."""
+    """`$(` 의 끝 — `\\` 가 이스케이프다(백틱은 글자 하나로 센다)."""
     from scripts import scan_publish  # pylint: disable=import-outside-toplevel
-    assert scan_publish._substitution_end("echo `)`x)") == 9
-    assert scan_publish._substitution_end("echo `)x)") is None
+    assert scan_publish._substitution_end("echo `)x)") == 6
     assert scan_publish._substitution_end("echo \\)x)") == 8
 
 
