@@ -1121,38 +1121,27 @@ def _is_read_only_gh(words: list[str], rest: str | None = None) -> bool:
 
 
 def _substitution_end(text: str) -> int | None:
-    """`$(` 바로 뒤 글자에서 그 치환을 닫는 `)` 의 자리 — 따옴표 · 안쪽 괄호를 따라 센다. 못 찾으면 None(원장 #1940 M03 P2-15).
-    Where the `)` closing a `$(` substitution sits, following quotes and nested parens; None when it never closes."""
-    depth, quote, i = 0, None, 0
-    while i < len(text):
-        ch = text[i]
-        if quote == "'":
-            quote = None if ch == "'" else quote
-        elif ch == "\\":
-            i += 2
-            continue
-        elif quote == '"':
-            quote = None if ch == '"' else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            if depth == 0:
-                return i
-            depth -= 1
-        i += 1
-    return None
+    """`$(` 바로 뒤 글자에서 그 치환을 닫는 `)` 의 자리(원장 #1940 M03 P2-15). 못 찾거나 너무 깊으면 None.
+    Where the `)` closing a `$(` substitution sits; None when it never closes or nests too deep to follow."""
+    try:
+        return _mask_substitution(text, 0, list(text), ")")
+    except RecursionError:
+        return None
 
 
-_CASE_WORD = re.compile(r"(?<![\w-])(?:case|esac)(?![\w-])")
+_CASE_WORD = re.compile(r"(?:case|esac)(?=[\s;)]|$)")
+# 명령이 시작하는 자리 — 인자 · 파일 이름 속 `case` 는 case 문이 아니다 / where a command may start
+_COMMAND_START = re.compile(r"(?:^|[;&|(`\n{!]|(?<![\w-])(?:do|then|else|elif|if|while|until|time|in))\s*$")
+# gh 호출을 끝내는 글자 — 재지정의 `>&` · `&>` · `>|` 는 아니다 / what ends a call, redirections aside
+_CALL_END = re.compile(r"[\n;]|(?<![<>])&(?!>)|(?<!>)\|")
+_ANSI_QUOTED = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
 
 
 def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | None:
     """`$(` · 백틱 바로 뒤 `i` 부터 셸처럼 따라가 닫는 글자의 자리를 돌려주고(못 찾으면 None), 그 사이의 따옴표 ·
     주석과 따옴표 안의 연산자 글자를 같은 길이의 `_` 로 가린다. 따옴표 안에 겹친 치환은 도는 명령이라 연산자를 남긴다.
     Follow a substitution as the shell does, masking its quotes, comments and quoted operators; return its end."""
-    quote, depth, cases = None, 0, 0
+    quote, depth, cases, begin = None, 0, 0, i
     while i < len(text):
         ch = text[i]
         if quote == "'":
@@ -1169,24 +1158,28 @@ def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | 
             if end is None:
                 return None
             i = end
+        elif quote is None and (ansi := _ANSI_QUOTED.match(text, i)):
+            out[i:ansi.end()] = "_" * (ansi.end() - i)
+            i = ansi.end()
+            continue
         elif ch == '"' or (ch == "'" and quote is None):
             out[i] = "_"
             quote = None if quote else ch
         elif quote:
             out[i] = "_" if ch in "'|&;<>()#" else ch
-        elif ch == "#" and text[i - 1] in " \t\n;&|(`":
+        elif ch == "#" and (i == begin or text[i - 1] in " \t\n;&|()"):
             stop = text.find("\n", i)
             if stop < 0:
                 return None
             out[i:stop] = "_" * (stop - i)
             i = stop
-        elif word := _CASE_WORD.match(text, i):
+        elif (word := _CASE_WORD.match(text, i)) and _COMMAND_START.search(text[begin:i]):
             cases = cases + 1 if word.group() == "case" else max(cases - 1, 0)
         elif ch == "(":
             depth += 1
         elif ch == ")" and depth:
             depth -= 1
-        elif ch == ")" and not cases:  # case 갈래의 `)` 는 치환을 닫지 않는다 / a case arm does not close it
+        elif ch == ")" and closer == ")" and not cases:  # case 갈래의 `)` 는 치환을 닫지 않는다 / a case arm does not close it
             return i
         i += 1
     return None
@@ -1194,8 +1187,8 @@ def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | 
 
 def _as_one_word(text: str, inside: bool) -> str | None:
     """gh 뒤의 글자를 큰따옴표 안 치환마다 그 속을 가려 돌려준다 — 셸은 치환을 낱말의 한 조각으로 읽는데, 낱말 나누기(shlex)는
-    안쪽 따옴표에서 바깥이 닫혔다고 읽는다. `inside` 면 gh 가 `$(` 안이라 그것을 닫는 `)` 앞까지다. 끝을 모르면 None.
-    The text after gh with every double-quoted substitution masked, cut at the `)` closing an enclosing `$(`."""
+    안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 그 호출의 끝(구분자 · 주석, `inside` 면 gh 를 감싼 `$(` 를 닫는 `)`)에서 멈춘다.
+    치환의 끝을 모르면 None. The arguments of this gh call with every double-quoted substitution masked."""
     out, quote, depth, i = list(text), None, 0, 0
     while i < len(text):
         ch = text[i]
@@ -1211,9 +1204,10 @@ def _as_one_word(text: str, inside: bool) -> str | None:
             i = end
         elif ch == '"' or (ch == "'" and quote is None):
             quote = None if quote else ch
+        elif quote is None and not depth and (
+                (inside and ch == ")") or (ch == "#" and text[i - 1:i].isspace()) or _CALL_END.match(text, i)):
+            return "".join(out[:i])
         elif quote is None and ch in "()":
-            if inside and ch == ")" and not depth:
-                return "".join(out[:i])
             depth += 1 if ch == "(" else -1
         i += 1
     return "".join(out)
@@ -1242,10 +1236,9 @@ def _gh_segments(stripped: str,
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
         segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest))))
-        again = None if whole is None else whole[:_UNQUOTED_SEGMENT.match(_mask_quoted(whole)).end()]
-        if again != rest:
-            segments.append((seg.start(), seg.end() + len(rest), rest if again is None else again,
-                             None if again is None else _canonical_call(_split(again))))
+        if whole != rest:
+            segments.append((seg.start(), seg.end() + len(rest), rest if whole is None else whole,
+                             None if whole is None else _canonical_call(_split(whole))))
     return segments
 
 
@@ -2098,7 +2091,9 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
             continue
         # 같은 명령에서 gh 앞의 명령이 본문 파일을 다시 쓰거나 경로 변수를 다시 묶을 수 있다 — 검사가 읽은 것은 옛 내용이다(P1-12 · 13)
         # A command before gh may have rewritten the body file or rebound its path variable.
-        rewriter = _rewriting_command(before) or _substitution_rewriter(rest)
+        # 가린 글자가 아니라 원문으로 본다 — `cut -d ','` 의 허락 꼴은 따옴표까지 본다 / judged on the unmasked text
+        argued = _GH_START.match(stripped, seg_start).end()
+        rewriter = _rewriting_command(before) or _substitution_rewriter(stripped[argued:argued + len(rest)])
         rewritten_note = (f"(같은 명령에서 gh 앞의 `{rewriter}` 가 본문 파일을 바꿀 수 있다 — 본문 파일을 만드는 명령과 게시를 "
                           "나눠 부른다)") if rewriter else None
         for text in texts:

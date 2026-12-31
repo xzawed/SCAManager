@@ -96,7 +96,12 @@ def test_only_quotes_inside_the_braces_count(text, expected):
     'gh issue create -t t --label "$(echo "a -- b" # it\'s the label\n)" -F planted.md',
     'gh issue create -t t -l "$(case x in x) echo "a -- b";; esac)" -F planted.md',
     'gh issue create -t t -l "$( (echo "a -- b") )" -F planted.md', 'gh issue create -t t -l "$( (echo "a"); echo "c -- d")" -F planted.md',
-    "gh issue create -t t -l \"$(echo $'it\\'s' \"a -- b\")\" -F planted.md", 'gh issue create -t t -l "$(echo \\" "a -- b" \\")" -F planted.md',
+    "gh issue create -t t -l \"$(echo $'it\\'s' \"a -- b\")\" -F planted.md",
+    "gh issue create -t t -l \"$(echo \"a; b\" $'it\\'s')\" -F planted.md -a \"$(echo it\\'s)\"",
+    'gh issue create -t t -l "$(cat > x "planted.md" )" -l "$(echo "a; b" "c")" 2>&1 -F planted.md',
+    'gh issue create -t t -l "`echo "a -- b" # x`" -F planted.md',  # 끝을 모른다 / its end is unknown
+    'gh issue create -t t -l "$(if true; then case x in x) echo "a -- b";; esac; fi)" -F planted.md',
+    'gh issue create -t t -l "$(echo "a; b")" -l "$(cp "planted.md" "clean.md")" -F clean.md', 'gh issue create -t t -l "$(echo \\" "a -- b" \\")" -F planted.md',
     'gh issue create -t t -l "$(case x in x) echo a;; esac; echo "1) b" "c -- d")" -F planted.md',
     'URL=$(gh issue create -t t -l "$(echo "1) x")" $(echo) -F planted.md)', 'gh issue create -t t -l "$(echo "a -- b" # c) d"\n)" -F planted.md',
     'URL=$(gh issue create -t t $(echo "a -- b") -l "$(echo "c")" -F planted.md)', 'gh issue create -t t -l "$(echo "`echo "a -- b"`")" -F planted.md',
@@ -112,6 +117,12 @@ def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeyp
     'gh pr create -t t -b b --head "$(git log -1 --format="%h -- %an")"', 'gh api repos/o/r/issues --jq "$(echo "a -- b")"',
     'gh issue create -t t -b b -l "`echo "a b"`"', 'gh release download v1 -Ddist -R "$R"', 'gh release download v1 -pdist -R "$R"',
     'gh issue create -t t -l "x$(echo \'a > b\')" -F "clean.md"', 'gh issue create -t t -l "$(echo "a | b")" -F "clean.md"',
+    # 치환 안의 인자를 따옴표로 감싼 보통 명령 / ordinary commands whose substitution quotes its own arguments
+    'gh pr create -t "t" -F "clean.md" -l "$(head -1 labels.csv | cut -d \',\' -f1)"', 'gh pr create -t "t" -F "clean.md" -l "$(sed -n \'1p\' labels.txt)"',
+    'gh pr create -t "t" -F "clean.md" --head "$(git -C "/d/My Repo" branch --show-current)"',
+    # `case` 라는 인자 · gh 뒤의 다른 명령과 주석은 그 호출과 상관없다 / none of these belongs to the call
+    'gh issue create -t "t" -b "b" -l "$(grep -o case labels.txt)"', 'gh pr view 5 --json state; n=$(grep -c case run.log); echo "$n"',
+    'gh pr create -t "t" -b "b"\n# it\'s done, count the ticks\ngrep -c \'`\' notes.md', 'gh pr create -t "t" -F clean.md 2>&1 | cat',
     'gh issue create -t t -l "$(echo "(")" -F "clean.md"', 'gh pr create -t t -F clean.md --head "$(git branch --show-current | grep "feat\\|fix")"',
     'gh pr create -t t -F clean.md -l "$(grep -o "bug\\|fix" clean.md)"', 'gh pr create -t t -F clean.md -l "$(echo "cost \\$5 > 3")"',
     'gh pr create -t t -F clean.md -l "$(grep -c \\> clean.md)"', 'URL=$(gh issue create -t t -l "$(echo "1) bug")" -F clean.md)',
@@ -138,6 +149,11 @@ def test_nesting_too_deep_to_follow_is_blocked(work, monkeypatch, capsys):
     (" -F <(echo x) -l y) z", True, " -F <(echo x) -l y"),
     (' -l "$(echo "1) x")" -F p) z', True, ' -l "$(echo _1_ x_)" -F p'),
     (' -l "$(echo "a"', False, None),
+    (' -l "$(echo "a")" >&2 2>|x | y', False, ' -l "$(echo _a_)" >&2 2>|x '),
+    (' -l "$(echo "a")"; y', False, ' -l "$(echo _a_)"'), (' -l "$(echo "a")" && y', False, ' -l "$(echo _a_)" '),
+    (" -l 'a; b' <(a; b) x\ny", False, " -l 'a; b' <(a; b) x"), (' -l a#b "c" # it\'s', False, ' -l a#b "c" '),
+    (" -l \"$(echo '\"$(')\" y", False, ' -l "$(echo _____)" y'),
+    (' -l "$(grep case "a")" y', False, ' -l "$(grep case _a_)" y'), (' -l "`echo ) "a"`" y', False, ' -l "`echo ) _a_`" y'),
     (' -l "$(case x in x) echo "a";; esac)" y', False, ' -l "$(case x in x) echo _a_;; esac)" y'),
 ])
 def test_the_text_is_followed_as_the_shell_does(text, inside, expected):
