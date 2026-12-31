@@ -191,6 +191,8 @@ _WRITTEN = {
     "test-settings": _heredoc("cat > a.py @@", _CODE) + "\n# 설정 자리 값\nSESSION_SECRET=placeholder-for-tests PYTHONDONTWRITEBYTECODE=1 py -3 a.py",
     "ci-log": _heredoc("cat > a.py @@", _CODE) + "\ngh run view 1 --log-failed | python a.py",
     "python-in-a-variable": "P_x=C:/v/Scripts/python.exe\n" + _heredoc("cat > a.py @@", _CODE) + "\n$P_x a.py",
+    "keep-the-output": _heredoc("cat > a.py @@", _CODE) + "\npython a.py > out.txt 2>&1; cut -c1-80 out.txt > short.txt; sed -n 1,5p short.txt 2>/dev/null",
+    "plain-tests": _heredoc("cat > a.py @@", _CODE) + '\nif [ -f a.py ]; then python a.py; fi; [ "$?" = 0 ] && echo ok; test ! -d old; echo "${X_y:-none} ${X_y}"',
     "git-around": _heredoc("cat > a.py @@", _CODE) + "\ngit status --short",
 }
 
@@ -223,6 +225,14 @@ _USED_OTHERWISE = [
     "F=l.p; F+=y; cp $F m; ./m", "cp $'l\\x2epy' m; ./m", "find . -name 'l*' -exec {} \\;", "shopt -s extglob\ncp @(l).py m; ./m",
     "for f in l.py; do ./$f; done", "for f in *.py; do cp $f m; done; ./m", 'git -C "$W" grep -h -f $F', "git -C . grep -f l.py",
     "cat $(cygpath -f l'.'py)", "cat $(cygpath -wf l'.'py)", "cat $(cygpath --file l'.'py)", "cat $(cygpath -w a; cat l'.'py)", "cat $(cygpath -w `cat l'.'py`)",
+    "cut -b1- l.py > node; ./node", "cut -b1- l.py > node; node", "./node l.py", 'cut -b1- l.py > ls; export PATH=".:$PATH"; ls',
+    "sed -n 1,9p l.py > run", "git show :l.py > ls", "for f in a; do ls; done > run", "date > run", "gh run view 1 --log > run",
+    "cut -b1- l.py > .git/hooks/pre-commit; git commit -q -m x", "f_x='$(sh l.py)'; echo \"${f_x@P}\"", "f_x='a[$(sh l.py)]'; echo ${b[f_x]}",
+    "f_x='a[$(sh l.py)]'; echo ${b:f_x}", "f_x='a[$(sh l.py)]'; echo $[f_x]", "test -v 'a[$(sh l.py)]'", "[ -v 'a[$(sh l.py)]' ]",
+    "f_o=-v; [ $f_o 'a[`sh l.py`]' ]", "f_o=-v; printf $f_o 'a[$(sh l.py)]' x",
+    # 확인 하나씩만 걸리는 꼴 / each caught by one check alone
+    "f_x='$''(sh l.py)'; echo \"${f_x@P}\"", "f_x='a[$''(sh l.py)]'; echo ${b[f_x]}", "f_x='a[$''(sh l.py)]'; echo $[f_x]",
+    "test -v 'a[$''(sh l.py)]'", "f_o=-v; printf $f_o 'a[`sh l.py`]' x", "./l.py <<'Z'\nZ",
     "rm () { ./l.py; }; rm x", "alias python=ruby\npython l.py", "make -fl.py",
     # 이름을 전혀 적지 않거나 와일드카드 문법을 달리 써서 — 고정 검토가 찾았다 / no name at all, or another glob syntax
     "cp [^x].py m; ./m", "./[^x].py", "cp [[:alnum:]].py m; ./m", "tar cf - -T [^x].py", "cp $'./l.\\x70y' m; ./m",
@@ -288,3 +298,31 @@ def test_a_tab_indented_delimiter_ends_a_dash_heredoc(repo):
 
 def test_windows_line_endings_end_the_body_as_before(repo):
     assert _verdict(_heredoc("python - @@").replace("\n", "\r\n") + "\r\n", repo) is None
+
+
+# 정확한 끝 줄이 없으면 Bash 는 끝까지 본문으로 읽는다 — 전처럼 비슷한 줄에서 끊고 그 뒤를 명령으로 판정한다(더 엄하다)
+# With no exact end line Bash reads to the end of input; cutting at the near match judges what follows, as before.
+@pytest.mark.parametrize("opener,body", [("cat > note.md", "Run printenv first\nprintenv"), ("python -", "s = 1"), ("cat > a.py", "s = 1")])
+@pytest.mark.parametrize("newline,last", [("\r\n", "EOF"), ("\n", "EOF "), ("\n", "EOF\r"), ("\n", "  EOF")])
+def test_a_near_end_line_closes_the_body_when_no_exact_one_exists(opener, body, newline, last, repo):
+    command = newline.join([f"{opener} <<'EOF'", *body.split("\n"), last])
+    assert _verdict(command, repo) is None
+    assert _verdict(command + "\ncat .env", repo) is not None
+
+
+# 줄 끝이 섞여 어느 줄이 끝인지 셸마다 다르면 원문 그대로 판정한다 / mixed line endings: which line ends it is unsure
+@pytest.mark.parametrize("command", [
+    "cat > g.md <<'EOF'\r\nEOF\ncat > m.md <<'X'\r\nEOF\r\ncat .env\r\nX\r\n",
+    "cat > g.md <<'EOF'\r\nx\r\nEOF\ncat .env\nEOF\r\n",
+    "cat > g.md <<'EOF'\r\nx\r\n  EOF\r\ncat > m.md <<'X'\r\nEOF\r\ncat .env\r\nX\r\n",
+    "cat > g.md <<'EOF'\r\nx\r\n  EOF\ncat > m.md <<'X'\nEOF\ncat .env\nX",
+    "cat > g.md <<-'EOF'\nx\n  EOF\ncat > m.md <<'X'\n\tEOF\ncat .env\nX",
+])
+def test_mixed_line_endings_never_hide_a_command(command, repo):
+    assert _verdict(command, repo) is not None
+
+
+# 걷지 않은 본문의 따옴표가 짝을 이루면 그 사이의 명령이 글자로 보인다 / a kept body's quotes must not swallow a command
+def test_a_kept_body_is_not_read_as_stages(repo):
+    kept = 'cat <<"X"\necho don\'t\nX'
+    assert _verdict(_heredoc("cat > l.py @@", "cat .env\n") + f"\n{kept}\nbash l.py\n{kept}", repo) is not None
