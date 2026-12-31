@@ -2696,12 +2696,11 @@ def _written_code_used_otherwise(text, wrote):
 
 
 def _without_python_heredocs(command):
-    """코드인 heredoc 본문을 뺀 명령 — 먼저 `cat` 이 코드 파일에 쓰는 글만(낱말은 보지 않고) 빼 보고, 그것이 안 되면 Python 으로
-    넘긴 글을 뺀다.
-    The command without heredoc bodies that are code: first those `cat` writes to code files, whatever words they hold;
-    failing that, those handed to Python."""
-    text = _without_code_heredocs(command, written=True)
-    return _without_code_heredocs(command) if text == command else _without_code_heredocs(text)
+    """코드인 heredoc 본문을 뺀 명령 — Python 으로 넘긴 글을 먼저 빼고, `cat` 이 코드 파일에 쓰는 글을 뺀다(낱말은 보지 않는다).
+    남은 Python 본문은 뒤의 확인이 명령으로 읽어 막으므로 이 순서다.
+    The command without heredoc bodies that are code: those handed to Python first, then those `cat` writes to code
+    files, whatever words they hold. A Python body still present would fail the second check, hence the order."""
+    return _without_code_heredocs(_without_code_heredocs(command), written=True)
 
 
 def _without_code_heredocs(command, written=False):
