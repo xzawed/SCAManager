@@ -20,6 +20,8 @@ tests/ · scripts/ 가 없어서 시료는 읽기 전용으로 붙이고 이 파
   (<이미지> = `docker build -t scam-local .` — 운영 Dockerfile 그대로. Windows Git Bash 는 `MSYS_NO_PATHCONV=1` 과
    `D:/…` 꼴 경로로 붙인다)
 
+시간을 넘기거나 죽어 «미분석» 이 된 시료는 한 번만 다시 잰다(그 사실을 찍는다). 두 번째도 미분석이면 2 다.
+
 exit 0 = 같다 · 1 = 출력이 바뀌었다(diff 를 찍는다) · 2 = 잴 수 없다(미분석 · 바이너리 없음 · 이슈 0건 분석기 · 시료 없음)
 
 Analyzer output oracle (retro ledger L03 P2-103): analyze the fixed corpus inside the production image and compare
@@ -150,7 +152,13 @@ def build_report(files: list[tuple[str, Path]], analyze: Callable, score: Callab
     report: dict = {"files": {}}
     problems: list[str] = []
     for name, path in files:
-        result = analyze(name, path.read_text(encoding="utf-8"))
+        content = path.read_text(encoding="utf-8")
+        result = analyze(name, content)
+        if getattr(result, "incomplete", False) and name not in _MUST_NOT_RUN:
+            # 느린 러너의 시간 초과 한 번이 main 의 CI 를 빨갛게 하면 배포가 건너뛰어진다 — 그 파일만 한 번 더 잰다.
+            # One timeout on a slow runner would turn main red and skip the deploy, so that file is measured once more.
+            print(f"{name}: 다시 쟀다 — 첫 번째가 미분석(시간 초과 · 크래시) / measured again", file=sys.stderr)
+            result = analyze(name, content)
         problems += unmeasured(name, result)
         report["files"][name] = file_report(result, score([result]))
         if name in _MUST_NOT_RUN:
