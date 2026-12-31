@@ -960,7 +960,7 @@ def _rewriting_command(before: str) -> str | None:
         elif head == "printf":
             if "-v" in words[1:]:
                 return "printf -v"
-        elif head not in _NON_WRITING_HEADS:
+        elif head not in _NON_WRITING_HEADS and not _is_plain_filter([_unquote(word) for word in words]):
             return head
     return None
 
@@ -1044,10 +1044,67 @@ def _ambiguous_end_of_options(words: list[str]) -> bool:
                for prev, word in zip(argv, argv[1:]))
 
 
-def _is_read_only_gh(words: list[str]) -> bool:
-    """이 gh 호출이 아무것도 게시하지 않는가 / Does this gh call publish nothing?"""
+# `gh api` 의 플래그 — 값을 받는 것과 아닌 것(gh 2.88 의 `gh help api` 실측). 여기 없는 플래그가 있으면 메서드를 모르는 것이다.
+# Flags of `gh api`; an unlisted one means the method is unknown.
+_API_VALUE_FLAGS = frozenset({"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq",
+                              "-t", "--template", "-p", "--preview", "--cache", "--hostname"})
+_API_BOOLEAN_FLAGS = frozenset({"-i", "--include", "--paginate", "--slurp", "--silent", "--verbose"})
+
+
+# 따옴표 밖의 주석 — 그 뒤는 셸이 버리는데 낱말 나누기(shlex)는 낱말로 남긴다 / a comment the shell drops but shlex keeps
+_COMMENT = re.compile(r"(?<![^\s;&|()])#")
+
+
+# 주소의 끝 토막이 graphql 인가 — 전체 주소 · 물음표 뒤 글자가 붙어도 / does the address end in graphql, query aside?
+_GRAPHQL_PATH = re.compile(r"(?:^|/)graphql/*(?:[?#]|$)", re.I)
+
+
+def _is_explicit_get(words: list[str], rest: str | None) -> bool:
+    """`gh api` 인자가 모두 아는 꼴이고 메서드를 GET 으로만 밝혔는가 — 그러면 필드는 조회 문자열이 되어 글로 남지 않는다.
+    파일을 읽는 필드(`키=@파일`) · `--input` · GraphQL(메서드와 상관없이 고칠 수 있다)은 아니다. 원문 글자(`rest`)에 따옴표 밖
+    주석이나 괄호가 있으면 그 뒤의 낱말은 gh 의 인자가 아니고, 치환이 있으면 그 안의 글을 gh 의 인자로 잘못
+    읽을 수 있다 — 둘 다 GET 으로 보지 않는다.
+    Are all `gh api` arguments understood and is GET the only method named? Then fields only form a query string. After an
+    unquoted comment or parenthesis words never reach gh, and text inside a substitution may be misread as one."""
+    if rest is None or any(mark in rest for mark in ("$(", "`", "${")):
+        return False
+    masked = _mask_quoted(rest)
+    if _COMMENT.search(masked) or "(" in masked or ")" in masked:
+        return False
+    methods, skip_next = [], False
+    argv = _without_trailing_redirections(words[1:])
+    for i, word in enumerate(argv):
+        if skip_next:
+            skip_next = False
+            continue
+        if not word.startswith("-"):
+            if _REDIRECT_WORD.fullmatch(word) or _GRAPHQL_PATH.search(word):
+                return False
+            continue
+        flag, value = _flag_value(argv, i)
+        if word in _API_BOOLEAN_FLAGS:
+            continue
+        if flag not in _API_VALUE_FLAGS or value is None:
+            return False
+        skip_next = word == flag
+        # 재지정은 argv 에서 빠진다 — 플래그 뒤에 끼거나 붙어 있으면(`-q>f`) 값은 그 뒤의 낱말이다. 따옴표는 이미 걷혀 붙은 값의
+        # `<` · `>` 는 모두 재지정으로 본다 / a redirection after or glued to a flag makes the next word its value
+        if _REDIRECT_WORD.fullmatch(value) if skip_next else _GLUED_REDIRECTION.search(word):
+            return False
+        if flag in ("-X", "--method"):
+            methods.append(value.upper())
+        elif flag in ("-F", "--field") and value.partition("=")[2].startswith("@"):
+            return False
+    return bool(methods) and set(methods) == {"GET"}
+
+
+def _is_read_only_gh(words: list[str], rest: str | None = None) -> bool:
+    """이 gh 호출이 아무것도 게시하지 않는가 — 원문 글자(`rest`)를 주지 않으면 필드가 있는 GET 은 읽기로 보지 않는다.
+    Does this gh call publish nothing? Without the raw text a GET with fields is not trusted."""
     group = words[0] if words else ""
     if group == "api":
+        if _is_explicit_get(words, rest):
+            return True
         words = [f"-{cluster.group('flag')}" if (cluster := _API_WRITE_CLUSTER.fullmatch(word)) else word
                  for word in words]
         for i, word in enumerate(words):
@@ -1398,6 +1455,93 @@ def _expands_into_arguments(rest: str, words: list[str]) -> bool:
             if flag in ("-F", "--field") and value and _EXPANSION_HEAD.search(value):
                 return True
     return False
+
+
+# 항목이 숫자나 숫자 두 개의 seq 뿐인 반복문 머리(명령 자리). 이름은 소문자로 시작한다 — `$_` · `$PWD` 는 셸이 바꾼다
+# A loop head whose items are only numbers; the name starts in lower case, as the shell itself sets `$_` and `$PWD`.
+_NUMERIC_LOOP = re.compile(
+    r"(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t\n]))[ \t\n]*for[ \t]+(?P<name>[a-z]\w*)[ \t]+in"
+    r"(?P<items>(?:[ \t]+(?:[0-9]+|\$\(seq [0-9]+ [0-9]+\)))+)[ \t]*[;\n]")
+_SEQ = re.compile(r"\$\(seq ([0-9]+) ([0-9]+)\)")
+# 이름을 적지 않고도 변수를 다시 묶을 수 있는 명령 / commands that may rebind a variable without naming it visibly
+_MAY_REBIND = re.compile(r"(?<![\w.-])(?:eval|source|read|readarray|mapfile|getopts|wait|trap)(?![\w.-])|(?<![\w.-])printf[ \t]+-"
+                         r"|(?<![\w.-])(?:export|declare|typeset|local|readonly|let)[ \t](?:[^;&|\n]*[ \t])?[^\s=;&|]*[\"'$`\\]"
+                         r"|(?<![^\s;&|({])\.[ \t]")
+
+
+_LOOP_WORD = re.compile(r"(?:^|(?<=[;\n]))[ \t\n]*(?P<do>do)(?!\w)|(?<![\w.-])done(?![\w.-])")
+
+
+def _loop_body(masked: str, head_end: int) -> tuple[int, int]:
+    """반복문 머리 뒤의 몸 — 짝이 되는 `done` 까지다. `do` 가 바로 오지 않으면 빈 구간(반복문이 아니다).
+    The loop body after its head, up to the matching `done`; empty when `do` does not follow at once."""
+    depth = 0
+    for word in _LOOP_WORD.finditer(masked, head_end - 1):  # 머리 끝의 구분자부터 본다 / from the head's separator
+        if depth == 0 and (word.group("do") is None or masked[head_end:word.start("do")].strip()):
+            break
+        depth += 1 if word.group("do") else -1
+        if depth == 0:
+            return head_end, word.start()
+    return head_end, head_end
+
+
+def _numeric_names(stripped: str) -> dict[str, list[tuple[int, int]]]:
+    """값이 늘 숫자인 반복 변수 → 그 값이 묶여 있는 자리(반복문 몸)들. 몸 밖은 세지 않는다 — 서브셸 · 파이프에서 돈 반복문의
+    변수는 밖에 남지 않는다. 그 이름이 숫자 반복문의 머리와 `$이름` · `${이름}` 밖에 한 번이라도 나오거나, 이름 없이 다시 묶을 수
+    있는 명령이나 따옴표 밖 주석이 있으면 뺀다 — 글자로만 보니 드문 정직한 꼴은 계속 막힌다.
+    Loop variables that are always numbers, with the loop bodies where they are bound; any other mention of the name, a
+    command that may rebind it, or a comment drops it."""
+    masked = _mask_quoted(stripped)
+    if _MAY_REBIND.search(stripped) or _COMMENT.search(masked):
+        return {}
+    heads: dict[str, list[re.Match[str]]] = {}
+    for head in _NUMERIC_LOOP.finditer(masked):
+        if all(int(low) <= int(high) for low, high in _SEQ.findall(head.group("items"))):
+            heads.setdefault(head.group("name"), []).append(head)
+    names = {}
+    for name, found in heads.items():
+        bound = {head.start("name") for head in found}
+        uses = re.finditer(rf"(?<![\w\\-]){name}(?!\w)", stripped)
+        if all(use.start() in bound or stripped[use.start() - 1:use.start()] == "$"
+               or stripped[max(use.start() - 2, 0):use.end() + 1] == f"${{{name}}}" for use in uses):
+            names[name] = [_loop_body(masked, head.end()) for head in found]
+    return names
+
+
+def _without_output_files(rest: str) -> str:
+    """출력 재지정과 그 대상을 뺀 인자 글자 — 대상은 gh 의 인자가 되지 않는다(값이 여러 낱말이면 bash 가 오류로 멈춘다). 치환이
+    든 대상은 한 낱말로 읽지 못하니 남긴다.
+    The argument text without output redirections; a target never becomes an argument."""
+    masked = _mask_quoted(rest)
+    kept, at = [], 0
+    for op in _OUTPUT_REDIRECT_TARGET.finditer(masked):
+        target = op.start("target")
+        word = _word_at(rest, target)
+        # 낱말에 붙은 숫자는 fd 가 아니다(`$n2>f` 의 2 는 변수 이름) / digits glued to a word are not a descriptor
+        glued = masked[op.start()].isdigit() and not masked[max(op.start() - 1, 0):op.start()].isspace()
+        if op.start() >= at and not glued and word is not None and "$(" not in word and "`" not in word:
+            kept.append(rest[at:op.start()])
+            at = target + len(word)
+    return "".join(kept) + rest[at:]
+
+
+def _api_call_takes_expansions(rest: str, start: int, numbers: dict[str, list[tuple[int, int]]]) -> bool:
+    """`gh api` 호출에서 펼친 값이 인자가 될 수 있는가 — 출력 파일 이름은 빼고, 숫자뿐인 반복 변수는 읽기 호출에서만 뺀다
+    (반복해서 지우고 고치는 호출은 전처럼 막는다).
+    May an expansion become an argument of this `gh api` call? Output files never do; numeric loop variables are let
+    through only for a read."""
+    rest = _without_output_files(rest)
+    fixed = rest
+    for name, bodies in numbers.items():
+        if _in_spans(start, bodies):
+            fixed = re.sub(rf"\$(?:{name}(?!\w)|\{{{name}\}})", "0", fixed)
+    words = _split(fixed)
+    if words is not None and _is_read_only_gh(words, fixed):
+        rest = fixed
+    words = _split(rest)
+    return words is None or _expands_into_arguments(rest, words)
+
+
 # 남의 명령을 실행하는 내장 하위 명령 — 확장 실행 · codespace 에서 원격 명령(그 안의 gh 는 바깥 호출의 인자로 읽혀 재지 못한다)
 # 무리 → 그 하위 명령. 하위 명령 앞에 선택자 플래그가 와도 gh 는 받으므로(`gh cs -c N ssh` 실측 · Cursor #1959) 호출 안
 # 어디에 있든 본다. / Group → subcommand; looked up anywhere in the call, since a selector flag may come first.
@@ -1700,8 +1844,9 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     if any(not _inside_a_call(flag.start(), segments) and not _in_spans(flag.start(), text_spans)
            for flag in _BODY_FILE_FLAG.finditer(stripped)):
         unread.append("(알아보지 못한 자리의 본문 파일 플래그 — 그 파일이 게시될 수 있다 · gh 를 바로 부른다)")
-    if any(words and words[0] == "api" and _expands_into_arguments(rest, words)
-           for _start, _end, rest, words in segments):
+    numbers = _numeric_names(stripped)
+    if any(words and words[0] == "api" and _api_call_takes_expansions(rest, start, numbers)
+           for start, _end, rest, words in segments):
         # 보이는 인자로는 읽기여도 펼친 값이 `-X POST -F body=@파일` 이 될 수 있다 — 읽기 지름길보다 먼저(Cursor #1962)
         # a read-looking api call whose expansion may turn it into a publishing one
         unread.append(_API_EXPANSION)
@@ -1730,7 +1875,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
-    elif (segments and all(words is not None and _is_read_only_gh(words) for _start, _end, _rest, words in segments)
+    elif (segments and all(words is not None and _is_read_only_gh(words, rest) for _start, _end, rest, words in segments)
           and _every_gh_word_is_a_call(stripped, segments) and not any(script for *_rest, script in heredocs)):
         # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh · 셸이 실행하는 gh 가 없다 — 게시가 아니다(P2-12)
         # Only read-only gh calls, no gh word outside them and no executed script: nothing is published.
