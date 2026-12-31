@@ -292,6 +292,58 @@ def test_text_that_really_runs_railway_is_denied(command):
     assert _shell_verdict(command), f"실제로 도는 운영 접근이 통과했다: {command!r}"
 
 
+# 본문이 어디서 끝나는지 셸처럼 읽는다 — 확실하지 않으면 그 뒤를 모두 명령으로 본다
+# The body ends where the shell ends it; when that is unsure, everything after counts as commands
+_RUNS_AFTER_A_BODY = [
+    "cat > g.md <<'EOF'\n  EOF\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat > g.md <<'EOF'\n\tEOF\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat > g.md <<'EOF'\nEOF\r\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat > g.md <<'EO'F\nx\nEOF\nrailway up",
+    "cat <<'A' <<'B'\nA\ncat <<'X'\nB\nrailway up\nX",
+    "echo ${x:-<<'A'}\nrailway up",
+    "echo ${x:-<<'A' }\nrailway up",
+    "x=$(cat <<'E'\nt\nE\n$(railway up)\n)",
+    "cat <<E\n\tE\ncat <<'X'\n$(railway up)",
+    "cat <<'E' \\\n`railway up`\nE",
+    "bash <<'E'\n)\"\nE\necho \"hi\ncat <<'E' | cat\nhi\"\n`railway up`\nE",
+    "cat <<'E'\r\nE\r\r\nrailway up\r\nE\r\n",
+    "echo \"hi\n(cat <<'E'\n)\nE\"\nrailway up",
+    "cat > g.md <<'EOF'\nx\nEOF\nrailway up",
+    "cat <<E\\X\nx\nEX\nrailway up",
+    "echo \"don't\" <<'A' <<'B'\nA\nit's\nB\nrailway up",
+    "cat > g.md <<-'EOF'\n\tx\n\tEOF\nrailway up",
+]
+
+
+# 붙여 쓴 `E)` 는 명령 자리 순회만, 본문의 짝 없는 따옴표 뒤 백틱은 main 순회만 본다 / only one walk sees each of these
+_RUNS_SEEN_BY_ONE_WALK = [
+    "x=$(cat <<'E'\nE\ncat <<-'E'\nE)\nrailway up",
+    "cat <<'E' | bash\ndon't\nE\n`railway up`",
+]
+
+
+@pytest.mark.parametrize("command", _RUNS_AFTER_A_BODY + _RUNS_SEEN_BY_ONE_WALK)
+def test_commands_after_a_heredoc_body_are_judged(command):
+    assert _shell_verdict(command), f"본문 뒤의 운영 접근이 통과했다: {command!r}"
+
+
+@pytest.mark.parametrize("command", _RUNS_AFTER_A_BODY)
+def test_each_walk_judges_commands_after_a_body(command):
+    """두 순회 중 하나만 맞아도 위 시험은 통과한다 — 하나씩 따로 본다 / one walk could hide the other's miss."""
+    _MOD._CONTEXT["shell"] = "bash"
+    assert (_MOD._prod_decide_text(command, 0) is not None, _MOD._command_walk(command, 0, []) is not None) == (True, True)
+
+
+@pytest.mark.parametrize("command", [
+    "cat > g.md <<'EOF'\n  EOF 는 끝이 아니다\n`railway up`\nEOF\necho ok",
+    "cat > g.md <<'EOF'\r\nrailway up\r\nEOF\r\necho ok",
+    "D_x=docs; cat > \"${D_x}/g.md\" <<'EOF'\nrailway up\nEOF\necho ok",
+    "cat > a.md <<'A'\nrailway up\nA\ncat > b.md <<'B'; echo \"${x}\"\nrailway up\nB",
+])
+def test_a_body_that_mentions_railway_is_still_text(command):
+    assert _shell_verdict(command) is None, f"본문의 글자가 막혔다: {command!r}"
+
+
 _ALLOWED_LOOPS = [
     'echo "railway status" | bash',
     "echo railway status | bash",

@@ -2560,7 +2560,7 @@ def _without_text_heredocs(command):
             return command
         kept.append(line + closing)
     text = "\n".join(kept)
-    return text if _heredoc_rest_is_inert(text) else command
+    return text if _heredoc_rest_is_inert(text) and not _evaluates_text(text) else command
 
 
 # ── heredoc 으로 넘긴 Python 코드는 셸 명령이 아니다 (원장 #2053 P1-1 · 사용자 결정 2) ──────────────────────────────
@@ -2653,7 +2653,7 @@ _CODE_PATH = r"""(?:"[^"'`\\]*\.(?:py|[cm]?js|jsx|tsx?)"|[\w./:$-]+\.(?:py|[cm]?
 _TEST_WORD = r"""(?:"[^"`]*"|(?!-)[\w./:$?{}-]+)"""
 # 펼치면서 값을 다시 식 · 명령으로 읽을 수 있는 펼침 — 이름 · 기본값 · 앞뒤 자르기 · 숫자 자리만 받는다
 # Expansions that may re-read a value as code: only names, defaults, trims and numeric offsets are accepted.
-_PLAIN_BRACES = re.compile(r"\$\{\w+(?:(?::?[-+=?]|##?|%%?)[^{}$`]*|:\d+(?::\d+)?)?\}")
+_PLAIN_BRACES = re.compile(r"\$\{#?\w+(?:(?::?[-+=?]|##?|%%?)[^{}$`]*|:\d+(?::\d+)?)?\}")
 # 코드 파일로 보내는 출력 — 그 파일도 셸은 돌리지 못한다 / output into a code file, which no accepted stage runs as shell
 _INTO_CODE = re.compile(rf"(?<![\d&<>])>>?\s*{_CODE_PATH}(?=\s|$)")
 # 쓴 글을 돌리지 못하는 단계 — `_heredoc_inert_stage` 의 목록에 더하는 것들이다. sed 는 줄을 찍는 꼴, cp 는 코드 파일 사이, tar 는 받은
@@ -2741,6 +2741,26 @@ def _heredoc_end(lines, start, opener, match, delimiter):
     if exact:
         return exact[0] if exact[0] == same[0] else None
     return (same or found or [None])[0]
+
+
+def _heredoc_span(lines, start, opener, match, before, glued=False):
+    """운영 순회 둘이 쓰는 본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 닫는 줄이 없어 끝까지 본문이다.
+    before 는 여는 줄 앞의 줄(본문 말고)이고, glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 확실하지
+    않은 것은 연산자가 둘 이상 · 닫히지 않은 `${` 안 · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 앞줄에서 열린
+    따옴표 · 공백이나 줄 끝만 다른 닫는 줄이다. 부르는 쪽은 그때 아무것도 걷지 않는다.
+    Where the body ends for the two production walks, and whether that is certain; when it is not, callers drop nothing."""
+    delimiter = match.group(2).lstrip("\\")
+    after = opener[match.end():match.end() + 1]
+    outside = re.sub(r"\$\{[^{}'\"\\`$]*\}", "", opener[:match.start()])
+    end = next((j for j in range(start, len(lines)) if lines[j].strip() == delimiter), None)
+    ends = end is None or (lines[end].lstrip("\t" if match.group(0).startswith("<<-") else "")
+                           == delimiter + "\r" * opener.endswith("\r"))
+    if glued and any(line.lstrip("\t").startswith(delimiter + ")") for line in lines[start:end]):
+        ends = False
+    return end, bool(
+        ends and len(_AUDIT_HEREDOC.findall(opener)) == 1 and "${" not in outside and re.fullmatch(r"[\w.-]+", delimiter)
+        and (not after or after.isspace() or after in ";&|<>()")
+        and all(_audit_mask(text + "\n")[-1] == "c" for text in (opener.removesuffix("\r"), "\n".join(before))))
 
 
 def _without_python_heredocs(command):
@@ -4215,7 +4235,7 @@ def _prod_without_heredoc_data(text):
     (only those stay). A heredoc fed to a shell, PowerShell, cmd or railway runs, so it stays whole."""
     powershell = _CONTEXT["shell"] == "powershell"
     lines = text.split("\n")
-    kept, i = [], 0
+    kept, ran, i = [], [], 0  # ran = 도는 본문 / bodies that run
     while i < len(lines):
         line = lines[i]
         kept.append(line)
@@ -4226,24 +4246,32 @@ def _prod_without_heredoc_data(text):
         match = None if here else _prod_find_heredoc(line)
         if not here and not match:
             continue
+        end = None
+        if match:
+            match = _AUDIT_HEREDOC.match(line, match.start())  # 구분자 낱말 전체(`END-NOTES`) / the whole delimiter word
+            end, sure = _heredoc_span(lines, i, line, match, kept[:-1])
+            if not sure:
+                kept.extend(lines[i:])  # 데이터로 걷지 않고 남은 줄을 모두 명령으로 본다 / every remaining line is judged
+                break
         runs = (_prod_runs_text(_prod_receiver(line[:(here or match).start()]))
                 or (match is not None and _prod_pipes_into_runner(line[match.end():])))
         body = []
-        while i < len(lines) and not (lines[i].startswith(here.group(1) + "@") if here
-                                      else lines[i].strip() == match.group(2)):
+        while i < len(lines) and not (lines[i].startswith(here.group(1) + "@") if here else i == end):
             body.append(lines[i])
             i += 1
         if here and i < len(lines):
             closing_rest = lines[i][2:]
             kept.append(closing_rest)  # 닫는 `'@` 뒤(파이프 등)는 명령이다 / what follows the closing '@ is a command
             runs = runs or _prod_pipes_into_runner(closing_rest)
+        if match and i < len(lines):
+            kept.append(lines[i])  # 치환 안을 다시 읽을 때 닫는 줄이 있어야 뒤가 본문이 되지 않는다 / re-reading needs it
         i += 1  # 구분자 줄 / the delimiter line
         literal = here.group(1) == "'" if here else bool(match.group(1))
         if runs:
-            kept.extend(body)
+            ran.extend(body)  # 뒤에 둔다 — 본문의 따옴표가 뒤 줄을 가리지 않게 / last, so its quotes hide nothing
         elif not literal:
             kept.extend(_prod_substitutions("\n".join(body)))
-    return "\n".join(kept)
+    return "\n".join(kept + ran)
 
 
 def _prod_decide_text(text, depth):
@@ -6030,7 +6058,7 @@ def _audit_without_heredoc_data(text, foreign=None):
     Drop heredoc and here-string data for the audit, more precisely than the verdict side."""
     powershell = _CONTEXT["shell"] == "powershell"
     lines = text.split("\n")
-    kept, i, case_depth = [], 0, 0
+    kept, code, i, case_depth = [], [], 0, 0  # code = 본문 말고 남긴 줄 / kept lines that are not bodies
     while i < len(lines):
         line = lines[i]
         i += 1
@@ -6041,6 +6069,7 @@ def _audit_without_heredoc_data(text, foreign=None):
         match, inner = found if found else (None, None)
         if not here and not match:
             kept.append(line)
+            code.append(line)
             case_depth = _case_depth(line, case_depth)
             continue
         start = (here or match).start()
@@ -6058,14 +6087,25 @@ def _audit_without_heredoc_data(text, foreign=None):
         if runner is None and match is not None:
             runner = _audit_pipes_into_runner(line[match.end():])
         case_depth = _case_depth(line[:start], case_depth)  # heredoc 줄의 case 머리도 센다(다섯째 워크플로 패스)
-        body, closing = [], None
+        body, closing, end = [], None, None
         delimiter = match.group(2).lstrip("\\") if match else None
+        if match:
+            end, sure = _heredoc_span(lines, i, line, match, code, inner is None)
+            if not sure:
+                # 남은 줄을 모두 명령으로 본다 — 본문의 따옴표가 뒤 줄을 가리지 않게 한 줄씩도 본다
+                # every remaining line is judged, also one by one so a quote in the body cannot hide a later line
+                kept.extend(lines[i:])
+                if foreign is not None:
+                    foreign.extend((_CONTEXT["shell"], rest) for rest in lines[i:])
+                break
+            code.append(line)
         while i < len(lines):
             candidate = lines[i]
             if here and candidate.startswith(here.group(1) + "@"):
                 closing = candidate[2:]
                 break
-            if match and candidate.strip() == delimiter:
+            if match and i == end:
+                kept.append(candidate)  # 치환 안을 다시 읽을 때 쓴다 / a re-read of the substitution needs it
                 closing = ""
                 break
             if match and inner is not None and candidate.lstrip("\t").startswith(delimiter + ")"):
@@ -6075,6 +6115,7 @@ def _audit_without_heredoc_data(text, foreign=None):
             i += 1
         i += 1  # 닫는 줄 / the closing line
         if closing:
+            code.append(closing)
             kept.append(closing)  # 닫는 글자 뒤(`)"` · `| iex`)는 명령이다 / what follows the closing mark is a command
             runner = runner or _audit_pipes_into_runner(closing)
         literal = here.group(1) == "'" if here else bool(match.group(1)) or match.group(2).startswith("\\")

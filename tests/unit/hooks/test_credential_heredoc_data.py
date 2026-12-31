@@ -233,3 +233,21 @@ def test_a_body_written_to_a_runnable_file_is_judged(target, repo):
     """🔴 .md · .txt 도 코드 파일도 아닌 것에 쓰는 본문은 데이터로 보지 않는다(뒤 호출이 돌릴 수 있다)."""
     assert _verdict(f"cat > {target} <<'EOF'\nprintenv\nEOF", repo) is not None, target
     assert _verdict(f"cat > {target} <<'EOF'\nhello\nEOF", repo) is None, target  # 막힘은 본문에서 / from the body
+
+
+# --- 글로 적은 것을 나중에 명령 · 식으로 읽는 꼴이 곁에 있으면 본문을 걷지 않는다 ---------------------------------
+# A literal that the rest of the command could evaluate later keeps the body in the judgement
+
+@pytest.mark.parametrize("rest", [
+    "f_x='$(sh l.md)'; echo \"${f_x@P}\"", "f_o=-v; printf $f_o 'a[$(sh l.md)]' x", "f_b='a[$(sh l.md)]'; echo \"${c[f_b]}\"",
+    "f_b='a[$(sh l.md)]'; echo $[f_b]", "f_x='`sh l.md`'; echo \"${f_x@P}\"",
+])
+def test_a_body_stays_judged_when_text_may_be_evaluated_later(rest, repo):
+    assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo), rest
+
+
+@pytest.mark.parametrize("rest", [
+    "echo \"${#x}\"", "echo \"${x:-none}\"", "git log -1 --format=%s", "f_x=e2e; ls \"$f_x\"",
+])
+def test_plain_expansions_beside_a_text_body_still_pass(rest, repo):
+    assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest
