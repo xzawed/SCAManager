@@ -171,6 +171,8 @@ _WRITTEN = {
     "two-files": _heredoc("cat > a.py @@", _CODE) + "\n" + _heredoc("cat > b.js @@", _CODE) + "\npython a.py && node b.js",
     "harmless-substitutions": 'S_x="$(pwd)"; D_x=$(date +%F)\n' + _heredoc('cat > "$S_x/a.py" @@', _CODE) + '\npython "$S_x/a.py" "$D_x"',
     "folder-in-a-variable": 'S_x=C:/s\n' + _heredoc('cat > "$S_x/a.mjs" @@', _CODE) + '\ncd "$S_x" && node "$S_x/a.mjs"; ls "$S_x"; echo "$S_x"',
+    "variable-into-variable": 'S_x=C:/s\nD_x=$S_x\n' + _heredoc('cat > "$D_x/a.py" @@', _CODE) + '\npython "$D_x/a.py"',
+    "written-then-stdin": _heredoc("cat > a.js @@", _CODE) + "\n" + _heredoc("python - @@") + "\nnode a.js",
     "in-a-loop": _heredoc("cat > a.py @@", _CODE) + '\nfor n in 1 2; do python a.py "$n"; done',
     "git-around": _heredoc("cat > a.py @@", _CODE) + "\ngit status --short",
 }
@@ -202,6 +204,7 @@ _USED_OTHERWISE = [
     "F=l; G=.py; ./$F$G", "F=l.p; F+=y; ./$F", "cp l\\.py m; ./m", "cp {l,m}.py d; ./d/m", "F=l.p; mv ${F}y m; ./m", "mv l''.py m; ./m",
     "ln -s l\\.py m; ./m", "tar cf - -T l\\.py", "git grep -h -f l\\.py", "export PATH=.:$PATH; l\\.py", "printf -v F l.p; ./${F}y",
     "F=l.p; F+=y; cp $F m; ./m", "cp $'l\\x2epy' m; ./m", "find . -name 'l*' -exec {} \\;", "shopt -s extglob\ncp @(l).py m; ./m",
+    "alias python=ruby\npython l.py", "make -fl.py",
     "for n in 1; do ./l.py; done", "for n in l; do ./$n.py; done", "for n in 1; do cp l.py m; done; ./m", "if true; then ./l.py; fi",
     "cat $(python l.py)", "F=$(cat l'.'py); cat $F", "read f < l'.'py; cat $f", "mapfile -t a < {l,}.py; cat $a",
 ]
