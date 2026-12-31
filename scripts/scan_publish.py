@@ -301,6 +301,17 @@ _NAME = re.compile(r"[A-Za-z_]\w*")
 # Body-file flags (outside api), published-text flags, api field flags, gist text flags, gist flags whose value is not a file.
 _BODY_FILE_FLAGS = ("--body-file", "-F", "--notes-file")
 _TEXT_FLAGS = ("--body", "-b", "--title", "-t", "--notes", "-n", "--subject")
+# 하위 명령마다 게시될 글을 받는 그 밖의 플래그 — 닫는 댓글 · 설명 · 이름(gh 도움말). `pr review --comment` · `pr create -d` 는
+# 값이 없는 플래그라 하위 명령까지 맞춘다(P2-109). / Other published-text flags, keyed by the whole subcommand.
+_SIDE_TEXT_FLAGS = {
+    **dict.fromkeys([("issue", "close"), ("issue", "reopen"), ("pr", "close"), ("pr", "reopen")], ("-c", "--comment")),
+    **dict.fromkeys([("repo", "create"), ("repo", "new"), ("repo", "edit")], ("-d", "--description", "-h", "--homepage")),
+    ("label", "create"): ("-d", "--description"),
+    ("label", "edit"): ("-d", "--description", "--name"),
+    ("project", "edit"): ("-d", "--description", "--readme"),
+    ("project", "item-edit"): ("--text",),
+    ("project", "field-create"): ("--name",),
+}
 _API_FIELD_FLAGS = ("-F", "--field", "-f", "--raw-field")
 _GIST_TEXT_FLAGS = ("-d", "--desc")
 _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
@@ -436,6 +447,9 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
     (body paths, '-' = stdin; inline texts); None marks a flag whose value is missing."""
     group, action = (words + ["", ""])[:2]
     words = _unclustered(words)
+    side_texts = _SIDE_TEXT_FLAGS.get((group, action), ())
+    if group == "pr":  # `pr close -dc 글` = `-d -c 글` — `-d` 는 값이 없다 / `-d` takes no value here
+        words = [f"-{word[2:]}" if word.startswith("-dc") else word for word in words]
     paths: list[str | None] = []
     texts: list[str | None] = []
     skip_next = False
@@ -493,7 +507,7 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
             skip_next = _takes_separate_value(word, flag, _GIST_EDIT_VALUE_FLAGS)
         elif flag in _BODY_FILE_FLAGS or (group in ("pr", "issue") and action == "create" and flag in _CREATE_FILE_FLAGS):
             paths.append(value)
-        elif flag in _TEXT_FLAGS:
+        elif flag in _TEXT_FLAGS or flag in side_texts:
             texts.append(value)
     if group == "gist" and action == "create" and not paths:
         paths.append("-")  # 파일 인자 없는 gist 는 stdin 을 게시한다 / a file-less gist publishes stdin
