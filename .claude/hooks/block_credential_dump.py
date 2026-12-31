@@ -2744,23 +2744,34 @@ def _heredoc_end(lines, start, opener, match, delimiter):
 
 
 def _heredoc_span(lines, start, opener, match, before, glued=False):
-    """운영 순회 둘이 쓰는 본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 닫는 줄이 없어 끝까지 본문이다.
-    before 는 여는 줄 앞의 줄(본문 말고)이고, glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 확실하지
-    않은 것은 연산자가 둘 이상 · 닫히지 않은 `${` 안 · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 앞줄에서 열린
-    따옴표 · 공백이나 줄 끝만 다른 닫는 줄이다. 부르는 쪽은 그때 아무것도 걷지 않는다.
+    """운영 순회 둘이 쓰는 본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 `EOF)` 로 닫힌 것이다. before 는 여는
+    줄 앞의 줄(본문 말고)이고, glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 확실하지 않은 것은 연산자가
+    둘 이상 · 닫히지 않은 `${` 안 · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 앞줄에서 열린 따옴표 안 · 공백이나 줄
+    끝만 다른 닫는 줄 · 줄 잇기로 달라지는 닫는 줄 · 백틱이 붙은 닫는 줄 · 산술 안의 `<<` · 닫는 줄이 없음(heredoc 이 아닐 수
+    있다)이다. 부르는 쪽은 그때 아무것도 걷지 않는다.
     Where the body ends for the two production walks, and whether that is certain; when it is not, callers drop nothing."""
     delimiter = match.group(2).lstrip("\\")
     after = opener[match.end():match.end() + 1]
-    outside = re.sub(r"\$\{[^{}'\"\\`$]*\}", "", opener[:match.start()])
+    outside, inner = opener[:match.start()], None
+    while outside != inner:
+        outside, inner = re.sub(r"\$\{[^{}'\"\\`]*\}", "", outside), outside
     end = next((j for j in range(start, len(lines)) if lines[j].strip() == delimiter), None)
-    ends = end is None or (lines[end].lstrip("\t" if match.group(0).startswith("<<-") else "")
-                           == delimiter + "\r" * opener.endswith("\r"))
-    if glued and any(line.lstrip("\t").startswith(delimiter + ")") for line in lines[start:end]):
-        ends = False
+    joins, tick = (any(line.lstrip("\t").startswith(delimiter + mark) for line in lines[start:end]) for mark in ")`")
+    if end is None:
+        ends = joins
+    else:
+        ends = lines[end].lstrip("\t" if match.group(0).startswith("<<-") else "") == delimiter + "\r" * opener.endswith("\r")
+        if not match.group(1) and not match.group(2).startswith("\\"):  # 펼치는 본문은 줄 잇기를 먼저 푼다 / joined first
+            joined = [line.strip() for line in "\n".join(lines[start:end + 1]).replace("\\\n", "").split("\n")]
+            ends = ends and joined.index(delimiter) == len(joined) - 1 if delimiter in joined else False
+    whole = "\n".join([*before, opener.removesuffix("\r")])
+    at = len(whole) - len(opener.removesuffix("\r")) + match.start()
+    mask = _audit_mask(whole + "\n")
+    shifts = whole.count("((", 0, at) > whole.count("))", 0, at) or whole.count("$[", 0, at) > whole.count("]", 0, at)
     return end, bool(
-        ends and len(_AUDIT_HEREDOC.findall(opener)) == 1 and "${" not in outside and re.fullmatch(r"[\w.-]+", delimiter)
-        and (not after or after.isspace() or after in ";&|<>()")
-        and all(_audit_mask(text + "\n")[-1] == "c" for text in (opener.removesuffix("\r"), "\n".join(before))))
+        ends and not (glued and joins) and not tick and not shifts and len(_AUDIT_HEREDOC.findall(opener)) == 1 and "${" not in outside
+        and re.fullmatch(r"[\w.-]+", delimiter) and (not after or after.isspace() or after in ";&|<>()")
+        and mask[-1] == "c" and mask[at] == "c")
 
 
 def _without_python_heredocs(command):
@@ -4117,7 +4128,6 @@ def _prod_unwrap(head, rest):
 
 # heredoc 연산자 — 구분자가 따옴표로 싸였는지(본문이 글자인지)를 1번 묶음이 담는다
 # A heredoc operator; group 1 holds the quote that makes the body literal.
-_PROD_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _PROD_PS_HERESTRING = re.compile(r"@(['\"])[ \t]*$")
 
 
@@ -4183,7 +4193,7 @@ def _prod_find_heredoc(line):
             i += 3
             continue
         elif line.startswith("<<", i):
-            match = _PROD_HEREDOC.match(line, i)
+            match = _AUDIT_HEREDOC.match(line, i)  # 두 순회가 같은 구분자를 알아본다 / both walks read the same words
             if match:
                 return match
         i += 1
@@ -4228,14 +4238,15 @@ def _prod_substitutions(text):
     return bodies
 
 
-def _prod_without_heredoc_data(text):
+def _prod_without_heredoc_data(text, running=True):
     """heredoc 본문 중 «데이터» 를 뺀다 — 따옴표 구분자(`<<'EOF'`)면 본문 전체가 글자, 따옴표 없는 구분자면 치환만
     돈다(그 몸만 남긴다). 셸 · PowerShell · cmd · railway 에 먹이는 heredoc 은 본문이 실행되므로 그대로 둔다.
     Drop heredoc data: a quoted delimiter makes the body literal; an unquoted one still runs substitutions
-    (only those stay). A heredoc fed to a shell, PowerShell, cmd or railway runs, so it stays whole."""
+    (only those stay). A heredoc fed to a shell, PowerShell, cmd or railway runs, so it stays whole.
+    running 이 거짓이면 도는 본문도 뺀다 / with running false, bodies that run are left out too."""
     powershell = _CONTEXT["shell"] == "powershell"
     lines = text.split("\n")
-    kept, ran, i = [], [], 0  # ran = 도는 본문 / bodies that run
+    kept, i = [], 0
     while i < len(lines):
         line = lines[i]
         kept.append(line)
@@ -4248,7 +4259,6 @@ def _prod_without_heredoc_data(text):
             continue
         end = None
         if match:
-            match = _AUDIT_HEREDOC.match(line, match.start())  # 구분자 낱말 전체(`END-NOTES`) / the whole delimiter word
             end, sure = _heredoc_span(lines, i, line, match, kept[:-1])
             if not sure:
                 kept.extend(lines[i:])  # 데이터로 걷지 않고 남은 줄을 모두 명령으로 본다 / every remaining line is judged
@@ -4263,15 +4273,13 @@ def _prod_without_heredoc_data(text):
             closing_rest = lines[i][2:]
             kept.append(closing_rest)  # 닫는 `'@` 뒤(파이프 등)는 명령이다 / what follows the closing '@ is a command
             runs = runs or _prod_pipes_into_runner(closing_rest)
-        if match and i < len(lines):
-            kept.append(lines[i])  # 치환 안을 다시 읽을 때 닫는 줄이 있어야 뒤가 본문이 되지 않는다 / re-reading needs it
         i += 1  # 구분자 줄 / the delimiter line
-        literal = here.group(1) == "'" if here else bool(match.group(1))
+        literal = here.group(1) == "'" if here else bool(match.group(1)) or match.group(2).startswith("\\")
         if runs:
-            ran.extend(body)  # 뒤에 둔다 — 본문의 따옴표가 뒤 줄을 가리지 않게 / last, so its quotes hide nothing
+            kept.extend(body if running else [])
         elif not literal:
             kept.extend(_prod_substitutions("\n".join(body)))
-    return "\n".join(kept + ran)
+    return "\n".join(kept)
 
 
 def _prod_decide_text(text, depth):
@@ -4281,7 +4289,13 @@ def _prod_decide_text(text, depth):
     single-quoted text are not invocations (the first version blocked a PR-body heredoc)."""
     if depth > _PROD_MAX_DEPTH or not text.strip():
         return None
+    rest = _prod_without_heredoc_data(text, running=False)
     text = _prod_without_heredoc_data(text)
+    if rest != text:
+        # 도는 본문의 짝 없는 따옴표가 뒤의 명령을 가린다 — 본문을 뺀 글도 본다 / its odd quote may hide what follows
+        reason = _prod_decide_text(rest, depth + 1)
+        if reason:
+            return reason
     for body in _prod_substitutions(text):
         reason = _prod_decide_text(body, depth + 1)
         if reason:
@@ -6105,7 +6119,6 @@ def _audit_without_heredoc_data(text, foreign=None):
                 closing = candidate[2:]
                 break
             if match and i == end:
-                kept.append(candidate)  # 치환 안을 다시 읽을 때 쓴다 / a re-read of the substitution needs it
                 closing = ""
                 break
             if match and inner is not None and candidate.lstrip("\t").startswith(delimiter + ")"):

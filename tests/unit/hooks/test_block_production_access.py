@@ -303,6 +303,20 @@ _RUNS_AFTER_A_BODY = [
     "echo ${x:-<<'A'}\nrailway up",
     "echo ${x:-<<'A' }\nrailway up",
     "x=$(cat <<'E'\nt\nE\n$(railway up)\n)",
+    "n_x=$((\n  5 << SHIFT\n))\nrailway up",
+    "msg=`cat <<'EOF'\nhello\nEOF`\necho \"$msg\"\nrailway up",
+    "(cd . && echo a # <<EOF style\n)\nrailway up",
+    "echo $[ 1 << N ]\nrailway up",
+    "echo $[ 1 << N ]\nrailway up\nN",
+    "cat <<E\nE\\\n\nrailway up",
+    "echo ${x:-<<'A' }\nrailway up\nA",
+    "cat <<E\\X\nEX\nrailway up\nE\\X",
+    "cat <<'EO'F\nx\nEOF\nrailway up\nEO",
+    "echo \"hi\ncat <<'E' \"\nrailway up\nE",
+    "n_x=$((\n  5 << N\n))\nrailway up\nN",
+    "x=`cat <<'E'\nE`\nrailway up\nE",
+    "cat <<E\nx \\\nE\ncat <<'X'\nE\nrailway up\nX",
+    "cat <<E\nE\\\n\nrailway up\nE",
     "cat <<E\n\tE\ncat <<'X'\n$(railway up)",
     "cat <<'E' \\\n`railway up`\nE",
     "bash <<'E'\n)\"\nE\necho \"hi\ncat <<'E' | cat\nhi\"\n`railway up`\nE",
@@ -319,6 +333,7 @@ _RUNS_AFTER_A_BODY = [
 _RUNS_SEEN_BY_ONE_WALK = [
     "x=$(cat <<'E'\nE\ncat <<-'E'\nE)\nrailway up",
     "cat <<'E' | bash\ndon't\nE\n`railway up`",
+    "sh -s <<'E' # it's\ndon't\nE\n`railway up`",
 ]
 
 
@@ -338,6 +353,16 @@ def test_each_walk_judges_commands_after_a_body(command):
     "cat > g.md <<'EOF'\n  EOF 는 끝이 아니다\n`railway up`\nEOF\necho ok",
     "cat > g.md <<'EOF'\r\nrailway up\r\nEOF\r\necho ok",
     "D_x=docs; cat > \"${D_x}/g.md\" <<'EOF'\nrailway up\nEOF\necho ok",
+    "cat > \"${OUT:-$HOME}/g.md\" <<'EOF'\n`railway up`\nEOF",
+    "cat > \"${OUT:-${TMP}}/g.md\" <<'EOF'\n`railway up`\nEOF",
+    "gh pr create --title \"fix: x\" \\\n  --body-file - <<'EOF'\n`railway up`\n\n```bash\nrailway up\n```\nEOF",
+    "cat > g.md <<\\EOF\ncat <<'X'\nrailway up\nEOF",
+    "cat > g.md <<\\EOF\n$(railway up)\nEOF",
+    "cat > g.md <<'EOF'\n`railway up` \\\nEOF",
+    "cat > g.md <<'END-NOTES'\ncat <<'X'\nrailway up\nEND-NOTES",
+    "mkdir -p docs && \\\ncat > docs/g.md <<'EOF'\n`railway up`\nEOF",
+    "gh pr create --title x \\\n  --body \"$(cat <<'EOF'\n`railway up`\nEOF\n)\"",
+    "cat > g.md <<EOF\nrun \\\n  railway up\nEOF",
     "cat > a.md <<'A'\nrailway up\nA\ncat > b.md <<'B'; echo \"${x}\"\nrailway up\nB",
 ])
 def test_a_body_that_mentions_railway_is_still_text(command):
