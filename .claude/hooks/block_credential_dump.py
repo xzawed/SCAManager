@@ -4335,16 +4335,14 @@ def decide_production_access(command, shell=None, channels=None):
 
 def _bash_reading_verdict(command):
     """위의 두 순회가 통과시킨 명령을 heredoc 을 Bash 문법대로 읽어 다시 쓴 글로 한 번 더 본다(원장 #2119 P2-107). 더하기만 하므로
-    막던 것은 그대로 막는다. 줄 끝이 CRLF 면 CR 을 버리고 읽는다 — Git Bash 가 그렇게 읽는다. LF 와 섞였으면 둘 다 본다.
+    막던 것은 그대로 막는다. CR 은 어디 있든 버리고 읽는다 — Git Bash 가 그렇게 읽는다(5.2 실측).
     Judge the command once more with its heredocs read as Bash reads them; this can only add a block."""
-    plain = command.replace("\r\n", "\n")
-    mixed = plain != command and command.count("\n") > command.count("\r\n")
-    reason = None
-    for reading in (plain, command) if mixed else (plain,) if "<<" in command or plain != command else ():
-        whole, rest, loose = _heredocs_as_bash_reads(reading)
-        reason = reason or _command_walk(whole, 0, [])
-        for text in () if reason else (rest, *loose):
-            reason = reason or _prod_decide_text(text, 0) or _command_walk(text, 0, [])
+    if "<<" not in command and "\r" not in command:
+        return None
+    whole, rest, loose = _heredocs_as_bash_reads(command.replace("\r", ""))
+    reason = _command_walk(whole, 0, [])
+    for text in () if reason else (rest, *loose):
+        reason = reason or _prod_decide_text(text, 0) or _command_walk(text, 0, [])
     return reason
 
 
@@ -4534,35 +4532,23 @@ def _heredoc_body(text, i, delimiter, dash, quoted, inside):
     return None
 
 
-def _what_a_body_runs(body):
-    """펼치는 본문에서 실제로 도는 것(치환 · 펼침)만 큰따옴표 글 하나로 남긴 명령 — 본문에서는 따옴표도 글자라 `don't` 가 치환을 가리지
-    않는다. Only what an expanding body runs, as one quoted argument; quotes in the body itself are plain text."""
-    reader, out = _ShellReader(body, 0, ('"',)), [': "']
-    while reader.i < len(body):
-        i, literal = reader.i, len(reader.stack) == 1
-        if not literal and body.startswith("<<", i):  # 안쪽 heredoc 의 끝은 다시 쓰는 쪽이 읽는다 / left to the rewrite
-            out.append(body[i:])
-            break
-        if literal and body[i] == '"':
-            reader.i += 1
-            continue
-        size = reader.step()
-        out.append(" " if literal and len(reader.stack) == 1 else body[i:i + size])
-    return "".join(out) + '"'
+_JOINED_LINE = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # 펼치는 본문의 줄 잇기 / a line continuation in an expanding body
 
 
-def _heredocs_as_bash_reads(command, depth=0):
+def _heredocs_as_bash_reads(command, depth=0, body=False):
     """heredoc 을 Bash 문법대로 읽어, 줄 단위로 읽는 두 순회가 헷갈리지 않게 다시 쓴다 — (본문까지 둔 글, 본문을 뺀 글, 따로 볼 글들).
     heredoc 이 아닌 `<<`(따옴표 · 주석 · 산술 · `${…}` 안)는 `__` 로, 따옴표 안의 줄바꿈과 `#` 은 `; ` 와 `_` 로, 백틱은 `$( )` 로
     바꾸고, 줄 잇기는 푼다. 한 줄의 연산자가 여럿이면 하나씩 나눠 적고, 구분자는 본문에 없는 이름으로 바꾼다. 펼치는 본문의 치환은
     따로 볼 글에 넣는다. 본문의 끝을 확신할 수 없으면 그 뒤를 모두 명령으로 두고, 본문의 따옴표가 뒤 줄을 가리지 않게 줄마다 따로도 본다.
+    body 면 command 는 펼치는 본문이다 — 실제로 도는 치환만 `:` 의 인자로 남긴다(본문의 따옴표는 글자라 `don't` 가 치환을 가리지 않는다).
     Rewrite the command so the two line-based walks cannot misread its heredocs: with bodies, without them, and texts to
-    judge on their own (what an expanding body runs; every later line, once a body's end is unsure)."""
-    name = "HD"
+    judge on their own (what an expanding body runs; every later line, once a body's end is unsure).
+    With `body`, the text is an expanding heredoc body: only the substitutions it runs are kept."""
+    name = "HD" + "N" * depth
     while name in command:
         name += "X"
-    whole, rest, loose, line, pending = [], [], [], [], []
-    reader = _ShellReader(command)
+    whole, rest, loose, line, pending = [], [], [], [": "] if body else [], []
+    reader = _ShellReader(command, 0, ('"',) if body else ())
     stack = reader.stack
 
     def written(keep=None):
@@ -4576,6 +4562,9 @@ def _heredocs_as_bash_reads(command, depth=0):
 
     while reader.i < len(command):
         i, top, opened = reader.i, reader.top, list(stack)
+        if body and len(opened) == 1 and command[i] == '"':
+            reader.i += 1
+            continue
         if command.startswith("<<", i) and command[i + 2:i + 3] != "<" and top in _CODE_CONTEXTS:
             found = _heredoc_delimiter(command, i + 2)
             if not found:
@@ -4593,6 +4582,9 @@ def _heredocs_as_bash_reads(command, depth=0):
         reader.i += size
         token = command[i:i + (size or reader.step())]
         if token == "\\\n":
+            continue
+        if body and len(opened) == len(stack) == 1:
+            line.append(" ")
             continue
         if token != "\n" or top not in _CODE_CONTEXTS:
             if token == "`":
@@ -4612,13 +4604,14 @@ def _heredocs_as_bash_reads(command, depth=0):
             if not found or ("`" in stack and "`" in found[0]):
                 rest.pop()
                 return unsure(reader.i - 1)
-            body, reader.i = found
-            if depth < _PROD_MAX_DEPTH and not quoted and ("$(" in body or "`" in body):
-                text, bare, others = _heredocs_as_bash_reads(_what_a_body_runs(body), depth + 1)
+            data, reader.i = found
+            runs = data if quoted else _JOINED_LINE.sub(r"\1", data)
+            if depth < _PROD_MAX_DEPTH and not quoted and ("$(" in runs or "`" in runs):
+                text, bare, others = _heredocs_as_bash_reads(runs, depth + 1, body=True)
                 loose.extend((text, bare, *others))
-            elif depth < _PROD_MAX_DEPTH and quoted and "<<" in body:
-                body = _heredocs_as_bash_reads(body, depth + 1)[0] + "\n"
-            whole.append(f"{written(operator)}\n{body}{name}")
+            elif depth < _PROD_MAX_DEPTH and quoted and "<<" in data:
+                data = _heredocs_as_bash_reads(data, depth + 1)[0] + "\n"
+            whole.append(f"{written(operator)}\n{data}{name}")
         line, pending = [], []
     whole.append(written())
     rest.append(written())

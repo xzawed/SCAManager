@@ -297,7 +297,7 @@ def test_text_that_really_runs_railway_is_denied(command):
 _RUNS_AFTER_A_BODY = [
     "cat > g.md <<'EOF'\n  EOF\ncat <<'X'\nEOF\nrailway up\nX",
     "cat > g.md <<'EOF'\n\tEOF\ncat <<'X'\nEOF\nrailway up\nX",
-    "cat > g.md <<'EOF'\nEOF\r\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat <<EOF\n$\\\n(railway up)\nEOF", "cat <<EOF\n\\\\\n$(railway up)\nEOF", "cat <<EOF\n$(cat <<'IN'\nx\nIN\n)\n$(railway up)\nEOF", "x=1\\\r\n\ncat <<'E'\nE\r\nrailway up",
     "cat > g.md <<'EO'F\nx\nEOF\nrailway up",
     "cat <<'A' <<'B'\nA\ncat <<'X'\nB\nrailway up\nX",
     "echo ${x:-<<'A'}\nrailway up",
@@ -391,6 +391,10 @@ def test_commands_after_a_heredoc_body_are_judged(command):
     "cat > g.md <<EOF\nrun \\\n  railway up\nEOF",
     "cat > a.md <<'A'\nrailway up\nA\ncat > b.md <<'B'; echo \"${x}\"\nrailway up\nB",
     "gh pr comment 1 --body \"재현 #12:\n\ncat > g.md <<'EOF'\nrailway up\nEOF\"", "git commit -m 'fix: 훅\n\n- cat <<EOF 를 읽는다\n- 원장 #2119\nrailway up 은 사용자가 친다'",
+    # 다시 쓴 안쪽 본문의 구분자가 바깥과 겹치지 않는다 · CR 은 어디 있든 버린다 / nested delimiters stay distinct; CR is dropped
+    "cat > g.md <<'EOF'\ncat <<'EX'\nkept\nEX\nrailway up\nEOF", "cat > g.md <<'EOF'\nrailway up\nEOF\r",
+    "cat > g.md <<'EOF'\nEOF\r\ncat <<'X'\nEOF\nrailway up\nX", "cat > g.md <<EOF\n$(cat <<'IN'\nx\nIN\n)\nrailway up\nEOF", "cat > g.md <<EOF\n$(cat <<<x)\nrailway up\nEOF", "cat > g.md <<EOF\n$(echo \"a; railway up\")\nEOF",
+    "cat > g.md <<EOF\n\\\\\\$\\\n(railway up)\nEOF",
     "cat > g.md <<'EOF'\r\nrailway up\r\nEOF", "o=\"$(\ncase \"$(uname; id)\" in *) :;; esac\ncat > g.md <<'EOF'\nrailway up\nEOF\n)\"",
     "o=\"$(echo just in case x is in use)\"\ncat > g.md <<'EOF'\nrailway up\nEOF", "cat > g.md <<EOF\ndon't run \\`railway up\\` #1 \"\nrailway up $(date)\nEOF",
     "t=\"${title%%(*}\"\ncat > g.md <<'EOF'\n`railway up`\nEOF", "t=${t//(/_}; curl -g http://x/y[1\ncat > ${x%%(*}.md <<'EOF'\n`railway up`\nEOF",
@@ -672,7 +676,8 @@ def test_the_open_shell_contexts(text, expected):
     ("cat <<<a <<'E'\nb\nE", "cat <<<a <<'HD'\nb\nHD\n", "cat <<<a  \n", []),
     ("cat <<E\nb \\\nc\nd", "cat  \nb \\\nc\nd", "cat  \nb \\\nc\nd", ["", "b  c", "d"]),  # 닫는 줄이 없다 / never closed
     ("cat <<$E\nb", "cat __$E\nb", "cat __$E\nb", ["__$E", "b"]),
-    ("bash <<'E'\ncat <<'F'\nx\n F\nF\nE\nc", "bash <<'HD'\ncat <<'HD'\nx\n F\nHD\n\nHD\nc", "bash  \nc", []),
+    ("bash <<'E'\ncat <<'F'\nx\n F\nF\nE\nc", "bash <<'HD'\ncat <<'HDN'\nx\n F\nHDN\n\nHD\nc", "bash  \nc", []),
+    ("cat <<E\n\\\\\n$(b)\nE", "cat <<HD\n\\\\\n$(b)\nHD\n", "cat  \n", [":   $(b) ", ":   $(b) "]),  # 짝수 백슬래시는 줄을 잇지 않는다 / an even run does not join
 ])
 def test_heredocs_are_rewritten_as_bash_reads_them(command, whole, rest, loose):
     assert _MOD._heredocs_as_bash_reads(command) == (whole, rest, loose)
