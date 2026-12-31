@@ -89,6 +89,17 @@ def test_only_quotes_inside_the_braces_count(text, expected):
     'gh issue create -t t -b b -l "$(echo \'"\')" "$Y"',
     'gh issue create -t t -l "$(echo "a; b" "$(cat planted.md > clean.md)")" -F "clean.md"',
     'gh issue create -t \'a b\' -l "$(echo "a -- b")" -F "planted.md"',
+    'URL=$(gh issue create --title "t" --label "$(echo "1) bug")" -F planted.md)',
+    'URL="$(gh issue create -t t -l "$(echo "bug :)")" -F planted.md)"',
+    'URL=$(gh pr create -t t --head "$(git log -1 --format="%h) %an")" -F planted.md)',
+    'URL=$(gh issue create -t t -l "$(echo "a" | sed "s/)//")" -F planted.md)',
+    'gh issue create -t t --label "$(echo "a -- b" # it\'s the label\n)" -F planted.md',
+    'gh issue create -t t -l "$(case x in x) echo "a -- b";; esac)" -F planted.md',
+    'gh issue create -t t -l "$( (echo "a -- b") )" -F planted.md', 'gh issue create -t t -l "$( (echo "a"); echo "c -- d")" -F planted.md',
+    "gh issue create -t t -l \"$(echo $'it\\'s' \"a -- b\")\" -F planted.md", 'gh issue create -t t -l "$(echo \\" "a -- b" \\")" -F planted.md',
+    'gh issue create -t t -l "$(case x in x) echo a;; esac; echo "1) b" "c -- d")" -F planted.md',
+    'URL=$(gh issue create -t t -l "$(echo "1) x")" $(echo) -F planted.md)', 'gh issue create -t t -l "$(echo "a -- b" # c) d"\n)" -F planted.md',
+    'URL=$(gh issue create -t t $(echo "a -- b") -l "$(echo "c")" -F planted.md)', 'gh issue create -t t -l "$(echo "`echo "a -- b"`")" -F planted.md',
     'gh issue create -t t -b b -l "$(echo "a; b" "$(Gh pr comment 1 -F planted.md)")"',
 ])
 def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeypatch, capsys):
@@ -101,7 +112,10 @@ def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeyp
     'gh pr create -t t -b b --head "$(git log -1 --format="%h -- %an")"', 'gh api repos/o/r/issues --jq "$(echo "a -- b")"',
     'gh issue create -t t -b b -l "`echo "a b"`"', 'gh release download v1 -Ddist -R "$R"', 'gh release download v1 -pdist -R "$R"',
     'gh issue create -t t -l "x$(echo \'a > b\')" -F "clean.md"', 'gh issue create -t t -l "$(echo "a | b")" -F "clean.md"',
-    'gh issue create -t t -l "$(echo "(")" -F "clean.md"', 'gh run download 1 -Dout -R "$R"', 'gh repo create o/r -sout -R "$R"', 'gh label create x -dget -R "$R"',
+    'gh issue create -t t -l "$(echo "(")" -F "clean.md"', 'gh pr create -t t -F clean.md --head "$(git branch --show-current | grep "feat\\|fix")"',
+    'gh pr create -t t -F clean.md -l "$(grep -o "bug\\|fix" clean.md)"', 'gh pr create -t t -F clean.md -l "$(echo "cost \\$5 > 3")"',
+    'gh pr create -t t -F clean.md -l "$(grep -c \\> clean.md)"', 'URL=$(gh issue create -t t -l "$(echo "1) bug")" -F clean.md)',
+    'gh run download 1 -Dout -R "$R"', 'gh repo create o/r -sout -R "$R"', 'gh label create x -dget -R "$R"',
     'gh issue create -t t -b b -l \'"$(\' -l "x)"',
 ])
 def test_ordinary_substitutions_and_glued_values_pass(command, work, monkeypatch, capsys):
@@ -112,3 +126,19 @@ def test_ordinary_substitutions_and_glued_values_pass(command, work, monkeypatch
 @pytest.mark.parametrize("command", ['gh pr reopen 1 -c -R "$Y"', 'gh issue reopen 1 --comment -R "$Y"', 'gh release download v1 -D -R "$Y"'])
 def test_a_flag_after_a_listed_value_flag_is_its_value(command, work, monkeypatch, capsys):
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+def test_nesting_too_deep_to_follow_is_blocked(work, monkeypatch, capsys):
+    assert _denied(_hook(monkeypatch, capsys, 'gh issue create -t t -l "' + "$(" * 3000, work))
+
+
+@pytest.mark.parametrize("text,inside,expected", [
+    (' -l $(echo "a b") x', False, ' -l $(echo "a b") x'),  # 따옴표 밖의 치환은 그대로 / unquoted ones are untouched
+    (' -l "$(echo "a b")" x', False, ' -l "$(echo _a b_)" x'),
+    (" -F <(echo x) -l y) z", True, " -F <(echo x) -l y"),
+    (' -l "$(echo "1) x")" -F p) z', True, ' -l "$(echo _1_ x_)" -F p'),
+    (' -l "$(echo "a"', False, None),
+    (' -l "$(case x in x) echo "a";; esac)" y', False, ' -l "$(case x in x) echo _a_;; esac)" y'),
+])
+def test_the_text_is_followed_as_the_shell_does(text, inside, expected):
+    assert scan._as_one_word(text, inside) == expected

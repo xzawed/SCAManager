@@ -1145,40 +1145,76 @@ def _substitution_end(text: str) -> int | None:
     return None
 
 
-# 치환 속의 따옴표 글자 — 그 안의 `|` · `>` 는 연산자가 아니다. 펼침이 든 큰따옴표는 안에서 명령이 돌 수 있어 뺀다
-# Quoted text inside a substitution, whose `|` or `>` are no operators; double quotes holding an expansion are left out.
-_INNER_QUOTED = re.compile(r""""[^"$`\\]*"|'[^']*'""")
+_CASE_WORD = re.compile(r"(?<![\w-])(?:case|esac)(?![\w-])")
 
 
-def _hide_nested_quotes(text: str) -> str:
-    """큰따옴표 안 치환(`$(…)` · 백틱) 속의 따옴표 · 백슬래시와 따옴표 안의 연산자 글자를 같은 길이의 `_` 로 가린 글자 — 셸은 그 치환을 낱말의 한
-    조각으로 읽는데 낱말 나누기(shlex)는 안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 닫히지 않은 치환에서는 멈추고 그대로 둔다.
-    The text with quotes and backslashes inside double-quoted substitutions masked, so shlex sees one word as the shell does."""
-    out, quote, i = list(text), None, 0
+def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | None:
+    """`$(` · 백틱 바로 뒤 `i` 부터 셸처럼 따라가 닫는 글자의 자리를 돌려주고(못 찾으면 None), 그 사이의 따옴표 ·
+    주석과 따옴표 안의 연산자 글자를 같은 길이의 `_` 로 가린다. 따옴표 안에 겹친 치환은 도는 명령이라 연산자를 남긴다.
+    Follow a substitution as the shell does, masking its quotes, comments and quoted operators; return its end."""
+    quote, depth, cases = None, 0, 0
     while i < len(text):
         ch = text[i]
-        end = None
         if quote == "'":
+            out[i] = "_" if ch in "'\"\\|&;<>()#$`" else ch
             quote = None if ch == "'" else quote
+        elif ch == closer and closer == "`":
+            return i
         elif ch == "\\":
             i += 2
             continue
-        elif quote is None and ch in "'\"":
-            quote = ch
-        elif quote == '"' and ch == '"':
-            quote = None
-        elif quote == '"' and (ch == "`" or text.startswith("$(", i)):
-            if ch == "`":
-                closing = re.compile(r"(?:[^`\\]|\\.)*", re.S).match(text, i + 1).end()
-                end = closing if closing < len(text) else None
-            else:
-                inside = _substitution_end(text[i + 2:])
-                end = None if inside is None else i + 2 + inside
+        elif text.startswith("$(", i) or ch == "`":
+            size = 1 if ch == "`" else 2
+            end = _mask_substitution(text, i + size, out, "`" if ch == "`" else ")")
             if end is None:
-                break
-            inner = _INNER_QUOTED.sub(lambda m: re.sub(r"[|&;<>()#]", "_", m.group()), text[i + 1:end])
-            out[i + 1:end] = re.sub(r"[\"'\\]", "_", inner)
+                return None
             i = end
+        elif ch == '"' or (ch == "'" and quote is None):
+            out[i] = "_"
+            quote = None if quote else ch
+        elif quote:
+            out[i] = "_" if ch in "'|&;<>()#" else ch
+        elif ch == "#" and text[i - 1] in " \t\n;&|(`":
+            stop = text.find("\n", i)
+            if stop < 0:
+                return None
+            out[i:stop] = "_" * (stop - i)
+            i = stop
+        elif word := _CASE_WORD.match(text, i):
+            cases = cases + 1 if word.group() == "case" else max(cases - 1, 0)
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif ch == ")" and not cases:  # case 갈래의 `)` 는 치환을 닫지 않는다 / a case arm does not close it
+            return i
+        i += 1
+    return None
+
+
+def _as_one_word(text: str, inside: bool) -> str | None:
+    """gh 뒤의 글자를 큰따옴표 안 치환마다 그 속을 가려 돌려준다 — 셸은 치환을 낱말의 한 조각으로 읽는데, 낱말 나누기(shlex)는
+    안쪽 따옴표에서 바깥이 닫혔다고 읽는다. `inside` 면 gh 가 `$(` 안이라 그것을 닫는 `)` 앞까지다. 끝을 모르면 None.
+    The text after gh with every double-quoted substitution masked, cut at the `)` closing an enclosing `$(`."""
+    out, quote, depth, i = list(text), None, 0, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif text.startswith("$(", i) or ch == "`":
+            size = 1 if ch == "`" else 2
+            end = _mask_substitution(text, i + size, out if quote else list(text), "`" if ch == "`" else ")")
+            if end is None:
+                return None
+            i = end
+        elif ch == '"' or (ch == "'" and quote is None):
+            quote = None if quote else ch
+        elif quote is None and ch in "()":
+            if inside and ch == ")" and not depth:
+                return "".join(out[:i])
+            depth += 1 if ch == "(" else -1
         i += 1
     return "".join(out)
 
@@ -1187,8 +1223,8 @@ def _gh_segments(stripped: str,
                  text_spans: list[tuple[int, int]] = ()) -> list[tuple[int, int, str, list[str] | None]]:
     """명령 글자 속 gh 호출마다 (시작 자리, 끝 자리, 그 호출의 인자 글자, 낱말 또는 None). 끝은 따옴표 밖 첫 구분자 — `$(gh …)`
     안이면 그 치환을 닫는 괄호에서 먼저 자른다. 따옴표 «글자» 자리(`_quoted_text_spans`) 안의 gh 낱말은 호출이 아니다.
-    큰따옴표 안의 치환이 따옴표를 또 열면 가린 글자로 읽은 같은 호출을 하나 더 낸다 — 둘 중 하나라도 막으면 막는다. 자리는 원래
-    것을 그대로 써서, 더 읽은 만큼이 «알아본 호출» 로 넓어지지 않게 한다.
+    큰따옴표 안의 치환이 따옴표를 또 열어 셸이 다르게 읽으면, 그대로 읽은 같은 호출을 하나 더 낸다(끝을 모르면 낱말 없이) — 둘 중
+    하나라도 막으면 막는다. 자리는 원래 것을 그대로 써서, 더 읽은 만큼이 «알아본 호출» 로 넓어지지 않게 한다.
     Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span. A call whose
     quoted substitution reopens quotes is listed again as the shell reads it; its span stays the original one."""
     segments = []
@@ -1196,15 +1232,20 @@ def _gh_segments(stripped: str,
         if _in_spans(seg.start(), text_spans):
             continue
         tail = stripped[seg.end():]
-        if stripped[:seg.start()].rstrip().endswith("$("):
+        inside = stripped[:seg.start()].rstrip().endswith("$(")
+        try:
+            whole = _as_one_word(tail, inside)
+        except RecursionError:  # 너무 깊은 겹침은 끝을 모르는 것으로 본다 / nesting too deep to follow counts as unknown
+            whole = None
+        if inside:
             end = _substitution_end(tail)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
         segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest))))
-        hidden = _hide_nested_quotes(tail)
-        if hidden != tail:
-            again = hidden[:_UNQUOTED_SEGMENT.match(_mask_quoted(hidden)).end()]
-            segments.append((seg.start(), seg.end() + len(rest), again, _canonical_call(_split(again))))
+        again = None if whole is None else whole[:_UNQUOTED_SEGMENT.match(_mask_quoted(whole)).end()]
+        if again != rest:
+            segments.append((seg.start(), seg.end() + len(rest), rest if again is None else again,
+                             None if again is None else _canonical_call(_split(again))))
     return segments
 
 
