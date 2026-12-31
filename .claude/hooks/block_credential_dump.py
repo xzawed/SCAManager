@@ -2540,7 +2540,7 @@ def _without_text_heredocs(command):
         delimiter = match.group(2).lstrip("\\")
         end, closing = None, ""
         for j in range(i, len(lines)):
-            if lines[j].strip() == delimiter:
+            if _heredoc_ends(lines[j], line, match, delimiter):
                 end = j
                 break
             if inner is not None and lines[j].lstrip("\t").startswith(delimiter + ")"):
@@ -2602,8 +2602,8 @@ def _is_python_command(head, word, before):
     return not (ahead.count("'") % 2 or ahead.count('"') % 2 or "#" in ahead or _COMPOUND.search(ahead))
 
 
-# 셸이 제 이름으로 읽지 않는 코드 파일 — 글자 파일(.txt · .md)은 이름 목록으로 되읽힐 수 있어 넣지 않는다
-# Code files a shell does not read by name; text files may come back as lists of names, so they stay out.
+# 셸이 제 이름으로 읽지 않는 코드 파일 — 글자 파일은 `_without_text_heredocs` 가 따로 본다
+# Code files a shell does not read by name; text files are judged in `_without_text_heredocs`.
 _CODE_FILE = re.compile(r"[\w.-]+\.(?:py|[cm]?js|jsx|tsx?)")
 
 
@@ -2646,63 +2646,82 @@ def _may_run_as_shell(text, wrote):
     return False
 
 
-# 파일의 글을 돌려줄 수 없는 치환 — 이 밖의 치환이 하나라도 있으면 쓴 글이 파일 이름으로 돌아올 수 있다
-# Substitutions that cannot return a file's text; with any other one, a written body may come back as names.
+# 파일의 글을 돌려줄 수 없는 치환 — 이 밖의 치환이 하나라도 있으면 쓴 글이 명령이나 파일 이름으로 돌아올 수 있다
+# Substitutions that cannot return a file's text; with any other one, a written body may come back as commands or names.
 _TEXTLESS_SUBSTITUTION = re.compile(r"\s*(?:(?:pwd|date|mktemp|git\s+rev-parse)(?:\s+[\w+%:./=-]+|\s+\"[\w+%:./= -]+\")*"
                                     r"|cygpath(?:\s+-[wmual]+)*(?:\s+[\w:/.$]+|\s+\"[\w:/.$ {}-]+\"))\s*")
-# 글을 변수로 읽거나(read …) 와일드카드 문법을 바꾸는(shopt) 셸 내장 명령 / builtins that read text or change globbing
-_READS_TEXT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray|shopt)(?![\w.-])")
-# 파일의 글을 내거나 옮기거나 돌리지 않는 명령 — `for` 의 이름은 그 변수를 쓰는 단계에서 본다
-# Commands that never print, move or run a file's text; a `for` name is judged where its variable is used.
-_NAME_ONLY = frozenset({"cd", "ls", "echo", "mkdir", "pwd", "rm", "[", "test", "wc", "sha256sum", "for"})
-_GIT_DASH_C = re.compile(r"(?<=\s)-C\s+(?:\"[^\"]*\"|[^\s\"']+)")
+# 단계 앞에서 떼고 보는 것 — 제어문 낱말 · 시간 제한 · Python 과 시험 설정의 대입 / taken off the front of a stage
+_STAGE_LEAD = re.compile(r"\s*(?:(?:do|then|else)\s+|timeout\s+\d+[smh]?\s+|(?:PYTHON[A-Z0-9]*|SESSION_SECRET)=[\w.:/-]+\s+)*")
+_CODE_PATH = r"""(?:"[^"'`\\]*\.(?:py|[cm]?js|jsx|tsx?)"|[\w./:$-]+\.(?:py|[cm]?js|jsx|tsx?))"""
+# 코드 파일로 보내는 출력 — 그 파일도 셸은 돌리지 못한다 / output into a code file, which no accepted stage runs as shell
+_INTO_CODE = re.compile(rf"(?<![\d&<>])>>?\s*{_CODE_PATH}(?=\s|$)")
+# 쓴 글을 돌리지 못하는 단계 — `_heredoc_inert_stage` 의 목록에 더하는 것들이다. sed 는 줄을 찍는 꼴, cp 는 코드 파일 사이, tar 는 받은
+# 것을 폴더에 푸는 꼴만 받는다.
+# Stages that cannot run a written body, on top of `_heredoc_inert_stage`: sed prints lines, cp stays between code files,
+# and tar only unpacks its input.
+_ALSO_INERT = re.compile(
+    r"\s*(?:#[^\n]*|(?:done|fi)\b[^\n]*|for\s+\w+\s+in\s[^\n]*|(?:\[|test|rm|cut|sha256sum|date|mktemp|cygpath)\s[^\n]*"
+    r"|\w+=\"?\$\([^()`]*\)\"?"
+    r"|sed\s+-n\s+(['\"]?)\d+(?:,(?:\d+|\$))?p\1(?:\s+[^\s'\"-][^\s'\"]*|\s+\"[^\s'\"-][^'\"]*\")*"
+    rf"|cp\s+{_CODE_PATH}\s+{_CODE_PATH}|tar\s+-?x(?:\s+-C\s+(?:\"[^\"]*\"|[\w./:$-]+))?"
+    r"|gh\s+run\s+(?:view|list)\b[^\n]*"
+    r"|export(?:\s+(?:PATH|PYTHONIOENCODING|PYTHONUTF8)=(?:\"[^\"]*\"|[^\s\"']*))+)\s*")
 
 
-def _word_globs(stage):
-    """단계의 낱말마다 마지막 경로 조각을 와일드카드로 — 따옴표 · 백슬래시를 떼고, 변수와 중괄호는 무엇이든 될 수 있어 `*` 다.
-    따옴표에서 끊은 것과 붙인 것을 둘 다 낸다.
-    The last path part of each word as a glob: quotes and backslashes removed, variables and braces taken as `*`."""
-    for text in (re.sub(r"['\"]", " ", stage), re.sub(r"['\"\\]", "", stage)):
-        for word in re.split(r"[\s`()<>=;|&]+", text):
-            word = re.sub(r"\$(?:\{[^}]*\}|\w+|[@*#?$!-])", "*", word)
-            word = re.sub(r"\{.*\}", "*", word).replace("\\", "/").rsplit("/", 1)[-1]
-            if word:
-                yield word
+# 저장소를 읽거나 가지를 바꾸는 git 하위 명령과 받는 옵션 — 외부 프로그램을 부르는 옵션(`-O` · `--ext-diff` · `--exec`)은 밖이다
+# Reading git subcommands and their accepted options; any option that launches a program stays outside.
+_GIT_READS = frozenset({"show", "grep", "archive", "ls-files", "merge-base", "switch"})
+_GIT_READ_OPTIONS = frozenset({"-n", "-i", "-l", "-h", "-q", "-c", "-e", "-E", "-F", "-w", "--", "--cached", "--name-only", "--stat",
+                               "--oneline", "--no-patch", "-s"})
 
 
-def _written_code_used_otherwise(text, wrote):
-    """쓴 코드 파일을 제 실행기(`python 이름.py` · `node 이름.js`)와 이름만 쓰는 명령 말고 다른 단계가 쓰는가 — 이름 그대로든,
-    그 이름이 될 수 있는 와일드카드 · 변수 · 중괄호든. 본문이 명령이나 파일 이름 목록으로 돌아올 수 있는 길이다.
-    Does any stage but the file's own interpreter or a name-only command touch a written file, literally or by a glob,
-    variable or brace that could become its name? That is how a body could come back as commands or names."""
-    if _READS_SHELL.search(text) or _REDEFINES.search(text) or _READS_TEXT.search(text):
-        return True
-    if any(not _TEXTLESS_SUBSTITUTION.fullmatch(body) for _, body in _audit_substitutions(text)):
+def _git_only_reads(stage):
+    """git 단계가 받는 읽기인가 — 옵션이 모두 목록 안이고, 옵션이 될 수 있는 펼침(변수 · 중괄호)으로 시작하는 낱말이 없다.
+    Is this an accepted git read, with listed options only and no word that an expansion could turn into an option?"""
+    try:
+        words = shlex.split(stage, posix=True)
+    except ValueError:
+        return False
+    rest = words[3:] if words[:2] == ["git", "-C"] else words[1:]
+    return (words[:1] == ["git"] and rest[:1] != [] and rest[0] in _GIT_READS
+            and all(word in _GIT_READ_OPTIONS or word[:1] not in ("-", "$", "{", "`") for word in rest[1:]))
+
+
+def _written_body_may_run(text):
+    """본문을 걷은 명령이 쓴 글을 셸 명령이나 파일 이름 목록으로 되돌릴 수 있는가 — 쓴 단계 · `python` · `node` · 글자만 다루는
+    단계(`_heredoc_inert_stage`) 말고 모르는 단계가 하나라도 있으면 그렇다고 본다. 이름을 대조하지 않는다 — 쓴 파일을 달리 적거나
+    아예 적지 않고 부르는 꼴은 끝이 없다.
+    Could the rest hand a written body back as commands or names? Yes when any stage is not the writer, python, node or an
+    allowlisted text-only command. Names are not compared: there are endless ways to reach a file without spelling it."""
+    if _REDEFINES.search(text) or any(not _TEXTLESS_SUBSTITUTION.fullmatch(body) for _, body in _audit_substitutions(text)):
         return True
     for whole in _heredoc_stages(text):
-        stage = re.sub(r"^\s*(?:do|then|else)\s+", "", whole)
+        stage = _INTO_CODE.sub("", whole[_STAGE_LEAD.match(whole).end():]) if "<<" not in whole else whole
+        words = stage.split()
+        if not words or _ALSO_INERT.fullmatch(stage) or _git_only_reads(stage) or _heredoc_inert_stage(stage):
+            continue
         head, _rest = _command_words(stage)
         if "<<" in stage and _receives_python(stage, "", written=True):
             continue  # 쓴 단계다 / the stage that wrote it
-        words = list(_word_globs(_GIT_DASH_C.sub("", stage) if head == "git" else stage))
-        named = {name for name in wrote if any(name in word for word in words)}
-        used = named | {name for name in wrote if any(fnmatch.fnmatch(name, word) for word in words)}
-        if not used or head in _NAME_ONLY:
-            continue
-        if not named and not head:
-            continue  # 변수에 변수를 넣었다 — 쓰는 곳에서 본다 / a variable copied, judged where it is used
-        first = stage.split()[0]
-        if not (all(name.endswith(".py") for name in used) and _is_python_command(head, first, text[:text.find(stage)])
-                or all(name.endswith("js") for name in used) and re.fullmatch(r"node(?:\.exe)?", first)):
+        if not (words[0].lower().endswith((head, head + ".exe")) and re.fullmatch(r"node|python[\d.]*|py", head)
+                or _is_python_command("", words[0], text[:text.find(whole)])):
             return True
     return False
+
+
+def _heredoc_ends(line, opener, match, delimiter):
+    """이 줄이 본문을 끝내는가 — Bash 와 같은 줄에서 끝낸다(`<<-` 는 앞의 탭을 떼고, 여는 줄이 CRLF 면 끝 줄도 그렇다).
+    Does this line end the body? Bash needs the exact delimiter; `<<-` drops leading tabs, and CRLF openers end in CRLF."""
+    if match.group(0).startswith("<<-"):
+        line = line.lstrip("\t")
+    return line == delimiter + ("\r" if opener.endswith("\r") else "")
 
 
 def _without_python_heredocs(command):
     """코드인 heredoc 본문을 뺀 명령 — Python 으로 넘긴 글을 먼저 빼고, `cat` 이 코드 파일에 쓰는 글을 뺀다(낱말은 보지 않는다).
     남은 Python 본문은 뒤의 확인이 명령으로 읽어 막으므로 이 순서다.
-    The command without heredoc bodies that are code: those handed to Python first, then those `cat` writes to code
-    files, whatever words they hold. A Python body still present would fail the second check, hence the order."""
+    The command without heredoc bodies that are code: those handed to Python first, then those `cat` writes to
+    code files, whatever words they hold. A Python body still present would fail the second check, hence the order."""
     return _without_code_heredocs(_without_code_heredocs(command), written=True)
 
 
@@ -2712,7 +2731,7 @@ def _without_code_heredocs(command, written=False):
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
     lines = command.split("\n")
-    kept, i, dropped, wrote = [], 0, False, set()
+    kept, i, dropped, wrote, ends = [], 0, False, set(), set()
     while i < len(lines):
         line = lines[i]
         i += 1
@@ -2727,7 +2746,7 @@ def _without_code_heredocs(command, written=False):
             return command
         if not re.fullmatch(r"[\w.-]+", match.group(2)):
             return command  # 구분자에 이스케이프 · 공백이 있으면 bash 와 끝 줄이 다를 수 있다 / bash may end it elsewhere
-        end = next((j for j in range(i, len(lines)) if lines[j].strip() == match.group(2)), None)
+        end = next((j for j in range(i, len(lines)) if _heredoc_ends(lines[j], line, match, match.group(2))), None)
         after = line[match.end():]
         if end is None or (after and not after[0].isspace() and after[0] not in ";&|<>"):
             return command  # 닫히지 않거나 구분자 낱말이 더 이어진다 / never closed, or the delimiter word goes on
@@ -2744,10 +2763,13 @@ def _without_code_heredocs(command, written=False):
         else:
             kept.extend(lines[i:end])
         kept.append(lines[end])
+        ends.add(len(kept) - 1)
         i = end + 1
     text = "\n".join(kept)
-    unsure = _written_code_used_otherwise if written else _may_run_as_shell
-    return text if dropped and not unsure(text, wrote) else command
+    if not dropped or (_may_run_as_shell(text, wrote) if not written else _written_body_may_run(
+            "\n".join(line for k, line in enumerate(kept) if k not in ends))):
+        return command
+    return text
 
 
 def _heredoc_rest_is_inert(text):
