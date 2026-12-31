@@ -2602,9 +2602,15 @@ def _is_python_command(head, word, before):
     return not (ahead.count("'") % 2 or ahead.count('"') % 2 or "#" in ahead or _COMPOUND.search(ahead))
 
 
-def _receives_python(stage, before):
-    """heredoc 을 받는 단계가 본문을 Python 으로만 쓰는가 — `python - …` 이거나 `cat > 이름.py` 다.
-    Does the stage use the body only as Python source?"""
+# 셸이 제 이름으로 읽지 않는 코드 파일 — 글자 파일(.txt · .md)은 이름 목록으로 되읽힐 수 있어 넣지 않는다
+# Code files a shell does not read by name; text files may come back as lists of names, so they stay out.
+_CODE_FILE = re.compile(r"[\w.-]+\.(?:py|[cm]?js|jsx|tsx?)")
+
+
+def _receives_python(stage, before, written=False):
+    """heredoc 을 받는 단계가 본문을 Python 으로만 쓰는가 — `python - …` 이거나 `cat > 이름.py` 다. `written` 이면 코드 파일에
+    쓰는 `cat` 만이다.
+    Does the stage use the body only as Python source? With `written`, only `cat` into a code file counts."""
     try:
         words = shlex.split(stage, posix=True)
     except ValueError:
@@ -2615,8 +2621,9 @@ def _receives_python(stage, before):
         return False
     if head == "cat":
         name = targets[0].rsplit("/", 1)[-1] if len(targets) == 1 else ""
-        return re.fullmatch(r"[\w.-]+\.py", name) is not None and all(w[0] in "<>" or w == targets[0] for w in rest)
-    if targets not in ([], ["/dev/null"]) or not _is_python_command(head, words[0], before) or "-" not in rest:
+        named = _CODE_FILE.fullmatch(name) if written else re.fullmatch(r"[\w.-]+\.py", name)
+        return named is not None and all(w[0] in "<>" or w == targets[0] for w in rest)
+    if written or targets not in ([], ["/dev/null"]) or not _is_python_command(head, words[0], before) or "-" not in rest:
         return False  # 출력을 파일에 쓰면 뒤에서 셸이 읽을 수 있다 / a later shell may read an output file
     return all(re.fullmatch(r"-3(?:\.\d+)?|-[IBEsSu]+|-X|utf8", w) for w in rest[:rest.index("-")])
 
@@ -2639,9 +2646,42 @@ def _may_run_as_shell(text, wrote):
     return False
 
 
+def _written_code_used_otherwise(text, wrote):
+    """쓴 코드 파일을 제 실행기(`python 이름.py` · `node 이름.js`)와 `rm` 말고 다른 단계가 쓰는가 — 이름 그대로든, 맞을 수 있는
+    와일드카드든, 확장자가 같은 변수 낱말이든. 본문이 명령이나 파일 이름 목록으로 돌아올 수 있는 길이다.
+    Does any stage but the file's own interpreter or `rm` touch a written file, by name, glob or variable? That is how a
+    body could come back as commands or as a list of names."""
+    if _READS_SHELL.search(text) or _REDEFINES.search(text):
+        return True
+    for stage in _heredoc_stages(text):
+        head, _rest = _command_words(stage)
+        if "<<" in stage and _receives_python(stage, "", written=True):
+            continue  # 쓴 단계다 / the stage that wrote it
+        words = [word.rsplit("/", 1)[-1] for word in re.split(r"[\s'\"`()<>=;|&]+", stage)]
+        used = {name for name in wrote for word in words if word and (
+            name in word or fnmatch.fnmatch(name, word)
+            or ("$" in word and word.endswith(name[name.rfind("."):])))}
+        if not used or head == "rm":
+            continue
+        first = stage.split()[0]
+        if not (all(name.endswith(".py") for name in used) and _is_python_command(head, first, text[:text.find(stage)])
+                or all(name.endswith("js") for name in used) and re.fullmatch(r"node(?:\.exe)?", first)):
+            return True
+    return False
+
+
 def _without_python_heredocs(command):
-    """Python 코드인 heredoc 본문을 뺀 명령 — 본문 밖은 모두 남겨 그대로 판정한다. 경계를 하나라도 모르면 원문 그대로다.
-    The command without heredoc bodies that are Python source; everything else stays, and any doubt keeps it whole."""
+    """코드인 heredoc 본문을 뺀 명령 — 먼저 `cat` 이 코드 파일에 쓰는 글만(낱말은 보지 않고) 빼 보고, 그것이 안 되면 Python 으로
+    넘긴 글을 뺀다.
+    The command without heredoc bodies that are code: first those `cat` writes to code files, whatever words they hold;
+    failing that, those handed to Python."""
+    text = _without_code_heredocs(command, written=True)
+    return _without_code_heredocs(command) if text == command else _without_code_heredocs(text)
+
+
+def _without_code_heredocs(command, written=False):
+    """코드인 heredoc 본문을 뺀 명령 — 본문 밖은 모두 남겨 그대로 판정한다. 경계를 하나라도 모르면 원문 그대로다.
+    The command without heredoc bodies that are source code; everything else stays, and any doubt keeps it whole."""
     if _CONTEXT["shell"] != "bash" or "<<" not in command:
         return command
     lines = command.split("\n")
@@ -2669,8 +2709,8 @@ def _without_python_heredocs(command):
         stage = (list(_heredoc_stages(line[:match.start()])) or [""])[-1]
         tail = (_split_segments(after) or [""])[0]
         body = "\n".join(lines[i:end])
-        if ("|" not in tail and _receives_python(f"{stage} {tail}", "\n".join(kept))
-                and not _PYTHON_BODY_SUSPECT.search(_PYTHON_FIXED_LISTING.sub("", body))):
+        if ("|" not in tail and _receives_python(f"{stage} {tail}", "\n".join(kept), written)
+                and not (not written and _PYTHON_BODY_SUSPECT.search(_PYTHON_FIXED_LISTING.sub("", body)))):
             dropped = True
             if _command_words(stage)[0] == "cat":
                 wrote.add(_heredoc_write_targets(f"{stage} {tail}")[0].rsplit("/", 1)[-1])
@@ -2679,7 +2719,8 @@ def _without_python_heredocs(command):
         kept.append(lines[end])
         i = end + 1
     text = "\n".join(kept)
-    return text if dropped and not _may_run_as_shell(text, wrote) else command
+    unsure = _written_code_used_otherwise if written else _may_run_as_shell
+    return text if dropped and not unsure(text, wrote) else command
 
 
 def _heredoc_rest_is_inert(text):

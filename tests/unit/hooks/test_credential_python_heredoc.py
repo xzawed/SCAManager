@@ -152,3 +152,74 @@ def test_powershell_has_no_heredoc():
     command = _heredoc("python - @@")
     hook._CONTEXT["shell"] = "powershell"
     assert hook._without_python_heredocs(command) == command
+
+
+# --- 파일에 쓰는 코드의 글은 명령이 아니다 — 자격을 뜻하는 낱말이 들어 있어도 ([WBS] #2119 P1-3 · 사용자 결정 12-31) -------
+
+# 셸 줄로 읽으면 막히는 글 — `cat .env` 를 적은 줄이 있다 / as shell this body is denied
+_CODE = """// 설명: cat .env 를 치지 않는다
+const url = process.env.BASE_URL;
+cat .env
+env | sort
+"""
+_WRITTEN = {
+    "py": _heredoc("cat > t_x.py @@", _CODE),
+    "mjs-then-node": _heredoc("cat > shot.mjs @@", _CODE) + "\nnode shot.mjs",
+    "py-then-python": _heredoc("cat > /t/fix.py @@", _CODE) + "\ncd src && python /t/fix.py | tail -3",
+    "cjs-then-rm": _heredoc("cat > a.cjs @@", _CODE) + "\nnode a.cjs; rm a.cjs",
+    "tsx-only-written": _heredoc("cat > App.tsx @@", _CODE),
+    "two-files": _heredoc("cat > a.py @@", _CODE) + "\n" + _heredoc("cat > b.js @@", _CODE) + "\npython a.py && node b.js",
+    "git-around": _heredoc("cat > a.py @@", _CODE) + "\ngit status --short",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_WRITTEN))
+def test_code_written_to_a_file_is_text_whatever_words_it_holds(name, repo):
+    assert _verdict(_WRITTEN[name], repo) is None
+
+
+def test_the_written_body_is_denied_when_it_is_read_as_shell(repo):
+    """계기 확인 — 같은 글을 셸이 읽으면 막힌다 / the same body read by a shell is denied."""
+    assert _verdict(_heredoc("bash @@", _CODE), repo) is not None
+
+
+# witness-corpus: 쓴 글이 명령이나 파일 목록으로 쓰일 수 있는 꼴 — 실행 권한 · 다른 실행기 · 치환 · 반복문 입력 · 와일드카드 · 복사
+_USED_OTHERWISE = [
+    "chmod +x l.py; ./l.py", "chmod +x l.py && $PWD/l.py", "bash l.py", ". ./l.py", "source l.py", "ruby l.py", "perl l.py",
+    "make -f l.py", "node l.py", "npx tsx l.py", "ssh host < l.py", "psql -f l.py", "awk -f l.py x", "xargs cat < l.py",
+    "cat $(cat l.py)", "cat $(< l.py)", "cat `cat l.py`", "while read f; do cat $f; done < l.py", "cat l.py | while read f; do cat $f; done",
+    "for f in $(cat l.py); do cat $f; done", "mapfile -t a < l.py; cat ${a[@]}", "cp l.py m; . ./m", "mv l.py run; ./run",
+    "cat $(cat *.py)", "cat $(cat l.*)", "cat $(cat ?.py)", "while read f; do cat $f; done < *.py", "tar cf - -T l.py",
+    "F=l; cat $(cat $F.py)", "cat *.py | while read f; do cat $f; done", "git grep -h -f l.py", "rg -f l.py", "grep -rf l.py .",
+    "ln -s l.py run; ./run", "python -c 'x' l.py; ./l.py", "env bash l.py", "sudo sh l.py", "python l.py | sh",
+]
+
+
+@pytest.mark.parametrize("rest", _USED_OTHERWISE)
+def test_a_written_body_used_as_commands_or_names_is_judged_as_before(rest, repo):
+    """🔴 쓴 글이 셸이나 파일 이름 목록으로 돌아올 수 있으면 본문 줄까지 판정한다 — `cat .env` 가 막힌다."""
+    assert _verdict(_heredoc("cat > l.py @@", "cat .env\n") + "\n" + rest, repo) is not None
+
+
+@pytest.mark.parametrize("line", ["cat > l.sh @@", "cat > l @@", "cat > Makefile @@", "cat > l.txt @@", "cat > package.json @@", "tee l.py @@",
+                                  "cat > l.py > l.sh @@", "ssh host @@", "psql @@", "perl - @@", "awk -f - x @@", "make -f - @@",
+                                  "node - @@", "python - @@"])
+def test_only_code_written_by_cat_is_set_aside(line, repo):
+    """받는 쪽이 코드 파일이 아니면 전처럼 막는다 / any other receiver is judged as before."""
+    rest = "\ncat $(cat l.txt)" if "l.txt" in line else ""
+    assert _verdict(_heredoc(line, "cat .env\n") + rest, repo) is not None
+
+
+@pytest.mark.parametrize("command", [
+    # 쓰는 단계처럼 보이지만 쓴 파일을 읽어 넘긴다 / looks like the writing stage but hands the file on
+    _heredoc("cat > l.py @@", "cat .env\n") + "\n" + _heredoc("cat l.py - @@ | while read f; do cat $f; done", "x\n"),
+    _heredoc("cat > l.py @@", "cat .env\n") + "\n" + _heredoc("cat l.py > run @@", "x\n") + "\n./run",
+    # 두 파일 중 하나를 다른 실행기가 돌린다 / one of two files is run by something else
+    _heredoc("cat > a.py @@", "x\n") + "\n" + _heredoc("cat > b.js @@", "cat .env\n") + "\npython a.py; python b.js",
+    _heredoc("cat > a.py @@", "cat .env\n") + "\n" + _heredoc("cat > b.js @@", "x\n") + "\nnode b.js a.py",
+    # 본문은 걷어도 나머지는 그대로 판정한다 / the rest is still judged
+    _heredoc("cat > a.py @@", "x = 1\n") + "\ncat .env", "cat .env; " + _heredoc("cat > a.py @@", "x = 1\n"),
+    _heredoc("cat > a.py @@", "cat .env\n", quote=""), _heredoc("cat > a.py @@", "$(cat .env)\n", quote=""),
+], ids=["cat-on-a-pipe", "cat-into-a-run", "js-by-python", "py-by-node", "rest-after", "rest-before", "unquoted", "unquoted-substitution"])
+def test_a_written_body_is_still_judged_when_unsure(command, repo):
+    assert _verdict(command, repo) is not None

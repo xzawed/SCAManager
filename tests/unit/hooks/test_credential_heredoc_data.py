@@ -224,12 +224,12 @@ def test_a_neighbour_that_can_run_the_written_file_keeps_the_body(neighbour, rep
     assert _verdict(f"cat > memo.txt <<'EOF'\nhello\nEOF\n{neighbour}", repo) is None, neighbour  # 본문에서 / from the body
 
 
-# witness-corpus: 글자 파일이 아닌 쓰기 대상 — 돌거나 설정으로 읽힌다
-_RUNNABLE_TARGETS = ["run.sh", "tool.py", "conf.yaml", "hooks/pre-push", "package.json"]
+# witness-corpus: 글자 파일이 아닌 쓰기 대상 — 돌거나 설정으로 읽힌다(코드 파일은 test_credential_python_heredoc.py 가 본다)
+_RUNNABLE_TARGETS = ["run.sh", "tool.rb", "conf.yaml", "hooks/pre-push", "package.json"]
 
 
 @pytest.mark.parametrize("target", _RUNNABLE_TARGETS)
 def test_a_body_written_to_a_runnable_file_is_judged(target, repo):
-    """🔴 .md · .txt 가 아닌 파일에 쓰는 본문은 데이터로 보지 않는다(뒤 호출이 돌릴 수 있다)."""
+    """🔴 .md · .txt 도 코드 파일도 아닌 것에 쓰는 본문은 데이터로 보지 않는다(뒤 호출이 돌릴 수 있다)."""
     assert _verdict(f"cat > {target} <<'EOF'\nprintenv\nEOF", repo) is not None, target
     assert _verdict(f"cat > {target} <<'EOF'\nhello\nEOF", repo) is None, target  # 막힘은 본문에서 / from the body
