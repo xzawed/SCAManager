@@ -240,7 +240,7 @@ def test_a_body_written_to_a_runnable_file_is_judged(target, repo):
 
 @pytest.mark.parametrize("rest", [
     "f_x='$(sh l.md)'; echo \"${f_x@P}\"", "f_o=-v; printf $f_o 'a[$(sh l.md)]' x", "f_b='a[$(sh l.md)]'; echo \"${c[f_b]}\"",
-    "f_b='a[$(sh l.md)]'; echo $[f_b]", "f_x='`sh l.md`'; echo \"${f_x@P}\"",
+    "f_b='a[$(sh l.md)]'; echo $[f_b]", "f_b='a[$(sh l.md)]'; echo \"${c:f_b}\"", "f_x='`sh l.md`'; echo \"${f_x@P}\"",
 ])
 def test_a_body_stays_judged_when_text_may_be_evaluated_later(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo), rest
@@ -248,6 +248,9 @@ def test_a_body_stays_judged_when_text_may_be_evaluated_later(rest, repo):
 
 @pytest.mark.parametrize("rest", [
     "echo \"${#x}\"", "echo \"${x:-none}\"", "git log -1 --format=%s", "f_x=e2e; ls \"$f_x\"",
+    # 제목 · 찾는 글에 백틱이 있거나 배열 · 치환 펼침을 쓴 보통 명령 / ordinary commands with backticks or array expansions
+    "gh pr edit 1 --title 'fix: `foo` 고침' --body-file l.md", "gh pr create --title \"fix: \\`foo\\`\" --body-file l.md", "git commit -m 'docs: `l.md` 추가'",
+    "grep -c '`' l.md", "f_i=0; echo \"${A[$f_i]}\"", "echo \"${PIPESTATUS[0]}\"", "echo '`x`' \"${A[@]}\" \"${b//x/y}\" \"${b:-$C}\" \"${b:1:2}\"",
 ])
 def test_plain_expansions_beside_a_text_body_still_pass(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest
