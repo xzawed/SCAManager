@@ -309,6 +309,8 @@ _RUNS_AFTER_A_BODY = [
     "echo $[ 1 << N ]\nrailway up",
     "echo $[ 1 << N ]\nrailway up\nN",
     "x=\"$(cat <<'E'\nx\nE\nrailway up\nE\n)\"",
+    "echo ${x:-\n<<'E' }\nrailway up\nE",
+    "a[1 << N ]=3\nrailway up\nN",
     "a=$(echo $(echo 1))\ny_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
     "echo \"))\"; y_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
     "x=(a[0]); echo $[ a[0] + 1 << N ]\nrailway up\nN",
@@ -349,9 +351,10 @@ def test_commands_after_a_heredoc_body_are_judged(command):
 
 
 @pytest.mark.parametrize("command", _RUNS_AFTER_A_BODY)
-def test_each_walk_judges_commands_after_a_body(command):
+def test_each_walk_judges_commands_after_a_body(command, monkeypatch):
     """두 순회 중 하나만 맞아도 위 시험은 통과한다 — 하나씩 따로 본다 / one walk could hide the other's miss."""
-    _MOD._CONTEXT["shell"] = "bash"
+    monkeypatch.setitem(_MOD._CONTEXT, "shell", "bash")
+    monkeypatch.setitem(_MOD._CONTEXT, "strict", True)
     assert (_MOD._prod_decide_text(command, 0) is not None, _MOD._command_walk(command, 0, []) is not None) == (True, True)
 
 
@@ -367,6 +370,12 @@ def test_each_walk_judges_commands_after_a_body(command):
     "grep -c x <<<abc && cat > g.md <<'EOF'\n`railway up`\nEOF",
     "grep -nE '((foo|bar)+x)' f.txt\ncat > g.md <<'EOF'\n`railway up`\nEOF",
     "git commit -m 'fix: ((a) b)'\ngh pr create --body-file - <<'EOF'\n`railway up`\nEOF",
+    "cat <<'EOF' \\\n  > notes.md\n`railway up`\nEOF",
+    "gh pr create --body-file - <<'EOF' \\\n  --title x\n`railway up`\nEOF",
+    "cat > \"n-${D:-$(date '+%F')}.md\" <<'EOF'\n`railway up`\nEOF",
+    "cat > ${OUT:-\"/tmp\"}/body.md <<'EOF'\n`railway up`\nEOF",
+    "cat > ${f%'.txt'}.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m 'fix: ${ x' && cat > g.md <<'EOF'\n`railway up`\nEOF",
     "x=`date`; cat > g.md <<'EOF'\n`railway up`\nEOF`\nEOF",
     "git commit -m 'fix: ((a'\ncat > g.md <<'EOF'\n`railway up`\nEOF",
     "echo $((1 + (2 * 3))) \"$((4 + 5))\"; cat > g.md <<'EOF'\n`railway up`\nEOF",
@@ -579,11 +588,17 @@ def test_hook_is_wired_for_production_mcp_tools(tool):
 @pytest.mark.parametrize("command", [
     "cat > d.sh <<'DEPLOY-SH'\nset -e\nrailway up --detach\nDEPLOY-SH\nchmod +x d.sh && ./d.sh",
     "tee d.sh <<'DEPLOY.SH'\nrailway up\nDEPLOY.SH\n./d.sh",
+    "cat > d.sh <<E-X\nE\nrailway up\nE-X\nbash d.sh",
+    "cat > g.md <<'EOF'\nDon't forget:\n\n    cat <<'EOF' > x\n    hi\n    EOF\nEOF\nrailway variables \\\n  --set A=B \\\n  --set B=C",
+    "cat > a.md <<'A' && cat > b.md <<'B'\ndon't\nA\nx\nB\nrailway variables \\\n  --set A=B",
+    "cat > a.md <<'A' && cat > b.md <<'B'\ndon't\nA\nx\nB\necho 'railway up' \\\n  | bash",
+    "cat - <<'E' $(\nrailway up\n)\ntext\nE",
     "cat > d.sh <<\\EOF\nrailway up\nEOF\nbash d.sh",
     "while read -r l; do eval \"$l\"; done <<\\EOF\nrailway up\nEOF",
     "sh -s <<'E'\nE`\nE\n`railway up`\nE",
 ])
 def test_a_body_that_may_run_later_stays_blocked(command):
+    """처음 읽기가 막던 것은 엄격한 읽기가 더해져도 그대로 막는다 / the strict reading only adds."""
     assert _MOD.decide_production_access(command, shell="bash")
 
 
@@ -591,3 +606,18 @@ def test_the_whole_delimiter_word_ends_the_body():
     text = "cat > notes.md <<END-NOTES\nrailway up\nEND-NOTES\n"
     assert not _MOD.decide_production_access(text, shell="bash")
     assert _MOD.decide_production_access(text + "railway up", shell="bash")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("echo a", ""), ("x=$(cat", "("), ("x=\"$(cat", '"('), ("x=$(a) ", ""), ("x=`cat", "`"), ("x=`a` ", ""),
+    ("echo \\\" ", ""), ("echo \"a\\\"b", '"'), ("echo a \\", "?"),  # 이스케이프 / escapes
+    ("x=`echo \"`", '`"?'),  # 짝을 알 수 없는 백틱 / a backtick that may close or open
+    ("echo ${x:-", "{"), ("echo ${x:-'a", "{'"), ("echo \"${x:-'a", '"{'), ("echo ${#x} ", ""),
+    ("echo $'it\\'s' ", ""), ("echo $'it\\'s", "'"),
+    ("echo $((1 + (2 ", "AA("), ("((x", "AA"), ("echo $((1)) ", ""), ("echo $[ a[0", "AA"), ("a[0] ", ""), ("[ x", ""),
+    ("echo a # it's\n(", "("), ("echo a#'b", "'"), ("echo a # it's", "#"),
+])
+def test_the_open_shell_contexts(text, expected):
+    """글자 끝에서 열려 있는 셸 문맥 — 주석은 그 안의 자리로 잰다 / what is still open, or that we are in a comment."""
+    at = len(text) - (expected == "#")
+    assert _MOD._shell_nesting(text, {at})[at] == expected

@@ -610,7 +610,7 @@ _RG_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob"})
 # Session cwd candidates and shell from the hook input. The cwd is a SET: the starting folder plus every cd
 # target in the command (subshells and conditionals too), so a wrong guess about cd can never loosen a verdict.
 _CONTEXT = {"cwds": [None], "shell": "bash", "dotglob": False, "certified": False, "script_depth": 0,
-            "script_budget": 0}
+            "script_budget": 0, "strict": False}
 _MAX_CWDS = 8
 # Bash 의 `*` 가 점 파일을 집게 하는 설정 — 명령에 있으면 셸별 규칙을 PowerShell 처럼 본다(14차).
 # Settings that make Bash `*` match dot-files; when present, treat globs like PowerShell's.
@@ -2743,37 +2743,76 @@ def _heredoc_end(lines, start, opener, match, delimiter):
     return (same or found or [None])[0]
 
 
-def _arithmetic_open(text, mask):
-    """코드 자리의 `((` · `$[` 가 끝까지 닫히지 않았는가 — 그 안의 `<<` 는 자리 옮김이다. 따옴표 · 주석 속 글자는 세지 않는다.
-    Is an arithmetic `((` or `$[` in code position still open at the end of the text?"""
-    parens, brackets = [], []
-    for i, ch in enumerate(text):
-        if mask[i] != "c":
-            continue
-        if ch == "(":
-            parens.append(text[i + 1:i + 2] == "(" or (i > 0 and text[i - 1] == "(" and mask[i - 1] in "cd"))
-        elif ch == "[":
-            brackets.append(i > 0 and text[i - 1] == "$")
-        elif ch == ")" and parens:
-            parens.pop()
-        elif ch == "]" and brackets:
-            brackets.pop()
-    return any(parens) or any(brackets)
+def _shell_nesting(text, stops):
+    """자리(stops)마다 그 앞에서 열려 닫히지 않은 셸 문맥 — `'` · `"` · `(`(치환 · 괄호) · 백틱 · `{`(`${`) · `A`(산술 `((` · `$[` ·
+    첨자 `a[`) · `#`(주석) · `?`(더 이어지는 줄이거나 짝을 알 수 없는 백틱). Bash 규칙이다.
+    The shell contexts still open before each stop, outermost first."""
+    found, stack, i = {}, [], 0
+    while i < len(text):
+        ch, top = text[i], stack[-1] if stack else ""
+        size, now = 1, "".join(stack)
+        if top == "'":
+            if ch == "'":
+                stack.pop()
+        elif ch == "\\":
+            size = 2
+            if i + 1 >= len(text):
+                stack.append("?")
+        elif text.startswith("${", i):
+            stack.append("{")
+            size = 2
+        elif arithmetic := next((o for o in ("$((", "$[", "((", "[") if text.startswith(o, i) and (
+                o[0] == "$" or (top != '"' and (o == "((" or re.match(r"\w", text[max(i - 1, 0):i]))))), None):
+            stack.extend("AA" if "((" in arithmetic else "A")
+            size = len(arithmetic)
+        elif text.startswith("$(", i):
+            stack.append("(")
+            size = 2
+        elif ch == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("?" if "`" in stack else "`")
+        elif ch == '"':
+            if top == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif top == '"':
+            pass
+        elif top == "{" and ch == "}":
+            stack.pop()
+        elif ch == "'" and not (top == "{" and '"' in stack):
+            ansi = re.compile(r"'(?:[^'\\]|\\.)*('?)", re.S).match(text, i) if text[i - 1:i] == "$" else None
+            size = ansi.end() - i if ansi else 1  # `$'…'` 안의 `\\'` 는 닫지 않는다 / an escaped quote does not close it
+            if not ansi or not ansi.group(1):
+                stack.append("'")
+        elif ch == "#" and top not in ("{", "A") and (i == 0 or text[i - 1] in _BASH_COMMENT_AFTER):
+            stop = text.find("\n", i)
+            size = (len(text) if stop < 0 else stop) - i
+            now += "#"
+        elif ch == "(":
+            stack.append("(")
+        elif (ch == ")" and top in ("(", "A")) or (ch == "]" and top == "A"):
+            stack.pop()
+        found.update((at, now) for at in stops if i <= at < i + size)
+        i += size
+    found.update((at, "".join(stack)) for at in stops if at >= len(text))
+    return found
 
 
 def _heredoc_span(lines, start, opener, match, before, glued=False):
-    """운영 순회 둘이 쓰는 본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 `EOF)` 로 닫힌 것이다. before 는 여는
-    줄 앞의 줄(본문 말고)이고, glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 확실하지 않은 것은 연산자가
-    둘 이상 · 닫히지 않은 `${` 안 · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 앞줄에서 열린 따옴표 안 · 공백이나 줄
-    끝만 다른 닫는 줄 · 줄 잇기로 달라지는 닫는 줄 · 열린 백틱 안의 본문 속 백틱 · 산술 안의 `<<` · 닫는 줄이 없음(heredoc 이 아닐 수
-    있다)이다. 부르는 쪽은 그때 아무것도 걷지 않는다.
-    Where the body ends for the two production walks, and whether that is certain; when it is not, callers drop nothing."""
+    """본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 `EOF)` 로 닫혔거나 끝까지가 본문이다. before 는 여는 줄
+    앞의 줄(본문 말고), glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 엄격하지 않은 읽기는 공백을 뗀
+    첫 닫는 줄을 끝으로 본다. 엄격한 읽기(`_CONTEXT["strict"]`)는 Bash 와 어긋날 수 있으면 확실하지 않다고 한다: 연산자가 둘
+    이상 · 따옴표 · `${` · 산술 안의 `<<` · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 공백이나 줄 끝만 다른
+    닫는 줄 · 줄 잇기로 달라지는 닫는 줄 · 열린 백틱 안의 본문 속 백틱 · 닫는 줄이 없음.
+    Where the body ends and whether that is certain; the strict reading is uncertain wherever Bash might differ."""
     delimiter = match.group(2).lstrip("\\")
-    after = opener[match.end():match.end() + 1]
-    outside, inner = opener[:match.start()], None
-    while outside != inner:
-        outside, inner = re.sub(r"\$\{(?:[^{}'\"\\`]|\\.)*\}", "", outside), outside
     end = next((j for j in range(start, len(lines)) if lines[j].strip() == delimiter), None)
+    if not _CONTEXT["strict"]:
+        return end, True
+    after = opener[match.end():match.end() + 1]
     joins = any(line.lstrip("\t").startswith(delimiter + ")") for line in lines[start:end])
     if end is None:
         ends = joins
@@ -2784,17 +2823,25 @@ def _heredoc_span(lines, start, opener, match, before, glued=False):
             ends = ends and joined.index(delimiter) == len(joined) - 1 if delimiter in joined else False
     whole = "\n".join([*before, opener.removesuffix("\r")])
     begin = len(whole) - len(opener.removesuffix("\r"))
+    operators = [begin + m.start() for m in _AUDIT_HEREDOC.finditer(opener) if opener[max(m.start() - 1, 0)] != "<" or m.start() == 0]
     at = begin + match.start()
-    mask = _audit_mask(whole + "\n")
-    # 열린 백틱 안이면 본문 속 백틱이 그것을 닫는다 / inside an open backtick, a backtick in the body closes it
-    tick = sum(ch == "`" and mask[i] in "cd" for i, ch in enumerate(whole[:at])) % 2 and "`" in "".join(lines[start:end])
-    # 따옴표 · 주석 속 글자와 `<<<` 는 연산자가 아니다 / quoted or commented text and here-strings are no operators
-    operators = [m for m in _AUDIT_HEREDOC.finditer(opener)
-                 if mask[begin + m.start()] == "c" and opener[max(m.start() - 1, 0)] != "<" or m.start() == match.start()]
+    nesting = _shell_nesting(whole, {at, len(whole), *operators})
+    here = nesting[at]
     return end, bool(
-        ends and not (glued and joins) and not tick and len(operators) == 1 and "${" not in outside
-        and re.fullmatch(r"[\w.-]+", delimiter) and (not after or after.isspace() or after in ";&|<>()")
-        and mask[-1] == "c" and mask[at] == "c" and not _arithmetic_open(whole[:at], mask))
+        ends and not (glued and joins) and not set(here) & set("{A?") and not here.endswith(("'", '"'))
+        and here.startswith(nesting[len(whole)])  # 여는 줄에서 새로 연 것이 없다 / the opener leaves nothing new open
+        and not ("`" in here and "`" in "".join(lines[start:end]))
+        and not any(nesting[other][-1:] not in ("'", '"', "#", "A") for other in operators if other != at)
+        and re.fullmatch(r"[\w.-]+", delimiter) and (not after or after.isspace() or after in ";&|<>()"))
+
+
+def _strict_opener(lines, i, line, match, find):
+    """엄격한 읽기에서 여는 줄이 줄 잇기로 끝나면 다음 줄을 붙인다 — 본문은 이은 줄 다음부터다. (다음 줄 번호, 줄, 연산자).
+    In the strict reading a continued opener is joined first; the body starts after the joined line."""
+    while _CONTEXT["strict"] and match and i < len(lines) and re.search(r"(?<!\\)(?:\\\\)*\\$", line):
+        line, i = line[:-1] + lines[i], i + 1
+        match = find(line)
+    return i, line, match
 
 
 def _without_python_heredocs(command):
@@ -4283,8 +4330,10 @@ def _prod_without_heredoc_data(text, running=True):
             continue
         end = None
         if match:
-            # 알아본 연산자의 구분자는 낱말 전체로 읽는다(`<<END-NOTES`) / the whole delimiter word, not its first part
-            match = _AUDIT_HEREDOC.match(line, match.start()) or match
+            i, line, match = _strict_opener(lines, i, line, match, _prod_find_heredoc)
+            kept[-1] = line
+            if _CONTEXT["strict"]:  # 구분자는 낱말 전체로 읽는다(`<<END-NOTES`) / the whole delimiter word
+                match = _AUDIT_HEREDOC.match(line, match.start()) or match
             end, sure = _heredoc_span(lines, i, line, match, kept[:-1])
             if not sure:
                 kept.extend(lines[i:])  # 데이터로 걷지 않고 남은 줄을 모두 명령으로 본다 / every remaining line is judged
@@ -4315,9 +4364,9 @@ def _prod_decide_text(text, depth):
     single-quoted text are not invocations (the first version blocked a PR-body heredoc)."""
     if depth > _PROD_MAX_DEPTH or not text.strip():
         return None
-    rest = _prod_without_heredoc_data(text, running=False)
+    rest = _prod_without_heredoc_data(text, running=False) if _CONTEXT["strict"] else None
     text = _prod_without_heredoc_data(text)
-    if rest != text:
+    if rest is not None and rest != text:
         # 도는 본문의 짝 없는 따옴표가 뒤의 명령을 가린다 — 본문을 뺀 글도 본다 / its odd quote may hide what follows
         reason = _prod_decide_text(rest, depth + 1)
         if reason:
@@ -4378,6 +4427,14 @@ def decide_production_access(command, shell=None, channels=None):
         # 명령 자리 순회는 판정이다 — 죽으면 main 순회처럼 main() 의 «판정 불가»(표지 있는 호출만 막음)로 간다.
         # The command-position walk is part of the verdict; a crash is unjudged, like one in main's walk.
         reason = _command_walk(command or "", 0, [] if channels is None else channels)
+    if reason is None and "<<" in (command or ""):
+        # heredoc 의 끝을 엄격하게 읽어 한 번 더 본다. 더하기만 하므로 위의 읽기가 막던 것은 그대로 막는다(원장 #2119 P2-107)
+        # Once more with the strict heredoc reading; it only adds, so nothing blocked above can pass.
+        _CONTEXT["strict"] = True
+        try:
+            reason = _prod_decide_text(command, 0) or _command_walk(command, 0, [])
+        finally:
+            _CONTEXT["strict"] = False
     return reason
 
 
@@ -6106,6 +6163,7 @@ def _audit_without_heredoc_data(text, foreign=None):
         if here and _audit_quoted_at(line, here.start()):
             here = None  # `Select-String -Pattern '@'` 의 `@'` 는 글자다(넷째 워크플로 패스) / quoted text, not an opener
         found = None if here else _audit_find_heredoc(line)
+        i, line, found = _strict_opener(lines, i, line, found, _audit_find_heredoc)
         match, inner = found if found else (None, None)
         if not here and not match:
             kept.append(line)
@@ -6136,7 +6194,7 @@ def _audit_without_heredoc_data(text, foreign=None):
                 # every remaining line is judged, also one by one so a quote in the body cannot hide a later line
                 kept.extend(lines[i:])
                 if foreign is not None:
-                    foreign.extend((_CONTEXT["shell"], rest) for rest in lines[i:])
+                    foreign.extend((_CONTEXT["shell"], rest) for rest in _audit_joined_lines("\n".join(lines[i:])).split("\n"))
                 break
             code.append(line)
         while i < len(lines):
@@ -6146,7 +6204,7 @@ def _audit_without_heredoc_data(text, foreign=None):
                 break
             if match and i == end:
                 closing = ""
-                kept.append(candidate)  # 다시 읽을 때 본문이 여기서 끝난다 / a re-read ends the body here
+                kept.extend([candidate] * _CONTEXT["strict"])  # 다시 읽을 때 본문이 여기서 끝난다 / a re-read ends here
                 break
             if match and inner is not None and candidate.lstrip("\t").startswith(delimiter + ")"):
                 closing = candidate.lstrip("\t")[len(delimiter):]
