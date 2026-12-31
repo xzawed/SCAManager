@@ -170,6 +170,8 @@ _WRITTEN = {
     "tsx-only-written": _heredoc("cat > App.tsx @@", _CODE),
     "two-files": _heredoc("cat > a.py @@", _CODE) + "\n" + _heredoc("cat > b.js @@", _CODE) + "\npython a.py && node b.js",
     "harmless-substitutions": 'S_x="$(pwd)"; D_x=$(date +%F)\n' + _heredoc('cat > "$S_x/a.py" @@', _CODE) + '\npython "$S_x/a.py" "$D_x"',
+    "folder-in-a-variable": 'S_x=C:/s\n' + _heredoc('cat > "$S_x/a.mjs" @@', _CODE) + '\ncd "$S_x" && node "$S_x/a.mjs"; ls "$S_x"; echo "$S_x"',
+    "in-a-loop": _heredoc("cat > a.py @@", _CODE) + '\nfor n in 1 2; do python a.py "$n"; done',
     "git-around": _heredoc("cat > a.py @@", _CODE) + "\ngit status --short",
 }
 
@@ -195,6 +197,12 @@ _USED_OTHERWISE = [
     "ln -s l.py run; ./run", "python -c 'x' l.py; ./l.py", "env bash l.py", "sudo sh l.py", "python l.py | sh",
     # 이름을 쪼개거나 돌려 불러 글자로는 안 보이는 것 — 무작위 대조가 찾았다 / names that never appear literally
     "cat $(cat l'.'py)", "cat $(cat l.p\\y)", "cat $(cat {l,m}.py)", "F=l.p; cat $(cat ${F}y)", "cat $(cat `ls`)", "cat $(head -1 *)",
+    # 치환 없이 쪼갠 이름으로 직접 돌리거나 옮긴다 / a split name run or moved without any substitution
+    "chmod +x l\\.py; ./l\\.py", "chmod +x l''.py; ./l''.py", "chmod +x {l,l}.py; ./{l,l}.py", "F=l.p; chmod +x ${F}y; ./${F}y",
+    "F=l; G=.py; ./$F$G", "F=l.p; F+=y; ./$F", "cp l\\.py m; ./m", "cp {l,m}.py d; ./d/m", "F=l.p; mv ${F}y m; ./m", "mv l''.py m; ./m",
+    "ln -s l\\.py m; ./m", "tar cf - -T l\\.py", "git grep -h -f l\\.py", "export PATH=.:$PATH; l\\.py", "printf -v F l.p; ./${F}y",
+    "F=l.p; F+=y; cp $F m; ./m", "cp $'l\\x2epy' m; ./m", "find . -name 'l*' -exec {} \\;", "shopt -s extglob\ncp @(l).py m; ./m",
+    "for n in 1; do ./l.py; done", "for n in l; do ./$n.py; done", "for n in 1; do cp l.py m; done; ./m", "if true; then ./l.py; fi",
     "cat $(python l.py)", "F=$(cat l'.'py); cat $F", "read f < l'.'py; cat $f", "mapfile -t a < {l,}.py; cat $a",
 ]
 

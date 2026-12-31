@@ -2649,29 +2649,45 @@ def _may_run_as_shell(text, wrote):
 # 파일의 글을 돌려줄 수 없는 치환 — 이 밖의 치환이 하나라도 있으면 쓴 글이 파일 이름으로 돌아올 수 있다
 # Substitutions that cannot return a file's text; with any other one, a written body may come back as names.
 _TEXTLESS_SUBSTITUTION = re.compile(r"\s*(?:pwd|date|mktemp|git\s+rev-parse)(?:\s+[\w+%:./=-]+|\s+\"[\w+%:./= -]+\")*\s*")
-# 글을 변수로 읽는 셸 내장 명령 / shell builtins that read text into variables
-_READS_TEXT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])")
+# 글을 변수로 읽거나(read …) 와일드카드 문법을 바꾸는(shopt) 셸 내장 명령 / builtins that read text or change globbing
+_READS_TEXT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray|shopt)(?![\w.-])")
+# 인자의 이름만 쓰고 파일의 글을 내거나 옮기거나 돌리지 않는 명령 / use only the names of their arguments
+_NAME_ONLY = frozenset({"cd", "ls", "echo", "mkdir", "pwd", "rm"})
+
+
+def _word_globs(stage):
+    """단계의 낱말마다 마지막 경로 조각을 와일드카드로 — 따옴표 · 백슬래시를 떼고, 변수와 중괄호는 무엇이든 될 수 있어 `*` 다.
+    따옴표에서 끊은 것과 붙인 것을 둘 다 낸다.
+    The last path part of each word as a glob: quotes and backslashes removed, variables and braces taken as `*`."""
+    for text in (re.sub(r"['\"]", " ", stage), re.sub(r"['\"\\]", "", stage)):
+        for word in re.split(r"[\s`()<>=;|&]+", text):
+            word = re.sub(r"\$(?:\{[^}]*\}|\w+|[@*#?$!-])", "*", word)
+            word = re.sub(r"\{.*\}", "*", word).replace("\\", "/").rsplit("/", 1)[-1]
+            if word:
+                yield word
 
 
 def _written_code_used_otherwise(text, wrote):
-    """쓴 코드 파일을 제 실행기(`python 이름.py` · `node 이름.js`)와 `rm` 말고 다른 단계가 쓰는가 — 이름 그대로든, 맞을 수 있는
-    와일드카드든, 확장자가 같은 변수 낱말이든. 본문이 명령이나 파일 이름 목록으로 돌아올 수 있는 길이다.
-    Does any stage but the file's own interpreter or `rm` touch a written file, by name, glob or variable? That is how a
-    body could come back as commands or as a list of names."""
+    """쓴 코드 파일을 제 실행기(`python 이름.py` · `node 이름.js`)와 이름만 쓰는 명령 말고 다른 단계가 쓰는가 — 이름 그대로든,
+    그 이름이 될 수 있는 와일드카드 · 변수 · 중괄호든. 본문이 명령이나 파일 이름 목록으로 돌아올 수 있는 길이다.
+    Does any stage but the file's own interpreter or a name-only command touch a written file, literally or by a glob,
+    variable or brace that could become its name? That is how a body could come back as commands or names."""
     if _READS_SHELL.search(text) or _REDEFINES.search(text) or _READS_TEXT.search(text):
         return True
     if any(not _TEXTLESS_SUBSTITUTION.fullmatch(body) for _, body in _audit_substitutions(text)):
         return True
-    for stage in _heredoc_stages(text):
+    for whole in _heredoc_stages(text):
+        stage = re.sub(r"^\s*(?:do|then|else)\s+", "", whole)
         head, _rest = _command_words(stage)
         if "<<" in stage and _receives_python(stage, "", written=True):
             continue  # 쓴 단계다 / the stage that wrote it
-        words = [word.rsplit("/", 1)[-1] for word in re.split(r"[\s'\"`()<>=;|&]+", stage)]
-        used = {name for name in wrote for word in words if word and (
-            name in word or fnmatch.fnmatch(name, word)
-            or ("$" in word and word.endswith(name[name.rfind("."):])))}
-        if not used or head == "rm":
+        words = list(_word_globs(stage))
+        named = {name for name in wrote if any(name in word for word in words)}
+        used = named | {name for name in wrote if any(fnmatch.fnmatch(name, word) for word in words)}
+        if not used or head in _NAME_ONLY:
             continue
+        if not named and not head:
+            continue  # 변수에 변수를 넣었다 — 쓰는 곳에서 본다 / a variable copied, judged where it is used
         first = stage.split()[0]
         if not (all(name.endswith(".py") for name in used) and _is_python_command(head, first, text[:text.find(stage)])
                 or all(name.endswith("js") for name in used) and re.fullmatch(r"node(?:\.exe)?", first)):
