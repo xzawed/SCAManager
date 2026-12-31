@@ -2691,7 +2691,7 @@ def _git_only_reads(stage):
 
 # 값을 다시 명령 · 식으로 읽는 펼침 — `${x@P}` · `$[x]` · 변수를 쓴 첨자와 자리 · 변수로 옵션을 받는 printf
 # Expansions that read a value again as code
-_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@P\}|\$\{[!#]?\w+\[(?!(?:\d+|[@*])\])|\$\{\w+:(?![-+=?\d]|\s-?\d)|\bprintf\s+[\"']?\$")
+_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@P\}|\$\{!\w+\}|\$\{[!#]?\w+\[(?!(?:\d+|[@*])\])|\$\{\w+:(?![-+=?\d]|\s-?\d)|\bprintf\s+[\"']?\$")
 
 
 def _quotes_a_substitution(text):
@@ -4528,7 +4528,11 @@ def _heredoc_body(text, i, delimiter, dash, quoted, inside):
         if line == delimiter:
             return text[begin:line_at], i
         if inside and line.startswith(delimiter + ")"):
-            return text[begin:line_at], text.index(delimiter + ")", line_at) + len(delimiter)
+            left, at = len("".join(parts)) - len(line) + len(delimiter), line_at
+            for part in parts:  # 줄 잇기로 나뉜 줄에서 `)` 의 원문 자리를 찾는다 / where the `)` sits in the raw text
+                if left <= len(part):
+                    return text[begin:line_at], at + left
+                left, at = left - len(part), at + len(part) + 2
     return None
 
 

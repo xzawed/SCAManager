@@ -297,6 +297,7 @@ def test_text_that_really_runs_railway_is_denied(command):
 _RUNS_AFTER_A_BODY = [
     "cat > g.md <<'EOF'\n  EOF\ncat <<'X'\nEOF\nrailway up\nX",
     "cat > g.md <<'EOF'\n\tEOF\ncat <<'X'\nEOF\nrailway up\nX",
+    "x=$(cat <<EOF\nb\nEO\\\nF)\nrailway up", "x=$(cat <<EOF\nb\nEOF\\\n)\nrailway up\necho EOF)", "x=$(cat <<-EOF\n\tb\n\tE\\\nOF)\nrailway up",  # 줄 잇기로 나뉜 닫는 줄 / a closer split by a continuation
     "cat <<EOF\n$\\\n(railway up)\nEOF", "cat <<EOF\n\\\\\n$(railway up)\nEOF", "cat <<EOF\n$(cat <<'IN'\nx\nIN\n)\n$(railway up)\nEOF", "x=1\\\r\n\ncat <<'E'\nE\r\nrailway up",
     "cat > g.md <<'EO'F\nx\nEOF\nrailway up",
     "cat <<'A' <<'B'\nA\ncat <<'X'\nB\nrailway up\nX",
@@ -677,6 +678,8 @@ def test_the_open_shell_contexts(text, expected):
     ("cat <<E\nb \\\nc\nd", "cat  \nb \\\nc\nd", "cat  \nb \\\nc\nd", ["", "b  c", "d"]),  # 닫는 줄이 없다 / never closed
     ("cat <<$E\nb", "cat __$E\nb", "cat __$E\nb", ["__$E", "b"]),
     ("bash <<'E'\ncat <<'F'\nx\n F\nF\nE\nc", "bash <<'HD'\ncat <<'HDN'\nx\n F\nHDN\n\nHD\nc", "bash  \nc", []),
+    ("x=$(cat <<E1\nb\nE\\\n1)\nc", "x=$(cat <<HD\nb\nHD\n)\nc", "x=$(cat  \n)\nc", []),
+    ("x=$(cat <<-E1\n\tb\n\tE\\\n1)\nc", "x=$(cat <<HD\n\tb\nHD\n)\nc", "x=$(cat  \n)\nc", []),
     ("cat <<E\n\\\\\n$(b)\nE", "cat <<HD\n\\\\\n$(b)\nHD\n", "cat  \n", [":   $(b) ", ":   $(b) "]),  # 짝수 백슬래시는 줄을 잇지 않는다 / an even run does not join
 ])
 def test_heredocs_are_rewritten_as_bash_reads_them(command, whole, rest, loose):
