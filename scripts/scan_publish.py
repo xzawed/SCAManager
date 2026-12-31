@@ -1389,10 +1389,32 @@ _BASH_ARRAY_AT = re.compile(r"\$\{!?[A-Za-z_]\w*\[@\]")
 _EXPANSION_HEAD = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
 
 
+def _braces_reopen_quotes(text: str, start: int) -> bool:
+    """`${` 에서 짝이 되는 `}` 까지에 큰따옴표가 또 있는가 — 있으면 낱말 나누기(shlex)가 셸과 어긋난다. 닫히지 않거나, 명령
+    치환이 들었거나, 작은따옴표가 짝이 안 맞아 그 `}` 가 짝인지 모르면 참이다.
+    Is there another double quote between this `${` and its `}`? Then shlex and the shell disagree; an unclosed one, a
+    command substitution inside, or a closing brace after an odd single quote counts."""
+    depth, i = 0, start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 1
+        elif text.startswith("${", i):
+            depth += 1
+            i += 1
+        elif text[i] == "}":
+            depth -= 1
+            if not depth:
+                return text.count("'", start, i) % 2 == 1
+        elif text[i] in '"`' or text.startswith("$(", i):
+            return True
+        i += 1
+    return True
+
+
 def _unquoted_expansion(text: str) -> bool:
     """따옴표 밖에서 이름 붙은 변수 · 명령 치환이 펼쳐지는가 — 그 값은 낱말 여럿으로 나뉜다(`-F 파일` 이 끼어든다). 작은따옴표 ·
-    큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다).
-    Does a named expansion happen outside quotes, where it can split into several arguments?"""
+    큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다 — 펼침이 따옴표를 또 열면 알 수 없어 참으로 본다).
+    Does a named expansion happen outside quotes, where it can split into several arguments? One that reopens quotes counts."""
     quote, i = None, 0
     while i < len(text):
         ch = text[i]
@@ -1402,6 +1424,8 @@ def _unquoted_expansion(text: str) -> bool:
             i += 2  # 다음 글자는 글자 그대로 / the next character is literal
             continue
         elif quote is None and _BASH_EXPANSION.match(text, i):
+            return True
+        elif quote == '"' and text.startswith("${", i) and _braces_reopen_quotes(text, i):
             return True
         elif quote == '"' and _BASH_ARRAY_AT.match(text, i):
             return True  # 큰따옴표 안이어도 원소마다 낱말 / one word per element even when quoted
@@ -1424,6 +1448,21 @@ _VALUE_FLAGS = frozenset({
     "--title", "-t", "--body", "-b", "--notes", "-n", "--subject", "--body-file", "--notes-file", "--template", "-T",
     "--recover", "--input", "--desc", "--filename",
 })
+# 위 목록의 플래그가 값을 받지 않는 하위 명령 — `gh help reference`(2.88.1)와 대었다 / booleans in these subcommands
+_BOOLEAN_HERE = {
+    ("pr", "review"): {"-a", "-r"}, ("pr", "merge"): {"-r"}, ("issue", "develop"): {"-l"}, ("gist", "view"): {"-r"},
+    ("cache", "delete"): {"-a"}, ("run", "list"): {"-a"}, ("workflow", "list"): {"-a"}, ("workflow", "run"): {"--json"},
+    ("auth", "status"): {"-a", "-t"}, ("repo", "edit"): {"--template"}, ("repo", "autolink"): {"-n"}, ("codespace", "cp"): {"-r"},
+}
+# 그 하위 명령에서 다음 낱말을 값으로 먹는 나머지 플래그 — 펼침을 그 값으로 받아 주지는 않는다(전처럼 막는다)
+# Other flags that consume the next word there; an expansion as their value stays refused, as before.
+_MORE_VALUES = {
+    ("pr", "create"): {"-m", "-p"}, ("issue", "create"): {"-m", "-p"}, ("gist", "edit"): {"--add", "--remove"},
+    ("pr", "merge"): {"--author-email", "--match-head-commit"}, ("pr", "close"): {"-c", "--comment"},
+    ("issue", "close"): {"-c", "--comment", "--reason", "--duplicate-of"},
+    **{key: {"-m"} | {f"--{act}-{what}" for act in ("add", "remove") for what in ("assignee", "label", "project", "reviewer")}
+       for key in (("pr", "edit"), ("issue", "edit"))},
+}
 
 
 def _starts_with_expansion(word: str) -> bool:
@@ -1431,6 +1470,23 @@ def _starts_with_expansion(word: str) -> bool:
     머리가 글자면(`"x$Y"`) 플래그가 되지 못한다(Cursor #1962).
     Does an expansion decide the start of the word, so the value may turn it into a flag?"""
     return bool(_EXPANSION_HEAD.match(word))
+
+
+def _taken_as_values(words: list[str], flags: frozenset[str]) -> dict[int, str]:
+    """앞에서부터 짝지어 읽어, 플래그의 값으로 먹힌 낱말 자리 → 그 플래그. 먹힌 낱말은 플래그 꼴이어도 값이고, `--` 뒤에는
+    플래그가 없다. 묶은 짧은 플래그(`-iq`)는 값을 받는 첫 글자가 끝일 때 다음 낱말을 먹는다.
+    Pair flags with their values from the left; a consumed word is a value even when it looks like a flag. A cluster takes
+    the next word when its first value flag comes last."""
+    taken: dict[int, str] = {}
+    i = 1
+    while i < len(words) and words[i] != "--":
+        letters = words[i][1:] if re.fullmatch(r"-[A-Za-z]{2,}", words[i]) else ""
+        takes = next((k for k, letter in enumerate(letters) if f"-{letter}" in flags), None)
+        if words[i] in flags or (takes is not None and takes == len(letters) - 1):
+            taken[i + 1] = words[i]
+            i += 1
+        i += 1
+    return taken
 
 
 def _expands_into_arguments(rest: str, words: list[str]) -> bool:
@@ -1447,8 +1503,12 @@ def _expands_into_arguments(rest: str, words: list[str]) -> bool:
         value_flags.add("-F")  # 본문 파일(pr · issue · release) / a body file outside api
     if group == "gist":
         value_flags.update(("-d", "-f"))  # 설명 · 파일 이름 / description, file name
+    here = tuple(words[:2])
+    value_flags -= _BOOLEAN_HERE.get(here, {"-a", "-n", "-r"} if group == "browse" else set())
+    taken = _taken_as_values(words, frozenset(value_flags) | _MORE_VALUES.get(here, frozenset())
+                             | (_API_VALUE_FLAGS if group == "api" else frozenset()))
     for i, word in enumerate(words):
-        if _starts_with_expansion(word) and not (i and words[i - 1] in value_flags):
+        if _starts_with_expansion(word) and taken.get(i) not in value_flags:
             return True
         if group == "api":
             flag, value = _flag_value(words, i)
