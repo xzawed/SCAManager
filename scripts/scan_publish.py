@@ -1130,8 +1130,11 @@ def _substitution_end(text: str) -> int | None:
 
 
 _CASE_WORD = re.compile(r"(?:case|esac)(?=[\s;)]|$)")
-# 명령이 시작하는 자리 — 인자 · 파일 이름 속 `case` 는 case 문이 아니다 / where a command may start
-_COMMAND_START = re.compile(r"(?:^|[;&|(`\n{!]|(?<![\w-])(?:do|then|else|elif|if|while|until|time|in))\s*$")
+# 명령이 시작하는 자리 — 인자 · 파일 이름 속 `case` 는 case 문이 아니다. case 문 안에서는 `in` 과 갈래의 `)` 뒤도 그렇다.
+# Where a command may start; inside a case statement also after `in` and an arm's parenthesis.
+_KEYWORDS = r"\s*(?:(?:do|then|else|elif|if|while|until|time)\s+|!\s*)*$"
+_COMMAND_START = re.compile(r"(?:^|[;&|(`\n{])" + _KEYWORDS)
+_ARM_START = re.compile(r"(?:\)|\sin(?=\s))" + _KEYWORDS)
 # gh 호출을 끝내는 글자 — 재지정의 `>&` · `&>` · `>|` 는 아니다 / what ends a call, redirections aside
 _CALL_END = re.compile(r"[\n;]|(?<![<>])&(?!>)|(?<!>)\|")
 _ANSI_QUOTED = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
@@ -1173,7 +1176,8 @@ def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | 
                 return None
             out[i:stop] = "_" * (stop - i)
             i = stop
-        elif (word := _CASE_WORD.match(text, i)) and _COMMAND_START.search(text[begin:i]):
+        elif (word := _CASE_WORD.match(text, i)) and (
+                _COMMAND_START.search(text[begin:i]) or (cases and _ARM_START.search(text[begin:i]))):
             cases = cases + 1 if word.group() == "case" else max(cases - 1, 0)
         elif ch == "(":
             depth += 1
@@ -1185,9 +1189,25 @@ def _mask_substitution(text: str, i: int, out: list[str], closer: str) -> int | 
     return None
 
 
-def _as_one_word(text: str, inside: bool) -> str | None:
+def _in_backticks(before: str) -> bool:
+    """`before` 바로 뒤의 명령을 바로 감싼 것이 아직 열린 백틱인가 — 닫아 봐서 그 자리에서 닫히면 그렇다.
+    Is the command right after `before` directly inside an open backtick substitution?"""
+    after = 0  # 이미 닫힌 백틱까지는 건너뛴다 / skip pairs that already closed
+    for tick in re.finditer(r"\\.|`", before, re.S):
+        if tick.group() == "`" and tick.start() >= after:
+            try:
+                end = _mask_substitution(before + "`", tick.end(), [*before, "`"], "`")
+            except RecursionError:
+                return False
+            if end == len(before):
+                return True
+            after = after if end is None else end + 1
+    return False
+
+
+def _as_one_word(text: str, ticked: bool) -> str | None:
     """gh 뒤의 글자를 큰따옴표 안 치환마다 그 속을 가려 돌려준다 — 셸은 치환을 낱말의 한 조각으로 읽는데, 낱말 나누기(shlex)는
-    안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 그 호출의 끝(구분자 · 주석, `inside` 면 gh 를 감싼 `$(` 를 닫는 `)`)에서 멈춘다.
+    안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 그 호출의 끝(구분자 · 주석 · gh 를 감싼 괄호를 닫는 `)`, `ticked` 면 백틱)에서 멈춘다.
     치환의 끝을 모르면 None. The arguments of this gh call with every double-quoted substitution masked."""
     out, quote, depth, i = list(text), None, 0, 0
     while i < len(text):
@@ -1196,6 +1216,8 @@ def _as_one_word(text: str, inside: bool) -> str | None:
             quote = None if ch == "'" else quote
         elif ch == "\\":
             i += 1
+        elif ch == "`" and ticked:
+            return "".join(out[:i])
         elif text.startswith("$(", i) or ch == "`":
             size = 1 if ch == "`" else 2
             end = _mask_substitution(text, i + size, out if quote else list(text), "`" if ch == "`" else ")")
@@ -1205,7 +1227,7 @@ def _as_one_word(text: str, inside: bool) -> str | None:
         elif ch == '"' or (ch == "'" and quote is None):
             quote = None if quote else ch
         elif quote is None and not depth and (
-                (inside and ch == ")") or (ch == "#" and text[i - 1:i].isspace()) or _CALL_END.match(text, i)):
+                ch == ")" or (ch == "#" and text[i - 1:i].isspace()) or _CALL_END.match(text, i)):
             return "".join(out[:i])
         elif quote is None and ch in "()":
             depth += 1 if ch == "(" else -1
@@ -1228,7 +1250,7 @@ def _gh_segments(stripped: str,
         tail = stripped[seg.end():]
         inside = stripped[:seg.start()].rstrip().endswith("$(")
         try:
-            whole = _as_one_word(tail, inside)
+            whole = _as_one_word(tail, _in_backticks(stripped[:seg.start()]))
         except RecursionError:  # 너무 깊은 겹침은 끝을 모르는 것으로 본다 / nesting too deep to follow counts as unknown
             whole = None
         if inside:
