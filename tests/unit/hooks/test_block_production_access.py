@@ -396,6 +396,10 @@ def test_commands_after_a_heredoc_body_are_judged(command):
     "cat > g.md <<'EOF'\ncat <<'EX'\nkept\nEX\nrailway up\nEOF", "cat > g.md <<'EOF'\nrailway up\nEOF\r",
     "cat > g.md <<'EOF'\nEOF\r\ncat <<'X'\nEOF\nrailway up\nX", "cat > g.md <<EOF\n$(cat <<'IN'\nx\nIN\n)\nrailway up\nEOF", "cat > g.md <<EOF\n$(cat <<<x)\nrailway up\nEOF", "cat > g.md <<EOF\n$(echo \"a; railway up\")\nEOF",
     "cat > g.md <<EOF\n\\\\\\$\\\n(railway up)\nEOF",
+    # 산술 안의 따옴표 친 괄호는 짝이 아니다 / a quoted parenthesis inside an arithmetic does not pair
+    "echo $(( $(printf ')' | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF", "(( n = $(printf \")\" | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
+    "(( n = $(printf \\) | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
+    "echo $(( 1" + " + 1" * 600 + " << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
     "cat > g.md <<'EOF'\r\nrailway up\r\nEOF", "o=\"$(\ncase \"$(uname; id)\" in *) :;; esac\ncat > g.md <<'EOF'\nrailway up\nEOF\n)\"",
     "o=\"$(echo just in case x is in use)\"\ncat > g.md <<'EOF'\nrailway up\nEOF", "cat > g.md <<EOF\ndon't run \\`railway up\\` #1 \"\nrailway up $(date)\nEOF",
     "t=\"${title%%(*}\"\ncat > g.md <<'EOF'\n`railway up`\nEOF", "t=${t//(/_}; curl -g http://x/y[1\ncat > ${x%%(*}.md <<'EOF'\n`railway up`\nEOF",

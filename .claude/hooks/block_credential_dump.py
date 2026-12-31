@@ -2691,7 +2691,8 @@ def _git_only_reads(stage):
 
 # 값을 다시 명령 · 식으로 읽는 펼침 — `${x@P}` · `$[x]` · 변수를 쓴 첨자와 자리 · 변수로 옵션을 받는 printf
 # Expansions that read a value again as code
-_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@P\}|\$\{!\w+\}|\$\{[!#]?\w+\[(?!(?:\d+|[@*])\])|\$\{\w+:(?![-+=?\d]|\s-?\d)|\bprintf\s+[\"']?\$")
+_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@P\}|\$\{!\w+[:}]|\$\{[!#]?\w+\[(?!(?:-?\d+|[@*])\])"
+                           r"|\$\{\w+(?:\[[@*]\])?:(?![-+=?])[^{}]*[A-Za-z_]|\bprintf\s+[\"']?\$(?=[\w{])")
 
 
 def _quotes_a_substitution(text):
@@ -4354,6 +4355,7 @@ _KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "ti
 _EXPANSION_OPERATOR = re.compile(r"\$\{[#!]?(?:\w+|[@*?$!-])?(?:\[[^\]\n]{0,200}\])?([%#/^,]?)")
 _SUBSCRIPT_ASSIGNED = re.compile(r"\[[^\n]{0,200}?\]\+?=")
 _QUOTED_RUN = re.compile("[^'\"\\\\$`]+")  # 따옴표 안에서 뜻이 없는 글자들 — 한 번에 넘긴다 / plain text inside quotes
+_PAREN_OR_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[()]""", re.S)
 _PLAIN_WORD = re.compile(r"[^\s;&|()<>\"'`$\\\[]+")
 
 
@@ -4398,7 +4400,14 @@ class _ShellReader:
                     opened.append(found.start())
                 elif opened:
                     self._pairs[opened.pop()] = found.start()
-        return i in self._pairs and self.text.startswith("))", self._pairs[i])
+        if i in self._pairs and self.text.startswith("))", self._pairs[i]):
+            return True
+        depth = 0
+        for found in _PAREN_OR_QUOTED.finditer(self.text, i, i + 2000):  # 따옴표 안의 괄호를 빼고 다시 / ignoring quoted ones
+            depth += {"(": 1, ")": -1}.get(found.group(), 0)
+            if not depth:
+                return self.text.startswith("))", found.start())
+        return False
 
     def _read(self) -> tuple[int, bool, bool]:
         text, i, stack, top = self.text, self.i, self.stack, self.top
