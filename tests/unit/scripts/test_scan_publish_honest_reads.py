@@ -256,3 +256,19 @@ def test_a_plain_export_before_the_loop_does_not_block_it(work, monkeypatch, cap
     """이름이 보이는 대입은 반복 변수를 바꾸지 않는다 — 세션이 늘 치는 머리다."""
     command = f'export PATH="/d/bin:$PATH" PYTHONIOENCODING=utf-8; for n in 1 2; do {_COMMENTS}; done'
     assert not _denied(_hook(monkeypatch, capsys, command, work))
+
+
+# witness-corpus: gh 가 GraphQL 로 보내는 주소의 다른 적기 — 앞 빗금 · 전체 주소 · 물음표 · 끝 빗금 · 대문자 · 회사용 경로
+_GRAPHQL_ADDRESSES = ["graphql", "/graphql", "graphql/", "GraphQL", "graphql?x=1", "https://api.github.com/graphql",
+                      "https://github.example.com/api/graphql?x=1"]
+
+
+@pytest.mark.parametrize("address", _GRAPHQL_ADDRESSES)
+def test_graphql_is_not_a_read_however_its_address_is_written(address, work, monkeypatch, capsys):
+    """🔴 GraphQL 은 메서드로 읽기를 가릴 수 없다 — 변수를 넣은 호출은 결정대로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, f"gh api '{address}' -X GET -f query=\"$Q\"", work)), address
+
+
+def test_a_repository_named_like_graphql_is_still_read(work, monkeypatch, capsys):
+    command = 'gh api repos/graphql/graphql-js/issues -X GET -f labels="$L"'
+    assert not _denied(_hook(monkeypatch, capsys, command, work))

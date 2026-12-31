@@ -1055,6 +1055,10 @@ _API_BOOLEAN_FLAGS = frozenset({"-i", "--include", "--paginate", "--slurp", "--s
 _COMMENT = re.compile(r"(?<![^\s;&|()])#")
 
 
+# 주소의 끝 토막이 graphql 인가 — 전체 주소 · 물음표 뒤 글자가 붙어도 / does the address end in graphql, query aside?
+_GRAPHQL_PATH = re.compile(r"(?:^|/)graphql/*(?:[?#]|$)", re.I)
+
+
 def _is_explicit_get(words: list[str], rest: str | None) -> bool:
     """`gh api` 인자가 모두 아는 꼴이고 메서드를 GET 으로만 밝혔는가 — 그러면 필드는 조회 문자열이 되어 글로 남지 않는다.
     파일을 읽는 필드(`키=@파일`) · `--input` · GraphQL(메서드와 상관없이 고칠 수 있다)은 아니다. 원문 글자(`rest`)에 따옴표 밖
@@ -1074,7 +1078,7 @@ def _is_explicit_get(words: list[str], rest: str | None) -> bool:
             skip_next = False
             continue
         if not word.startswith("-"):
-            if _REDIRECT_WORD.fullmatch(word) or word.strip("/").lower() == "graphql":
+            if _REDIRECT_WORD.fullmatch(word) or _GRAPHQL_PATH.search(word):
                 return False
             continue
         flag, value = _flag_value(argv, i)
