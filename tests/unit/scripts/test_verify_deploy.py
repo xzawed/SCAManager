@@ -827,3 +827,14 @@ def test_a_previous_deploy_that_started_again_has_not_finished():
     logs = {_OLD_ID: _started_at("14:05:00", _ENDED, again), _ID: _started_at("14:45:00")}
     _, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
     assert "덜 셌을 수 있다" in _previous_line(out), out
+
+
+# witness-corpus: Railway 가 문서에 적은 다른 상태(잠듦 · 승인 대기)와 앞으로 생길 수 있는 이름 — 로그로 «정상» 이라 하면 안 된다
+_UNKNOWN_STATUSES = ["SLEEPING", "NEEDS_APPROVAL", "removing", "REMOVE_FAILED"]
+
+
+@pytest.mark.parametrize("status", _UNKNOWN_STATUSES)
+def test_a_status_we_do_not_know_is_never_judged_by_its_logs(status):
+    """🔴 건강한 로그가 있어도 모르는 상태는 판정 불가다."""
+    code, out = _main(_Fake(deployments=[_deployment(status)]))
+    assert code == 2 and "모른다" in out, out
