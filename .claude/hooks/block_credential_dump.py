@@ -2646,12 +2646,21 @@ def _may_run_as_shell(text, wrote):
     return False
 
 
+# 파일의 글을 돌려줄 수 없는 치환 — 이 밖의 치환이 하나라도 있으면 쓴 글이 파일 이름으로 돌아올 수 있다
+# Substitutions that cannot return a file's text; with any other one, a written body may come back as names.
+_TEXTLESS_SUBSTITUTION = re.compile(r"\s*(?:pwd|date|mktemp|git\s+rev-parse)(?:\s+[\w+%:./=-]+|\s+\"[\w+%:./= -]+\")*\s*")
+# 글을 변수로 읽는 셸 내장 명령 / shell builtins that read text into variables
+_READS_TEXT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])")
+
+
 def _written_code_used_otherwise(text, wrote):
     """쓴 코드 파일을 제 실행기(`python 이름.py` · `node 이름.js`)와 `rm` 말고 다른 단계가 쓰는가 — 이름 그대로든, 맞을 수 있는
     와일드카드든, 확장자가 같은 변수 낱말이든. 본문이 명령이나 파일 이름 목록으로 돌아올 수 있는 길이다.
     Does any stage but the file's own interpreter or `rm` touch a written file, by name, glob or variable? That is how a
     body could come back as commands or as a list of names."""
-    if _READS_SHELL.search(text) or _REDEFINES.search(text):
+    if _READS_SHELL.search(text) or _REDEFINES.search(text) or _READS_TEXT.search(text):
+        return True
+    if any(not _TEXTLESS_SUBSTITUTION.fullmatch(body) for _, body in _audit_substitutions(text)):
         return True
     for stage in _heredoc_stages(text):
         head, _rest = _command_words(stage)

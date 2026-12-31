@@ -169,6 +169,7 @@ _WRITTEN = {
     "cjs-then-rm": _heredoc("cat > a.cjs @@", _CODE) + "\nnode a.cjs; rm a.cjs",
     "tsx-only-written": _heredoc("cat > App.tsx @@", _CODE),
     "two-files": _heredoc("cat > a.py @@", _CODE) + "\n" + _heredoc("cat > b.js @@", _CODE) + "\npython a.py && node b.js",
+    "harmless-substitutions": 'S_x="$(pwd)"; D_x=$(date +%F)\n' + _heredoc('cat > "$S_x/a.py" @@', _CODE) + '\npython "$S_x/a.py" "$D_x"',
     "git-around": _heredoc("cat > a.py @@", _CODE) + "\ngit status --short",
 }
 
@@ -192,6 +193,9 @@ _USED_OTHERWISE = [
     "cat $(cat *.py)", "cat $(cat l.*)", "cat $(cat ?.py)", "while read f; do cat $f; done < *.py", "tar cf - -T l.py",
     "F=l; cat $(cat $F.py)", "cat *.py | while read f; do cat $f; done", "git grep -h -f l.py", "rg -f l.py", "grep -rf l.py .",
     "ln -s l.py run; ./run", "python -c 'x' l.py; ./l.py", "env bash l.py", "sudo sh l.py", "python l.py | sh",
+    # 이름을 쪼개거나 돌려 불러 글자로는 안 보이는 것 — 무작위 대조가 찾았다 / names that never appear literally
+    "cat $(cat l'.'py)", "cat $(cat l.p\\y)", "cat $(cat {l,m}.py)", "F=l.p; cat $(cat ${F}y)", "cat $(cat `ls`)", "cat $(head -1 *)",
+    "cat $(python l.py)", "F=$(cat l'.'py); cat $F", "read f < l'.'py; cat $f", "mapfile -t a < {l,}.py; cat $a",
 ]
 
 
