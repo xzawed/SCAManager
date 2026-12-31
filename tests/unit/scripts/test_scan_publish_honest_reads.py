@@ -63,6 +63,7 @@ def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatc
     pytest.param(f"for n in 1 2; do declare a$X; {_COMMENTS}; done", id="declare-of-a-hidden-name"),
     pytest.param(f'for n in 1 2; do trap "$X" DEBUG; {_COMMENTS}; done', id="trap"),
     pytest.param(f"for n in 1 2; do {_COMMENTS}", id="a-loop-that-never-ends"),
+    pytest.param(f"true # ;for n in 1 2; do\n{_COMMENTS}\ntrue # ; done", id="a-loop-inside-comments"),
     pytest.param("for n in 1 2; do gh api repos/o/r/issues/$n2>out.txt; done", id="a-longer-name-against-a-redirection"),
     # 푸는 것은 읽기뿐이다 — 반복해서 지우고 고치는 호출은 전처럼 막는다 / only reads are let through
     pytest.param("for n in 1 2; do gh api -X DELETE repos/o/r/issues/comments/$n; done", id="delete"),
