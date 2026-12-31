@@ -8,6 +8,7 @@ A fake runner stands in for railway and gh. Every log row is classified; an uncl
 import contextlib
 import json
 import logging
+import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -328,7 +329,7 @@ def test_a_skipped_deploy_is_a_problem_and_says_why():
     (("src/scripts/README.md",), 1), (("docsite/x.html",), 1), (("docs/a.md", "src/main.py"), 1), ((), 1),
 ])
 def test_a_skipped_docs_only_merge_is_not_a_problem(files, code):
-    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록을 못 읽으면 문제다."""
+    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록이 비면 문제다."""
     got, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=files))
     assert got == code and "No changes to watched files" in out, out
 
@@ -360,10 +361,11 @@ def test_the_file_list_includes_the_old_name_of_a_moved_file():
 
 
 def test_a_long_or_unreadable_file_list_is_not_docs_only():
-    """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다."""
+    """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다. 명령이 실패하면 판정 불가다."""
     skipped = [_deployment("SKIPPED", skipped="No changes to watched files")]
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"] * 300))[0] == 1
-    assert _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))[0] == 1
+    code, out = _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))
+    assert code == 2 and "바뀐 파일을 못 읽었다" in out, out
     cut = _Fake(deployments=skipped, files=["docs/a.md", "src/main.py"])
     cut.files_end = ""  # 중간에 끊긴 출력 / output cut short
     assert _main(cut)[0] == 1
@@ -654,3 +656,210 @@ def test_a_crashed_previous_deploy_is_said_and_does_not_hide_the_one_before_it()
     code, out = _main(_Fake(deployments=[_deployment(), crashed, ran], relations=_ORDER))
     lines = [text for text in out.splitlines() if text.startswith("앞 배포")]
     assert code == 0 and len(lines) == 2 and "🔴 CRASHED" in lines[0] and "ran-id" in lines[1], out
+
+
+# --- 앞 배포가 정말 끝났는가 · 목록을 한 번 못 읽은 기다림 (원장 #2119 P2-53 · P2-56 · P2-75) ---
+
+_ENDED = "INFO:     Finished server process [1]"
+
+
+def _before(status="REMOVED"):
+    return _deployment(status, sha=_OLD_SHA, ident=_OLD_ID, created="2026-12-03T14:00:00.000Z")
+
+
+def _previous_line(out):
+    return next(text for text in out.splitlines() if text.startswith("앞 배포"))
+
+
+@pytest.mark.parametrize("status", ["SUCCESS", "REMOVING", "REMOVED"])
+def test_a_previous_deploy_without_its_last_line_is_said_to_be_partly_measured(status):
+    """🔴 종료 줄이 없으면 끝까지 잰 것이 아니다 — 지워지는 중(REMOVING)이어도 줄을 빼지 않는다."""
+    for more, partly in (((), True), ((_ENDED,), False)):
+        logs = {_OLD_ID: _started_at("14:05:00", *more), _ID: _started_at("14:45:00")}
+        _, out = _main(_Fake(deployments=[_deployment(), _before(status)], relations=_ORDER, logs_of=logs))
+        assert ("덜 셌을 수 있다" in _previous_line(out)) is partly, out
+
+
+def test_a_crashed_previous_deploy_is_not_expected_to_have_a_last_line():
+    _, out = _main(_Fake(deployments=[_deployment(), _before("CRASHED")], logs_of={_OLD_ID: _started_at("14:05:00")}))
+    assert "CRASHED" in _previous_line(out) and "덜 셌을" not in out, out
+    _, _, naps = _watch(_Fake(deployments=[_deployment(), _before("CRASHED")]), "--watch")
+    assert not naps  # 죽은 배포는 기다려도 종료 줄이 나오지 않는다 / a crashed one never writes it
+
+
+def test_secret_shapes_in_the_previous_deploy_are_counted_never_printed():
+    """🔴 앞 배포의 줄도 비밀값 · 개인정보 꼴의 개수를 알린다 — 값은 싣지 않는다."""
+    secret = "2026-12-03 14:10:00 INFO    [src.main] mail someone.real@company-mail.com"
+    logs = {_OLD_ID: _started_at("14:05:00", secret, _ENDED)}
+    code, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert code == 0 and "email 1" in _previous_line(out) and "someone.real" not in out, out
+
+
+class _Ending(_Fake):
+    """앞 배포의 로그를 `reads` 번 읽은 뒤에야 종료 줄이 나온다 / the last line appears after some reads."""
+
+    def __init__(self, reads):
+        super().__init__(deployments=[_deployment(), _before()], relations=_ORDER)
+        self.reads = reads
+
+    def __call__(self, args):
+        if args[1] == "logs" and args[2] == _OLD_ID:
+            self.reads -= 1
+            self.logs_of[_OLD_ID] = _started_at("14:05:00", *([] if self.reads >= 0 else [_ENDED]))
+        return super().__call__(args)
+
+
+def test_watch_lets_the_previous_deploy_finish_before_measuring_it():
+    code, out, naps = _watch(_Ending(2), "--watch")
+    assert code == 0 and "덜 셌을" not in out and naps == [vd.WATCH_SECONDS] * 2, (out, naps)
+
+
+def test_watch_does_not_wait_forever_for_a_last_line_and_without_it_never_waits():
+    """🔴 강제로 꺼진 배포에는 종료 줄이 없다 — 정한 만큼만 기다리고, 덜 셌다고 말한다."""
+    code, out, naps = _watch(_Ending(99), "--watch")
+    assert code == 0 and "덜 셌을" in out and len(naps) == vd.TRIES, (out, naps)
+    _, out, naps = _watch(_Ending(99))
+    assert "덜 셌을" in out and not naps
+
+
+def test_a_deploy_that_dies_while_watch_waits_is_not_called_healthy():
+    """🔴 기다린 뒤에는 목록부터 다시 읽는다 — 기다리기 전의 목록으로 «떠 있다» 고 하지 않는다."""
+    fake = _Ending(1)
+
+    def nap(_seconds):
+        fake.deployments = [_deployment("CRASHED"), _before()]
+
+    lines = []
+    code = vd.main([_SHA, "--watch"], run=fake, out=lines.append, now=_NOW, railway_exe="railway", sleep=nap)
+    assert code == 1 and "CRASHED" in "\n".join(lines), lines
+
+
+class _Flaky(_Turns):
+    """목록 조회가 정한 차례에 실패한다 / the listing fails on the given turns."""
+
+    def __init__(self, fails, *statuses):
+        super().__init__(*statuses)
+        self.fails, self.asked = set(fails), 0
+
+    def __call__(self, args):
+        if args[1:3] == ["deployment", "list"]:
+            self.asked += 1
+            if self.asked in self.fails:
+                raise vd.CommandFailed(args, 1)
+        return super().__call__(args)
+
+
+@pytest.mark.parametrize("fails", [{1}, {2}, {1, 2}, {1, 2, 4, 5}])
+def test_watch_survives_a_listing_that_fails_now_and_then(fails):
+    code, out, _naps = _watch(_Flaky(fails, "WAITING", "WAITING", "SUCCESS"), "--watch")
+    assert code == 0, out
+
+
+def test_watch_gives_up_when_the_listing_keeps_failing():
+    """🔴 계속 못 읽으면 판정 불가로 끝난다 — 기다리지 않는 호출은 한 번에 끝난다."""
+    code, out, naps = _watch(_Flaky(range(1, 99), "SUCCESS"), "--watch")
+    assert code == 2 and len(naps) == vd.TRIES - 1 and "링크된 폴더" in out, (out, naps)
+    code, _, naps = _watch(_Flaky({1}, "SUCCESS"))
+    assert code == 2 and not naps
+
+
+# --- 고정 검토가 찾은 것: 멈춘 명령 · 기다리는 사이의 교체 · 다시 시작한 배포 -------------------
+
+class _Stuck(_Ending):
+    """`what` 이 든 명령이 `turn` 번째에 시간을 넘긴다 / the matching command times out on that turn."""
+
+    def __init__(self, what, turn, reads=1):
+        super().__init__(reads)
+        self.what, self.turn, self.seen = what, turn, 0
+
+    def __call__(self, args):
+        if self.what in " ".join(args):
+            self.seen += 1
+            if self.seen == self.turn:
+                raise subprocess.TimeoutExpired(args, 120)
+        return super().__call__(args)
+
+
+@pytest.mark.parametrize(("what", "turn"), [("deployment list", 1), ("deployment list", 2), (f"logs {_OLD_ID}", 1)])
+def test_a_command_that_hangs_once_does_not_fail_a_healthy_deploy(what, turn):
+    """🔴 멈춘 명령 하나가 트레이스백(종료 1 = «문제»)이 되면 멀쩡한 배포를 고장으로 읽는다."""
+    code, out, _naps = _watch(_Stuck(what, turn), "--watch")
+    assert code == 0 and "기동 완료" in out, out
+
+
+@pytest.mark.parametrize("what", ["deployment list", f"logs {_ID}"])
+def test_a_command_that_hangs_without_watch_is_unmeasured_not_a_problem(what):
+    code, _ = _main(_Stuck(what, 1))
+    assert code == 2
+
+
+@pytest.mark.parametrize("answer", ['{"error": "try again"}', '["x"]'])
+def test_watch_reads_again_when_the_listing_is_not_a_list(answer):
+    fake = _Ending(-1)
+    answers = [answer]
+
+    def run(args):
+        return answers.pop() if args[1:3] == ["deployment", "list"] and answers else fake(args)
+
+    code, out, naps = _watch(run, "--watch")
+    assert code == 0 and len(naps) == 1, out
+    answers.append(answer)
+    assert _main(run)[0] == 2
+
+
+def test_a_deploy_replaced_while_watch_waits_is_judged_by_its_logs():
+    """🔴 기다리는 사이 다음 머지가 이 배포를 교체했다 — 지워지는 중(REMOVING)은 모르는 상태가 아니다."""
+    fake = _Ending(1)
+    newer = "e" * 40
+
+    def nap(_seconds):
+        fake.deployments = [_deployment(sha=newer, ident="newer-id", created="2026-12-03T14:50:00.000Z"),
+                            _deployment("REMOVING"), _before()]
+        fake.relations = {**_ORDER, newer: "ahead"}
+
+    lines = []
+    code = vd.main([_SHA, "--watch"], run=fake, out=lines.append, now=_NOW, railway_exe="railway", sleep=nap)
+    assert code == 0 and "REMOVING" in "\n".join(lines), lines
+
+
+def test_a_previous_deploy_that_started_again_has_not_finished():
+    """🔴 종료 줄은 마지막 기동 뒤에 있어야 한다 — 다시 시작한 배포는 아직 돈다."""
+    again = "INFO:     Application startup complete."
+    logs = {_OLD_ID: _started_at("14:05:00", _ENDED, again), _ID: _started_at("14:45:00")}
+    _, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert "덜 셌을 수 있다" in _previous_line(out), out
+
+
+# witness-corpus: Railway 가 문서에 적은 다른 상태(잠듦 · 승인 대기)와 앞으로 생길 수 있는 이름 — 로그로 «정상» 이라 하면 안 된다
+_UNKNOWN_STATUSES = ["SLEEPING", "NEEDS_APPROVAL", "removing", "REMOVE_FAILED"]
+
+
+@pytest.mark.parametrize("status", _UNKNOWN_STATUSES)
+def test_a_status_we_do_not_know_is_never_judged_by_its_logs(status):
+    """🔴 건강한 로그가 있어도 모르는 상태는 판정 불가다."""
+    code, out = _main(_Fake(deployments=[_deployment(status)]))
+    assert code == 2 and "모른다" in out, out
+
+
+def test_a_docs_only_merge_is_not_a_problem_when_the_file_list_hangs():
+    """🔴 멈춘 `gh` 하나로 문서만 바꾼 머지를 «문제» 로 읽지 않는다 — 못 읽은 것은 판정 불가다."""
+    fake = _Stuck("per_page=100", 1)
+    fake.deployments, fake.files = [_deployment("SKIPPED", skipped="No changes to watched files")], ["docs/a.md"]
+    assert _main(fake)[0] == 2
+    assert _main(fake)[0] == 0
+
+
+@pytest.mark.parametrize("rising", [("Starting Container",), ("Starting Container", "INFO:     Started server process [1]"),
+                                    ("INFO:     Started server process [1]",)])
+def test_a_previous_deploy_that_is_coming_up_again_has_not_finished(rising):
+    """🔴 다시 뜨는 중이면 기동 완료 줄이 아직 없어도 끝난 것이 아니다."""
+    logs = {_OLD_ID: _started_at("14:05:00", _ENDED, *rising), _ID: _started_at("14:45:00")}
+    _, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert "덜 셌을 수 있다" in _previous_line(out), out
+
+
+def test_a_deploy_pushed_out_before_it_started_cannot_be_judged():
+    """🔴 뜨기 전에 뒤 배포에 밀려 지워지는 중이면 기동 줄이 없는 것이 고장은 아니다 — 판정 불가로 남긴다."""
+    logs = {_ID: _jsonl(["Starting Container"])}
+    code, out = _main(_Fake(deployments=[_deployment("REMOVING"), _NEWER], relations=_ORDER, logs_of=logs))
+    assert code == 2 and "기동하기 전" in out, out
