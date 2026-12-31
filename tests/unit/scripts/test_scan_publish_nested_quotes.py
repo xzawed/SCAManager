@@ -21,6 +21,7 @@ _NESTED = [
     """gh issue create -t t -b "${X:-"a"}\"""",
     """gh issue create -t "${X:-"a b"}" -b hi""",
     """gh pr comment 1 --body "${X:-${Y:-"a b"}}\"""",
+    """gh issue create -t t -b b -l "${X//'}'/"a b"}\"""",
 ]
 
 
@@ -41,6 +42,9 @@ _BACK_TO_BACK = [
     'gh issue create -t -b "$Y"',
     'gh pr create --title --base "$Y"',
     'gh issue create -t t -b b -- -l "$Y"',
+    # 묶은 짧은 플래그 · 하위 명령에만 있는 값 플래그 / clustered short flags, and flags only that subcommand has
+    'gh api repos/o/r/issues -iq -q "$Y"', 'gh issue create -t t -b b -m -l "$Y"', 'gh pr edit 1 --add-label -b "$Y"',
+    'gh pr merge 5 -r "$Y"', 'gh issue close 1 -c -R "$Y"', 'gh pr create -t t -b b -dl -a "$Y"',
 ]
 
 
@@ -55,6 +59,9 @@ def test_a_flag_taken_as_a_value_does_not_take_one(command, work, monkeypatch, c
     'gh api repos/o/r/issues -i --jq "$Q" --cache 1h', 'gh api "repos/o/r/issues/$N" --jq .title',
     'B=hi; gh pr create --draft -b "$B" -t t', 'B=hi; gh issue create --title x --body "$B" --label "$L"',
     'B=hi; gh pr review 1 --approve -b "$B"', 'B=hi; gh pr review 1 -a -b "$B"', 'B=hi; gh pr review 1 -r -b "$B"',
+    'gh pr merge 5 -r -R "$R"', 'B=hi; gh pr merge 5 -r -b "$B"', 'B=hi; gh pr merge 5 -sd -b "$B"', 'gh issue develop 1 -l -R "$R"',
+    'gh cache delete -a -R "$R"', 'gh run list -a -R "$R"', 'B=hi; gh pr review 1 -c -b "$B"', 'gh api repos/o/r/issues -iq.title -H "$H"',
+    'gh api repos/o/r/issues -qi -q "$Q"',
     'gh pr comment 1 --body-file "clean.md"', 'gh pr create -t t -b hi -r "$R" -a "$A"',
     """gh api repos/o/r/issues -q '.[] | "\\(.number) \\(.title)"'""",
 ])
@@ -64,7 +71,7 @@ def test_ordinary_values_still_pass(command, work, monkeypatch, capsys):
 
 @pytest.mark.parametrize("text,expected", [
     ('"${X:-a}"', False), ('"${X:-"a"}"', True), ('"${X:-\'a\'}"', False), ('"${X}" "b"', False), ('"$X" "${Y}"', False),
-    ('"${X:-${Y}}" "z"', False), ('"${X:-${Y:-"a"}}"', True), ('"${X:-${Y}"a"}"', True), ("'${X:-\"a\"}'", False), ('"\\${X" "a"', False), ('"${X:-\\"}"', False),
+    ('"${X:-${Y}}" "z"', False), ('"${X:-${Y:-"a"}}"', True), ('"${X:-${Y}"a"}"', True), ("'${X:-\"a\"}'", False), ('"${X//\'}\'/"a"}"', True), ('"${X:-don\'t}"', True), ('"${X:-$(echo })"a"}"', True), ('"${X:-`echo }`"a"}"', True), ('"${X}$(pwd)"', False), ('"\\${X" "a"', False), ('"${X:-\\"}"', False),
 ])
 def test_only_quotes_inside_the_braces_count(text, expected):
     assert scan._unquoted_expansion(text) is expected
