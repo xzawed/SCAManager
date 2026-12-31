@@ -1453,13 +1453,15 @@ def _expands_into_arguments(rest: str, words: list[str]) -> bool:
     return False
 
 
-# 항목이 숫자나 숫자 두 개의 seq 뿐인 반복문 머리(명령 자리) / a loop head whose items are only numbers
+# 항목이 숫자나 숫자 두 개의 seq 뿐인 반복문 머리(명령 자리). 이름은 소문자로 시작한다 — `$_` · `$PWD` 는 셸이 바꾼다
+# A loop head whose items are only numbers; the name starts in lower case, as the shell itself sets `$_` and `$PWD`.
 _NUMERIC_LOOP = re.compile(
-    r"(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t\n]))[ \t\n]*for[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]+in"
+    r"(?:^|[;&|\n({]|(?<!\S)(?:do|then|else)(?=[ \t\n]))[ \t\n]*for[ \t]+(?P<name>[a-z]\w*)[ \t]+in"
     r"(?P<items>(?:[ \t]+(?:[0-9]+|\$\(seq [0-9]+ [0-9]+\)))+)[ \t]*[;\n]")
 _SEQ = re.compile(r"\$\(seq ([0-9]+) ([0-9]+)\)")
 # 이름을 적지 않고도 변수를 다시 묶을 수 있는 명령 / commands that may rebind a variable without naming it visibly
-_MAY_REBIND = re.compile(r"(?<![\w.-])(?:eval|source|read|readarray|mapfile|getopts|wait)(?![\w.-])|(?<![\w.-])printf[ \t]+-"
+_MAY_REBIND = re.compile(r"(?<![\w.-])(?:eval|source|read|readarray|mapfile|getopts|wait|trap)(?![\w.-])|(?<![\w.-])printf[ \t]+-"
+                         r"|(?<![\w.-])(?:export|declare|typeset|local|readonly|let)[ \t](?:[^;&|\n]*[ \t])?[^\s=;&|]*[\"'$`\\]"
                          r"|(?<![^\s;&|({])\.[ \t]")
 
 
@@ -1476,7 +1478,7 @@ def _loop_body(masked: str, head_end: int) -> tuple[int, int]:
         depth += 1 if word.group("do") else -1
         if depth == 0:
             return head_end, word.start()
-    return head_end, len(masked) if depth else head_end
+    return head_end, head_end
 
 
 def _numeric_names(stripped: str) -> dict[str, list[tuple[int, int]]]:

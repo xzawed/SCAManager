@@ -57,6 +57,12 @@ def test_a_numeric_loop_variable_in_an_api_path_passes(command, work, monkeypatc
     pytest.param(f"for n in 1 2; do if . ./env.sh; then {_COMMENTS}; fi; done", id="dot-after-if"),
     pytest.param(f"for n in 1 2; do ! . ./env.sh; {_COMMENTS}; done", id="dot-after-a-negation"),
     pytest.param(f"for n in 1 2; do builtin . ./env.sh; {_COMMENTS}; done", id="dot-after-builtin"),
+    pytest.param("for _ in 1 2; do echo $X; gh api repos/o/r/issues/$_/comments; done", id="the-last-argument-variable"),
+    pytest.param("for PWD in 1 2; do cd ..; gh api repos/o/r/issues/$PWD/comments; done", id="a-variable-the-shell-sets"),
+    pytest.param(f'for n in 1 2; do export "$X"; {_COMMENTS}; done', id="export-of-a-hidden-name"),
+    pytest.param(f"for n in 1 2; do declare a$X; {_COMMENTS}; done", id="declare-of-a-hidden-name"),
+    pytest.param(f'for n in 1 2; do trap "$X" DEBUG; {_COMMENTS}; done', id="trap"),
+    pytest.param(f"for n in 1 2; do {_COMMENTS}", id="a-loop-that-never-ends"),
     pytest.param("for n in 1 2; do gh api repos/o/r/issues/$n2>out.txt; done", id="a-longer-name-against-a-redirection"),
     # 푸는 것은 읽기뿐이다 — 반복해서 지우고 고치는 호출은 전처럼 막는다 / only reads are let through
     pytest.param("for n in 1 2; do gh api -X DELETE repos/o/r/issues/comments/$n; done", id="delete"),
@@ -243,3 +249,9 @@ def test_a_filter_before_a_publish_keeps_the_body_measurable(before, work, monke
 def test_a_filter_that_can_write_is_still_denied(before, work, monkeypatch, capsys):
     """🔴 파일에 쓰거나 다른 것을 돌릴 수 있는 꼴은 계속 막는다."""
     assert _denied(_hook(monkeypatch, capsys, f"{before}gh pr comment 1 --body-file clean.md", work)), before
+
+
+def test_a_plain_export_before_the_loop_does_not_block_it(work, monkeypatch, capsys):
+    """이름이 보이는 대입은 반복 변수를 바꾸지 않는다 — 세션이 늘 치는 머리다."""
+    command = f'export PATH="/d/bin:$PATH" PYTHONIOENCODING=utf-8; for n in 1 2; do {_COMMENTS}; done'
+    assert not _denied(_hook(monkeypatch, capsys, command, work))
