@@ -114,6 +114,11 @@ def test_only_quotes_inside_the_braces_count(text, expected):
     'gh issue create -t t -l "$(case x in x) echo a;; esac; case y in y) echo "a -- b";; esac)" -F planted.md',
     'gh issue create -t t -l "$(echo a | time -p case x in x) echo "a -- b";; esac)" -F planted.md',
     'gh issue create -t t -l "$(case x in x) true;; esac|cat; echo "a -- b")" -F planted.md', 'gh issue create -t t -l "$(echo "a; b")" &>log -F planted.md',
+    # `case` 와 `in` 사이의 따옴표 · 치환 · 줄바꿈, 함수 몸통 안의 case / quotes, substitutions, newlines before `in`; function bodies
+    'gh issue create -t t -l "$(case "a -- b" in *) echo x;; esac)" -F planted.md',
+    'gh issue create -t t -l "$(case $(echo a; echo b) in *) echo "a -- b";; esac)" -F planted.md',
+    'gh issue create -t t -l "$(case x\n in *) echo "a -- b" "c";; esac)" -F planted.md',
+    'gh issue create -t t -l "$(function f { case x in x) echo "a -- b";; esac; }; f)" -F planted.md',
 ])
 def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeypatch, capsys):
     (work / "planted.md").write_text("gh" + "p_" + "A1b2C3d4" * 5, encoding="utf-8")
@@ -136,6 +141,12 @@ def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeyp
     'gh pr create -t t -F clean.md -l "$(grep -o "bug\\|fix" clean.md)"', 'gh pr create -t t -F clean.md -l "$(echo "cost \\$5 > 3")"',
     'gh pr create -t t -F clean.md -l "$(grep -c \\> clean.md)"', 'URL=$(gh issue create -t t -l "$(echo "1) bug")" -F clean.md)',
     'gh run download 1 -Dout -R "$R"', 'gh repo create o/r -sout -R "$R"', 'gh label create x -dget -R "$R"',
+    # 가린 글자가 `$` 뒤에서 `$_` 로 읽히지 않는다 / masking never forms `$_`
+    'gh pr list --head "$(git branch | grep -E "(main|feat)$" | head -1)" --json number', 'gh pr list --head "$(echo $#)"',
+    'gh issue create -t "t" -b "b" -l "$(grep -oE "^bug$|^o/r$" labels.txt)"',
+    # 주석 안의 gh — 괄호 · 백틱이 다음 줄로 넘어가도 호출이 아니다 / a gh in a comment is no call
+    "# gh pr view 5 (상태를 본다 -\n# 열린 것만)\ngh pr view 5 --json state", "git fetch -q  # 다음에 `GH_REPO=o/r gh pr checks 5` 로 확인\ngh pr view 5 --json state",
+    "# gh pr view 5 :(\ngh pr view 5 --json state",
     '# a ` tick\ngh run list --branch "`git branch --show-current`"', 'gh run list --branch "`git branch --show-current # now`"',
     'gh pr list --head "$(echo ${b%%(*})"', 'gh pr create -t t -F clean.md -l "$(echo ${#})"',
     'gh issue create -t t -b b -l "$(echo $((1 << 2)) "a b")"', 'gh issue create -t t -b b -l "$(diff <(echo "a") <(echo "b"))"',
@@ -175,7 +186,14 @@ def test_a_wrapped_call_still_shows_its_body_file(before, value, work, monkeypat
     ("# a ` tick\n", False), ("echo \"\\`\"; ", False), ("x=\"`cd a && ", True), ("x=`(cd a; ", True), ("x=`case a in a) ", True), ("x=`echo '`; ", False),
 ])
 def test_an_open_backtick_directly_around_the_call(before, expected):
-    assert scan._calls_in_backticks(before + "gh", [len(before)]) == ({len(before)} if expected else set())
+    assert scan._places_of_calls(before + "gh", [len(before)]) == {len(before): "`" if expected else ""}
+
+
+def test_calls_inside_comments_are_marked():
+    text = "gh a # gh b (gh c\ngh d #gh\necho a#gh; echo \" #gh"
+    starts = [i for i in range(len(text)) if text.startswith("gh", i)]
+    assert list(scan._places_of_calls(text, starts).values()) == ["", "#", "#", "", "#", "", ""]
+    assert len(scan._gh_segments("# gh pr view 5 (a\ngh pr view 5", [])) == 2
 
 
 @pytest.mark.parametrize("command", ['gh pr reopen 1 -c -R "$Y"', 'gh issue reopen 1 --comment -R "$Y"', 'gh release download v1 -D -R "$Y"'])
@@ -189,21 +207,21 @@ def test_nesting_too_deep_to_follow_is_blocked(work, monkeypatch, capsys):
 
 @pytest.mark.parametrize("text,ticked,expected", [
     (' -l $(echo "a b") x', False, ' -l $(echo "a b") x'),  # 따옴표 밖의 치환은 그대로 / unquoted ones are untouched
-    (' -l "$(echo "a b")" x', False, ' -l "$(echo _a b_)" x'),
+    (' -l "$(echo "a b")" x', False, ' -l "$(echo +a b+)" x'),
     (" -F <(echo x) -l y) z", False, " -F <(echo x) -l y"),
-    (' -l "$(echo "1) x")" -F p) z', False, ' -l "$(echo _1_ x_)" -F p'),
-    (' -l "$(echo "a"', False, None), (' -l "$(echo "a`; x`")" y', True, None), (' -l "$(echo "a" # $(b\n)" y', False, ' -l "$(echo _a_ _____\n)" y'),
-    (' -l "$(echo "a")"`; echo "$x"', True, ' -l "$(echo _a_)"'), (" -l '`' x`", True, None), (' -l "`echo "a"`" x', False, ' -l "`echo _a_`" x'),
-    (' -l "$(echo "a")" >&2 2>|x | y', False, ' -l "$(echo _a_)" >&2 2>|x '),
-    (' -l "$(echo "a")"; y', False, ' -l "$(echo _a_)"'), (' -l "$(echo "a")" && y', False, ' -l "$(echo _a_)" '),
+    (' -l "$(echo "1) x")" -F p) z', False, ' -l "$(echo +1+ x+)" -F p'),
+    (' -l "$(echo "a"', False, None), (' -l "$(echo "a`; x`")" y', True, None), (' -l "$(echo "a" # $(b\n)" y', False, ' -l "$(echo +a+ +++++\n)" y'),
+    (' -l "$(echo "a")"`; echo "$x"', True, ' -l "$(echo +a+)"'), (" -l '`' x`", True, None), (' -l "`echo "a"`" x', False, ' -l "`echo +a+`" x'),
+    (' -l "$(echo "a")" >&2 2>|x | y', False, ' -l "$(echo +a+)" >&2 2>|x '),
+    (' -l "$(echo "a")"; y', False, ' -l "$(echo +a+)"'), (' -l "$(echo "a")" && y', False, ' -l "$(echo +a+)" '),
     (" -l 'a; b' <(a; b) x\ny", False, " -l 'a; b' <(a; b) x"), (' -l a#b "c" # it\'s', False, ' -l a#b "c" '),
-    (" -l \"$(echo '\"$(')\" y", False, ' -l "$(echo _____)" y'),
-    (' -l "$(grep case "a")" y', False, ' -l "$(grep case _a_)" y'), (' -l "`echo ) "a"`" y', False, ' -l "`echo ) _a_`" y'),
-    (' -l "$(case x in x) case y in y) echo "a";; esac;; z) echo "b";; esac)" y', False, ' -l "$(case x in x) case y in y) echo _a_;; esac;; z) echo _b_;; esac)" y'),
-    (' -l "$(case x in esac; echo ")")" y', False, ' -l "$(case x in esac; echo ___)" y'), (' -l "$(case x in x) esac; echo ")")" y', False, ' -l "$(case x in x) esac; echo ___)" y'),
-    (' -l "$(for i in 1; do case $i in 1) echo "a";; esac; done)" y', False, ' -l "$(for i in 1; do case $i in 1) echo _a_;; esac; done)" y'),
-    (' -l "$(! time case x in x) echo "a";; esac)" y', False, ' -l "$(! time case x in x) echo _a_;; esac)" y'),
-    (' -l "$(case x in x) echo "a";; esac)" y', False, ' -l "$(case x in x) echo _a_;; esac)" y'),
+    (" -l \"$(echo '\"$(')\" y", False, ' -l "$(echo +++++)" y'),
+    (' -l "$(grep case "a")" y', False, ' -l "$(grep case +a+)" y'), (' -l "`echo ) "a"`" y', False, ' -l "`echo ) +a+`" y'),
+    (' -l "$(case x in x) case y in y) echo "a";; esac;; z) echo "b";; esac)" y', False, ' -l "$(case x in x) case y in y) echo +a+;; esac;; z) echo +b+;; esac)" y'),
+    (' -l "$(case x in esac; echo ")")" y', False, ' -l "$(case x in esac; echo +++)" y'), (' -l "$(case x in x) esac; echo ")")" y', False, ' -l "$(case x in x) esac; echo +++)" y'),
+    (' -l "$(for i in 1; do case $i in 1) echo "a";; esac; done)" y', False, ' -l "$(for i in 1; do case $i in 1) echo +a+;; esac; done)" y'),
+    (' -l "$(! time case x in x) echo "a";; esac)" y', False, ' -l "$(! time case x in x) echo +a+;; esac)" y'),
+    (' -l "$(case x in x) echo "a";; esac)" y', False, ' -l "$(case x in x) echo +a+;; esac)" y'),
 ])
 def test_the_text_is_followed_as_the_shell_does(text, ticked, expected):
     assert scan._as_one_word(text, ticked) == expected
@@ -224,7 +242,7 @@ def _read_all(text):
     ("echo ${x:-", "{'"), ("echo ${x:-'a", "{' '"), ("echo \"${x:-'a", '" {'), ("echo \"${x:-$'a", '" {'), ("echo \"${x%'a", "\" {' '"),
     ("echo \"$(echo ${x:-'a", "\" $( {' '"), ("echo ${#x} ", ""), ("echo ${x%%(*} ", ""), ("echo ${x#)} ", ""), ("echo \"${a[1]#'(' } ", '"'),
     ("echo $((1 + (2 * 3) << 1)) ", ""), ("echo $((1 << 2", "$( ("), ("echo $((a); b", "$("), ("((x)) ", ""), ("((x # 1)) '", "'"), ("((a); b", "("),
-    ("(( (x) + 1 )) ", ""), ("echo $[ a[0", "S S"), ("echo $[ a[0] ] ", ""), ("echo $[ 'a' ", "S"), ("echo $(((1) + (2) # 3)) '", "'"),
+    ("(( (x) + 1 )) ", ""), ("echo $[ a[0", "S S"), ("echo $[ a[0] ] ", ""), ("echo $[ 'a' ", "S"), ("a[1 << (", "("), ("a[1 << (]=2 ", ""), ("[ x ", ""), ("[a]=( ", "("), ("[ (a ]=2 ", "("), ("$(esac ", "$("), ("echo $(((1) + (2) # 3)) '", "'"),
     ("echo a # it's\n(", "("), ("echo a#'b", "'"), ("echo a\\ #'", "'"), ("echo $(date)#'", "'"), ("(a)#'", ""), ("a\\\n#'", "'"), ("a \\\n#'", ""),
 ])
 def test_the_open_shell_contexts(text, expected):
@@ -234,7 +252,7 @@ def test_the_open_shell_contexts(text, expected):
 
 @pytest.mark.parametrize("before", [
     "", "true; ", "true | ", "true & ", "true\n", "(", "(true) ", "x=$(", "x=`", "if ", "if true; then ", "else ", "elif ", "while ", "until ", "do ", "{ ", "! ",
-    "time ", "time -p ", "coproc ", "f() ", "true; # c\n", "true; \\\n",
+    "time ", "time -p ", "coproc ", "f() ", "true; # c\n", "true; \\\n", "function f { ", "coproc N { ",
 ])
 def test_a_case_command_starts_where_a_command_does(before):
     assert _read_all(before + "case x in ").top == "case"
@@ -247,7 +265,7 @@ def test_a_case_argument_opens_nothing(before):
 
 @pytest.mark.parametrize("text,closed", [
     ("case x in x) a;; esac ", True), ("case x in x) echo esac ", False), ("case x in x) a;; esac|", True), ("case x in x) a;; esac;", True),
-    ("case x in x) a;; \\\nesac ", True), ("case x in (x) a;; ", False), ("case x in x) esacs ", False), ("case x in x) (a) ;; esac ", True), ("case x in esac ", True),
+    ("case x in x) a;; \\\nesac ", True), ("case x in (x) a;; ", False), ("case x in x) esacs ", False), ("case x in x) (a) ;; esac ", True), ("case x in esac ", True), ("case $(a; b) in x) a;; esac ", True), ("case 'x in y' in x) a;; esac ", True), ("case x\nin x) a;; esac ", True), ("case esac ", False),
 ])
 def test_where_a_case_command_ends(text, closed):
-    assert ("case" not in _read_all(text).stack) is closed
+    assert (not any(mark.startswith("case") for mark in _read_all(text).stack)) is closed
