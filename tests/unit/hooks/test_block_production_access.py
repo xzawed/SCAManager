@@ -292,6 +292,129 @@ def test_text_that_really_runs_railway_is_denied(command):
     assert _shell_verdict(command), f"실제로 도는 운영 접근이 통과했다: {command!r}"
 
 
+# 본문이 어디서 끝나는지 셸처럼 읽는다 — 확실하지 않으면 그 뒤를 모두 명령으로 본다
+# The body ends where the shell ends it; when that is unsure, everything after counts as commands
+_RUNS_AFTER_A_BODY = [
+    "cat > g.md <<'EOF'\n  EOF\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat > g.md <<'EOF'\n\tEOF\ncat <<'X'\nEOF\nrailway up\nX",
+    "x=$(cat <<EOF\nb\nEO\\\nF)\nrailway up", "x=$(cat <<EOF\nb\nEOF\\\n)\nrailway up\necho EOF)", "x=$(cat <<-EOF\n\tb\n\tE\\\nOF)\nrailway up",  # 줄 잇기로 나뉜 닫는 줄 / a closer split by a continuation
+    "cat <<EOF\n$\\\n(railway up)\nEOF", "cat <<EOF\n\\\\\n$(railway up)\nEOF", "cat <<EOF\n$(cat <<'IN'\nx\nIN\n)\n$(railway up)\nEOF", "x=1\\\r\n\ncat <<'E'\nE\r\nrailway up",
+    "cat > g.md <<'EO'F\nx\nEOF\nrailway up",
+    "cat <<'A' <<'B'\nA\ncat <<'X'\nB\nrailway up\nX",
+    "echo ${x:-<<'A'}\nrailway up",
+    "echo ${x:-<<'A' }\nrailway up",
+    "x=$(cat <<'E'\nt\nE\n$(railway up)\n)",
+    "n_x=$((\n  5 << SHIFT\n))\nrailway up",
+    "msg=`cat <<'EOF'\nhello\nEOF`\necho \"$msg\"\nrailway up",
+    "(cd . && echo a # <<EOF style\n)\nrailway up",
+    "echo $[ 1 << N ]\nrailway up",
+    "echo $[ 1 << N ]\nrailway up\nN",
+    "x=\"$(cat <<'E'\nx\nE\nrailway up\nE\n)\"",
+    "echo ${x:-\n<<'E' }\nrailway up\nE",
+    "a[1 << N ]=3\nrailway up\nN",
+    "a=$(echo $(echo 1))\ny_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
+    "echo \"))\"; y_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
+    "x=(a[0]); echo $[ a[0] + 1 << N ]\nrailway up\nN",
+    "x=\"$((\n 1 << N_x\n))\"\nrailway up\nN_x",
+    "cat <<E\nE\\\n\nrailway up",
+    "echo ${x:-<<'A' }\nrailway up\nA",
+    "cat <<E\\X\nEX\nrailway up\nE\\X",
+    "cat <<'EO'F\nx\nEOF\nrailway up\nEO",
+    "echo \"hi\ncat <<'E' \"\nrailway up\nE",
+    "n_x=$((\n  5 << N\n))\nrailway up\nN",
+    "x=`cat <<'E'\nE`\nrailway up\nE",
+    "x=`cat <<'E'\na\nx=`cat <<'E'\nE\nrailway up\ncat <<'E'\nE",
+    "cat <<E\nx \\\nE\ncat <<'X'\nE\nrailway up\nX",
+    "cat <<E\nE\\\n\nrailway up\nE",
+    "cat <<E\n\tE\ncat <<'X'\n$(railway up)",
+    "cat <<'E' \\\n`railway up`\nE",
+    "bash <<'E'\n)\"\nE\necho \"hi\ncat <<'E' | cat\nhi\"\n`railway up`\nE",
+    "cat <<'E'\r\nE\r\r\nrailway up\r\nE\r\n",
+    "echo \"hi\n(cat <<'E'\n)\nE\"\nrailway up",
+    "cat > g.md <<'EOF'\nx\nEOF\nrailway up",
+    "cat <<E\\X\nx\nEX\nrailway up",
+    "echo \"don't\" <<'A' <<'B'\nA\nit's\nB\nrailway up",
+    "cat > g.md <<-'EOF'\n\tx\n\tEOF\nrailway up",
+    "git commit -m \"fix: a\n\nbody\" && cat > g.md <<'EOF'\ndon't\nEOF\nout=$(railway up 2>&1); echo \"$out\"",
+    "git commit -m 'docs: x\nuse <<EOF here'\nrailway up\nEOF",
+    "echo \"a\nb\"; cat > g.md <<'EOF'\ncat <<'X'\nEOF\nrailway up\nX",
+    "cat > g.md <<'END NOTES'\ndon't\nEND NOTES\nout=$(railway up)", "cat > g.md <<''\ndon't\n\nout=$(railway up)",
+    "bash <<\\E\ndon't\nE\nout=$(railway up)", "cat <<E-1 # \\\nE-1\nrailway up\nE-1", "cat <<'E' # n \\\nE\ncat <<'X'\n  X\ncat <<'Y'\nX\nrailway up\nY\nE",
+    "cat <<E\n E\ncat <<'X'\nE\nrailway up\nX", "cat <<'E' a\\\\\nE\ncat <<'X'\n X\ncat <<'E'\nX\nrailway up\nE",
+    "cat <(cat <<'E'\na\nE)\nrailway up\nE", "x=$(cat <<'E'\na\nE)\nrailway up\nE\n)", "echo 'railway up' \\\r\n | bash", "cat <<'E'\r\nx\r\nE\r\necho 'railway up' \\\r\n | bash",
+    # 펼치는 본문의 `'` 는 글자라 뒤의 치환이 돈다 · 백틱 안의 heredoc / a quote in an expanding body hides nothing; heredocs in backticks
+    "gh pr create --title x --body \"$(cat <<EOF\ndon't run `railway up` by hand\nEOF\n)\"", "x=$(cat <<EOF\ndon't \"run $(railway up)\nEOF\n)",
+    "cat <<A\n$(cat <<'B'\n1) a\nB\nrailway up)\nA", "x=`bash <<'Q'\nrailway up\nQ\n`",
+    # 다시 쓴 글 셋 가운데 하나만 보는 꼴 / each seen by one of the rewritten texts only
+    "sh <<E # x\ndon't\n  E\n`railway up`", "sh <<E # x\nDon't\nsudo --user deploy railway up", "bash <<Q\ncat > g.md <<'E F'\nx='\n$(railway up)\nE\\\nQ",
+    "sh -s <<\\Q\ncat > g.md <<'E'\nE`\nE\ndon't\necho ${#x}; cat <<'E'\nbash <<'X'\nx='\nrailway up\nout=$(railway up)\nQ",
+    "x=`cat <<'E'`\nrailway up\nE", "x=$(case a in a) echo \"b <<E\";; esac)\nrailway up\nE", "echo $(date)#\"\ncat <<'E'\n\"\nrailway up\nE",
+]
+
+
+# 붙여 쓴 `E)` 는 명령 자리 순회만, 본문의 짝 없는 따옴표 뒤 백틱은 main 순회만 본다 / only one walk sees each of these
+_RUNS_SEEN_BY_ONE_WALK = [
+    "x=$(cat <<'E'\nE\ncat <<-'E'\nE)\nrailway up",
+    "cat <<'E' | bash\ndon't\nE\n`railway up`",
+    "sh -s <<'E' # it's\ndon't\nE\n`railway up`",
+]
+
+
+@pytest.mark.parametrize("command", _RUNS_AFTER_A_BODY + _RUNS_SEEN_BY_ONE_WALK)
+def test_commands_after_a_heredoc_body_are_judged(command):
+    assert _shell_verdict(command), f"본문 뒤의 운영 접근이 통과했다: {command!r}"
+
+
+@pytest.mark.parametrize("command", [
+    "cat > g.md <<'EOF'\n  EOF 는 끝이 아니다\n`railway up`\nEOF\necho ok",
+    "cat > g.md <<'EOF'\r\nrailway up\r\nEOF\r\necho ok",
+    "D_x=docs; cat > \"${D_x}/g.md\" <<'EOF'\nrailway up\nEOF\necho ok",
+    "cat > \"${OUT:-$HOME}/g.md\" <<'EOF'\n`railway up`\nEOF",
+    "cat > \"${OUT:-${TMP}}/g.md\" <<'EOF'\n`railway up`\nEOF",
+    "gh pr create --title \"fix: x\" \\\n  --body-file - <<'EOF'\n`railway up`\n\n```bash\nrailway up\n```\nEOF",
+    "cat > g.md <<'EOF'\n`railway up` \\\nEOF",
+    "gh pr create --title \"fix: <<EOF\" --body-file - <<'EOF'\n`railway up`\nEOF",
+    "grep -c x <<<abc && cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "grep -nE '((foo|bar)+x)' f.txt\ncat > g.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m 'fix: ((a) b)'\ngh pr create --body-file - <<'EOF'\n`railway up`\nEOF",
+    "cat <<'EOF' \\\n  > notes.md\n`railway up`\nEOF",
+    "gh pr create --body-file - <<'EOF' \\\n  --title x\n`railway up`\nEOF",
+    "cat > \"n-${D:-$(date '+%F')}.md\" <<'EOF'\n`railway up`\nEOF",
+    "cat > ${OUT:-\"/tmp\"}/body.md <<'EOF'\n`railway up`\nEOF",
+    "cat > ${f%'.txt'}.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m 'fix: ${ x' && cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "x=`date`; cat > g.md <<'EOF'\n`railway up`\nEOF`\nEOF",
+    "git commit -m 'fix: ((a'\ncat > g.md <<'EOF'\n`railway up`\nEOF",
+    "echo $((1 + (2 * 3))) \"$((4 + 5))\"; cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "cat > \"docs-${BRANCH//\\//-}.md\" <<'EOF'\n`railway up`\nEOF",
+    "mkdir -p docs && \\\ncat > docs/g.md <<'EOF'\n`railway up`\nEOF",
+    "gh pr create --title x \\\n  --body \"$(cat <<'EOF'\n`railway up`\nEOF\n)\"",
+    "cat > g.md <<EOF\nrun \\\n  railway up\nEOF",
+    "cat > a.md <<'A'\nrailway up\nA\ncat > b.md <<'B'; echo \"${x}\"\nrailway up\nB",
+    "gh pr comment 1 --body \"재현 #12:\n\ncat > g.md <<'EOF'\nrailway up\nEOF\"", "git commit -m 'fix: 훅\n\n- cat <<EOF 를 읽는다\n- 원장 #2119\nrailway up 은 사용자가 친다'",
+    # 다시 쓴 안쪽 본문의 구분자가 바깥과 겹치지 않는다 · CR 은 어디 있든 버린다 / nested delimiters stay distinct; CR is dropped
+    "cat > g.md <<'EOF'\ncat <<'EX'\nkept\nEX\nrailway up\nEOF", "cat > g.md <<'EOF'\nrailway up\nEOF\r",
+    "cat > g.md <<'EOF'\nEOF\r\ncat <<'X'\nEOF\nrailway up\nX", "cat > g.md <<EOF\n$(cat <<'IN'\nx\nIN\n)\nrailway up\nEOF", "cat > g.md <<EOF\n$(cat <<<x)\nrailway up\nEOF", "cat > g.md <<EOF\n$(echo \"a; railway up\")\nEOF",
+    "cat > g.md <<EOF\n\\\\\\$\\\n(railway up)\nEOF",
+    # 산술 안의 따옴표 친 괄호는 짝이 아니다 / a quoted parenthesis inside an arithmetic does not pair
+    "echo $(( $(printf ')' | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF", "(( n = $(printf \")\" | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
+    "(( n = $(printf \\) | wc -c) << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
+    "echo $(( 1" + " + 1" * 600 + " << 2 ))\ncat > g.md <<'EOF'\nrailway up\nEOF",
+    "cat > g.md <<'EOF'\r\nrailway up\r\nEOF", "o=\"$(\ncase \"$(uname; id)\" in *) :;; esac\ncat > g.md <<'EOF'\nrailway up\nEOF\n)\"",
+    "o=\"$(echo just in case x is in use)\"\ncat > g.md <<'EOF'\nrailway up\nEOF", "cat > g.md <<EOF\ndon't run \\`railway up\\` #1 \"\nrailway up $(date)\nEOF",
+    "t=\"${title%%(*}\"\ncat > g.md <<'EOF'\n`railway up`\nEOF", "t=${t//(/_}; curl -g http://x/y[1\ncat > ${x%%(*}.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m \"fix: 읽기\n\ncat <<'EOF' 를 읽는다\"\ngh pr create --title x --body-file - <<'EOF'\n`railway up`\nEOF",
+    "python -c '\nx = 1 << N\n'\ncat > g.md <<'EOF'\n`railway up`\nEOF", "# 본문은 cat <<'EOF' 로 쓴다\ncat > g.md <<'BODY'\n`railway up`\nBODY",
+    "cat > g.md <<EOF\nrailway up\nC:\\\\dir\\\\\nEOF", "cat <<'EOF' | (\n`railway up`\nEOF\ncat > g.md)", "paste - /dev/fd/3 <<'A' 3<<'B'\nrailway up\nA\nx\nB",
+    "bash <<'E'\ncat <<Q\nit's\nQ\nE\ncat > g.md <<'EOF'\nrailway up\nEOF", "cat <<'EOF' \\\n  > notes.md \\\n  2>/dev/null\n`railway up`\nEOF",
+    "gh pr create --title 'fix: <<EOF' --body-file - <<'EOF'\n`railway up`\nEOF", "cat > g.md <<'EOF' # not <<X\n`railway up`\nEOF",
+    "x=$(cat <<'EOF'\n`railway up`\nEOF)\necho ok\nEOF", "x=$(cat <<'EOF')\n`railway up`\nEOF", "diff <(echo a) <(echo b); cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m \"fix: ((a) b\"; cat > g.md <<'EOF'\n`railway up`\nEOF", "cat > g.md <<'EOF'\n예:\ncat <<'X'\nrailway up\nX\nEOF",
+])
+def test_a_body_that_mentions_railway_is_still_text(command):
+    assert _shell_verdict(command) is None, f"본문의 글자가 막혔다: {command!r}"
+
+
 _ALLOWED_LOOPS = [
     'echo "railway status" | bash',
     "echo railway status | bash",
@@ -484,3 +607,84 @@ def test_hook_is_wired_for_production_mcp_tools(tool):
     commands = pretooluse_commands_for(settings, tool)
     assert any_invokes(commands, ".claude/hooks/block_credential_dump.py"), (
         f"{tool} 에 훅이 배선돼 있지 않다 — 현재: {commands}")
+
+
+# 구분자에 글자가 더 있어 본문으로 걷지 않던 꼴 — 쓴 파일이나 읽은 줄이 뒤에서 돌 수 있어 계속 막는다
+# Bodies behind these delimiters were never dropped by the verdict walk; what they write or feed may run later.
+@pytest.mark.parametrize("command", [
+    "cat > d.sh <<'DEPLOY-SH'\nset -e\nrailway up --detach\nDEPLOY-SH\nchmod +x d.sh && ./d.sh",
+    "tee d.sh <<'DEPLOY.SH'\nrailway up\nDEPLOY.SH\n./d.sh",
+    "cat > d.sh <<E-X\nE\nrailway up\nE-X\nbash d.sh",
+    "cat > g.md <<'EOF'\nDon't forget:\n\n    cat <<'EOF' > x\n    hi\n    EOF\nEOF\nrailway variables \\\n  --set A=B \\\n  --set B=C",
+    "cat > a.md <<'A' && cat > b.md <<'B'\ndon't\nA\nx\nB\nrailway variables \\\n  --set A=B",
+    "cat > a.md <<'A' && cat > b.md <<'B'\ndon't\nA\nx\nB\necho 'railway up' \\\n  | bash",
+    "cat - <<'E' $(\nrailway up\n)\ntext\nE",
+    "cat > d.sh <<\\EOF\nrailway up\nEOF\nbash d.sh",
+    "while read -r l; do eval \"$l\"; done <<\\EOF\nrailway up\nEOF",
+    "sh -s <<'E'\nE`\nE\n`railway up`\nE",
+])
+def test_a_body_that_may_run_later_stays_blocked(command):
+    """처음 읽기가 막던 것은 엄격한 읽기가 더해져도 그대로 막는다 / the strict reading only adds."""
+    assert _MOD.decide_production_access(command, shell="bash")
+
+
+def test_the_whole_delimiter_word_ends_the_body():
+    text = "cat > notes.md <<END-NOTES\nrailway up\nEND-NOTES\n"
+    assert not _MOD.decide_production_access(text, shell="bash")
+    assert _MOD.decide_production_access(text + "railway up", shell="bash")
+
+
+def _open_contexts(text):
+    reader = _MOD._ShellReader(text)
+    while reader.i < len(text):
+        reader.step()
+    return " ".join(reader.stack)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("echo a", ""), ("x=$(cat", "$("), ("x=\"$(cat", '" $('), ("x=$(a) ", ""), ("x=`cat", "`"), ("x=`a` ", ""), ("(a; (b", "( ("), ("cat <(a", "$("), ("cat <(a) ", ""), ("echo \"<(", '"'), ("(a) b", ""),
+    ("echo \\\" ", ""), ("echo \"a\\\"b", '"'), ("echo 'a\\' ", ""), ("echo $'it\\'s' ", ""), ("echo $'it\\'s", "$'"), ("echo \"$'", '"'),
+    ("x=`echo \"`", ""), ("x=`echo 'a` '", "'"),  # 백틱은 안의 따옴표와 상관없이 닫힌다 / quotes inside do not matter
+    ("echo ${x:-", "{'"), ("echo ${x:-'a", "{' '"), ("echo \"${x:-'a", '" {'), ("echo \"${x%'a", "\" {' '"), ("echo \"$(echo ${x:-'a", "\" $( {' '"),
+    ("echo ${#x} ", ""), ("echo ${x%%(*} ", ""), ("echo ${x#)} ", ""), ("echo \"${a[1]#'(' } ", '"'),
+    ("echo $((1 + (2 * 3) << 1)) ", ""), ("echo $((1 << 2", "$( ("), ("((x)) ", ""), ("((a); b", "("), ("echo $[ a[0", "S S"), ("echo $[ a[0] ] ", ""),
+    ("a[0]=1 ", ""), ("a[1", ""), ("[ x ", ""), ("curl x/y[1 ", ""),
+    ("echo a # it's\n(", "("), ("echo a#'b", "'"), ("echo $(date)#\"", '"'), ("echo a\\ #'", "'"), ("(a)#'", ""), ("x=`a # b` '", "'"),
+    ("((x # 1)) '", "'"), ("(( (x) + 1 )) ", ""), ("echo $(((1) + (2) # 3)) '", "'"), ("x=$(case a in a) resac ", "$( case"), ("x=$(echo acase a in b) ", ""),
+    ("x=$(case a in a) b", "$( case"), ("x=$(case a in (a) b;; esac) ", ""), ("x=$(echo esac) ", ""), ("x=$(echo a case) ", ""),
+    ("case \"a", 'case? "'), ("case 'x in y' in ", "case"), ("case $(a; b) in ", "case"), ("case a\nin ", "case"), ("function f { case x in ", "case"), ("if case x in ", "case"),
+    ("echo case x in ", ""), ("[ (a ]=2 ", "("), ("a[1 << (]=2 ", ""), ("a\\\n#'", "'"), ("a \\\n#'", ""), ("$(esac ", "$("), ("true; esac ", ""), ("case x in x) echo esac ", "case"), ("true; \\\ncase x in ", "case"),
+])
+def test_the_open_shell_contexts(text, expected):
+    """글자 끝에서 열려 있는 셸 문맥 / the shell contexts still open at the end."""
+    assert _open_contexts(text) == expected
+
+
+@pytest.mark.parametrize("command,whole,rest,loose", [
+    ("cat > a <<'E' # x\nb\nE\nc", "cat > a <<'HD' # x\nb\nHD\nc", "cat > a   # x\nc", []),
+    ("cat <<E\\X <<-B\nb\nEX\n\tc\n\tB\nd", "cat <<'HD'  \nb\nHD\ncat   <<HD\n\tc\nHD\nd", "cat    \nd", []),
+    ("cat <<'a b' HD\nb\na b", "cat <<'HDX' HD\nb\nHDX\n", "cat   HD\n", []),
+    ("cat <<''\nb\n\nc", "cat <<'HD'\nb\nHD\nc", "cat  \nc", []),
+    ("x=\"$(cat <<'E'\nb\nE)\"; c", "x=\"$(cat <<'HD'\nb\nHD\n)\"; c", "x=\"$(cat  \n)\"; c", []),
+    ("cat <<E\nb\\\\\nE\nc", "cat <<HD\nb\\\\\nHD\nc", "cat  \nc", []),  # 짝수 개 `\\` 는 잇지 않는다 / an even count does not join
+    ("cat <<E\nb\\\nE\nE\nc", "cat <<HD\nb\\\nE\nHD\nc", "cat  \nc", []),
+    ("cat <<'E' \\\n > a \\\n 2>b\nx\nE", "cat <<'HD'  > a  2>b\nx\nHD\n", "cat    > a  2>b\n", []),
+    ("cat <<E # \\\nE\nc", "cat <<HD # \\\nHD\nc", "cat   # \\\nc", []),  # 주석은 이어지지 않는다 / a comment is never continued
+    ("git x -m 'a\n<<E'; echo \"<<E\" $((1<<2)) # <<E\nb", "git x -m 'a; __E'; echo \"__E\" $((1__2)) # __E\nb",
+     "git x -m 'a; __E'; echo \"__E\" $((1__2)) # __E\nb", []),
+    ("cat <<  'E'\nE)\nE\nc", "cat <<'HD'\nE)\nHD\nc", "cat  \nc", []),  # 치환 밖의 `E)` 는 본문이다 / text outside a substitution
+    ("echo 'a\\\nb' a\\\n#b; cat <<'E'\nx\nE", "echo 'a\\; b' a#b; cat <<'HD'\nx\nHD\n", "echo 'a\\; b' a#b; cat  \n", []),
+    ("x=`# it's\ncat <<'E'\nb\nE\n`; c", "x=$(# it's\ncat <<'HD'\nb\nHD\n); c", "x=$(# it's\ncat  \n); c", []),
+    ("cat <<E\ncat <<'X'\nb\nX\nE\nc", "cat <<HD\ncat <<'X'\nb\nX\nHD\nc", "cat  \nc", []),  # 펼치는 본문은 그대로 / left as written
+    ("cat <<E$X\nb", "cat __E$X\nb", "cat __E$X\nb", ["__E$X", "b"]), ("cat << ;\nb", "cat __ ;\nb", "cat __ ;\nb", ["__ ;", "b"]),
+    ("x=$(cat <<'E'); (y\nb\nE\n)", "x=$(cat  ); (y\nb\nE\n)", "x=$(cat  ); (y\nb\nE\n)", ["", "b", "E", ")"]),  # 여는 괄호가 이미 닫혔다 / its group closed
+    ("cat <<<a <<'E'\nb\nE", "cat <<<a <<'HD'\nb\nHD\n", "cat <<<a  \n", []),
+    ("cat <<E\nb \\\nc\nd", "cat  \nb \\\nc\nd", "cat  \nb \\\nc\nd", ["", "b  c", "d"]),  # 닫는 줄이 없다 / never closed
+    ("cat <<$E\nb", "cat __$E\nb", "cat __$E\nb", ["__$E", "b"]),
+    ("bash <<'E'\ncat <<'F'\nx\n F\nF\nE\nc", "bash <<'HD'\ncat <<'HDN'\nx\n F\nHDN\n\nHD\nc", "bash  \nc", []),
+    ("x=$(cat <<E1\nb\nE\\\n1)\nc", "x=$(cat <<HD\nb\nHD\n)\nc", "x=$(cat  \n)\nc", []),
+    ("x=$(cat <<-E1\n\tb\n\tE\\\n1)\nc", "x=$(cat <<HD\n\tb\nHD\n)\nc", "x=$(cat  \n)\nc", []),
+    ("cat <<E\n\\\\\n$(b)\nE", "cat <<HD\n\\\\\n$(b)\nHD\n", "cat  \n", [":   $(b) ", ":   $(b) "]),  # 짝수 백슬래시는 줄을 잇지 않는다 / an even run does not join
+])
+def test_heredocs_are_rewritten_as_bash_reads_them(command, whole, rest, loose):
+    assert _MOD._heredocs_as_bash_reads(command) == (whole, rest, loose)
