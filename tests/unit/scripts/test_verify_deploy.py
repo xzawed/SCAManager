@@ -329,7 +329,7 @@ def test_a_skipped_deploy_is_a_problem_and_says_why():
     (("src/scripts/README.md",), 1), (("docsite/x.html",), 1), (("docs/a.md", "src/main.py"), 1), ((), 1),
 ])
 def test_a_skipped_docs_only_merge_is_not_a_problem(files, code):
-    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록을 못 읽으면 문제다."""
+    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록이 비면 문제다."""
     got, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=files))
     assert got == code and "No changes to watched files" in out, out
 
@@ -361,10 +361,11 @@ def test_the_file_list_includes_the_old_name_of_a_moved_file():
 
 
 def test_a_long_or_unreadable_file_list_is_not_docs_only():
-    """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다."""
+    """GitHub 은 한 쪽에 100개까지만 준다 — 꽉 찬 목록과 못 읽은 목록은 문서뿐이라고 하지 않는다. 명령이 실패하면 판정 불가다."""
     skipped = [_deployment("SKIPPED", skipped="No changes to watched files")]
     assert _main(_Fake(deployments=skipped, files=["docs/a.md"] * 300))[0] == 1
-    assert _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))[0] == 1
+    code, out = _main(_Fake(deployments=skipped, files=["docs/a.md"], fail="gh"))
+    assert code == 2 and "바뀐 파일을 못 읽었다" in out, out
     cut = _Fake(deployments=skipped, files=["docs/a.md", "src/main.py"])
     cut.files_end = ""  # 중간에 끊긴 출력 / output cut short
     assert _main(cut)[0] == 1
@@ -838,3 +839,27 @@ def test_a_status_we_do_not_know_is_never_judged_by_its_logs(status):
     """🔴 건강한 로그가 있어도 모르는 상태는 판정 불가다."""
     code, out = _main(_Fake(deployments=[_deployment(status)]))
     assert code == 2 and "모른다" in out, out
+
+
+def test_a_docs_only_merge_is_not_a_problem_when_the_file_list_hangs():
+    """🔴 멈춘 `gh` 하나로 문서만 바꾼 머지를 «문제» 로 읽지 않는다 — 못 읽은 것은 판정 불가다."""
+    fake = _Stuck("per_page=100", 1)
+    fake.deployments, fake.files = [_deployment("SKIPPED", skipped="No changes to watched files")], ["docs/a.md"]
+    assert _main(fake)[0] == 2
+    assert _main(fake)[0] == 0
+
+
+@pytest.mark.parametrize("rising", [("Starting Container",), ("Starting Container", "INFO:     Started server process [1]"),
+                                    ("INFO:     Started server process [1]",)])
+def test_a_previous_deploy_that_is_coming_up_again_has_not_finished(rising):
+    """🔴 다시 뜨는 중이면 기동 완료 줄이 아직 없어도 끝난 것이 아니다."""
+    logs = {_OLD_ID: _started_at("14:05:00", _ENDED, *rising), _ID: _started_at("14:45:00")}
+    _, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert "덜 셌을 수 있다" in _previous_line(out), out
+
+
+def test_a_deploy_pushed_out_before_it_started_cannot_be_judged():
+    """🔴 뜨기 전에 뒤 배포에 밀려 지워지는 중이면 기동 줄이 없는 것이 고장은 아니다 — 판정 불가로 남긴다."""
+    logs = {_ID: _jsonl(["Starting Container"])}
+    code, out = _main(_Fake(deployments=[_deployment("REMOVING"), _NEWER], relations=_ORDER, logs_of=logs))
+    assert code == 2 and "기동하기 전" in out, out

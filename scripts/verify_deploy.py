@@ -54,6 +54,7 @@ _FAILED = frozenset({"FAILED", "CRASHED"})
 _NOT_RUNNING = _FAILED | {"SKIPPED", "NEEDS_APPROVAL"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _STARTUP = "Application startup complete"
+_RISING = (_STARTUP, "Started server process", "Starting Container")  # 이 줄이 뒤에 오면 다시 뜬 것이다 / it is up again
 _FINISHED = "Finished server process"  # 2026-12-30 의 교체 15번 모두 앞 배포가 이 줄로 끝났다(기동 뒤 5 ~ 130초)
 
 # 앱 줄 — src/logging_config.py 의 `%(asctime)s %(levelname)-7s [%(name)s]`(수준 뒤 공백 채움). 소수 초(. · ,)와 T 구분도 받는다
@@ -126,8 +127,8 @@ def _span(rows: list[dict]) -> str:
 
 
 def _ended(rows: list[dict]) -> bool:
-    """종료 줄이 마지막 기동 줄보다 뒤에 있는가 — 다시 시작한 배포는 아직 돈다 / is the last start followed by an end?"""
-    marks = [_FINISHED in row["message"] for row in rows if _FINISHED in row["message"] or _STARTUP in row["message"]]
+    """종료 줄이 마지막으로 뜬 줄보다 뒤에 있는가 — 다시 시작한 배포는 아직 돈다 / is the last start followed by an end?"""
+    marks = [_FINISHED in row["message"] for row in rows if any(mark in row["message"] for mark in (_FINISHED, *_RISING))]
     return bool(marks) and marks[-1]
 
 
@@ -178,14 +179,16 @@ def _merged_minutes(run, sha: str, now: datetime) -> int | None:
     return int((now - merged).total_seconds() // 60)
 
 
-def _is_docs_only(run, sha: str) -> bool:
-    """머지가 문서만 바꿨는가 — `docs/` 아래와 맨 위 `.md`(Railway Watch Paths 가 빼는 것과 같다). 못 읽거나 목록이 꽉 찼으면 아니다.
-    Did the merge change documents only, the same paths Watch Paths excludes? Unreadable or full lists count as no."""
+def _is_docs_only(run, sha: str) -> bool | None:
+    """머지가 문서만 바꿨는가 — `docs/` 아래와 맨 위 `.md`(Railway Watch Paths 가 빼는 것과 같다). 목록이 꽉 찼거나 끊겼으면 아니고,
+    명령이 실패하면 None 이다.
+    Did the merge change documents only, the same paths Watch Paths excludes? Full or cut lists count as no; None when the
+    command failed."""
     try:
         text = run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}?per_page=100", "--jq",
                     ".files[] | .filename, (.previous_filename // empty)"])  # 옮긴 파일은 옛 이름도 / old names too
     except (CommandFailed, OSError):
-        return False
+        return None
     files = text.split("\n")[:-1]
     return text.endswith("\n") and 0 < len(files) < 100 and all(re.fullmatch(r"docs/.+|[^/]+\.md", name) for name in files)
 
@@ -443,7 +446,11 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items: li
         # 감시 경로 때문이라고 적힌 것만 정상이다 — CI 실패나 모르는 까닭은 문서만 바뀌었어도 문제다
         # Only a reason naming the watch paths is fine; a CI failure or an unknown reason stays a problem.
         named = re.search(r"\bwatch(?:ed)?\b", str(reason), re.I) and not re.search(r"\bci\b|fail", str(reason), re.I)
-        if named and _is_docs_only(run, sha):
+        docs_only = _is_docs_only(run, sha) if named else False
+        if docs_only is None:
+            out(f"⛔ 배포 {dep_id[:8]} SKIPPED — {reason} · 바뀐 파일을 못 읽었다(판정 불가)")
+            return 2
+        if docs_only:
             out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 문서만 바뀐 머지라 배포할 것이 없다")
             return 0
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")
@@ -479,6 +486,9 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items: li
     rows = _read_rows(run, railway, dep_id)
     if rows is None:
         out("⛔ 배포 로그를 못 읽었다 — 명령 실패거나, 빈 출력이거나, JSON 이 아닌 줄(«Deployment not found» 등)이 있다(판정 불가)")
+        return 2
+    if status == "REMOVING" and not any(_STARTUP in row["message"] for row in rows):
+        out(f"⛔ 배포 {dep_id[:8]} 는 기동하기 전에 지워지는 중이거나 기동 줄이 밀려났다(판정 불가) — 뒤 배포를 잰다")
         return 2
     out(f"배포 {dep_id[:8]} {status} · 커밋 {_commit(found)[:8]}")
     for item in earlier:
