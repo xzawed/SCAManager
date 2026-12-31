@@ -1145,21 +1145,224 @@ def _substitution_end(text: str) -> int | None:
     return None
 
 
+# gh 호출을 끝내는 글자 — 재지정의 `>&` · `&>` · `>|` 는 아니다 / what ends a call, redirections aside
+_CALL_END = re.compile(r"[\n;)]|(?<![<>])&(?!>)|(?<!>)\|")
+# 셸이 명령을 읽는 문맥 — 나머지는 따옴표 · `${…}` · 산술 안이라 글자다 / contexts in which the shell reads commands
+_CODE_CONTEXTS = ("", "(", "$(", "`", "case", "case?")
+_WORD_BREAKS = " \t\n;|&()<>`"
+_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "time", "-p", "coproc", "!"})
+_EXPANSION_OPERATOR = re.compile(r"\$\{[#!]?(?:\w+|[@*?$!-])?(?:\[[^\]\n]{0,200}\])?([%#/^,]?)")
+_SUBSCRIPT_ASSIGNED = re.compile(r"\[[^\n]{0,200}?\]\+?=")
+_PLAIN_WORD = re.compile(r"[^\s;&|()<>\"'`$\\\[]+")
+
+
+class _ShellReader:  # pylint: disable=too-few-public-methods
+    """글자를 셸처럼 읽으며 열린 문맥(`stack`)을 따라간다. 문맥 = `'` · `$'` · `"` · 백틱 · `$(` · `(` · `{`(`${`, 작은따옴표가 글자) ·
+    `{'`(`${`, 작은따옴표가 따옴표) · `A`(산술 괄호) · `S`(`$[` · 첨자) · `case?`(`case` 와 `in` 사이) · `case`.
+    Follows the open shell contexts token by token."""
+
+    def __init__(self, text: str, i: int = 0, stack: tuple[str, ...] = ()) -> None:
+        self.text, self.i, self.stack = text, i, list(stack)
+        self._glued = -1  # 앞 글자가 낱말의 일부면 그 다음 자리 / where a word goes on
+        self._head = True  # 다음 낱말이 명령 자리인가 / is the next word at a command position?
+        self._pairs: dict[int, int] | None = None
+
+    @property
+    def top(self) -> str:
+        """가장 안쪽 문맥 / the innermost context."""
+        return self.stack[-1] if self.stack else ""
+
+    def starts_word(self) -> bool:
+        """이 자리에서 새 낱말이 시작하는가 / does a new word start here?"""
+        return self.i != self._glued and (self.i == 0 or self.text[self.i - 1] in _WORD_BREAKS)
+
+    def in_comment(self) -> bool:
+        """이 자리가 주석의 머리인가 — 따옴표 · 펼침 안의 글자는 모두 앞 글자에 붙으므로 낱말 머리가 아니다.
+        Does a comment start here? Text inside quotes and expansions always continues a word."""
+        return self.text[self.i] == "#" and self.starts_word()
+
+    def step(self) -> int:
+        """글자 하나(또는 여는 표시 · 주석 · 낱말)를 읽고 그 길이를 돌려준다 / read one token; return its length."""
+        size, joined, self._head = self._read()
+        self.i += size
+        self._glued = self.i if joined else self._glued
+        return size
+
+    def _arithmetic(self, i: int) -> bool:
+        """`((` 의 둘째 괄호 `i` 와 짝인 자리가 `))` 인가 — 아니면 겹친 괄호다 / else it is a nested subshell."""
+        if self._pairs is None:
+            self._pairs, opened = {}, []
+            for found in re.finditer(r"[()]", self.text):
+                if found.group() == "(":
+                    opened.append(found.start())
+                elif opened:
+                    self._pairs[opened.pop()] = found.start()
+        return i in self._pairs and self.text.startswith("))", self._pairs[i])
+
+    def _read(self) -> tuple[int, bool, bool]:  # pylint: disable=too-many-return-statements
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        ch = text[i]
+        if ch == "`" and "`" in stack:  # 백틱은 안의 따옴표와 상관없이 다음 백틱에서 끝난다 / quotes inside do not hide the end
+            del stack[stack.index("`"):]
+            return 1, True, False
+        if ch == "\\" and top != "'":
+            if text[i + 1:i + 2] == "\n":  # 줄 잇기는 없는 것과 같다 / a continued line reads as if joined
+                return 2, not self.starts_word(), self._head
+            return 2, True, False
+        if top in ("'", "$'"):
+            if ch == "'":
+                stack.pop()
+            return 1, True, False
+        if ch in "$`" and (opened := self._open_expansion()):
+            return opened
+        if ch == '"':
+            if top == '"':
+                stack.pop()
+            else:
+                stack.append(ch)
+            return 1, True, False
+        if top == '"':
+            return 1, True, False
+        if ch == "'" and top != "{":
+            stack.append(ch)
+            return 1, True, False
+        if top in ("{", "{'", "S", "A"):
+            if ch == {"S": "]", "A": ")"}.get(top, "}"):
+                stack.pop()
+            elif ch == {"S": "[", "A": "("}.get(top):
+                stack.append(top)
+            return 1, True, False
+        return self._read_code()
+
+    def _open_expansion(self) -> tuple[int, bool, bool] | None:
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        if text.startswith("${", i):
+            quoted = next((mark == '"' for mark in reversed(stack) if mark in ('"', "(", "$(", "`")), False)
+            stack.append("{" if quoted and not _EXPANSION_OPERATOR.match(text, i).group(1) else "{'")
+            return 2, True, False
+        if text.startswith("$((", i) and self._arithmetic(i + 2):
+            stack.extend("AA")
+            return 3, True, False
+        if text.startswith("$[", i):
+            stack.append("S")
+            return 2, True, False
+        if text.startswith("$(", i) or text[i] == "`":
+            stack.append("$(" if text[i] == "$" else "`")
+            return 2 if text[i] == "$" else 1, False, True
+        if text.startswith("$'", i) and top not in ("{", '"'):
+            stack.append("$'")
+            return 2, True, False
+        return None
+
+    def _read_code(self) -> tuple[int, bool, bool]:  # pylint: disable=too-many-return-statements
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        ch, starts = text[i], self.starts_word()
+        if self.in_comment():
+            ends = [at for at in (text.find("\n", i), text.find("`", i) if "`" in stack else -1) if at >= 0]
+            return min(ends, default=len(text)) - i, False, self._head
+        if text.startswith(("<(", ">("), i):
+            stack.append("$(")  # 프로세스 치환도 명령 치환처럼 닫힌다 / a process substitution closes like one
+            return 2, False, True
+        if text.startswith("((", i) and self._arithmetic(i + 1):
+            stack.extend("AA")
+            return 2, True, False
+        if ch == "[" and i == self._glued and _SUBSCRIPT_ASSIGNED.match(text, i):
+            stack.append("S")
+            return 1, True, False
+        if ch == "(":
+            stack.append(ch)
+        elif ch == ")" and top in ("(", "$("):
+            closed = stack.pop()
+            return 1, closed == "$(", closed == "("
+        if ch in ";&|()\n":
+            return 1, False, True
+        word = _PLAIN_WORD.match(text, i) if starts else None
+        if not word:
+            return 1, ch not in _WORD_BREAKS, self._head and ch in " \t<>"
+        return word.end() - i, True, self._after_word(word.group())
+
+    def _after_word(self, word: str) -> bool:
+        """낱말 하나를 읽은 뒤 — `case` · `in` · `esac` 로 문맥을 고치고, 다음 낱말이 명령 자리인지 돌려준다.
+        Update the case context for this word; is the next word at a command position?"""
+        if word == "in" and self.top == "case?":
+            self.stack[-1] = "case"
+            return True
+        if word == "case" and self._head:
+            self.stack.append("case?")
+        elif word == "esac" and self._head and self.top == "case":
+            self.stack.pop()
+        return word == "{" or (self._head and word in _KEYWORDS)
+
+
+def _places_of_calls(text: str, starts: list[int]) -> dict[int, str]:
+    """`starts` 의 명령마다 — 주석 안이면 `#`, 아직 열린 백틱이 바로 감싸면 백틱, 아니면 빈 글.
+    For each command: `#` inside a comment, a backtick when one directly encloses it, else empty."""
+    reader, found, note = _ShellReader(text), {}, False
+    for start in starts:
+        while reader.i < start:
+            note = reader.in_comment()
+            reader.step()
+        inner = next((mark for mark in reversed(reader.stack) if mark not in ("(", "case")), "")
+        found[start] = "#" if note else "`" if inner == "`" else ""
+    return found
+
+
+def _as_one_word(text: str, ticked: bool) -> str | None:
+    """gh 뒤의 글자를 큰따옴표 안 치환 · 펼침마다 그 속의 따옴표 · 주석과 따옴표 안의 연산자를 `+` 로 가려 돌려준다 — 셸은 그것을
+    낱말의 한 조각으로 읽는데, 낱말 나누기(shlex)는 안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 겹친 치환은 도는 명령이라 연산자를 남긴다.
+    그 호출의 끝(구분자 · 주석 · gh 를 감싼 `)`, `ticked` 면 백틱)에서 멈춘다. 끝을 모르면(닫히지 않음 · 못 읽는 heredoc) None.
+    The arguments of this gh call with every double-quoted substitution masked; None when its end is unknown."""
+    reader, out = _ShellReader(text, 0, ("`",) if ticked else ()), list(text)
+    floor = len(reader.stack)
+    while reader.i < len(text):
+        i, top, depth = reader.i, reader.top, len(reader.stack) - floor
+        if depth < 0:  # 바깥 백틱이 따옴표 안에서 닫혔다 / the outer backtick closed inside a quote
+            return None
+        note = reader.in_comment()
+        if depth == 0 and ((ticked and text[i] == "`") or note or _CALL_END.match(text, i)):
+            return "".join(out[:i])
+        if depth and top in _CODE_CONTEXTS and _UNPARSED_HEREDOC.match(text, i):
+            return None
+        nested = depth > 1 and reader.stack[floor] == '"'
+        size = reader.step()
+        token = text[i:i + size]
+        if not nested or (len(reader.stack) - floor > depth and token not in ("'", '"', "$'", "(", "((")) or token[0] == "\\":
+            continue
+        if top in ("'", "$'"):
+            hidden = "'\"\\|&;<>()#$`"
+        elif top in _CODE_CONTEXTS:
+            hidden = token if note or token == "$'" else "'\""
+        else:
+            hidden = "'\"|&;<>()"
+        # `+` 는 `$` 뒤에 와도 펼침이 되지 않는다(`_` 면 `$_`) / unlike `_`, it forms no expansion after `$`
+        out[i:i + size] = ["+" if ch in hidden else ch for ch in token]
+    return "".join(out) if len(reader.stack) == floor else None
+
+
 def _gh_segments(stripped: str,
                  text_spans: list[tuple[int, int]] = ()) -> list[tuple[int, int, str, list[str] | None]]:
     """명령 글자 속 gh 호출마다 (시작 자리, 끝 자리, 그 호출의 인자 글자, 낱말 또는 None). 끝은 따옴표 밖 첫 구분자 — `$(gh …)`
     안이면 그 치환을 닫는 괄호에서 먼저 자른다. 따옴표 «글자» 자리(`_quoted_text_spans`) 안의 gh 낱말은 호출이 아니다.
-    Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span."""
+    큰따옴표 안의 치환이 따옴표를 또 열어 셸이 다르게 읽으면, 셸처럼 읽은 같은 호출을 하나 더 낸다(끝을 모르면 낱말 없이) — 둘 중
+    하나라도 막으면 막는다. 자리는 원래 것을 그대로 써서, 더 읽은 만큼이 «알아본 호출» 로 넓어지지 않게 한다.
+    Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span. A call the
+    shell reads differently is listed again as the shell reads it; its span stays the original one."""
     segments = []
-    for seg in _GH_START.finditer(stripped):
-        if _in_spans(seg.start(), text_spans):
-            continue
+    calls = [seg for seg in _GH_START.finditer(stripped) if not _in_spans(seg.start(), text_spans)]
+    places = _places_of_calls(stripped, [seg.start() for seg in calls])
+    for seg in calls:
         tail = stripped[seg.end():]
+        place = places[seg.start()]
+        # 주석 안의 gh 는 돌지 않는다 — 처음 읽기만 둔다 / a gh in a comment never runs; the first reading is enough
+        whole = _as_one_word(tail, place == "`") if place != "#" else ""
         if stripped[:seg.start()].rstrip().endswith("$("):
             end = _substitution_end(tail)
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
         segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest))))
+        if place != "#" and whole != rest:
+            segments.append((seg.start(), seg.end() + len(rest), rest if whole is None else whole,
+                             None if whole is None else _canonical_call(_split(whole))))
     return segments
 
 
@@ -1460,6 +1663,9 @@ _MORE_VALUES = {
     ("pr", "create"): {"-m", "-p"}, ("issue", "create"): {"-m", "-p"}, ("gist", "edit"): {"--add", "--remove"},
     ("pr", "merge"): {"--author-email", "--match-head-commit"}, ("pr", "close"): {"-c", "--comment"},
     ("issue", "close"): {"-c", "--comment", "--reason", "--duplicate-of"},
+    ("pr", "reopen"): {"-c", "--comment"}, ("issue", "reopen"): {"-c", "--comment"},
+    ("release", "download"): {"-D", "-O", "-p"}, ("run", "download"): {"-D", "-p"}, ("repo", "create"): {"-d", "-g", "-p", "-s"},
+    ("label", "create"): {"-c", "-d"}, ("label", "edit"): {"-c", "-d"},
     **{key: {"-m"} | {f"--{act}-{what}" for act in ("add", "remove") for what in ("assignee", "label", "project", "reviewer")}
        for key in (("pr", "edit"), ("issue", "edit"))},
 }
@@ -2009,7 +2215,9 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
             continue
         # 같은 명령에서 gh 앞의 명령이 본문 파일을 다시 쓰거나 경로 변수를 다시 묶을 수 있다 — 검사가 읽은 것은 옛 내용이다(P1-12 · 13)
         # A command before gh may have rewritten the body file or rebound its path variable.
-        rewriter = _rewriting_command(before) or _substitution_rewriter(rest)
+        # 가린 글자가 아니라 원문으로 본다 — `cut -d ','` 의 허락 꼴은 따옴표까지 본다 / judged on the unmasked text
+        argued = _GH_START.match(stripped, seg_start).end()
+        rewriter = _rewriting_command(before) or _substitution_rewriter(stripped[argued:argued + len(rest)])
         rewritten_note = (f"(같은 명령에서 gh 앞의 `{rewriter}` 가 본문 파일을 바꿀 수 있다 — 본문 파일을 만드는 명령과 게시를 "
                           "나눠 부른다)") if rewriter else None
         for text in texts:
