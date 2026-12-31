@@ -1389,10 +1389,30 @@ _BASH_ARRAY_AT = re.compile(r"\$\{!?[A-Za-z_]\w*\[@\]")
 _EXPANSION_HEAD = re.compile(r"\$(?:[A-Za-z_]|\{|\()|`")
 
 
+def _braces_reopen_quotes(text: str, start: int) -> bool:
+    """`${` 에서 짝이 되는 `}` 까지에 큰따옴표가 또 있는가 — 있으면 낱말 나누기(shlex)가 셸과 어긋난다. 닫히지 않으면 참이다.
+    Is there another double quote between this `${` and its `}`? Then shlex and the shell disagree; unclosed counts."""
+    depth, i = 0, start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 1
+        elif text.startswith("${", i):
+            depth += 1
+            i += 1
+        elif text[i] == "}":
+            depth -= 1
+            if not depth:
+                return False
+        elif text[i] == '"':
+            return True
+        i += 1
+    return True
+
+
 def _unquoted_expansion(text: str) -> bool:
     """따옴표 밖에서 이름 붙은 변수 · 명령 치환이 펼쳐지는가 — 그 값은 낱말 여럿으로 나뉜다(`-F 파일` 이 끼어든다). 작은따옴표 ·
-    큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다).
-    Does a named expansion happen outside quotes, where it can split into several arguments?"""
+    큰따옴표 · 이스케이프 안은 아니다(큰따옴표 안은 낱말 하나다 — 펼침이 따옴표를 또 열면 알 수 없어 참으로 본다).
+    Does a named expansion happen outside quotes, where it can split into several arguments? One that reopens quotes counts."""
     quote, i = None, 0
     while i < len(text):
         ch = text[i]
@@ -1402,6 +1422,8 @@ def _unquoted_expansion(text: str) -> bool:
             i += 2  # 다음 글자는 글자 그대로 / the next character is literal
             continue
         elif quote is None and _BASH_EXPANSION.match(text, i):
+            return True
+        elif quote == '"' and text.startswith("${", i) and _braces_reopen_quotes(text, i):
             return True
         elif quote == '"' and _BASH_ARRAY_AT.match(text, i):
             return True  # 큰따옴표 안이어도 원소마다 낱말 / one word per element even when quoted
@@ -1433,6 +1455,19 @@ def _starts_with_expansion(word: str) -> bool:
     return bool(_EXPANSION_HEAD.match(word))
 
 
+def _taken_as_values(words: list[str], flags: frozenset[str]) -> dict[int, str]:
+    """앞에서부터 짝지어 읽어, 플래그의 값으로 먹힌 낱말 자리 → 그 플래그. 먹힌 낱말은 플래그 꼴이어도 값이고, `--` 뒤에는
+    플래그가 없다. / Pair flags with their values from the left; a consumed word is a value even when it looks like a flag."""
+    taken: dict[int, str] = {}
+    i = 1
+    while i < len(words) and words[i] != "--":
+        if words[i] in flags:
+            taken[i + 1] = words[i]
+            i += 1
+        i += 1
+    return taken
+
+
 def _expands_into_arguments(rest: str, words: list[str]) -> bool:
     """gh 호출에서 펼침이 재지 않는 인자가 되는가 — 따옴표 밖의 펼침은 어디서든, 펼침으로 시작하는 따옴표 친 낱말은 값을
     받는 플래그 뒤가 아닐 때(위치 인자 · 불 플래그 뒤), api 의 `-F` · `--field` 는 값에 펼침이 있으면(`키=@파일` 로 파일을
@@ -1447,8 +1482,11 @@ def _expands_into_arguments(rest: str, words: list[str]) -> bool:
         value_flags.add("-F")  # 본문 파일(pr · issue · release) / a body file outside api
     if group == "gist":
         value_flags.update(("-d", "-f"))  # 설명 · 파일 이름 / description, file name
+    if words[:2] == ["pr", "review"]:
+        value_flags -= {"-a", "-r"}  # 여기서는 값이 없다(승인 · 변경 요청) / booleans here: approve, request changes
+    taken = _taken_as_values(words, frozenset(value_flags) | (_API_VALUE_FLAGS if group == "api" else frozenset()))
     for i, word in enumerate(words):
-        if _starts_with_expansion(word) and not (i and words[i - 1] in value_flags):
+        if _starts_with_expansion(word) and taken.get(i) not in value_flags:
             return True
         if group == "api":
             flag, value = _flag_value(words, i)

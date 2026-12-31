@@ -1,0 +1,70 @@
+"""게시 전 검사 — 겹친 따옴표와 이어 적은 플래그 ([WBS] #2119 P2-105 — 상세는 작성자 메모).
+Publish scan: nested quotes in an expansion, and flags written back to back.
+"""
+import pytest
+
+import scripts.scan_publish as scan
+from tests.unit.scripts.test_scan_publish import _denied, _hook
+
+
+@pytest.fixture
+def work(tmp_path):
+    (tmp_path / "clean.md").write_text("clean body\n", encoding="utf-8")
+    return tmp_path
+
+
+_NESTED = [
+    """gh api repos/o/r/issues/1/comments -f body="${X:-"a b"}\"""",
+    """gh api repos/o/r/issues/1/comments -f body="${X:-"$Y"}\"""",
+    """gh api repos/o/r/issues/1/comments -f body="a ${X:-"b"} c\"""",
+    """gh pr comment 1 --body "${X:-"a b"}\"""",
+    """gh issue create -t t -b "${X:-"a"}\"""",
+    """gh issue create -t "${X:-"a b"}" -b hi""",
+    """gh pr comment 1 --body "${X:-${Y:-"a b"}}\"""",
+]
+
+
+@pytest.mark.parametrize("command", _NESTED)
+def test_quotes_nested_in_an_expansion_are_not_measured(command, work, monkeypatch, capsys):
+    """🔴 큰따옴표 안의 펼침이 따옴표를 또 열면 글자로 나눈 낱말은 셸의 낱말과 다르다 — 못 잰 것으로 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+_BACK_TO_BACK = [
+    'gh api search/code -q -q "$Y"',
+    'gh api repos/o/r/issues/1/comments --jq --jq "$Y"',
+    'gh api repos/o/r/issues/1/comments -H -q "$Y"',
+    'gh api repos/o/r/issues/1/comments -p -q "$Y"',
+    'gh api repos/o/r/issues/1/comments --cache -q "$Y"',
+    'gh api repos/o/r/issues/1/comments -f -q "$Y"',
+    'gh api repos/o/r/issues/1/comments -q a -q -q "$Y"',
+    'gh issue create -t -b "$Y"',
+    'gh pr create --title --base "$Y"',
+    'gh issue create -t t -b b -- -l "$Y"',
+]
+
+
+@pytest.mark.parametrize("command", _BACK_TO_BACK)
+def test_a_flag_taken_as_a_value_does_not_take_one(command, work, monkeypatch, capsys):
+    """🔴 앞 플래그의 값으로 먹힌 낱말은 플래그가 아니다 — 그 뒤의 펼침은 인자가 될 수 있다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    'gh api repos/o/r/issues -q "$Q"', 'gh api repos/o/r/issues --paginate -q "$Q"', 'gh api repos/o/r/issues -H "$H" -q "$Q"',
+    'gh api repos/o/r/issues -i --jq "$Q" --cache 1h', 'gh api "repos/o/r/issues/$N" --jq .title',
+    'B=hi; gh pr create --draft -b "$B" -t t', 'B=hi; gh issue create --title x --body "$B" --label "$L"',
+    'B=hi; gh pr review 1 --approve -b "$B"', 'B=hi; gh pr review 1 -a -b "$B"', 'B=hi; gh pr review 1 -r -b "$B"',
+    'gh pr comment 1 --body-file "clean.md"',
+    """gh api repos/o/r/issues -q '.[] | "\\(.number) \\(.title)"'""",
+])
+def test_ordinary_values_still_pass(command, work, monkeypatch, capsys):
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('"${X:-a}"', False), ('"${X:-"a"}"', True), ('"${X:-\'a\'}"', False), ('"${X}" "b"', False), ('"$X" "${Y}"', False),
+    ('"${X:-${Y}}" "z"', False), ('"${X:-${Y:-"a"}}"', True), ("'${X:-\"a\"}'", False), ('"\\${X" "a"', False), ('"${X:-\\"}"', False),
+])
+def test_only_quotes_inside_the_braces_count(text, expected):
+    assert scan._unquoted_expansion(text) is expected
