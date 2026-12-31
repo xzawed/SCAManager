@@ -55,7 +55,7 @@ def test_a_flag_taken_as_a_value_does_not_take_one(command, work, monkeypatch, c
     'gh api repos/o/r/issues -i --jq "$Q" --cache 1h', 'gh api "repos/o/r/issues/$N" --jq .title',
     'B=hi; gh pr create --draft -b "$B" -t t', 'B=hi; gh issue create --title x --body "$B" --label "$L"',
     'B=hi; gh pr review 1 --approve -b "$B"', 'B=hi; gh pr review 1 -a -b "$B"', 'B=hi; gh pr review 1 -r -b "$B"',
-    'gh pr comment 1 --body-file "clean.md"',
+    'gh pr comment 1 --body-file "clean.md"', 'gh pr create -t t -b hi -r "$R" -a "$A"',
     """gh api repos/o/r/issues -q '.[] | "\\(.number) \\(.title)"'""",
 ])
 def test_ordinary_values_still_pass(command, work, monkeypatch, capsys):
@@ -64,7 +64,7 @@ def test_ordinary_values_still_pass(command, work, monkeypatch, capsys):
 
 @pytest.mark.parametrize("text,expected", [
     ('"${X:-a}"', False), ('"${X:-"a"}"', True), ('"${X:-\'a\'}"', False), ('"${X}" "b"', False), ('"$X" "${Y}"', False),
-    ('"${X:-${Y}}" "z"', False), ('"${X:-${Y:-"a"}}"', True), ("'${X:-\"a\"}'", False), ('"\\${X" "a"', False), ('"${X:-\\"}"', False),
+    ('"${X:-${Y}}" "z"', False), ('"${X:-${Y:-"a"}}"', True), ('"${X:-${Y}"a"}"', True), ("'${X:-\"a\"}'", False), ('"\\${X" "a"', False), ('"${X:-\\"}"', False),
 ])
 def test_only_quotes_inside_the_braces_count(text, expected):
     assert scan._unquoted_expansion(text) is expected
