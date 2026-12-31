@@ -8,6 +8,7 @@ A fake runner stands in for railway and gh. Every log row is classified; an uncl
 import contextlib
 import json
 import logging
+import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -759,3 +760,70 @@ def test_watch_gives_up_when_the_listing_keeps_failing():
     assert code == 2 and len(naps) == vd.TRIES - 1 and "링크된 폴더" in out, (out, naps)
     code, _, naps = _watch(_Flaky({1}, "SUCCESS"))
     assert code == 2 and not naps
+
+
+# --- 고정 검토가 찾은 것: 멈춘 명령 · 기다리는 사이의 교체 · 다시 시작한 배포 -------------------
+
+class _Stuck(_Ending):
+    """`what` 이 든 명령이 `turn` 번째에 시간을 넘긴다 / the matching command times out on that turn."""
+
+    def __init__(self, what, turn, reads=1):
+        super().__init__(reads)
+        self.what, self.turn, self.seen = what, turn, 0
+
+    def __call__(self, args):
+        if self.what in " ".join(args):
+            self.seen += 1
+            if self.seen == self.turn:
+                raise subprocess.TimeoutExpired(args, 120)
+        return super().__call__(args)
+
+
+@pytest.mark.parametrize(("what", "turn"), [("deployment list", 1), ("deployment list", 2), (f"logs {_OLD_ID}", 1)])
+def test_a_command_that_hangs_once_does_not_fail_a_healthy_deploy(what, turn):
+    """🔴 멈춘 명령 하나가 트레이스백(종료 1 = «문제»)이 되면 멀쩡한 배포를 고장으로 읽는다."""
+    code, out, _naps = _watch(_Stuck(what, turn), "--watch")
+    assert code == 0 and "기동 완료" in out, out
+
+
+@pytest.mark.parametrize("what", ["deployment list", f"logs {_ID}"])
+def test_a_command_that_hangs_without_watch_is_unmeasured_not_a_problem(what):
+    code, _ = _main(_Stuck(what, 1))
+    assert code == 2
+
+
+@pytest.mark.parametrize("answer", ['{"error": "try again"}', '["x"]'])
+def test_watch_reads_again_when_the_listing_is_not_a_list(answer):
+    fake = _Ending(-1)
+    answers = [answer]
+
+    def run(args):
+        return answers.pop() if args[1:3] == ["deployment", "list"] and answers else fake(args)
+
+    code, out, naps = _watch(run, "--watch")
+    assert code == 0 and len(naps) == 1, out
+    answers.append(answer)
+    assert _main(run)[0] == 2
+
+
+def test_a_deploy_replaced_while_watch_waits_is_judged_by_its_logs():
+    """🔴 기다리는 사이 다음 머지가 이 배포를 교체했다 — 지워지는 중(REMOVING)은 모르는 상태가 아니다."""
+    fake = _Ending(1)
+    newer = "e" * 40
+
+    def nap(_seconds):
+        fake.deployments = [_deployment(sha=newer, ident="newer-id", created="2026-12-03T14:50:00.000Z"),
+                            _deployment("REMOVING"), _before()]
+        fake.relations = {**_ORDER, newer: "ahead"}
+
+    lines = []
+    code = vd.main([_SHA, "--watch"], run=fake, out=lines.append, now=_NOW, railway_exe="railway", sleep=nap)
+    assert code == 0 and "REMOVING" in "\n".join(lines), lines
+
+
+def test_a_previous_deploy_that_started_again_has_not_finished():
+    """🔴 종료 줄은 마지막 기동 뒤에 있어야 한다 — 다시 시작한 배포는 아직 돈다."""
+    again = "INFO:     Application startup complete."
+    logs = {_OLD_ID: _started_at("14:05:00", _ENDED, again), _ID: _started_at("14:45:00")}
+    _, out = _main(_Fake(deployments=[_deployment(), _before()], relations=_ORDER, logs_of=logs))
+    assert "덜 셌을 수 있다" in _previous_line(out), out

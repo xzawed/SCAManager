@@ -28,6 +28,7 @@ import argparse
 import collections
 import json
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -48,9 +49,9 @@ TRIES = 3  # `--watch` 가 못 읽은 목록 · 앞 배포의 종료 줄을 참�
 _WAITED = -1  # 종료 코드가 아니다 — 기다렸으니 목록부터 다시 읽는다 / not an exit code: re-read the listing
 IN_A_ROW = timedelta(hours=1)  # 이 안에 만든 배포는 이어 머지한 것으로 본다 / deployments this close were merged in a row
 _UNFINISHED = frozenset({"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"})
-_JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED"})
+_JUDGED_BY_LOGS = frozenset({"SUCCESS", "REMOVED", "REMOVING"})
 _FAILED = frozenset({"FAILED", "CRASHED"})
-_NOT_RUNNING = _FAILED | {"SKIPPED", "REMOVING", "NEEDS_APPROVAL"}
+_NOT_RUNNING = _FAILED | {"SKIPPED", "NEEDS_APPROVAL"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _STARTUP = "Application startup complete"
 _FINISHED = "Finished server process"  # 2026-12-30 의 교체 15번 모두 앞 배포가 이 줄로 끝났다(기동 뒤 5 ~ 130초)
@@ -124,16 +125,21 @@ def _span(rows: list[dict]) -> str:
     return f"{min(stamps):%m-%d %H:%MZ} ~ {max(stamps):%m-%d %H:%MZ}"
 
 
+def _ended(rows: list[dict]) -> bool:
+    """종료 줄이 마지막 기동 줄보다 뒤에 있는가 — 다시 시작한 배포는 아직 돈다 / is the last start followed by an end?"""
+    marks = [_FINISHED in row["message"] for row in rows if _FINISHED in row["message"] or _STARTUP in row["message"]]
+    return bool(marks) and marks[-1]
+
+
 def judge_logs(rows: list[dict]) -> dict:
     """줄마다 꼴을 나눠 센다 / count every row by its shape."""
-    result = {"started": False, "finished": False, "errors": collections.Counter(), "warnings": collections.Counter(),
+    result = {"started": False, "finished": _ended(rows), "errors": collections.Counter(), "warnings": collections.Counter(),
               "server_errors": 0, "unclassified": 0, "shapes": collections.Counter(),
               "requests": 0, "analyses": 0, "replaced": 0, "span": _span(rows)}
     for row in rows:
         message = row["message"]
         if _STARTUP in message:
             result["started"] = True
-        result["finished"] = result["finished"] or _FINISHED in message
         result["shapes"].update(count_kinds(message))
         # 한 줄에 요청 줄이 여럿이어도 모두 본다(Grok ffef91f2 3차) / every request line in the row
         if any(int(code) >= 500 for code in _HTTP_STATUS.findall(message)):
@@ -149,6 +155,17 @@ def judge_logs(rows: list[dict]) -> dict:
         elif kind == "unclassified":
             result["unclassified"] += 1
     return result
+
+
+def _bounded(run):
+    """시간을 넘긴 명령을 실패한 명령으로 바꾼다 — 그대로 두면 트레이스백의 종료 1 이 «문제» 로 읽힌다.
+    Turn a timed-out command into a failed one; a traceback's exit code 1 would read as «problem»."""
+    def call(args):
+        try:
+            return run(args)
+        except subprocess.TimeoutExpired as exc:
+            raise CommandFailed(args, 124) from exc
+    return call
 
 
 def _merged_minutes(run, sha: str, now: datetime) -> int | None:
@@ -272,7 +289,7 @@ def _previous(found: dict, items: list) -> list[dict]:
     Earlier deployments, newest first: those merged in a row, plus the one that had been running before them."""
     mine = _created(found)
     dated = [(_created(item), item) for item in items
-             if item.get("status") in _JUDGED_BY_LOGS | {"CRASHED", "REMOVING"} and _commit(item) != _commit(found)]
+             if item.get("status") in _JUDGED_BY_LOGS | {"CRASHED"} and _commit(item) != _commit(found)]
     before = [(at, item) for at, item in dated if at and mine and at < mine]
     earlier = []
     for at, item in sorted(before, key=lambda one: one[0], reverse=True):
@@ -287,7 +304,7 @@ def _let_it_finish(run, railway: str, earlier: list[dict], sleep) -> bool:
     Wait briefly for the just-replaced deployment to write its last line; True when it had to wait."""
     item = next((one for one in earlier if one.get("status") != "CRASHED"), None)
     for turn in range(TRIES if item else 0):
-        if any(_FINISHED in row["message"] for row in _read_rows(run, railway, item["id"]) or []):
+        if _ended(_read_rows(run, railway, item["id"]) or []):
             return turn > 0
         sleep(WATCH_SECONDS)
     return item is not None
@@ -369,11 +386,14 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
     if not _SHA.fullmatch(sha):
         out("⛔ 머지 커밋은 40자리 16진수다(짧은 SHA 는 다른 배포와 헷갈린다)")
         return 2
+    run = _bounded(run)
     missed, settle = 0, sleep if args.watch else None
     while True:
         try:
             railway = railway_exe or _railway_exe()
             items = json.loads(run([railway, "deployment", "list", "--limit", str(LIST_LIMIT), "--json"]))
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise ValueError("목록의 꼴이 아니다")
         except (CommandFailed, ValueError, OSError) as exc:
             missed += 1
             if not args.watch or missed >= TRIES:
@@ -393,13 +413,10 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None, railway
         sleep(WATCH_SECONDS)
 
 
-def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items, settle) -> int:
+def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items: list, settle) -> int:
     """읽은 목록으로 한 번 잰 판정 — 종료 코드를 돌려준다. `settle` 은 앞 배포가 끝나기를 기다릴 때 쓰는 sleep(없으면 안 기다린다)이고,
     기다렸으면 목록이 낡았으니 `_WAITED` 를 돌려 처음부터 다시 재게 한다.
     One measurement from a listing, returned as the exit code; `settle` is the sleep used to let the old one finish."""
-    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        out("⛔ 배포 목록의 꼴을 못 읽었다(판정 불가)")
-        return 2
     found = _find(items, sha)
     if found is None:
         if len(items) >= LIST_LIMIT:
