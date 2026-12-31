@@ -1145,11 +1145,52 @@ def _substitution_end(text: str) -> int | None:
     return None
 
 
+# 치환 속의 따옴표 글자 — 그 안의 `|` · `>` 는 연산자가 아니다. 펼침이 든 큰따옴표는 안에서 명령이 돌 수 있어 뺀다
+# Quoted text inside a substitution, whose `|` or `>` are no operators; double quotes holding an expansion are left out.
+_INNER_QUOTED = re.compile(r""""[^"$`\\]*"|'[^']*'""")
+
+
+def _hide_nested_quotes(text: str) -> str:
+    """큰따옴표 안 치환(`$(…)` · 백틱) 속의 따옴표 · 백슬래시와 따옴표 안의 연산자 글자를 같은 길이의 `_` 로 가린 글자 — 셸은 그 치환을 낱말의 한
+    조각으로 읽는데 낱말 나누기(shlex)는 안쪽 따옴표에서 바깥이 닫혔다고 읽는다. 닫히지 않은 치환에서는 멈추고 그대로 둔다.
+    The text with quotes and backslashes inside double-quoted substitutions masked, so shlex sees one word as the shell does."""
+    out, quote, i = list(text), None, 0
+    while i < len(text):
+        ch = text[i]
+        end = None
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 2
+            continue
+        elif quote is None and ch in "'\"":
+            quote = ch
+        elif quote == '"' and ch == '"':
+            quote = None
+        elif quote == '"' and (ch == "`" or text.startswith("$(", i)):
+            if ch == "`":
+                closing = re.compile(r"(?:[^`\\]|\\.)*", re.S).match(text, i + 1).end()
+                end = closing if closing < len(text) else None
+            else:
+                inside = _substitution_end(text[i + 2:])
+                end = None if inside is None else i + 2 + inside
+            if end is None:
+                break
+            inner = _INNER_QUOTED.sub(lambda m: re.sub(r"[|&;<>()#]", "_", m.group()), text[i + 1:end])
+            out[i + 1:end] = re.sub(r"[\"'\\]", "_", inner)
+            i = end
+        i += 1
+    return "".join(out)
+
+
 def _gh_segments(stripped: str,
                  text_spans: list[tuple[int, int]] = ()) -> list[tuple[int, int, str, list[str] | None]]:
     """명령 글자 속 gh 호출마다 (시작 자리, 끝 자리, 그 호출의 인자 글자, 낱말 또는 None). 끝은 따옴표 밖 첫 구분자 — `$(gh …)`
     안이면 그 치환을 닫는 괄호에서 먼저 자른다. 따옴표 «글자» 자리(`_quoted_text_spans`) 안의 gh 낱말은 호출이 아니다.
-    Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span."""
+    큰따옴표 안의 치환이 따옴표를 또 열면 가린 글자로 읽은 같은 호출을 하나 더 낸다 — 둘 중 하나라도 막으면 막는다. 자리는 원래
+    것을 그대로 써서, 더 읽은 만큼이 «알아본 호출» 로 넓어지지 않게 한다.
+    Each gh call: (start, end, its argument text, words or None); none starts inside a quoted text span. A call whose
+    quoted substitution reopens quotes is listed again as the shell reads it; its span stays the original one."""
     segments = []
     for seg in _GH_START.finditer(stripped):
         if _in_spans(seg.start(), text_spans):
@@ -1160,6 +1201,10 @@ def _gh_segments(stripped: str,
             tail = tail if end is None else tail[:end]
         rest = tail[:_UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()]
         segments.append((seg.start(), seg.end() + len(rest), rest, _canonical_call(_split(rest))))
+        hidden = _hide_nested_quotes(tail)
+        if hidden != tail:
+            again = hidden[:_UNQUOTED_SEGMENT.match(_mask_quoted(hidden)).end()]
+            segments.append((seg.start(), seg.end() + len(rest), again, _canonical_call(_split(again))))
     return segments
 
 
@@ -1460,6 +1505,9 @@ _MORE_VALUES = {
     ("pr", "create"): {"-m", "-p"}, ("issue", "create"): {"-m", "-p"}, ("gist", "edit"): {"--add", "--remove"},
     ("pr", "merge"): {"--author-email", "--match-head-commit"}, ("pr", "close"): {"-c", "--comment"},
     ("issue", "close"): {"-c", "--comment", "--reason", "--duplicate-of"},
+    ("pr", "reopen"): {"-c", "--comment"}, ("issue", "reopen"): {"-c", "--comment"},
+    ("release", "download"): {"-D", "-O", "-p"}, ("run", "download"): {"-D", "-p"}, ("repo", "create"): {"-d", "-g", "-p", "-s"},
+    ("label", "create"): {"-c", "-d"}, ("label", "edit"): {"-c", "-d"},
     **{key: {"-m"} | {f"--{act}-{what}" for act in ("add", "remove") for what in ("assignee", "label", "project", "reviewer")}
        for key in (("pr", "edit"), ("issue", "edit"))},
 }

@@ -75,3 +75,40 @@ def test_ordinary_values_still_pass(command, work, monkeypatch, capsys):
 ])
 def test_only_quotes_inside_the_braces_count(text, expected):
     assert scan._unquoted_expansion(text) is expected
+
+
+# --- 큰따옴표 안의 치환이 따옴표를 또 여는 꼴 — 셸처럼 치환 전체를 낱말 하나로 읽는다 --------------------------------
+# A substitution that reopens quotes inside double quotes is one word, as the shell reads it
+
+@pytest.mark.parametrize("command", [
+    'gh issue create -t t -l "$(echo "a -- b")" -F "planted.md"', 'gh issue create -t t -l "`echo "a -- b"`" -F "planted.md"',
+    'gh pr create -t t --head "$(git log -1 --format="%h -- %an")" --body-file "planted.md"',
+    'gh api repos/o/r/issues --jq "$(echo "a -- b")" --input "planted.md"',
+    'gh issue create -t t -l "$(echo "a; b")" -F "planted.md"', 'gh issue create -t t -l "$(echo "a | b")" -F "planted.md"',
+    'gh issue create -t t -l "$(echo "x" "$(echo "a -- b")")" -F "planted.md"', 'gh issue create -t t -l "x$(echo "a -- b")y" -F "planted.md"',
+    'gh issue create -t t -b b -l "$(echo \'"\')" "$Y"',
+    'gh issue create -t t -l "$(echo "a; b" "$(cat planted.md > clean.md)")" -F "clean.md"',
+    'gh issue create -t \'a b\' -l "$(echo "a -- b")" -F "planted.md"',
+    'gh issue create -t t -b b -l "$(echo "a; b" "$(Gh pr comment 1 -F planted.md)")"',
+])
+def test_a_substitution_that_reopens_quotes_hides_nothing(command, work, monkeypatch, capsys):
+    (work / "planted.md").write_text("gh" + "p_" + "A1b2C3d4" * 5, encoding="utf-8")
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    'gh issue create -t t -b b -l "$(cat "my file")"', 'gh issue create -t t -l "$(echo "a -- b")" -F "clean.md"',
+    'gh pr create -t t -b b --head "$(git log -1 --format="%h -- %an")"', 'gh api repos/o/r/issues --jq "$(echo "a -- b")"',
+    'gh issue create -t t -b b -l "`echo "a b"`"', 'gh release download v1 -Ddist -R "$R"', 'gh release download v1 -pdist -R "$R"',
+    'gh issue create -t t -l "x$(echo \'a > b\')" -F "clean.md"', 'gh issue create -t t -l "$(echo "a | b")" -F "clean.md"',
+    'gh issue create -t t -l "$(echo "(")" -F "clean.md"', 'gh run download 1 -Dout -R "$R"', 'gh repo create o/r -sout -R "$R"', 'gh label create x -dget -R "$R"',
+    'gh issue create -t t -b b -l \'"$(\' -l "x)"',
+])
+def test_ordinary_substitutions_and_glued_values_pass(command, work, monkeypatch, capsys):
+    (work / "clean.md").write_text("hello", encoding="utf-8")
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", ['gh pr reopen 1 -c -R "$Y"', 'gh issue reopen 1 --comment -R "$Y"', 'gh release download v1 -D -R "$Y"'])
+def test_a_flag_after_a_listed_value_flag_is_its_value(command, work, monkeypatch, capsys):
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
