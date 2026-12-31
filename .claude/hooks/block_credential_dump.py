@@ -2743,20 +2743,38 @@ def _heredoc_end(lines, start, opener, match, delimiter):
     return (same or found or [None])[0]
 
 
+def _arithmetic_open(text, mask):
+    """코드 자리의 `((` · `$[` 가 끝까지 닫히지 않았는가 — 그 안의 `<<` 는 자리 옮김이다. 따옴표 · 주석 속 글자는 세지 않는다.
+    Is an arithmetic `((` or `$[` in code position still open at the end of the text?"""
+    parens, brackets = [], []
+    for i, ch in enumerate(text):
+        if mask[i] != "c":
+            continue
+        if ch == "(":
+            parens.append(text[i + 1:i + 2] == "(" or (i > 0 and text[i - 1] == "(" and mask[i - 1] in "cd"))
+        elif ch == "[":
+            brackets.append(i > 0 and text[i - 1] == "$")
+        elif ch == ")" and parens:
+            parens.pop()
+        elif ch == "]" and brackets:
+            brackets.pop()
+    return any(parens) or any(brackets)
+
+
 def _heredoc_span(lines, start, opener, match, before, glued=False):
     """운영 순회 둘이 쓰는 본문의 끝 — (끝 줄 번호 또는 None, 확실한가). None 이고 확실하면 `EOF)` 로 닫힌 것이다. before 는 여는
     줄 앞의 줄(본문 말고)이고, glued 는 앞줄에서 열린 치환이 `EOF)` 로 닫힐 수 있는지도 보라는 뜻이다. 확실하지 않은 것은 연산자가
     둘 이상 · 닫히지 않은 `${` 안 · 더 이어지는 구분자 낱말 · 줄을 넘어 이어지는 여는 줄 · 앞줄에서 열린 따옴표 안 · 공백이나 줄
-    끝만 다른 닫는 줄 · 줄 잇기로 달라지는 닫는 줄 · 백틱이 붙은 닫는 줄 · 산술 안의 `<<` · 닫는 줄이 없음(heredoc 이 아닐 수
+    끝만 다른 닫는 줄 · 줄 잇기로 달라지는 닫는 줄 · 열린 백틱 안의 본문 속 백틱 · 산술 안의 `<<` · 닫는 줄이 없음(heredoc 이 아닐 수
     있다)이다. 부르는 쪽은 그때 아무것도 걷지 않는다.
     Where the body ends for the two production walks, and whether that is certain; when it is not, callers drop nothing."""
     delimiter = match.group(2).lstrip("\\")
     after = opener[match.end():match.end() + 1]
     outside, inner = opener[:match.start()], None
     while outside != inner:
-        outside, inner = re.sub(r"\$\{[^{}'\"\\`]*\}", "", outside), outside
+        outside, inner = re.sub(r"\$\{(?:[^{}'\"\\`]|\\.)*\}", "", outside), outside
     end = next((j for j in range(start, len(lines)) if lines[j].strip() == delimiter), None)
-    joins, tick = (any(line.lstrip("\t").startswith(delimiter + mark) for line in lines[start:end]) for mark in ")`")
+    joins = any(line.lstrip("\t").startswith(delimiter + ")") for line in lines[start:end])
     if end is None:
         ends = joins
     else:
@@ -2765,13 +2783,18 @@ def _heredoc_span(lines, start, opener, match, before, glued=False):
             joined = [line.strip() for line in "\n".join(lines[start:end + 1]).replace("\\\n", "").split("\n")]
             ends = ends and joined.index(delimiter) == len(joined) - 1 if delimiter in joined else False
     whole = "\n".join([*before, opener.removesuffix("\r")])
-    at = len(whole) - len(opener.removesuffix("\r")) + match.start()
+    begin = len(whole) - len(opener.removesuffix("\r"))
+    at = begin + match.start()
     mask = _audit_mask(whole + "\n")
-    shifts = whole.count("((", 0, at) > whole.count("))", 0, at) or whole.count("$[", 0, at) > whole.count("]", 0, at)
+    # 열린 백틱 안이면 본문 속 백틱이 그것을 닫는다 / inside an open backtick, a backtick in the body closes it
+    tick = sum(ch == "`" and mask[i] in "cd" for i, ch in enumerate(whole[:at])) % 2 and "`" in "".join(lines[start:end])
+    # 따옴표 · 주석 속 글자와 `<<<` 는 연산자가 아니다 / quoted or commented text and here-strings are no operators
+    operators = [m for m in _AUDIT_HEREDOC.finditer(opener)
+                 if mask[begin + m.start()] == "c" and opener[max(m.start() - 1, 0)] != "<" or m.start() == match.start()]
     return end, bool(
-        ends and not (glued and joins) and not tick and not shifts and len(_AUDIT_HEREDOC.findall(opener)) == 1 and "${" not in outside
+        ends and not (glued and joins) and not tick and len(operators) == 1 and "${" not in outside
         and re.fullmatch(r"[\w.-]+", delimiter) and (not after or after.isspace() or after in ";&|<>()")
-        and mask[-1] == "c" and mask[at] == "c")
+        and mask[-1] == "c" and mask[at] == "c" and not _arithmetic_open(whole[:at], mask))
 
 
 def _without_python_heredocs(command):
@@ -4128,6 +4151,7 @@ def _prod_unwrap(head, rest):
 
 # heredoc 연산자 — 구분자가 따옴표로 싸였는지(본문이 글자인지)를 1번 묶음이 담는다
 # A heredoc operator; group 1 holds the quote that makes the body literal.
+_PROD_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _PROD_PS_HERESTRING = re.compile(r"@(['\"])[ \t]*$")
 
 
@@ -4193,7 +4217,7 @@ def _prod_find_heredoc(line):
             i += 3
             continue
         elif line.startswith("<<", i):
-            match = _AUDIT_HEREDOC.match(line, i)  # 두 순회가 같은 구분자를 알아본다 / both walks read the same words
+            match = _PROD_HEREDOC.match(line, i)
             if match:
                 return match
         i += 1
@@ -4259,6 +4283,8 @@ def _prod_without_heredoc_data(text, running=True):
             continue
         end = None
         if match:
+            # 알아본 연산자의 구분자는 낱말 전체로 읽는다(`<<END-NOTES`) / the whole delimiter word, not its first part
+            match = _AUDIT_HEREDOC.match(line, match.start()) or match
             end, sure = _heredoc_span(lines, i, line, match, kept[:-1])
             if not sure:
                 kept.extend(lines[i:])  # 데이터로 걷지 않고 남은 줄을 모두 명령으로 본다 / every remaining line is judged
@@ -4274,7 +4300,7 @@ def _prod_without_heredoc_data(text, running=True):
             kept.append(closing_rest)  # 닫는 `'@` 뒤(파이프 등)는 명령이다 / what follows the closing '@ is a command
             runs = runs or _prod_pipes_into_runner(closing_rest)
         i += 1  # 구분자 줄 / the delimiter line
-        literal = here.group(1) == "'" if here else bool(match.group(1)) or match.group(2).startswith("\\")
+        literal = here.group(1) == "'" if here else bool(match.group(1))
         if runs:
             kept.extend(body if running else [])
         elif not literal:
@@ -6120,6 +6146,7 @@ def _audit_without_heredoc_data(text, foreign=None):
                 break
             if match and i == end:
                 closing = ""
+                kept.append(candidate)  # 다시 읽을 때 본문이 여기서 끝난다 / a re-read ends the body here
                 break
             if match and inner is not None and candidate.lstrip("\t").startswith(delimiter + ")"):
                 closing = candidate.lstrip("\t")[len(delimiter):]

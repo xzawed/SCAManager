@@ -308,6 +308,11 @@ _RUNS_AFTER_A_BODY = [
     "(cd . && echo a # <<EOF style\n)\nrailway up",
     "echo $[ 1 << N ]\nrailway up",
     "echo $[ 1 << N ]\nrailway up\nN",
+    "x=\"$(cat <<'E'\nx\nE\nrailway up\nE\n)\"",
+    "a=$(echo $(echo 1))\ny_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
+    "echo \"))\"; y_x=$((\n 1 << N_x\n))\nrailway up\nN_x",
+    "x=(a[0]); echo $[ a[0] + 1 << N ]\nrailway up\nN",
+    "x=\"$((\n 1 << N_x\n))\"\nrailway up\nN_x",
     "cat <<E\nE\\\n\nrailway up",
     "echo ${x:-<<'A' }\nrailway up\nA",
     "cat <<E\\X\nEX\nrailway up\nE\\X",
@@ -315,6 +320,7 @@ _RUNS_AFTER_A_BODY = [
     "echo \"hi\ncat <<'E' \"\nrailway up\nE",
     "n_x=$((\n  5 << N\n))\nrailway up\nN",
     "x=`cat <<'E'\nE`\nrailway up\nE",
+    "x=`cat <<'E'\na\nx=`cat <<'E'\nE\nrailway up\ncat <<'E'\nE",
     "cat <<E\nx \\\nE\ncat <<'X'\nE\nrailway up\nX",
     "cat <<E\nE\\\n\nrailway up\nE",
     "cat <<E\n\tE\ncat <<'X'\n$(railway up)",
@@ -356,10 +362,15 @@ def test_each_walk_judges_commands_after_a_body(command):
     "cat > \"${OUT:-$HOME}/g.md\" <<'EOF'\n`railway up`\nEOF",
     "cat > \"${OUT:-${TMP}}/g.md\" <<'EOF'\n`railway up`\nEOF",
     "gh pr create --title \"fix: x\" \\\n  --body-file - <<'EOF'\n`railway up`\n\n```bash\nrailway up\n```\nEOF",
-    "cat > g.md <<\\EOF\ncat <<'X'\nrailway up\nEOF",
-    "cat > g.md <<\\EOF\n$(railway up)\nEOF",
     "cat > g.md <<'EOF'\n`railway up` \\\nEOF",
-    "cat > g.md <<'END-NOTES'\ncat <<'X'\nrailway up\nEND-NOTES",
+    "gh pr create --title \"fix: <<EOF\" --body-file - <<'EOF'\n`railway up`\nEOF",
+    "grep -c x <<<abc && cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "grep -nE '((foo|bar)+x)' f.txt\ncat > g.md <<'EOF'\n`railway up`\nEOF",
+    "git commit -m 'fix: ((a) b)'\ngh pr create --body-file - <<'EOF'\n`railway up`\nEOF",
+    "x=`date`; cat > g.md <<'EOF'\n`railway up`\nEOF`\nEOF",
+    "git commit -m 'fix: ((a'\ncat > g.md <<'EOF'\n`railway up`\nEOF",
+    "echo $((1 + (2 * 3))) \"$((4 + 5))\"; cat > g.md <<'EOF'\n`railway up`\nEOF",
+    "cat > \"docs-${BRANCH//\\//-}.md\" <<'EOF'\n`railway up`\nEOF",
     "mkdir -p docs && \\\ncat > docs/g.md <<'EOF'\n`railway up`\nEOF",
     "gh pr create --title x \\\n  --body \"$(cat <<'EOF'\n`railway up`\nEOF\n)\"",
     "cat > g.md <<EOF\nrun \\\n  railway up\nEOF",
@@ -561,3 +572,22 @@ def test_hook_is_wired_for_production_mcp_tools(tool):
     commands = pretooluse_commands_for(settings, tool)
     assert any_invokes(commands, ".claude/hooks/block_credential_dump.py"), (
         f"{tool} 에 훅이 배선돼 있지 않다 — 현재: {commands}")
+
+
+# 구분자에 글자가 더 있어 본문으로 걷지 않던 꼴 — 쓴 파일이나 읽은 줄이 뒤에서 돌 수 있어 계속 막는다
+# Bodies behind these delimiters were never dropped by the verdict walk; what they write or feed may run later.
+@pytest.mark.parametrize("command", [
+    "cat > d.sh <<'DEPLOY-SH'\nset -e\nrailway up --detach\nDEPLOY-SH\nchmod +x d.sh && ./d.sh",
+    "tee d.sh <<'DEPLOY.SH'\nrailway up\nDEPLOY.SH\n./d.sh",
+    "cat > d.sh <<\\EOF\nrailway up\nEOF\nbash d.sh",
+    "while read -r l; do eval \"$l\"; done <<\\EOF\nrailway up\nEOF",
+    "sh -s <<'E'\nE`\nE\n`railway up`\nE",
+])
+def test_a_body_that_may_run_later_stays_blocked(command):
+    assert _MOD.decide_production_access(command, shell="bash")
+
+
+def test_the_whole_delimiter_word_ends_the_body():
+    text = "cat > notes.md <<END-NOTES\nrailway up\nEND-NOTES\n"
+    assert not _MOD.decide_production_access(text, shell="bash")
+    assert _MOD.decide_production_access(text + "railway up", shell="bash")
