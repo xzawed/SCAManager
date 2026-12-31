@@ -20,6 +20,10 @@ tests/ · scripts/ 가 없어서 시료는 읽기 전용으로 붙이고 이 파
   (<이미지> = `docker build -t scam-local .` — 운영 Dockerfile 그대로. Windows Git Bash 는 `MSYS_NO_PATHCONV=1` 과
    `D:/…` 꼴 경로로 붙인다)
 
+`--retry-incomplete` 는 시간을 넘기거나 죽어 «미분석» 이 된 시료를 한 번 더 잰다(그 사실을 찍는다). main 에 push 된 CI 만
+켠다 — 느린 러너의 시간 초과 한 번이 배포를 건너뛰게 하지 않으려는 것이다. PR 에서 켜면 첫 실행만 느린 분석기 판이 초록이 된다.
+The retry flag is for main pushes only: one slow run there skips the deploy, while on a PR it could hide a slow cold start.
+
 exit 0 = 같다 · 1 = 출력이 바뀌었다(diff 를 찍는다) · 2 = 잴 수 없다(미분석 · 바이너리 없음 · 이슈 0건 분석기 · 시료 없음)
 
 Analyzer output oracle (retro ledger L03 P2-103): analyze the fixed corpus inside the production image and compare
@@ -145,12 +149,24 @@ def required_tools() -> set[str]:
             if shutil.which(analyzer_binary(tool)) and (tool != "ktlint" or shutil.which("java"))}
 
 
-def build_report(files: list[tuple[str, Path]], analyze: Callable, score: Callable) -> tuple[dict, list[str]]:
-    """시료 전부를 분석해 `{"files": {이름: 결과}}` 와 «못 잰 이유» 목록을 낸다."""
+def _ran_out(name: str, result) -> bool:
+    """시간을 넘기거나 죽어 덜 잰 시료인가 — 바이너리가 없는 것과 «돌지 않아야 하는» 시료는 다시 재도 같다.
+    Was this sample cut short? An absent binary or a must-not-run sample would not change on a second try."""
+    return (bool(getattr(result, "incomplete", False)) and name not in _MUST_NOT_RUN
+            and not getattr(result, "unavailable_tools", None))
+
+
+def build_report(files: list[tuple[str, Path]], analyze: Callable, score: Callable, *,
+                 retry: bool = False) -> tuple[dict, list[str]]:
+    """시료 전부를 분석해 `{"files": {이름: 결과}}` 와 «못 잰 이유» 목록을 낸다. `retry` 면 덜 잰 시료를 한 번 더 잰다."""
     report: dict = {"files": {}}
     problems: list[str] = []
     for name, path in files:
-        result = analyze(name, path.read_text(encoding="utf-8"))
+        content = path.read_text(encoding="utf-8")
+        result = analyze(name, content)
+        if retry and _ran_out(name, result):
+            print(f"{name}: 다시 쟀다 — 첫 번째가 미분석(시간 초과 · 크래시) / measured again", file=sys.stderr)
+            result = analyze(name, content)
         problems += unmeasured(name, result)
         report["files"][name] = file_report(result, score([result]))
         if name in _MUST_NOT_RUN:
@@ -206,6 +222,8 @@ def main(argv: list[str] | None = None, analyze: Callable | None = None, score: 
     parser.add_argument("--corpus", required=True, help="시료 폴더 / corpus folder")
     parser.add_argument("--print", dest="print_only", action="store_true",
                         help="대조하지 않고 기대값 JSON 을 표준 출력으로 / print the expectation JSON instead")
+    parser.add_argument("--retry-incomplete", action="store_true",
+                        help="덜 잰 시료를 한 번 더 — main push 전용 / measure a cut-short sample once more; main pushes only")
     args = parser.parse_args(argv)
 
     corpus = Path(args.corpus)
@@ -217,7 +235,7 @@ def main(argv: list[str] | None = None, analyze: Callable | None = None, score: 
         from src.analyzer.io.static import analyze_file as analyze  # noqa: PLC0415
     if score is None:
         from src.scorer.calculator import calculate_score as score  # noqa: PLC0415
-    report, problems = build_report(files, analyze, score)
+    report, problems = build_report(files, analyze, score, retry=args.retry_incomplete)
     problems += [f"{tool}: 시료에서 이슈 0건 — 이 도구의 bump 를 못 본다 / zero issues"
                  for tool in coverage_gaps(report, required_tools() if required is None else required)]
     _print_versions(report)

@@ -130,6 +130,72 @@ def test_unmeasurable_runs_are_two_and_print_nothing_to_stdout(tmp_path, capsys,
     assert out.out == "" and needle in out.err
 
 
+def _in_turn(*results):
+    """부를 때마다 다음 결과를 낸다 — 더 부르면 StopIteration 으로 죽는다. / One result per call; an extra call fails."""
+    queue, calls = iter(results), []
+
+    def analyze(name, _content):
+        calls.append(name)
+        return next(queue)
+    return analyze, calls
+
+
+_RETRY = "--retry-incomplete"
+
+
+def test_a_file_that_timed_out_once_is_measured_again(tmp_path, capsys):
+    """느린 러너의 시간 초과 한 번이 main 의 CI 를 빨갛게 만들면 배포가 건너뛰어진다([WBS] #2119 P2-106)."""
+    good, partial = _result([_issue()]), _result([], incomplete=True)
+    _run(tmp_path, lambda _n, _c: good, "--print")
+    expected = capsys.readouterr().out
+    analyze, calls = _in_turn(partial, good)
+    assert _run(tmp_path, analyze, _RETRY, expected=expected) == 0
+    assert calls == ["python/app.py"] * 2
+    assert "python/app.py: 다시 쟀다" in capsys.readouterr().err  # 조용히 넘기지 않는다 / never silent
+
+
+def test_without_the_flag_nothing_is_measured_again(tmp_path):
+    """🔴 PR 에서는 다시 재지 않는다 — 첫 실행만 느린 분석기 판이 초록으로 들어오지 않게(고정 검토가 짚었다)."""
+    analyze, calls = _in_turn(_result([], incomplete=True), _result([_issue()]))
+    assert _run(tmp_path, analyze, "--print") == 2
+    assert len(calls) == 1
+
+
+def test_a_file_that_times_out_twice_stays_unmeasurable(tmp_path, capsys):
+    """🔴 두 번째도 못 재면 전처럼 2 다 — 세 번째는 없다."""
+    analyze, calls = _in_turn(_result([_issue()], incomplete=True), _result([_issue()], incomplete=True))
+    assert _run(tmp_path, analyze, "--print", _RETRY) == 2
+    assert len(calls) == 2 and "미분석" in capsys.readouterr().err
+
+
+def test_a_changed_output_after_the_retry_is_still_one(tmp_path, capsys):
+    """🔴 다시 잰 결과도 기대값과 대조한다."""
+    _run(tmp_path, lambda _n, _c: _result([_issue(message="a")]), "--print")
+    expected = capsys.readouterr().out
+    analyze, _calls = _in_turn(_result([], incomplete=True), _result([_issue(message="b")]))
+    assert _run(tmp_path, analyze, _RETRY, expected=expected) == 1
+
+
+@pytest.mark.parametrize("result", [_result([_issue()]), _result([_issue()], incomplete=True, unavailable=("bandit",))],
+                         ids=["measured", "binary-absent"])
+def test_only_a_file_that_ran_out_is_measured_again(tmp_path, result):
+    """바이너리가 없는 것은 다시 재도 같다 — 조달 분석기가 없으면 드라이버는 «미완료» 도 세운다 / absent stays absent."""
+    analyze, calls = _in_turn(result)
+    _run(tmp_path, analyze, "--print", _RETRY)
+    assert len(calls) == 1
+
+
+def test_a_sample_that_must_not_run_is_not_measured_again(tmp_path):
+    """그 시료는 «미완료» 가 옳은 출력이다 — 맡은 분석기가 없어도 다시 재지 않는다 / incomplete is the correct output there."""
+    calls = []
+    name = "solidity/NoMatchingCompiler.sol"
+    for result in (_REFUSED, _result([], tools=(), incomplete=True)):
+        calls.clear()
+        oracle.main(["--corpus", str(_corpus(tmp_path, {name: "x"})), "--print", _RETRY], score=_score, required=set(),
+                    analyze=lambda n, _c, r=result: calls.append(n) or r)
+        assert calls == [name]
+
+
 _REFUSED = _result([], tools=(), incomplete=True, unavailable=("slither",))
 
 
@@ -210,10 +276,13 @@ def test_ci_runs_the_oracle_in_check_mode_on_the_image_it_built():
     build = next(s for s in job["steps"] if s.get("name") == "Build image")
     assert names.index("Build image") < names.index(_ORACLE_STEP)
     assert "if" not in step and not step.get("continue-on-error"), "조건 · 실패 무시가 붙었다"
-    tokens = shlex.split(step["run"].replace("\\\n", " "), posix=True)
+    # 다시 재기는 main push 에서만 켠다 — PR 에서는 빈 글자다 / the retry flag exists only on a main push
+    on_push = "${{ github.event_name == 'push' && '--retry-incomplete' || '' }}"
+    assert step["run"].count("${{") == 1 and on_push in step["run"], step["run"]
+    tokens = shlex.split(step["run"].replace("\\\n", " ").replace(on_push, "ON_PUSH"), posix=True)
     assert tokens == [
         "docker", "run", "--rm", "-i", "-v", "$PWD/tests/fixtures/analyzer_oracle:/oracle:ro",
-        build["with"]["tags"], "python", "-", "--corpus", "/oracle", "<", "scripts/analyzer_oracle.py",
+        build["with"]["tags"], "python", "-", "--corpus", "/oracle", "ON_PUSH", "<", "scripts/analyzer_oracle.py",
     ], tokens
 
 
