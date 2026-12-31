@@ -2648,11 +2648,14 @@ def _may_run_as_shell(text, wrote):
 
 # 파일의 글을 돌려줄 수 없는 치환 — 이 밖의 치환이 하나라도 있으면 쓴 글이 파일 이름으로 돌아올 수 있다
 # Substitutions that cannot return a file's text; with any other one, a written body may come back as names.
-_TEXTLESS_SUBSTITUTION = re.compile(r"\s*(?:pwd|date|mktemp|git\s+rev-parse)(?:\s+[\w+%:./=-]+|\s+\"[\w+%:./= -]+\")*\s*")
+_TEXTLESS_SUBSTITUTION = re.compile(r"\s*(?:(?:pwd|date|mktemp|git\s+rev-parse)(?:\s+[\w+%:./=-]+|\s+\"[\w+%:./= -]+\")*"
+                                    r"|cygpath(?:\s+-[wmual]+)*(?:\s+[\w:/.$]+|\s+\"[\w:/.$ {}-]+\"))\s*")
 # 글을 변수로 읽거나(read …) 와일드카드 문법을 바꾸는(shopt) 셸 내장 명령 / builtins that read text or change globbing
 _READS_TEXT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray|shopt)(?![\w.-])")
-# 인자의 이름만 쓰고 파일의 글을 내거나 옮기거나 돌리지 않는 명령 / use only the names of their arguments
-_NAME_ONLY = frozenset({"cd", "ls", "echo", "mkdir", "pwd", "rm"})
+# 파일의 글을 내거나 옮기거나 돌리지 않는 명령 — `for` 의 이름은 그 변수를 쓰는 단계에서 본다
+# Commands that never print, move or run a file's text; a `for` name is judged where its variable is used.
+_NAME_ONLY = frozenset({"cd", "ls", "echo", "mkdir", "pwd", "rm", "[", "test", "wc", "sha256sum", "for"})
+_GIT_DASH_C = re.compile(r"(?<=\s)-C\s+(?:\"[^\"]*\"|[^\s\"']+)")
 
 
 def _word_globs(stage):
@@ -2681,7 +2684,7 @@ def _written_code_used_otherwise(text, wrote):
         head, _rest = _command_words(stage)
         if "<<" in stage and _receives_python(stage, "", written=True):
             continue  # 쓴 단계다 / the stage that wrote it
-        words = list(_word_globs(stage))
+        words = list(_word_globs(_GIT_DASH_C.sub("", stage) if head == "git" else stage))
         named = {name for name in wrote if any(name in word for word in words)}
         used = named | {name for name in wrote if any(fnmatch.fnmatch(name, word) for word in words)}
         if not used or head in _NAME_ONLY:
