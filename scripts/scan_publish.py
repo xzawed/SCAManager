@@ -310,8 +310,10 @@ _SIDE_TEXT_FLAGS = {
     ("label", "edit"): ("-d", "--description", "--name"),
     ("project", "edit"): ("-d", "--description", "--readme"),
     ("project", "item-edit"): ("--text",),
-    ("project", "field-create"): ("--name",),
+    ("project", "field-create"): ("--name", "--single-select-options"),
 }
+# 위 하위 명령에서 값이 없는 짧은 플래그 — 글 플래그 앞에 묶인다(`pr close -dc 글`) / valueless shorthands that cluster before them
+_SIDE_TEXT_BOOLEANS = {("pr", "close"): "d", ("repo", "create"): "c", ("repo", "new"): "c", ("label", "create"): "f"}
 _API_FIELD_FLAGS = ("-F", "--field", "-f", "--raw-field")
 _GIST_TEXT_FLAGS = ("-d", "--desc")
 _GIST_VALUE_FLAGS = _GIST_TEXT_FLAGS + ("-f", "--filename")
@@ -448,8 +450,7 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
     group, action = (words + ["", ""])[:2]
     words = _unclustered(words)
     side_texts = _SIDE_TEXT_FLAGS.get((group, action), ())
-    if group == "pr":  # `pr close -dc 글` = `-d -c 글` — `-d` 는 값이 없다 / `-d` takes no value here
-        words = [f"-{word[2:]}" if word.startswith("-dc") else word for word in words]
+    booleans = _SIDE_TEXT_BOOLEANS.get((group, action), "")
     paths: list[str | None] = []
     texts: list[str | None] = []
     skip_next = False
@@ -466,6 +467,8 @@ def _targets(words: list[str]) -> tuple[list[str | None], list[str | None]]:
         if word == "--" and not end_of_options:
             end_of_options = True
             continue
+        if booleans and word.startswith("-") and (rest := word[1:].lstrip(booleans)):
+            words[i] = f"-{rest}"
         flag, value = (None, "") if end_of_options else _flag_value(words, i)
         if group == "release" and action in ("upload", "create"):
             # 태그 뒤 위치 인자는 첨부 파일이다 — `파일#표시 이름` 꼴은 `#` 앞이 파일이다(원장 #1940 M03)
