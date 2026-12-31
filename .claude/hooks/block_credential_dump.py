@@ -2691,7 +2691,7 @@ def _git_only_reads(stage):
 
 # 값을 다시 명령 · 식으로 읽는 펼침 — `${x@P}` · `$[x]` · 변수를 쓴 첨자와 자리 · 변수로 옵션을 받는 printf
 # Expansions that read a value again as code
-_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@[A-Za-z]\}|\$\{[!#]?\w+\[(?!(?:\d+|[@*])\])|\$\{\w+:(?![-+=?\d]|\s-?\d)|\bprintf\s+[\"']?\$")
+_REREADS_TEXT = re.compile(r"\$\[|\$\{[^{}]*@P\}|\$\{[!#]?\w+\[(?!(?:\d+|[@*])\])|\$\{\w+:(?![-+=?\d]|\s-?\d)|\bprintf\s+[\"']?\$")
 
 
 def _quotes_a_substitution(text):
@@ -4335,107 +4335,168 @@ def decide_production_access(command, shell=None, channels=None):
 
 def _bash_reading_verdict(command):
     """위의 두 순회가 통과시킨 명령을 heredoc 을 Bash 문법대로 읽어 다시 쓴 글로 한 번 더 본다(원장 #2119 P2-107). 더하기만 하므로
-    막던 것은 그대로 막는다. 줄 끝이 CRLF 면 CR 을 버린 글도 본다 — Git Bash 는 그렇게 읽는다.
+    막던 것은 그대로 막는다. 줄 끝이 CRLF 면 CR 을 버리고 읽는다 — Git Bash 가 그렇게 읽는다. LF 와 섞였으면 둘 다 본다.
     Judge the command once more with its heredocs read as Bash reads them; this can only add a block."""
-    readings = [command] if "<<" in command else []
-    if "\r\n" in command:
-        readings.append(command.replace("\r\n", "\n"))
-    for reading in readings:
+    plain = command.replace("\r\n", "\n")
+    mixed = plain != command and command.count("\n") > command.count("\r\n")
+    reason = None
+    for reading in (plain, command) if mixed else (plain,) if "<<" in command or plain != command else ():
         whole, rest, loose = _heredocs_as_bash_reads(reading)
-        reason = _command_walk(whole, 0, [])
+        reason = reason or _command_walk(whole, 0, [])
         for text in () if reason else (rest, *loose):
             reason = reason or _prod_decide_text(text, 0) or _command_walk(text, 0, [])
-        if reason:
-            return reason
-    return None
+    return reason
 
 
-_CODE_CONTEXTS = ("", "(", "$(", "`", "case")
-_EXPANSION_OPERATOR = re.compile(r"\$\{[#!]?(?:\w+|[@*?$!-])?(?:\[[^\]\n]*\])?([%#/^,]?)")
-_CASE_HEAD = re.compile(r"case\s[^\n;]*?\sin(?=\s)")
-_QUOTED_RUN = re.compile("[^'\"\\\\$`\n]+")  # 따옴표 안에서 뜻이 없는 글자들 — 한 번에 넘긴다 / plain text inside quotes
 _DELIMITER_PIECE = re.compile(r"""'([^'\n]*)'|"([^"\\$`\n]*)"|\\([^\n])|([^ \t\n;&|<>()'"\\$`]+)""")
+# 셸이 명령을 읽는 문맥 — 나머지는 따옴표 · `${…}` · 산술 안이라 글자다 / contexts in which the shell reads commands
+_CODE_CONTEXTS = ("", "(", "$(", "`", "case", "case?")
+_WORD_BREAKS = " \t\n;|&()<>`"
+_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "time", "-p", "coproc", "!"})
+_EXPANSION_OPERATOR = re.compile(r"\$\{[#!]?(?:\w+|[@*?$!-])?(?:\[[^\]\n]{0,200}\])?([%#/^,]?)")
+_SUBSCRIPT_ASSIGNED = re.compile(r"\[[^\n]{0,200}?\]\+?=")
+_QUOTED_RUN = re.compile("[^'\"\\\\$`]+")  # 따옴표 안에서 뜻이 없는 글자들 — 한 번에 넘긴다 / plain text inside quotes
+_PLAIN_WORD = re.compile(r"[^\s;&|()<>\"'`$\\\[]+")
 
 
-def _arithmetic_closes(text, i):
-    """`((` 바로 뒤 `i` 에서 짝이 맞는 자리가 `))` 인가 — 아니면 Bash 는 겹친 괄호로 읽는다 / else it is a nested subshell."""
-    depth = 0
-    for at in range(i, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[at], 0)
-        if depth < 0:
-            return text.startswith("))", at)
-    return False
+class _ShellReader:
+    """글자를 셸처럼 읽으며 열린 문맥(`stack`)을 따라간다. 문맥 = `'` · `$'` · `"` · 백틱 · `$(` · `(` · `{`(`${`, 작은따옴표가 글자) ·
+    `{'`(`${`, 작은따옴표가 따옴표) · `A`(산술 괄호) · `S`(`$[` · 첨자) · `case?`(`case` 와 `in` 사이) · `case`.
+    Follows the open shell contexts token by token."""
 
+    def __init__(self, text: str, i: int = 0, stack: tuple[str, ...] = ()) -> None:
+        self.text, self.i, self.stack = text, i, list(stack)
+        self._glued = -1  # 앞 글자가 낱말의 일부면 그 다음 자리 / where a word goes on
+        self._head = True  # 다음 낱말이 명령 자리인가 / is the next word at a command position?
+        self._pairs: dict[int, int] | None = None
 
-def _shell_step(text, i, stack, starts_word):
-    """`i` 의 셸 글자 하나를 읽어 열린 문맥(stack)을 고치고 (길이, 앞 낱말에 붙는가)를 돌려준다. 문맥 = `'` · `$'` · `"` · 백틱 ·
-    `$(` · `(` · `{`(`${`, 작은따옴표가 글자) · `{'`(`${`, 작은따옴표가 따옴표) · `A`(산술 괄호) · `S`(`$[` · 첨자) · `case`.
-    Read one shell token at `i`, updating the open contexts; return its length and whether it continues a word."""
-    ch, top = text[i], stack[-1] if stack else ""
-    if ch == "`" and "`" in stack:  # 백틱은 안의 따옴표와 상관없이 다음 백틱에서 끝난다 / quotes inside do not hide the end
-        del stack[stack.index("`"):]
-        return 1, True
-    if top in ("'", "$'", '"') and (run := _QUOTED_RUN.match(text, i)):
-        return run.end() - i, True
-    if ch == "\\" and top != "'":
-        return 2, True
-    if top in ("'", "$'"):
-        if ch == "'":
-            stack.pop()
-        return 1, True
-    if text.startswith("${", i):
-        quoted = next((open_ == '"' for open_ in reversed(stack) if open_ in ('"', "(", "$(", "`")), False)
-        stack.append("{" if quoted and not _EXPANSION_OPERATOR.match(text, i).group(1) else "{'")
-        return 2, True
-    if text.startswith("$((", i) and _arithmetic_closes(text, i + 3):
-        stack.extend("AA")
-        return 3, True
-    if text.startswith(("$(", "$["), i) or (top in _CODE_CONTEXTS and text.startswith(("<(", ">("), i)):
-        stack.append("$(" if text[i + 1] == "(" else "S")  # 프로세스 치환도 명령 치환처럼 닫힌다 / so does a process substitution
-        return 2, text[i + 1] == "["
-    if ch == "`":
-        stack.append(ch)
-        return 1, False
-    if ch == '"':
+    @property
+    def top(self) -> str:
+        """가장 안쪽 문맥 / the innermost context."""
+        return self.stack[-1] if self.stack else ""
+
+    def starts_word(self) -> bool:
+        """이 자리에서 새 낱말이 시작하는가 / does a new word start here?"""
+        return self.i != self._glued and (self.i == 0 or self.text[self.i - 1] in _WORD_BREAKS)
+
+    def in_comment(self) -> bool:
+        """이 자리가 주석의 머리인가 — 따옴표 · 펼침 안의 글자는 모두 앞 글자에 붙으므로 낱말 머리가 아니다.
+        Does a comment start here? Text inside quotes and expansions always continues a word."""
+        return self.text[self.i] == "#" and self.starts_word()
+
+    def step(self) -> int:
+        """글자 하나(또는 여는 표시 · 주석 · 낱말)를 읽고 그 길이를 돌려준다 / read one token; return its length."""
+        size, joined, self._head = self._read()
+        self.i += size
+        self._glued = self.i if joined else self._glued
+        return size
+
+    def _arithmetic(self, i: int) -> bool:
+        """`((` 의 둘째 괄호 `i` 와 짝인 자리가 `))` 인가 — 아니면 겹친 괄호다 / else it is a nested subshell."""
+        if self._pairs is None:
+            self._pairs, opened = {}, []
+            for found in re.finditer(r"[()]", self.text):
+                if found.group() == "(":
+                    opened.append(found.start())
+                elif opened:
+                    self._pairs[opened.pop()] = found.start()
+        return i in self._pairs and self.text.startswith("))", self._pairs[i])
+
+    def _read(self) -> tuple[int, bool, bool]:
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        ch = text[i]
+        if ch == "`" and "`" in stack:  # 백틱은 안의 따옴표와 상관없이 다음 백틱에서 끝난다 / quotes inside do not hide the end
+            del stack[stack.index("`"):]
+            return 1, True, False
+        if ch == "\\" and top != "'":
+            if text[i + 1:i + 2] == "\n":  # 줄 잇기는 없는 것과 같다 / a continued line reads as if joined
+                return 2, not self.starts_word(), self._head
+            return 2, True, False
+        if top in ("'", "$'", '"') and (run := _QUOTED_RUN.match(text, i)):
+            return run.end() - i, True, False
+        if top in ("'", "$'"):
+            if ch == "'":
+                stack.pop()
+            return 1, True, False
+        if ch in "$`" and (opened := self._open_expansion()):
+            return opened
+        if ch == '"':
+            if top == '"':
+                stack.pop()
+            else:
+                stack.append(ch)
+            return 1, True, False
         if top == '"':
-            stack.pop()
-        else:
+            return 1, True, False
+        if ch == "'" and top != "{":
             stack.append(ch)
-        return 1, True
-    if top == '"':
-        return 1, True
-    if ch == "'" and top != "{":
-        stack.append(ch)
-        return 1, True
-    if text.startswith("$'", i) and top != "{":
-        stack.append("$'")
-        return 2, True
-    if top in ("{", "{'", "S", "A"):
-        if ch == {"S": "]", "A": ")"}.get(top, "}"):
-            stack.pop()
-        elif ch == {"S": "[", "A": "("}.get(top):
-            stack.append(top)
-        return 1, True
-    if ch == "[" and re.match(r"\w", text[max(i - 1, 0):i]) and re.compile(r"\[[^\n]*?\]\+?=").match(text, i):
-        stack.append("S")
-        return 1, True
-    if ch == "#" and starts_word:
-        ends = [at for at in (text.find("\n", i), text.find("`", i) if "`" in stack else -1) if at >= 0]
-        return min(ends, default=len(text)) - i, False
-    if text.startswith("((", i) and _arithmetic_closes(text, i + 2):
-        stack.extend("AA")
-        return 2, True
-    if starts_word and (head := _CASE_HEAD.match(text, i)):
-        stack.append("case")
-        return head.end() - i, True
-    if starts_word and top == "case" and re.compile(r"esac(?=[\s;&|)]|$)").match(text, i):
-        stack.pop()
-        return 4, True
-    if ch == "(":
-        stack.append(ch)
-    elif ch == ")" and top in ("(", "$("):
-        return 1, stack.pop() == "$("
-    return 1, ch not in _BASH_COMMENT_AFTER
+            return 1, True, False
+        if top in ("{", "{'", "S", "A"):
+            if ch == {"S": "]", "A": ")"}.get(top, "}"):
+                stack.pop()
+            elif ch == {"S": "[", "A": "("}.get(top):
+                stack.append(top)
+            return 1, True, False
+        return self._read_code()
+
+    def _open_expansion(self) -> tuple[int, bool, bool] | None:
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        if text.startswith("${", i):
+            quoted = next((mark == '"' for mark in reversed(stack) if mark in ('"', "(", "$(", "`")), False)
+            stack.append("{" if quoted and not _EXPANSION_OPERATOR.match(text, i).group(1) else "{'")
+            return 2, True, False
+        if text.startswith("$((", i) and self._arithmetic(i + 2):
+            stack.extend("AA")
+            return 3, True, False
+        if text.startswith("$[", i):
+            stack.append("S")
+            return 2, True, False
+        if text.startswith("$(", i) or text[i] == "`":
+            stack.append("$(" if text[i] == "$" else "`")
+            return 2 if text[i] == "$" else 1, False, True
+        if text.startswith("$'", i) and top not in ("{", '"'):
+            stack.append("$'")
+            return 2, True, False
+        return None
+
+    def _read_code(self) -> tuple[int, bool, bool]:
+        text, i, stack, top = self.text, self.i, self.stack, self.top
+        ch, starts = text[i], self.starts_word()
+        if self.in_comment():
+            ends = [at for at in (text.find("\n", i), text.find("`", i) if "`" in stack else -1) if at >= 0]
+            return min(ends, default=len(text)) - i, False, self._head
+        if text.startswith(("<(", ">("), i):
+            stack.append("$(")  # 프로세스 치환도 명령 치환처럼 닫힌다 / a process substitution closes like one
+            return 2, False, True
+        if text.startswith("((", i) and self._arithmetic(i + 1):
+            stack.extend("AA")
+            return 2, True, False
+        if ch == "[" and i == self._glued and _SUBSCRIPT_ASSIGNED.match(text, i):
+            stack.append("S")
+            return 1, True, False
+        if ch == "(":
+            stack.append(ch)
+        elif ch == ")" and top in ("(", "$("):
+            closed = stack.pop()
+            return 1, closed == "$(", closed == "("
+        if ch in ";&|()\n":
+            return 1, False, True
+        word = _PLAIN_WORD.match(text, i) if starts else None
+        if not word:
+            return 1, ch not in _WORD_BREAKS, self._head and ch in " \t<>"
+        return word.end() - i, True, self._after_word(word.group())
+
+    def _after_word(self, word: str) -> bool:
+        """낱말 하나를 읽은 뒤 — `case` · `in` · `esac` 로 문맥을 고치고, 다음 낱말이 명령 자리인지 돌려준다.
+        Update the case context for this word; is the next word at a command position?"""
+        if word == "in" and self.top == "case?":
+            self.stack[-1] = "case"
+            return True
+        if word == "case" and self._head:
+            self.stack.append("case?")
+        elif word == "esac" and self._head and self.top == "case":
+            self.stack.pop()
+        return word == "{" or (self._head and word in _KEYWORDS)
 
 
 def _heredoc_delimiter(text, i):
@@ -4457,14 +4518,14 @@ def _heredoc_body(text, i, delimiter, dash, quoted, inside):
     `EOF)` 로 붙여 쓴 줄에서도 끝난다(Bash 5.2 실측). The body and where the text resumes, or None when it never ends."""
     begin = i
     while i < len(text):
-        line_at, line = i, ""
-        while True:
+        line_at, parts, joined = i, [], True
+        while joined and i <= len(text):
             stop = text.find("\n", i)
             stop = len(text) if stop < 0 else stop
-            line, i = line + text[i:stop], stop + 1
-            if quoted or i > len(text) or not re.search(r"(?<!\\)(?:\\\\)*\\$", line):
-                break
-            line = line[:-1]
+            part, i = text[i:stop], stop + 1
+            joined = not quoted and (len(part) - len(part.rstrip("\\"))) % 2 == 1
+            parts.append(part[:-1] if joined else part)
+        line = "".join(parts)
         line = line.lstrip("\t") if dash else line
         if line == delimiter:
             return text[begin:line_at], i
@@ -4473,18 +4534,36 @@ def _heredoc_body(text, i, delimiter, dash, quoted, inside):
     return None
 
 
+def _what_a_body_runs(body):
+    """펼치는 본문에서 실제로 도는 것(치환 · 펼침)만 큰따옴표 글 하나로 남긴 명령 — 본문에서는 따옴표도 글자라 `don't` 가 치환을 가리지
+    않는다. Only what an expanding body runs, as one quoted argument; quotes in the body itself are plain text."""
+    reader, out = _ShellReader(body, 0, ('"',)), [': "']
+    while reader.i < len(body):
+        i, literal = reader.i, len(reader.stack) == 1
+        if not literal and body.startswith("<<", i):  # 안쪽 heredoc 의 끝은 다시 쓰는 쪽이 읽는다 / left to the rewrite
+            out.append(body[i:])
+            break
+        if literal and body[i] == '"':
+            reader.i += 1
+            continue
+        size = reader.step()
+        out.append(" " if literal and len(reader.stack) == 1 else body[i:i + size])
+    return "".join(out) + '"'
+
+
 def _heredocs_as_bash_reads(command, depth=0):
-    """heredoc 을 Bash 문법대로 읽어, 줄 단위로 읽는 두 순회가 헷갈리지 않게 다시 쓴 글 셋 — (본문까지 둔 글, 본문을 뺀 글, 하나씩 볼 줄).
-    heredoc 이 아닌 `<<`(따옴표 · 주석 · 산술 · `${…}` 안)는 `__` 로, 따옴표 안의 줄바꿈은 `; ` 로 바꾸고, 줄 잇기는 푼다. 한 줄의
-    연산자가 여럿이면 하나씩 나눠 적고, 구분자는 본문에 없는 이름으로 바꾼다. 본문의 끝을 확신할 수 없으면 그 뒤를 모두 명령으로 두고,
-    본문의 따옴표가 뒤 줄을 가리지 않게 줄마다 따로도 돌려준다.
-    Rewrite the command so the two line-based walks cannot misread its heredocs: with bodies, without them, and, once a
-    body's end is unsure, every later line on its own."""
+    """heredoc 을 Bash 문법대로 읽어, 줄 단위로 읽는 두 순회가 헷갈리지 않게 다시 쓴다 — (본문까지 둔 글, 본문을 뺀 글, 따로 볼 글들).
+    heredoc 이 아닌 `<<`(따옴표 · 주석 · 산술 · `${…}` 안)는 `__` 로, 따옴표 안의 줄바꿈과 `#` 은 `; ` 와 `_` 로, 백틱은 `$( )` 로
+    바꾸고, 줄 잇기는 푼다. 한 줄의 연산자가 여럿이면 하나씩 나눠 적고, 구분자는 본문에 없는 이름으로 바꾼다. 펼치는 본문의 치환은
+    따로 볼 글에 넣는다. 본문의 끝을 확신할 수 없으면 그 뒤를 모두 명령으로 두고, 본문의 따옴표가 뒤 줄을 가리지 않게 줄마다 따로도 본다.
+    Rewrite the command so the two line-based walks cannot misread its heredocs: with bodies, without them, and texts to
+    judge on their own (what an expanding body runs; every later line, once a body's end is unsure)."""
     name = "HD"
     while name in command:
         name += "X"
-    whole, rest = [], []
-    stack, line, pending, i, word_end = [], [], [], 0, -1
+    whole, rest, loose, line, pending = [], [], [], [], []
+    reader = _ShellReader(command)
+    stack = reader.stack
 
     def written(keep=None):
         return "".join(part if isinstance(part, str) else part[0] if part is keep else " " for part in line)
@@ -4493,61 +4572,57 @@ def _heredocs_as_bash_reads(command, depth=0):
         tail = command[at:].replace("<<", "__")
         whole.append(written() + tail)
         rest.append(written() + tail)
-        return "\n".join(whole), "\n".join(rest), _audit_joined_lines(tail).split("\n")
+        return "\n".join(whole), "\n".join(rest), loose + _audit_joined_lines(tail).split("\n")
 
-    while i < len(command):
-        top = stack[-1] if stack else ""
-        if command.startswith("\\\n", i) and top not in ("'", "$'"):
-            word_end = i + 2 if word_end == i else word_end
-            i += 2
-            continue
-        if command[i] == "\n" and top not in _CODE_CONTEXTS:
-            line.append("; " if top in ("'", "$'", '"') else " ")
-            i += 1
-            continue
-        if command[i] == "\n":
-            i += 1
-            rest.append(written())
-            whole.extend([] if pending else [rest[-1]])
-            for operator in pending:
-                _mark, delimiter, dash, quoted, opened = operator
-                shared = min(len(opened), len(stack))
-                found = None
-                if opened[:shared] == stack[:shared] and set(stack[shared:]) <= {"(", "case"} and "`" not in opened[shared:]:
-                    found = _heredoc_body(command, i, delimiter, dash, quoted, "$(" in stack)
-                if not found or ("`" in stack and "`" in found[0]):
-                    rest.pop()
-                    return unsure(i - 1)
-                body, i = found
-                if quoted and "<<" in body and depth < _PROD_MAX_DEPTH:
-                    body = _heredocs_as_bash_reads(body, depth + 1)[0] + "\n"
-                whole.append(f"{written(operator)}\n{body}{name}")
-            line, pending, word_end = [], [], -1
-            continue
-        if command.startswith("<<", i) and top not in _CODE_CONTEXTS:
-            line.append("__")
-            i += 2
-            continue
-        if command.startswith("<<<", i):
-            line.append("<<<")
-            i += 3
-            continue
-        if command.startswith("<<", i):
+    while reader.i < len(command):
+        i, top, opened = reader.i, reader.top, list(stack)
+        if command.startswith("<<", i) and command[i + 2:i + 3] != "<" and top in _CODE_CONTEXTS:
             found = _heredoc_delimiter(command, i + 2)
             if not found:
                 return unsure(i)
-            i, delimiter, dash, quoted = found
-            pending.append((f"<<'{name}'" if quoted else f"<<{name}", delimiter, dash, quoted, list(stack)))
+            reader.i, delimiter, dash, quoted = found
+            pending.append((f"<<'{name}'" if quoted else f"<<{name}", delimiter, dash, quoted, opened))
             line.append(pending[-1])
             continue
-        starts_word = i != word_end and (not line or command[i - 1] in _BASH_COMMENT_AFTER + "`")
-        size, joined = _shell_step(command, i, stack, starts_word)
-        line.append(command[i:i + size].replace("<<", "__"))
-        i += size
-        word_end = i if joined else word_end
+        if command.startswith("<<", i) and top in ("{", "{'", "A", "S"):
+            reader.step()
+            reader.step()
+            line.append("__")
+            continue
+        size = 3 if command.startswith("<<<", i) and top in _CODE_CONTEXTS else 0
+        reader.i += size
+        token = command[i:i + (size or reader.step())]
+        if token == "\\\n":
+            continue
+        if token != "\n" or top not in _CODE_CONTEXTS:
+            if token == "`":
+                token = "$(" if len(stack) > len(opened) else ")"
+            elif top in ("'", "$'", '"'):
+                token = token.replace("\n", "; ").replace("#", "_")
+            line.append(token if size else token.replace("\n", " ").replace("<<", "__"))
+            continue
+        rest.append(written())
+        whole.extend([] if pending else [rest[-1]])
+        for operator in pending:
+            _mark, delimiter, dash, quoted, opened = operator
+            shared = min(len(opened), len(stack))
+            found = None
+            if opened[:shared] == stack[:shared] and set(stack[shared:]) <= {"(", "case"} and "`" not in opened[shared:]:
+                found = _heredoc_body(command, reader.i, delimiter, dash, quoted, "$(" in stack)
+            if not found or ("`" in stack and "`" in found[0]):
+                rest.pop()
+                return unsure(reader.i - 1)
+            body, reader.i = found
+            if depth < _PROD_MAX_DEPTH and not quoted and ("$(" in body or "`" in body):
+                text, bare, others = _heredocs_as_bash_reads(_what_a_body_runs(body), depth + 1)
+                loose.extend((text, bare, *others))
+            elif depth < _PROD_MAX_DEPTH and quoted and "<<" in body:
+                body = _heredocs_as_bash_reads(body, depth + 1)[0] + "\n"
+            whole.append(f"{written(operator)}\n{body}{name}")
+        line, pending = [], []
     whole.append(written())
     rest.append(written())
-    return "\n".join(whole), "\n".join(rest), []
+    return "\n".join(whole), "\n".join(rest), loose
 
 
 def _command_walk(text, depth, channels):
