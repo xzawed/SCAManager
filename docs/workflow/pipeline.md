@@ -8,8 +8,8 @@
 4. 파일 수집(`::def _collect_files`) — 동기 I/O 는 `asyncio.to_thread` offload. PR 의 head 가 이 커밋이 아니면 다시 물은 뒤 건너뛴다(`src/github_client/diff.py::_HEAD_WAITS =`).
 5. 병렬 실행(`::asyncio.gather(*`) — `_run_static_with_timeout` + `review_code`.
    - 정적: 파일별 순차(semgrep · pylint 는 여러 파일을 한 번에 — `src/analyzer/io/static.py::def tool_batches`), deadline(`::PIPELINE_ANALYSIS_TIMEOUT =`), 도구당(`src/constants.py::STATIC_ANALYSIS_TIMEOUT`). 초과 시 완료분 보존 + `incomplete`.
-   - AI: `src/analyzer/io/ai_review.py::async def review_code`. diff 절단(`src/analyzer/pure/review_prompt.py::def _fit_diff`) · GitHub 이 빼고 준 diff(`src/github_client/diff.py::def _mark_omitted_patches`) → `truncated`, 모델 = 저장값을 푼 판(`src/shared/model_catalog.py::def resolve_model` · 기본값 `src/config.py::claude_review_model:`) · effort = 리포 값 → `CLAUDE_CALL_EFFORT`.
-     Claude 호출은 `src/shared/claude_call.py::async def create_json_message` 로만(effort · 서버 대체 · 거절 재시도 · 새 판 거부 대체). 🔴 비용 행은 시도마다 하나 — 마지막 응답은 호출부가 파싱 뒤 `record_response`, 취소 · 기한에 걸린 시도는 `Unfinished.flush`(빠뜨리면 행이 없다).
+   - AI: `src/analyzer/io/ai_review.py::async def review_code`. diff 절단(`src/analyzer/pure/review_prompt.py::def _fit_diff`) · GitHub 이 빼고 준 diff(`src/github_client/diff.py::def _mark_omitted_patches`) → `truncated`, 모델 = 저장값을 푼 판(`src/shared/model_catalog.py::def resolve_model` · 기본값 `src/config.py::claude_review_model:`) · effort = 리포 값 → `CLAUDE_CALL_EFFORT` · 출력이 잘리면 낮은 effort 로 한 번 더(`src/analyzer/io/ai_review.py::async def _ask_again_if_cut`).
+     Claude 호출은 `src/shared/claude_call.py::async def create_json_message` 로만(effort · 서버 대체 · 거절 재시도 · 새 판 거부 대체). 🔴 비용 행은 시도마다 하나 — 마지막 응답은 호출부가 파싱 뒤 `record_response`(잘려서 다시 물은 답은 묻기 전에 `error`), 취소 · 기한에 걸린 시도는 `Unfinished.flush`(빠뜨리면 행이 없다).
 6. 채점(`::calculate_score(a`) → 저장·게이트(`::         await run_gate_check(`, PR 만 `run_gate_check`) → 알림(`::_send_notifications(notify_tasks:`).
    저장 직전 부른 분석기의 `--version` 을 루프 밖에서 읽어(`::await _probe_static_provenance(`) 행에 출처(`static_provenance`)를 싣는다.
 

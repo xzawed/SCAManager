@@ -95,9 +95,11 @@ _SECRET_URL_PATTERNS = (
     # 들어오는 Railway 배포 웹훅은 토큰을 경로로 받는다(`/webhooks/railway/{token}`) — 접근 로그가 경로를 그대로 남긴다.
     # The inbound Railway deploy webhook carries its token in the path, which the access log prints verbatim.
     re.compile(r"(/webhooks/railway/)[^/\s?#\"']+"),
-    # httpx 는 깨진 헤더 값을 예외 문구에 통째로 싣고, 트레이스백은 그 문구로 끝난다. 그 값은 줄 끝까지 가린다.
-    # httpx quotes a malformed header value in its message, which also ends the traceback.
-    re.compile(r"(Illegal header value ).+"),
+    # HTTP 클라이언트는 깨진 헤더 값(줄바꿈이 섞인 토큰 등)을 예외 문구에 통째로 싣고, 트레이스백은 그 문구로 끝난다.
+    # 그 값은 줄 끝까지 가린다. 차례로 httpx(h11) · 표준 `http.client`(urllib3 도 쓴다) · requests(PyGithub 가 쓴다)의 문구다.
+    # HTTP clients quote a malformed header value (e.g. a token with a newline) in the message, which also ends
+    # the traceback. In order: httpx (h11), stdlib `http.client` (used by urllib3), requests (used by PyGithub).
+    re.compile(r"(Illegal header value |Invalid header value |in header value: ).+"),
 )
 
 # 리댁션 대상이 예외 텍스트일 때 쓰는 기본 포맷터 — exc_info → 문자열 변환 전용.

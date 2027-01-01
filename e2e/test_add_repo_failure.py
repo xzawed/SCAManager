@@ -5,9 +5,13 @@ The form is boosted, so an error body never reaches the user; this checks that t
 """
 from __future__ import annotations
 
+import re
+
 import httpx
 import pytest
 from playwright.sync_api import expect
+
+from e2e.test_navigation_failure import WATCH_ANNOUNCEMENT, assert_announced
 
 
 def test_a_failed_registration_shows_guidance_on_the_page(seeded_page, base_url, monkeypatch):
@@ -86,13 +90,30 @@ def test_the_guidance_is_an_alert_that_stays_until_closed(seeded_page, base_url)
     page.clock.install()
     page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
     page.goto(f"{base_url}/repos/add?error=github_refused")
-    notice = page.get_by_role("alert").filter(has=page.locator(".alert__body"))
-    expect(notice).to_have_count(1)
+    notice = page.locator("#registerError")
+    expect(notice.get_by_role("alert")).to_have_text(re.compile(r"\S"))
     expect(notice).to_be_in_viewport()
     page.clock.run_for(60_000)
     expect(notice).to_be_visible()
     notice.get_by_role("button").click()
     expect(notice).to_be_hidden()
+
+
+def test_the_guidance_is_announced_and_closing_it_moves_the_focus_to_the_choice(seeded_page, base_url):
+    """🔴 알림 자리가 먼저 열리고 글이 들어오며(그래야 읽힌다), 닫으면 초점이 저장소 선택 상자로 간다.
+    The live region opens before its text arrives, and closing the box moves the focus to the repository choice."""
+    page = seeded_page
+    page.route("**/api/github/repos", lambda route: route.fulfill(json=[]))
+    page.add_init_script(f"""
+        new MutationObserver((_, o) => {{ if (document.querySelector('#registerError button')) {{
+            o.disconnect(); ({WATCH_ANNOUNCEMENT})('#registerError'); }} }})
+        .observe(document, {{childList: true, subtree: true}});""")
+    page.goto(f"{base_url}/repos/add?error=github_refused")
+    expect(page.locator("#registerError .alert__body")).to_be_visible()
+    assert_announced(page)
+    page.locator("#registerError button").press("Enter")
+    expect(page.locator("#registerError")).to_be_hidden()
+    assert page.evaluate("document.activeElement.id") == "repo_full_name"
 
 
 def test_no_notice_without_a_failure(seeded_page, base_url):
