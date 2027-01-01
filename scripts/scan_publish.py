@@ -1183,12 +1183,18 @@ _HELP_LOOP = re.compile(
 
 # 반복문 앞에 와도 되는 것 — `cd` 뿐이다. 다른 명령은 함수 · 별칭 · 낱말 나누기를 바꿔 반복 변수의 값을 모르게 할 수 있다.
 # Only `cd` may come before the loop: anything else could redefine a command or word splitting.
-_ONLY_CD = re.compile(r"\s*(?:cd[ \t]+(?:\"[^\"`$\\\n]+\"|[\w./:~-]+)[ \t]*(?:&&|;|\n)?\s*)*")
+_ONLY_CD = re.compile(r"\s*(?:cd[ \t]+(?:\"[^\"`$\\\n]+\"|[\w./:~-]+)[ \t]*(?:(?:&&|;|\n)\s*|\Z))*")
+# gh 호출부터 `done` 까지 와도 되는 것 — 버리는 재지정과 글을 거르는 파이프뿐이다. 그 밖의 명령은 다음 바퀴의 값을 바꿀 수 있다.
+# From the call to `done`: only discarding redirections and text filters, since anything else runs before the next round.
+_HELP_LOOP_END = re.compile(
+    r"gh[ \t]+\$\{?\w+\}?[ \t]+--help(?:[ \t]*2>(?:/dev/null|&1))?"
+    r"(?:[ \t]*\|[ \t]*(?:grep|head|tail|cut|sed|sort|uniq|wc)"
+    r"(?:[ \t]+(?:'[^'\n]*'|\"(?:[^\"`$\\\n]|\$[A-Za-z_]\w*)*\"|[\w./,=:-]+))*)*[ \t]*[;\n]\s*done(?![\w-])")
 
 
-def _prints_help(words: list[str], before: str) -> bool:
+def _prints_help(words: list[str], text: str, start: int) -> bool:
     """이 gh 호출이 도움말만 찍는가 — `--help` 가 마지막이고 앞이 내장 하위 명령의 낱말뿐이다(플래그가 앞에 있으면 `--help` 가 그
-    값일 수 있다). 하위 명령이 반복 변수면 바로 앞 반복문의 글자 목록(`before` 의 끝)이 모두 그래야 하고, 그 앞에는 `cd` 만 온다.
+    값일 수 있다). 하위 명령이 반복 변수면 바로 앞 반복문의 글자 목록이 모두 그래야 하고, 그 앞과 몸통의 나머지도 허락 목록뿐이다.
     Does this gh call only print help? `--help` is last after plain built-in subcommand words, or after a loop variable whose
     literal items are all such words."""
     words = _without_trailing_redirections(list(words))
@@ -1196,9 +1202,9 @@ def _prints_help(words: list[str], before: str) -> bool:
         return False
     calls = [words[:-1]]
     if words[0].startswith("$"):
-        loop = _HELP_LOOP.search(before)
+        loop = _HELP_LOOP.search(text[:start])
         if (not loop or len(words) != 2 or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
-                or not _ONLY_CD.fullmatch(before[:loop.start()])):
+                or not _ONLY_CD.fullmatch(text[:loop.start()]) or not _HELP_LOOP_END.match(text, start)):
             return False
         calls = [item.strip("\"'").split() for item in re.findall(_HELP_ITEM, loop["items"])]
     return all(call and all(_HELP_WORD.fullmatch(word) for word in call) and call[0] in _GH_BUILT_IN_COMMANDS
@@ -2231,7 +2237,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
-    elif (segments and all(words is not None and (_is_read_only_gh(words, rest) or _prints_help(words, stripped[:start]))
+    elif (segments and all(words is not None and (_is_read_only_gh(words, rest) or _prints_help(words, stripped, start))
                            for start, _end, rest, words in segments)
           and _every_gh_word_is_a_call(stripped, segments) and not any(script for *_rest, script in heredocs)):
         # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh · 셸이 실행하는 gh 가 없다 — 게시가 아니다(P2-12)
@@ -2264,7 +2270,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         if words is None:
             unread.append("(gh 명령을 낱말로 나누지 못했다)")
             continue
-        if _prints_help(words, stripped[:seg_start]):
+        if _prints_help(words, stripped, seg_start):
             continue  # 도움말만 찍는다 — 게시되는 글이 없다 / only prints help
         if words and not _PLAIN_SUBCOMMAND.fullmatch(words[0]):
             # 하위 명령 자리가 평범한 낱말이 아니다 — 실제 인자는 다른 꼴로 넘어간다 / the subcommand slot is not a plain word

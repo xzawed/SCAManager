@@ -284,6 +284,8 @@ def test_a_repository_named_like_graphql_is_still_read(work, monkeypatch, capsys
     pytest.param('for c in "pr create" "gist create" label; do gh $c --help 2>/dev/null; done', id="loop"),
     pytest.param("for c in 'pr create' 'gist edit'\ndo\n  echo \"== $c\"\n  gh ${c} --help | head -3\ndone", id="loop-lines"),
     pytest.param('cd /tmp; for c in "repo create"; do echo "== $c"; gh $c --help; done; gh --version', id="loop-after-cd"),
+    pytest.param("for c in \"pr create\"; do gh $c --help 2>/dev/null | grep -E '^ +-[A-Za-z], |x' | sed \"s/^/[$c] /\"; done | sort",
+                 id="loop-piped-twice"),
 ])
 def test_reading_help_passes(command, work, monkeypatch, capsys):
     """`--help` 가 마지막이고 앞이 하위 명령 낱말뿐이면 gh 는 도움말만 찍는다."""
@@ -320,6 +322,14 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
     pytest.param("alias echo=read; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="an-alias"),
     pytest.param(". ./setup.sh; " + _HELP_LOOP, id="a-sourced-file"),
     pytest.param("true; " + _HELP_LOOP, id="anything-but-cd-before-the-loop"),
+    pytest.param("cd a cd b; " + _HELP_LOOP, id="two-cd-without-a-separator"),
+    # 몸통의 뒤쪽은 다음 바퀴 앞에서 돈다 / what follows the call runs before the next round
+    pytest.param('for c in "pr create" "gist create"; do echo a; gh $c --help; echo() { c=$X; }; done', id="echo-redefined-after-the-call"),
+    pytest.param('for c in "pr create" "gist create"; do gh $c --help; trap "c=$X" DEBUG; done', id="a-trap-after-the-call"),
+    pytest.param('for c in "pr create" "gist create"; do gh $c --help && IFS=p; done', id="another-word-split-after-the-call"),
+    pytest.param('for c in "pr create" "gist create"; do gh $c --help | grep "$(cat x)"; done', id="a-substitution-in-the-pipe"),
+    pytest.param('for c in "pr create" "gist create"; do gh $c --help | tee x; done', id="another-program-in-the-pipe"),
+    pytest.param('for c in "pr create" "gist create"; do gh $c --help', id="a-loop-without-an-end"),
     pytest.param('for c in "gist create"; do gh $c dirty.md --desc --help; done', id="swallowed-inside-a-loop"),
 ])
 def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):
