@@ -40,4 +40,4 @@ prod 판정 = `ENVIRONMENT=production` 이거나 `APP_BASE_URL` 이 https (`src/
 - 인증: 세션 `require_login` · 관리자 `src/auth/session.py::def require_admin` · 시스템 `src/api/auth.py::require_api_key = Depends`.
 - 키·서명 비교는 `src/shared/secure_compare.py::def secure_str_compare`. 키 미설정은 통과가 아니라 503.
 - 사용자 입력 로깅은 `src/shared/log_safety.py::def sanitize_for_log`.
-- 외부 호출의 실패를 로그 · 알림 · DB 에 적을 때 예외 문구를 싣지 않는다(토큰 · URL 이 실릴 수 있다) — `src/shared/http_client.py::def failure_reason` 을 쓴다. 상대가 답한 글(GitHub 의 `message`)은 된다. 시험은 고친 자리만 지키니 새 자리는 직접 본다.
+- 외부 호출의 실패를 로그 · 알림 · DB 에 적을 때 예외 문구를 싣지 않는다(토큰 · URL 이 실릴 수 있다) — `src/shared/http_client.py::def failure_reason` 을 쓴다. 상대가 답한 글(GitHub 의 `message`)은 된다(로그에는 `sanitize_for_log`). 시험은 고친 자리만 지키니 새 자리는 직접 본다.
