@@ -459,6 +459,8 @@ def test_the_saved_text_alone_passes(work, monkeypatch, capsys):
     pytest.param(". ./setup.sh; ", id="a-dotted-file"),
     pytest.param("X=1 .  setup.sh; ", id="a-dotted-file-after-an-assignment"),
     pytest.param(". -- setup.sh; ", id="a-dotted-file-after-the-end-of-options"),
+    pytest.param(". -p . setup.sh; ", id="a-dotted-file-with-a-search-path"),
+    pytest.param(". -p/tmp setup.sh; ", id="a-dotted-file-with-a-glued-search-path"),
     pytest.param(". </dev/null ./setup.sh; ", id="a-dotted-file-after-a-redirection"),
 ])
 def test_a_saved_text_after_something_unreadable_is_still_counted(before, work, monkeypatch, capsys):

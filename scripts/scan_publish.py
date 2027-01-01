@@ -810,7 +810,7 @@ _CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:(?:;|&&)[^\
 # 앞부분을 다르게 읽히게 할 수 있는 것 — 따옴표의 경계를 옮기는 특수 인용과, `cat` 의 뜻을 바꾸는 함수 · 별칭 · 읽어 들인 글.
 # What may change how the text before the operator reads: special quoting, or anything that can redefine `cat`.
 _MAY_READ_DIFFERENTLY = re.compile(r"\$['\"]|\([ \t]*\)|\b(?:function|alias|eval|source)\b"
-                                   r"|(?:^|[\s;&|({])\.[ \t]+(?![ \t\n;&|]|-\w|\Z)")  # 뒤에 파일이 없는 `.` 은 폴더다 / a folder
+                                   r"|(?:^|[\s;&|({])\.[ \t]+(?![ \t\n;&|]|-[^\Wp]|\Z)")  # 뒤에 파일도 `-p` 도 없으면 폴더다 / a folder
 
 
 def _only_writes_a_file(prefix: str, tail: str) -> bool:
