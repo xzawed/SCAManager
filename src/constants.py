@@ -112,8 +112,8 @@ LANG_GUIDE_COMPACT_LIMIT = 5   # N>10: 상위 5개만 compact, 나머지 이름�
 
 # ── 머지 검증자 (2nd-LLM cross-vendor 거버넌스 가드) ─────────────────────
 # ── Merge verifier (2nd-LLM cross-vendor governance guard) ────────────────
-OPENAI_VERIFIER_TIMEOUT = 60.0      # OpenAI 검증 호출 타임아웃(초) — Claude review 60s 와 대칭
-# OpenAI verifier call timeout (seconds) — symmetric with Claude review 60s
+OPENAI_VERIFIER_TIMEOUT = 60.0      # OpenAI 검증 호출 타임아웃(초)
+# OpenAI verifier call timeout (seconds)
 VERIFIER_DIFF_CHAR_CAP = 60000      # 검증자 diff 상한(문자, ~15k 토큰) — 초과 시 OpenAI 미호출 + fail-closed 차단(대형 PR 수동 머지)
 # Verifier diff cap (chars, ~15k tokens) — over cap → skip OpenAI + fail-closed block (large PRs go to manual merge)
 VERIFIER_MAX_OUTPUT_TOKENS = 8192   # 검증자 응답 토큰 상한 — 소형 JSON + (gpt-5 계열) reasoning 여유
