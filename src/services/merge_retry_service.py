@@ -815,5 +815,5 @@ async def _create_failure_issue_safe(
         )
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(
-            "create_merge_failure_issue 실패 (pr=%d): %s", row.pr_number, exc
+            "create_merge_failure_issue 실패 (pr=%d): %s", row.pr_number, failure_reason(exc)
         )

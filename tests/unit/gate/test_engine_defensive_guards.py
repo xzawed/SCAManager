@@ -315,6 +315,52 @@ async def test_terminal_failure_create_issue_error_isolated(caplog):
     assert any("create_merge_failure_issue 실패" in r.message for r in caplog.records)
 
 
+def _issue_failure():
+    """답이 온 GitHub 실패 — httpx 는 문구에 URL 을 싣는다 / an answered failure; httpx puts the URL in its message."""
+    request = httpx.Request("GET", "https://api.github.test/search/issues?q=MARK-IN-URL")
+    return httpx.HTTPStatusError("boom for url MARK-IN-URL", request=request, response=httpx.Response(503, request=request))
+
+
+def _assert_only_type_and_status(caplog):
+    """그 줄에는 예외 종류와 상태 코드만 있다 / the line carries the exception type and the status, nothing else."""
+    lines = [r.getMessage() for r in caplog.records if "create_merge_failure_issue 실패" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert lines[0].endswith(": HTTPStatusError 503"), lines[0]
+
+
+async def test_terminal_failure_issue_log_has_no_exception_text(caplog):
+    """재시도 경로의 종결 실패 — Issue 를 못 만든 까닭에 예외 문구를 싣지 않는다."""
+    with patch("src.gate.engine.log_merge_attempt"), \
+         patch("src.gate.engine._notify_merge_failure", new_callable=AsyncMock), \
+         patch("src.gate.engine.create_merge_failure_issue", new_callable=AsyncMock, side_effect=_issue_failure()), \
+         caplog.at_level(logging.WARNING):
+        await _handle_terminal_merge_failure(
+            config=_config(auto_merge_issue_on_failure=True), github_token="tok", repo_name="owner/repo",
+            pr_number=42, score=80, reason="permission_denied: x", reason_tag="permission_denied",
+            analysis_id=1, db=MagicMock(),
+        )
+    _assert_only_type_and_status(caplog)
+
+
+async def test_legacy_merge_issue_log_has_no_exception_text(caplog):
+    """즉시 머지 경로의 실패 — Issue 를 못 만든 까닭에 예외 문구를 싣지 않는다."""
+    outcome = MergeOutcome(ok=False, reason="dirty_conflict: merge conflict", head_sha="abc123", path=PATH_REST_FALLBACK)
+    with patch("src.gate.engine.SessionLocal", _mock_session_local(MagicMock())), \
+         patch("src.gate.engine.settings.merge_retry_enabled", False), \
+         patch("src.gate.engine.native_enable_with_path", new_callable=AsyncMock, return_value=outcome), \
+         patch("src.gate.engine.get_pr_mergeable_state", new_callable=AsyncMock, return_value=("clean", "abc123")), \
+         patch("src.gate.engine.log_merge_attempt"), \
+         patch("src.gate.engine._notify_merge_failure", new_callable=AsyncMock), \
+         patch("src.gate.engine.create_merge_failure_issue", new_callable=AsyncMock, side_effect=_issue_failure()) as issue, \
+         caplog.at_level(logging.WARNING):
+        await _run_auto_merge(
+            _config(auto_merge=True, merge_threshold=75, auto_merge_issue_on_failure=True),
+            "tok", "owner/repo", 1, 80, analysis_id=1,
+        )
+    issue.assert_awaited_once()
+    _assert_only_type_and_status(caplog)
+
+
 async def test_terminal_failure_skips_log_when_no_db():
     """analysis_id 또는 db 가 None 이면 log_merge_attempt 호출 생략."""
     config = _config()

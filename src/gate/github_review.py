@@ -251,7 +251,7 @@ def _interpret_merge_error(exc: httpx.HTTPStatusError) -> str:
     if is_unanswered(exc):
         return f"{merge_reasons.GITHUB_UNANSWERED}: HTTP {exc.response.status_code} {gh_msg}".rstrip()
     reason_tag = merge_reasons.http_status_to_reason(exc.response.status_code)
-    return f"{reason_tag}: {gh_msg or str(exc)}"
+    return f"{reason_tag}: {gh_msg or f'HTTP {exc.response.status_code}'}"
 
 
 async def _went_through(github_token: str, repo_full_name: str, pr_number: int) -> bool:

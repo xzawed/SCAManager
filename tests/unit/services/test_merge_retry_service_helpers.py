@@ -328,6 +328,19 @@ async def test_create_failure_issue_safe_isolates_exception(caplog):
     assert any("create_merge_failure_issue 실패" in r.getMessage() for r in caplog.records)
 
 
+async def test_create_failure_issue_safe_logs_type_and_status_only(caplog):
+    """예외 문구는 싣지 않는다 — httpx 는 문구에 URL 을 넣는다 / no exception text: httpx puts the URL in it."""
+    request = httpx.Request("GET", "https://api.github.test/search/issues?q=MARK-IN-URL")
+    error = httpx.HTTPStatusError("boom for url MARK-IN-URL", request=request, response=httpx.Response(503, request=request))
+    with patch("src.services.merge_retry_service.create_merge_failure_issue", new_callable=AsyncMock, side_effect=error), \
+         caplog.at_level(logging.WARNING):
+        await _create_failure_issue_safe(
+            "token", _make_row(), _make_cfg(), reason="branch_protection_blocked", reason_tag="branch_protection_blocked",
+        )
+    lines = [r.getMessage() for r in caplog.records if "create_merge_failure_issue 실패" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith(": HTTPStatusError 503"), lines
+
+
 # ──────────────────────────────────────────────────────────────────────────
 # process_pending_retries: pr_data None → released
 # ──────────────────────────────────────────────────────────────────────────
