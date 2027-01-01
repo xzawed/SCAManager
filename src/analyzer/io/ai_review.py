@@ -9,6 +9,7 @@ Anthropic prompt caching adopted: the system prompt (~600-800 tokens)
 is marked `cache_control={"type": "ephemeral"}` so input cost drops 10× on
 cache hit (5-minute TTL).
 """
+import asyncio
 import json
 import logging
 import re
@@ -29,7 +30,9 @@ from src.constants import (
     AI_RAW_COMMIT_MAX, AI_RAW_DIRECTION_MAX, AI_RAW_TEST_MAX,
 )
 from src.shared.anthropic_caching import last_text_block, build_cached_system_param
-from src.shared.claude_call import CallOutcome, Unfinished, create_json_message, record_response
+from src.shared.claude_call import (
+    CallOutcome, CostRecorder, Unfinished, create_json_message, lowers_effort, record_response,
+)
 from src.shared.claude_metrics import (
     ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS, aclose_anthropic_client, extract_anthropic_usage,
     log_claude_api_call, new_async_anthropic,
@@ -41,6 +44,17 @@ logger = logging.getLogger(__name__)
 # 안전 거절(사슬 전체) — 새 상태 없이 api_error 안쪽을 가르는 원인 라벨(우리 소유 닫힌 어휘) (#1905).
 # A refusal by the whole chain: a cause label inside api_error (our closed vocabulary), no new status.
 REFUSED_CAUSE = "refused"
+
+# 출력 상한에서 잘린 답은 effort 를 낮춰 한 번만 더 부른다 — 같은 단계로는 생각이 다시 상한을 채운다.
+# 실측(12-29 ~ 01-01 운영 로그 · 228건): 잘린 4건은 상한 12,000 중 생각이 9,098 ~ 10,378 이었다.
+# An answer cut at the output cap is asked once more at a lower effort; at the same level, thinking fills it again.
+_CUT_RETRY_EFFORT = "medium"
+_CUT = "max_tokens"
+_CALL_TIMEOUT_SECONDS = 90.0
+# 첫 호출부터의 합계 — 지금도 있는 최악(90초 × SDK 재시도 1회)을 넘기지 않는다. 남은 시간이 아래보다 적으면 부르지 않는다.
+# Total from the first call: never beyond the existing worst case (90 s x one SDK retry). Below the minimum, no call.
+_REVIEW_TOTAL_SECONDS = 180.0
+_CUT_RETRY_MIN_SECONDS = 45.0
 
 
 @dataclass
@@ -116,6 +130,54 @@ class AiReviewResult:  # pylint: disable=too-many-instance-attributes
     # C22: whether the diff was truncated at MAX_DIFF_CHARS — the unseen part may inflate the score,
     # so it propagates as an auto-merge/approve block marker (mirrors static_analysis_incomplete).
     truncated: bool = False
+
+
+def _is_cut(outcome: CallOutcome) -> bool:
+    return getattr(outcome.response, "stop_reason", None) == _CUT
+
+
+def _ms_since(outcome: CallOutcome) -> float:
+    return (time.perf_counter() - outcome.started) * 1000
+
+
+async def _ask_again_if_cut(  # pylint: disable=too-many-arguments
+    client, request: dict, cut: CallOutcome, *, asked_effort: str, review_started: float,
+    record: CostRecorder, unfinished: Unfinished,
+) -> tuple[CallOutcome, CallOutcome | None]:
+    """잘린 답이면 낮은 effort 로 한 번 더 — (읽을 답, 비용 행이 아직 없는 답)을 돌려준다.
+    Ask once more at a lower effort; returns (the answer to read, the answer whose cost row is still unwritten).
+
+    두 번째 답이 끝까지 왔으면 그것을, 아니면 첫 답을 읽는다 — 실패해도 지금보다 나빠지지 않는다.
+    🔴 취소 말고는 예외를 올리지 않는다. 적은 행의 답은 두 번째 자리에서 빠진다(호출부의 finally 가 두 번 적지 않게).
+    The second answer is read only when it is complete, else the first one. Nothing but cancellation is raised, and
+    an answer whose row is written here is left out of the second slot so the caller's finally never repeats it.
+    """
+    seconds = _REVIEW_TOTAL_SECONDS - (time.perf_counter() - review_started)
+    if seconds < _CUT_RETRY_MIN_SECONDS or not lowers_effort(cut.requested, asked_effort, _CUT_RETRY_EFFORT):
+        return cut, cut
+    logger.info("AI review cut at max_tokens=%d — asking once more at effort=%s",
+                request["max_tokens"], _CUT_RETRY_EFFORT)
+    await record_response(record, cut.response, model=cut.requested, duration_ms=_ms_since(cut), status="error",
+                          error_type=_CUT)
+    try:
+        # 기한은 호출 전체에 건다 — 도우미는 안에서 여러 번 부를 수 있고, SDK 의 timeout 은 시도마다다.
+        # The deadline covers the whole call: the helper may call several times and the SDK timeout is per attempt.
+        again = await asyncio.wait_for(create_json_message(
+            client.with_options(timeout=min(_CALL_TIMEOUT_SECONDS, seconds), max_retries=0),
+            **request, effort=_CUT_RETRY_EFFORT, record=record, unfinished=unfinished,
+        ), timeout=seconds)
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # noqa: BLE001
+        # 기한에 걸린 시도는 도우미가 적지 못했다 — 여기서 적는다 / a timed-out attempt has no row yet
+        await unfinished.flush(record, error_type=type(exc).__name__)
+        logger.warning("AI review: the second call failed (%s) — keeping the cut answer", type(exc).__name__)
+        return cut, None
+    if not (again.refused or _is_cut(again)):
+        return again, again
+    status, error_type = ("refused", "") if again.refused else ("error", _CUT)
+    logger.warning("AI review: the second call was not complete (%s) — keeping the cut answer", error_type or status)
+    await record_response(record, again.response, model=again.requested, duration_ms=_ms_since(again), status=status,
+                          error_type=error_type)
+    return cut, None
 
 
 # 다국어 + caching + 예외 분기 + 거절 분기로 인한 누적 (사이클 84 i18n · #1905) / i18n, caching, error and refusal branches
@@ -204,7 +266,7 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
     # 90s covers the p50 of the slowest output bucket; retries drop to 1. The SDK does not bound
     # the wait between attempts, so the factory caps Retry-After (#1690).
     client = new_async_anthropic(
-        api_key=api_key, timeout=90.0, max_retries=1,
+        api_key=api_key, timeout=_CALL_TIMEOUT_SECONDS, max_retries=1,
         caller="ai_review", retry_after_cap=ANTHROPIC_RETRY_AFTER_CAP_PIPELINE_SECONDS,
     )
     # 출력 토큰 상한 — settings 경유 configurable.
@@ -245,24 +307,35 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
         # 저장값(auto:<계열> · 판 id · 빈 값)의 해석 · effort · 서버 대체 · 거절 재시도는 도우미가 한다 (#1905).
         # System prompt with cache_control (ephemeral 5-min) via shared helper; the helper resolves the stored
         # value and owns effort, server fallback and the refusal retry (#1905).
-        outcome = await create_json_message(
-            client, model_value=model, default_value=settings.claude_review_model,
-            max_tokens=max_output_tokens,
-            system=build_cached_system_param(system_text),
+        request = {
+            "model_value": model, "default_value": settings.claude_review_model,
+            "max_tokens": max_output_tokens,
+            "system": build_cached_system_param(system_text),
             # 🔴 응답 형식을 프롬프트로 부탁하지 않고 스키마로 강제한다 (backlog R51).
             #    닫히는 것은 **스키마 축뿐**이다 — 응답 절단(max_tokens)·호출 실패·
             #    점수 범위 이탈은 그대로 열려 있고 아래 `_parse_response`/`_coerce_score`
             #    방어가 계속 맡는다. 즉 스키마는 방어의 대체물이 아니라 재발 동인 제거다.
             # Enforce the response shape via schema; truncation/failure/range guards stay.
-            schema=REVIEW_RESPONSE_SCHEMA,
-            messages=[{"role": "user", "content": prompt}],
-            # 리포가 고른 단계가 먼저, 비면 운영 변수(기본 high) — 그 판이 받는 단계로 맞춰 보낸다(사용자 11-22 A안)
-            # The repo's level first, else the global setting (default high), fitted to what the model takes.
-            record=_record, unfinished=unfinished, effort=effort or settings.claude_call_effort,
-        )
-        response = outcome.response
-        _log["duration_ms"] = (time.perf_counter() - outcome.started) * 1000
-        if outcome.refused:
+            "schema": REVIEW_RESPONSE_SCHEMA,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        # 리포가 고른 단계가 먼저, 비면 운영 변수(기본 high) — 그 판이 받는 단계로 맞춰 보낸다(사용자 11-22 A안)
+        # The repo's level first, else the global setting (default high), fitted to what the model takes.
+        asked_effort = effort or settings.claude_call_effort
+        review_started = time.perf_counter()
+        outcome = await create_json_message(
+            client, **request, effort=asked_effort, record=_record, unfinished=unfinished)
+        answer = outcome
+        if _is_cut(answer):
+            # outcome 은 «비용 행이 아직 없는 답» 이다 — 비워 두고 부르고, 남은 것만 돌려받는다(취소돼도 두 번 적지 않게).
+            # `outcome` is the answer without a cost row yet: emptied first, so a cancel never writes it twice.
+            outcome = None
+            answer, outcome = await _ask_again_if_cut(
+                client, request, answer, asked_effort=asked_effort, review_started=review_started,
+                record=_record, unfinished=unfinished)
+        response = answer.response
+        _log["duration_ms"] = _ms_since(answer)
+        if answer.refused:
             # 🔴 본문을 읽기 전에 거절부터 본다 — 거절 응답은 본문이 비어 있다. 리뷰가 없으니 기존 실패
             #    상태(api_error)로 두고 원인만 가른다: 게이트 · 점수 신뢰 판정 · 알림 문구가 그대로다.
             # Check the refusal before reading content (a refusal has none); keep the existing failure status.
@@ -277,13 +350,13 @@ async def review_code(  # pylint: disable=too-many-arguments,too-many-locals,too
         result.output_tokens = output_tokens
         # 답한 판 — Haiku 거절 뒤 Sonnet · 새 판 거부 뒤 앞 판 · 서버 대체가 답했으면 그 판이다.
         # The model that answered: Sonnet after a Haiku refusal, the previous one after a rejection, or the fallback.
-        result.used_model = outcome.model
+        result.used_model = answer.model
         # 🔴 출력 토큰 절단 감지 — stop_reason=="max_tokens" 면 응답 JSON 이 _REVIEW_MAX_TOKENS
         # 에서 잘림. 대부분 불완전 JSON → parse_error(ai_review_failed 가 차단)지만, 운좋게
         # 유효 JSON(success)이어도 부분 응답이라 점수 인플레 위험 → 명시 로깅 + truncated 마커.
         # Output truncation: stop_reason=="max_tokens" means the JSON was cut at _REVIEW_MAX_TOKENS.
         # Usually parse_error; even a parsable partial is unreliable → log + mark truncated.
-        output_truncated = getattr(response, "stop_reason", None) == "max_tokens"
+        output_truncated = _is_cut(answer)
         if output_truncated:
             logger.warning(
                 "AI review truncated at max_tokens=%d (status=%s) — raise CLAUDE_REVIEW_MAX_TOKENS if frequent",

@@ -251,6 +251,16 @@ def _fit_effort(entry: mc.ModelEntry | None, requested: str | None) -> str | Non
     return None
 
 
+def lowers_effort(model: str, requested: str | None, lower: str) -> bool:
+    """`lower` 로 다시 부르면 그 판에 실제로 더 낮은 단계가 가는가 — effort 를 받지 않는 판이면 False.
+
+    Whether asking again with `lower` really sends this model a lower level; False when it takes no effort.
+    """
+    entry = mc.entry_for(model)
+    now, then = _fit_effort(entry, requested), _fit_effort(entry, lower)
+    return now is not None and then is not None and _EFFORT_ORDER.index(then) < _EFFORT_ORDER.index(now)
+
+
 async def send_once(client, model: str, *, max_tokens: int, system: list | None, schema: dict, messages: list,
                     entry: mc.ModelEntry | None = None, with_fallbacks: bool = False, effort: str | None = None):
     """한 번 부른다 — effort 는 목록이 그 판에 허락한 것만(모르면 보내지 않는다) · 서버 대체는 부르는 쪽이 정한다.
