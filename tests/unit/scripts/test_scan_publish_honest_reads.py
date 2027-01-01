@@ -422,3 +422,37 @@ def test_the_denial_says_which_flags_take_a_variable(flag, work, monkeypatch, ca
     reason = _reason(_hook(monkeypatch, capsys, f'L=bug; gh pr edit 1 {flag} "$L"', work))
     assert "_VALUE_FLAGS" in reason and "글자로 적는다" in reason
     assert flag not in scan._VALUE_FLAGS
+
+
+# --- 8. 여는 줄 앞이 글자 그대로 읽히지 않을 때 / when what precedes the operator may be read differently ----------------
+
+_SAVED = "cat > note.txt <<'E'\n" + "gh pr comment 1 --body 'see " + _HOME + "'\nE\n"
+
+
+def test_the_saved_text_alone_passes(work, monkeypatch, capsys):
+    """대조군 — 앞에 아무것도 없으면 로컬 글이라 지나간다(아래 거부가 앞부분 때문임을 잰다)."""
+    assert not _denied(_hook(monkeypatch, capsys, _SAVED, work))
+
+
+@pytest.mark.parametrize("before", [
+    pytest.param("cat() { bash; }; ", id="a-redefined-cat"),
+    pytest.param("cat ( ) { bash; }; ", id="a-redefined-cat-with-spaces"),
+    pytest.param("function cat { bash; }; ", id="another-function-form"),
+    pytest.param("shopt -s expand_aliases; alias cat=bash\n", id="an-alias"),
+    pytest.param("eval \"$X\"; ", id="an-eval"),
+    pytest.param("source ./setup.sh; ", id="a-sourced-file"),
+    pytest.param(". ./setup.sh; ", id="a-dotted-file"),
+])
+def test_a_saved_text_after_something_unreadable_is_still_counted(before, work, monkeypatch, capsys):
+    """🔴 따옴표의 경계나 `cat` 의 뜻이 달라질 수 있으면 그 본문이 명령일 수 있다 — 홈 경로를 센다."""
+    assert _denied(_hook(monkeypatch, capsys, before + _SAVED, work)), before
+
+
+@pytest.mark.parametrize("before", [
+    pytest.param("echo $'a\\'\n", id="an-escaped-quote-in-ansi-c-text"),
+    pytest.param("true # '\necho '\n", id="a-quote-in-an-earlier-comment"),
+])
+def test_a_heredoc_inside_an_open_quote_is_not_a_saved_text(before, work, monkeypatch, capsys):
+    """🔴 셸에는 따옴표가 아직 열려 있다 — 여는 줄은 글이고, 본문으로 보이는 줄이 명령이다."""
+    command = (before + 'cat > note.txt <<"E"\n' + "'; gh pr comment 1 --body \"see " + _HOME + "\"; echo '\nE\n'")
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command

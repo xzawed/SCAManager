@@ -807,11 +807,16 @@ _CAT_TO_FILE_BEFORE = re.compile(rf"\s*cat(?P<to>{_TO_LOCAL_FILE})?[ \t]*")
 _CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:(?:;|&&)[^\\\"'`$()<]*)?")
 
 
+# 앞부분을 다르게 읽히게 할 수 있는 것 — 따옴표의 경계를 옮기는 특수 인용과, `cat` 의 뜻을 바꾸는 함수 · 별칭 · 읽어 들인 글.
+# What may change how the text before the operator reads: special quoting, or anything that can redefine `cat`.
+_MAY_READ_DIFFERENTLY = re.compile(r"\$['\"]|\([ \t]*\)|\b(?:function|alias|eval|source)\b|(?:^|[\s;&|({])\.[ \t]")
+
+
 def _only_writes_a_file(prefix: str, tail: str) -> bool:
-    """이 stdin heredoc 이 `cat` 을 거쳐 로컬 파일 하나로만 가는가 — 앞뒤를 통틀어 재지정이 하나뿐일 때만이다. 여는 줄에 주석이 있으면
-    연산자가 글자일 수 있어 아니다. / Does this stdin heredoc go through `cat` into exactly one local file? Not when a
-    comment opens on that line: the operator may be text."""
-    if _COMMENT.search(prefix.rsplit("\n", 1)[-1]):
+    """이 stdin heredoc 이 `cat` 을 거쳐 로컬 파일 하나로만 가는가 — 앞뒤를 통틀어 재지정이 하나뿐일 때만이다. 앞부분에 주석(그 안의
+    따옴표가 경계를 옮긴다)이나 `_MAY_READ_DIFFERENTLY` 가 있으면 아니다. / Does this stdin heredoc go through `cat` into
+    exactly one local file? Not when a comment or special quoting before it may move the quotes, or `cat` may be redefined."""
+    if _COMMENT.search(prefix) or _MAY_READ_DIFFERENTLY.search(prefix):
         return False
     before = _CAT_TO_FILE_BEFORE.fullmatch(_last_simple_command(prefix))
     after = _CAT_TO_FILE_AFTER.fullmatch(tail)
