@@ -5,6 +5,7 @@ Publish scan: four honest shapes pass, and their look-alikes stay denied.
 import pytest
 
 import scripts.scan_publish as scan
+import time
 from tests.unit.scripts.test_scan_publish import _HOME, _PLANTED, _denied, _hook, _reason
 
 _COMMENTS = "gh api repos/o/r/issues/$n/comments"
@@ -338,6 +339,18 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
 def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):
     """🔴 `--help` 가 도움말이 아닐 수 있거나, 반복 변수의 값을 글자로 다 볼 수 없으면 계속 막는다."""
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param('for c in "pr create"; do echo "' + "$aa" * 26 + "; gh $c --help; done", id="in-the-echo"),
+    pytest.param('for c in "pr create"; do gh $c --help | grep "' + "$aa" * 26 + "; done", id="in-the-pipe"),
+])
+def test_an_unclosed_text_of_variables_is_read_quickly(command):
+    """🔴 이름을 나누어 읽는 길이 둘이면 닫히지 않은 글에서 시간이 두 배씩 는다 — 변수 26개에 몇 초가 걸렸다."""
+    start = command.index("gh $c")
+    began = time.perf_counter()
+    assert not scan._prints_help(["$c", "--help"], command, start)
+    assert time.perf_counter() - began < 1
 
 
 def test_help_does_not_hide_a_secret_in_the_command(work, monkeypatch, capsys):

@@ -1184,7 +1184,7 @@ _HELP_WORD = re.compile(r"[a-z][a-z0-9-]*")
 _HELP_ITEM = r"(?:\"[a-z0-9 -]+\"|'[a-z0-9 -]+'|[a-z0-9-]+)"
 _HELP_LOOP = re.compile(
     r"(?:^|[;\n])[ \t]*for[ \t]+(?P<name>[a-z]\w*)[ \t]+in[ \t]+(?P<items>" + _HELP_ITEM + r"(?:[ \t]+" + _HELP_ITEM
-    + r")*)[ \t]*[;\n]\s*do\s+(?:echo[ \t]+(?:\"(?:[^\"`$\\]|\$[A-Za-z_]\w*)*\"|[\w=.-]+)[ \t]*[;\n]\s*)?$")
+    + r")*)[ \t]*[;\n]\s*do\s+(?:echo[ \t]+(?:\"(?:[^\"`$\\]|\$[A-Za-z_])*\"|[\w=.-]+)[ \t]*[;\n]\s*)?$")
 
 
 # 반복문 앞에 와도 되는 것 — `cd` 뿐이다. 다른 명령은 함수 · 별칭 · 낱말 나누기를 바꿔 반복 변수의 값을 모르게 할 수 있다.
@@ -1195,7 +1195,7 @@ _ONLY_CD = re.compile(r"\s*(?:cd[ \t]+(?:\"[^\"`$\\\n]+\"|[\w./:~-]+)[ \t]*(?:(?
 _HELP_LOOP_END = re.compile(
     r"gh[ \t]+\$\{?\w+\}?[ \t]+--help(?:[ \t]*2>(?:/dev/null|&1))?"
     r"(?:[ \t]*\|[ \t]*(?:grep|head|tail|cut|sed|sort|uniq|wc)"
-    r"(?:[ \t]+(?:'[^'\n]*'|\"(?:[^\"`$\\\n]|\$[A-Za-z_]\w*)*\"|[\w./,=:-]+))*)*[ \t]*[;\n]\s*done(?![\w-])")
+    r"(?:[ \t]+(?:'[^'\n]*'|\"(?:[^\"`$\\\n]|\$[A-Za-z_])*\"|[\w./,=:-]+))*)*[ \t]*[;\n]\s*done(?![\w-])")
 
 
 def _prints_help(words: list[str], text: str, start: int) -> bool:
