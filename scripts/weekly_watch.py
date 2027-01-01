@@ -224,8 +224,9 @@ def _npm_audit() -> subprocess.CompletedProcess:
 
 
 def npm_items(run: Callable = _npm_audit) -> list[Item]:
-    """받아들이지 않은 npm 권고마다 한 줄. 찾았다는 종료 코드인데 권고가 없으면 못 잰 것이다.
-    One line per npm advisory not accepted; an exit code that says «found» with no advisory was not measured."""
+    """받아들이지 않은 npm 권고마다 한 줄, 받아들였는데 사라진 것도 한 줄. 찾았다는 종료 코드인데 권고가 없으면 못 잰 것이다.
+    One line per npm advisory not accepted and per accepted one that is gone; an exit code that says «found» with no advisory
+    was not measured."""
     try:
         done = run()
         found = {}
@@ -236,9 +237,11 @@ def npm_items(run: Callable = _npm_audit) -> list[Item]:
         if done.returncode != 0 and not found:
             raise ValueError("권고 없이 실패했다")
         return [Item(f"npm:{ghsa}", f"npm `{via['name']}` ({via['severity']}) {ghsa} — {via['title']}")
-                for ghsa, via in sorted(found.items()) if ghsa not in NPM_ACCEPTED]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-        return [Item("npm:audit", "npm 권고를 못 쟀다 — `npm audit --package-lock-only`")]
+                for ghsa, via in sorted(found.items()) if ghsa not in NPM_ACCEPTED] + [
+            Item(f"npm-accepted:{ghsa}", f"받아들인 npm 권고 {ghsa} 가 사라졌다 — `scripts/weekly_watch.py` 의 `NPM_ACCEPTED` 에서 지운다")
+            for ghsa in sorted(NPM_ACCEPTED - found.keys())]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        return [Item("npm:audit", f"npm 권고를 못 쟀다({type(exc).__name__}) — `npm audit --package-lock-only`")]
 
 
 def save(items: list[Item], path: Path) -> None:
