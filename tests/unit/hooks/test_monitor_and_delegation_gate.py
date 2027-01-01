@@ -238,7 +238,7 @@ def _delegated(tool, tool_input, cwd):
 def test_a_delegation_never_works_in_a_folder_with_a_secret_file(tool, folder_key, clean, secret):
     """🔴 계획 모드 위임이 읽은 파일은 다른 회사 모델로 간다 — `.env` 가 든 폴더(하위까지)는 막고, 없는 폴더는 통과한다.
     폴더를 빠뜨리거나 상대 경로로 주면 도구 서버가 제 폴더에서 돈다(세션이 옮겨 간 폴더가 아니다) — 막는다."""
-    base = {"action": "start", "prompt": "review", "agyMode": "plan"}
+    base = {"prompt": "review"} if tool == _GROK_PLAN else {"action": "start", "prompt": "review", "agyMode": "plan"}
     assert _delegated(tool, {**base, folder_key: clean}, secret) is None
     assert _delegated(tool, {**base, folder_key: secret}, clean) == "deny"
     assert _delegated(tool, base, clean) == "deny"
@@ -334,6 +334,24 @@ def test_continuing_an_unnamed_session_is_denied(history, clean):
     history({"sessionId": "s-clean", "cwd": clean})
     assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": True}, clean) == "deny"
     assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, "continue": False}, clean) is None
+
+
+# witness-corpus: 도구가 받지만 훅의 허용 목록에 없는 인자. 마지막은 아직 없는 이름이다
+_GROK_ODD_ARGUMENTS = ["worktree", "best_of_n", "notYetInvented"]
+
+
+@pytest.mark.parametrize("name", _GROK_ODD_ARGUMENTS)
+def test_a_grok_argument_the_hook_does_not_know_is_denied(name, clean):
+    """🔴 Grok 도 아는 인자만 통과한다 — 준 폴더가 아닌 곳에서 돌게 하는 인자가 있다. 꺼 둔 값(false)은 상관없다."""
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, name: True}, clean) == "deny"
+    assert _delegated(_GROK_PLAN, {"prompt": "x", "cwd": clean, name: False}, clean) is None
+
+
+def test_the_grok_call_we_really_use_passes(clean):
+    """대조군 — 세션 기록의 검토 호출이 쓴 인자는 그대로 통과한다."""
+    call = {"prompt": "x", "cwd": clean, "effort": "low", "timeout_ms": 600000, "max_turns": 40, "sandbox": "read-only",
+            "model": "grok-4.7"}
+    assert _delegated(_GROK_PLAN, call, clean) is None
 
 
 def test_the_folder_denial_says_what_to_do(secret):

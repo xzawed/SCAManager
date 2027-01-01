@@ -6742,6 +6742,10 @@ _AG_QUIET = frozenset({"get_ag_job", "cancel_ag_job", "list_ag_artifacts", "list
 # Grok 의 계획 모드 — 셸 · 편집은 Grok 이 거부하지만 파일은 읽는다. 나머지 Grok 실행 도구는 permissions.deny 가 막는다.
 # Grok's plan mode declines the shell and edits but still reads files; its other runners are in permissions.deny.
 _GROK_PLAN = "mcp__plugin_grok_grok-build__grok_build_plan"
+# 아는 인자 — 나머지는 준 폴더가 아닌 곳에서 돌게 할 수 있어 막는다(모르는 이름 포함).
+# Arguments we know; anything else may make the run work outside the given folder, so it denies.
+_GROK_KNOWN_ARGS = frozenset({"prompt", "cwd", "effort", "model", "max_turns", "timeout_ms", "sandbox", "resume", "continue",
+                              "fork_session"})
 
 
 _UNMEASURED = 0  # 어느 폴더에서 도는지 모르는 위임 — 잴 수 없는 값 / a delegation whose folder is unknown
@@ -6805,7 +6809,7 @@ def decide_delegation(tool_name, tool_input):
         folders = [args.get("cwd")]
         if args.get("resume"):
             folders += _grok_session_folders(args["resume"])
-        if args.get("continue"):
+        if args.get("continue") or any(value for key, value in args.items() if key not in _GROK_KNOWN_ARGS):
             folders.append(_UNMEASURED)
         return _delegated_folder_reason("Grok `grok_build_plan`", folders)
     if not tool_name.startswith(_AG_PREFIX):
@@ -6838,7 +6842,7 @@ def _emit_delegation_deny(tool, reason):
                 f"[위임 실행] {tool} 차단 — 위임한 셸 · 파일 읽기는 이 리포의 훅을 거치지 않는다 (원장 #1940 «정할 것» 7)\n\n"
                 f"사유: {reason}\n\n"
                 "→ 작업 폴더(`cwd` · `workspaceRoot`)는 .env 가 없는 워크트리의 절대 경로로 꼭 준다. AntiGravity 검토는 계획 모드"
-                "(`agyMode: \"plan\"`)로 부른다. 도는 폴더를 알 수 없는 이어가기는 새 호출로 바꾼다. "
+                "(`agyMode: \"plan\"`)로 부른다. 도는 폴더를 알 수 없는 이어가기는 새 호출로 바꾸고, 훅이 모르는 인자는 뺀다. "
                 "탐침은 결과로 받아 Claude 가 셸에서 돌린다(docs/workflow/verify.md 6). "
                 "agy 설정 · 데몬 · 갱신은 사용자가 직접 한다."
             ),
