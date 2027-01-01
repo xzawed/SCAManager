@@ -1946,6 +1946,29 @@ def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, lis
     return any(not _inside_a_call(at, segments) and not _in_spans(at, text_spans) for at in starts)
 
 
+# 프로그램 글을 받아 돌리는 명령 — `sed` 는 `e` 명령 · 플래그가 있을 때만 셸을 부른다 / commands that run program text
+_PROGRAM_HEAD = re.compile(r"(?<![\w./\\-])(?P<head>sed|perl|ruby|g?awk)(?:\.exe)?(?=\s)", re.I)
+# 구분자나 경로 바로 뒤의 gh 호출 — `_GH_BARE_WORD` 는 경로의 한 마디로 보고 뺀다 / a gh call right after a delimiter or a path
+_GH_AFTER_DELIMITER = re.compile(r"(?<=[\w.=/\\-])gh(?:\.exe)?\s+[a-z]", re.I)
+_SED_PART = r"(?:\\.|(?!(?P=mark))[^\\])*"
+_SED_RUNS_A_COMMAND = re.compile(
+    rf"s(?P<mark>[^\w\s\\]){_SED_PART}(?P=mark){_SED_PART}(?P=mark)[gpimIM0-9]*e|(?:^|[;{{}}\n'\"]|(?<=[0-9$/!]))[ \t]*e(?=[ \t])", re.S)
+
+
+def _gh_in_program_text(stripped: str) -> bool:
+    """실행할 수 있는 프로그램 글 속에 구분자 뒤의 gh 호출이 있는가 — 글을 찾고 바꾸기만 하는 `sed` 는 아니다.
+    Is there a gh call after a delimiter inside program text that can run it? A `sed` that only matches or edits is not."""
+    if not _GH_AFTER_DELIMITER.search(stripped):
+        return False
+    masked = _mask_quoted(stripped)
+    for head in _PROGRAM_HEAD.finditer(masked):
+        stop = _SIMPLE_COMMAND_BREAK.search(masked, head.end())
+        text = stripped[head.end():stop.start() if stop else len(stripped)]
+        if _GH_AFTER_DELIMITER.search(text) and (head.group("head").lower() != "sed" or _SED_RUNS_A_COMMAND.search(text)):
+            return True
+    return False
+
+
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
     """`pos` 가 알아본 gh 호출(호출 낱말 · 그 인자) 안인가 / Is `pos` inside a recognised gh call?"""
     return any(start <= pos < end for start, end, _rest, _words in segments)
@@ -2207,7 +2230,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     # quoted text spans: gh words and body-file flags inside them are not calls
     text_spans = _quoted_text_spans(stripped)
     segments = _gh_segments(stripped, text_spans)
-    if _unrecognised_gh_call(stripped, segments, text_spans):
+    if _unrecognised_gh_call(stripped, segments, text_spans) or _gh_in_program_text(stripped):
         unread.append("(알아보지 못한 꼴로 부른 gh — 대소문자를 바꾸거나 따옴표 안 글로 넘겨 본문을 못 잰다 · gh 를 바로 부른다)")
     # 읽기 전용 지름길보다 먼저 — 보이는 인자로는 읽기여도 다른 길(`… | xargs gh api …`)로 온 본문 파일 플래그가 게시로 바꾼다
     # before the read-only shortcut: a file flag arriving another way turns a visible read into a publish
