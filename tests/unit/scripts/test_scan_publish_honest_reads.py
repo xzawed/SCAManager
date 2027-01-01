@@ -316,6 +316,10 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
     pytest.param(f"IFS=p; {_HELP_LOOP}", id="another-word-split"),
     pytest.param("echo() { c=$X; }; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="a-redefined-echo"),
     pytest.param('for c in "pr create"; do gh $c $X --help; done', id="another-variable"),
+    pytest.param("function echo { c=$X; }; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="another-function-form"),
+    pytest.param("alias echo=read; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="an-alias"),
+    pytest.param(". ./setup.sh; " + _HELP_LOOP, id="a-sourced-file"),
+    pytest.param("true; " + _HELP_LOOP, id="anything-but-cd-before-the-loop"),
     pytest.param('for c in "gist create"; do gh $c dirty.md --desc --help; done', id="swallowed-inside-a-loop"),
 ])
 def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):

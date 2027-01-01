@@ -1181,9 +1181,14 @@ _HELP_LOOP = re.compile(
     + r")*)[ \t]*[;\n]\s*do\s+(?:echo[ \t]+(?:\"(?:[^\"`$\\]|\$[A-Za-z_]\w*)*\"|[\w=.-]+)[ \t]*[;\n]\s*)?$")
 
 
+# 반복문 앞에 와도 되는 것 — `cd` 뿐이다. 다른 명령은 함수 · 별칭 · 낱말 나누기를 바꿔 반복 변수의 값을 모르게 할 수 있다.
+# Only `cd` may come before the loop: anything else could redefine a command or word splitting.
+_ONLY_CD = re.compile(r"\s*(?:cd[ \t]+(?:\"[^\"`$\\\n]+\"|[\w./:~-]+)[ \t]*(?:&&|;|\n)?\s*)*")
+
+
 def _prints_help(words: list[str], before: str) -> bool:
     """이 gh 호출이 도움말만 찍는가 — `--help` 가 마지막이고 앞이 내장 하위 명령의 낱말뿐이다(플래그가 앞에 있으면 `--help` 가 그
-    값일 수 있다). 하위 명령이 반복 변수면 바로 앞 반복문의 글자 목록(`before` 의 끝)이 모두 그래야 한다.
+    값일 수 있다). 하위 명령이 반복 변수면 바로 앞 반복문의 글자 목록(`before` 의 끝)이 모두 그래야 하고, 그 앞에는 `cd` 만 온다.
     Does this gh call only print help? `--help` is last after plain built-in subcommand words, or after a loop variable whose
     literal items are all such words."""
     words = _without_trailing_redirections(list(words))
@@ -1193,7 +1198,7 @@ def _prints_help(words: list[str], before: str) -> bool:
     if words[0].startswith("$"):
         loop = _HELP_LOOP.search(before)
         if (not loop or len(words) != 2 or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
-                or "#" in before[:loop.start("name")].rsplit("\n", 1)[-1] or "IFS" in before or "()" in before):
+                or not _ONLY_CD.fullmatch(before[:loop.start()])):
             return False
         calls = [item.strip("\"'").split() for item in re.findall(_HELP_ITEM, loop["items"])]
     return all(call and all(_HELP_WORD.fullmatch(word) for word in call) and call[0] in _GH_BUILT_IN_COMMANDS
