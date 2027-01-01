@@ -2116,6 +2116,8 @@ def test_the_outcome_lines_are_shown_next_to_what_the_gate_measured():
 @pytest.mark.parametrize("extra, noted", [((), True), (("- 범위: 네 꼴 · 한 줄 → 네 꼴 · 두 줄",), False),
                                           (("- 범위: 네 꼴",), True),
                                           (("- 범위: <물을 때> → <실제>",), True),
+                                          (("- 범위: 네 꼴 → <실제>",), True),
+                                          (("- 범위: <br> 꼴 하나 → <br> · <hr> 꼴 둘",), False),
                                           (("<!--", "- 범위: 네 꼴 → 다섯 꼴", "-->"), True)])
 def test_a_delegated_merge_is_asked_for_its_scope_line(extra, noted):
     """🔴 물을 때보다 넓어진 위임은 사용자가 머지 뒤에야 안다 — «물을 때 → 실제» 줄이 없으면 알린다."""

@@ -498,7 +498,7 @@ _GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-
 # 검토 run id — Grok 세션(uuid) · 고정 검토 워크플로(wf_…) / review run ids
 _RUN_ID = re.compile(r"\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|wf_[a-z0-9]{6,}(?:-[a-z0-9]+)*)\b")
 # 위임의 범위 줄 — 채우지 않은 본보기(`<물을 때> → <실제>`)는 아니다 / a delegated scope line; the unfilled template is not one
-_SCOPE_LINE = re.compile(r"^- 범위: (?!<)\S.* → (?!<)\S", re.M)
+_SCOPE_LINE = re.compile(r"^- 범위: (?!<물을 때>)\S.* → (?!<실제>)\S", re.M)
 _WORKFLOW_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}")
 _DECISIONS_HEADER = re.compile(r"^##\s*정할 것")
 _VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN|CONFIRMED|REFUTED|HOLDS)\b")
