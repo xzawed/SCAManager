@@ -408,8 +408,8 @@ covers that file. A run that could not analyze what it was given should not be a
 | A Solidity contract asks for a compiler the image does not carry | Pin a pragma one of the image's compilers satisfies |
 | A Solidity contract imports another file | It stays incomplete; review and merge it yourself |
 | GitHub did not return a changed file (rate limit, server error) | Push again once GitHub recovers |
-| A source file in a language SCAManager supports is over 512 KB | Split the file, or review and merge it yourself |
-| A source file in a language SCAManager supports is not in UTF-8 | Save it as UTF-8 |
+| A source file that an analyzer reads is over 512 KB | Split the file, or review and merge it yourself |
+| A source file that an analyzer reads is not in UTF-8 | Save it as UTF-8 |
 | The change is too large to read in full (SCAManager stops after 200 files or 10 MB) | Split the change, or review and merge it yourself |
 | A Terraform file, or a Python file other than a test, has broken syntax | Fix the syntax |
 | A submodule changed | Review and merge the change yourself |
