@@ -296,7 +296,7 @@ def test_rereading_outside_an_expansion_keeps_the_body(rest, repo):
     # 글에 적은 `${…}` 가 Bash 의 펼침이 아니거나, 이름 · 숫자만 읽는 펼침 / not a Bash expansion, or one that reads names and numbers only
     "echo '`x`' \"${!f_*}\" \"${!f_@}\" \"${!A[@]}\" \"${!A[*]}\"", "echo '`x`' \"${A[0]:1:2}\" \"${b:(-2)}\" \"${b: -2:1}\" \"${b::2}\" \"${@:2}\"",
     "git commit -m 'fix: `${user.name}` 자리'", "git commit -m 'docs: `${…}` 설명'", "git commit -m 'docs: `x` [a]=b'", "echo '`x`' \"${b:?none}\" \"${b:=$C}\" \"${#A[@]}\"",
-    "printf '%s `x`\\n' \"$b\"", "printf -- \"$b\" '`x`'", "printf > k.md '%s `x`' \"$b\"", "printf $'\\033[1m`x`\\n'", "c=(\"${A[@]}\"); echo '`x`'", "echo '`x`' ${A[0]}>k.md", "c=([0]=a); echo '`x`'",
+    "printf '%s `x`\\n' \"$b\"", "printf -- \"$b\" '`x`'", "printf > k.md '%s `x`' \"$b\"", "printf $'\\033[1m`x`\\n'", "c=(\"${A[@]}\"); echo '`x`'", "echo '`x`' ${A[0]}>k.md", "c=([0]=a); echo '`x`'", "echo '`x` {c[0]}>k.md'",
 ])
 def test_ordinary_text_beside_a_quoted_substitution_still_passes(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest

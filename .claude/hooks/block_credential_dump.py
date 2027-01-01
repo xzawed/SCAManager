@@ -2697,7 +2697,7 @@ _REREADS_TEXT = re.compile(
     r"|\$\{!(?!\w+(?:[*@]|\[[@*]\])\})[\w@*]"  # 간접 — 이름 · 첨자의 목록만 뺀다 / indirection, except listing names or keys
     r"|\$\{[!#]?\w+\[(?!(?:-?\d+|[@*])\])"  # 첨자가 식이다 / a subscript that is an expression
     r"|\$\{[!#]?(?:\w+|[@*#?$!-])(?:\[(?:-?\d+|[@*])\])?:(?![-+=?]|[\s\d:()*/%+-]*\})"  # 자리 · 길이가 식이다 / so is an offset or length
-    r"|=\(\[(?!-?\d+\])|(?<!\$)\{\w+\[[^\n]*?\]\}[<>]"  # 배열 대입 · 서술자 이름의 첨자 / array-literal and descriptor subscripts
+    r"|=\(\[(?!-?\d+\])|(?<!\$)\{\w+\[(?!-?\d+\])[^\n]*?\]\}[<>]"  # 배열 대입 · 서술자 이름의 첨자 / array-literal and descriptor subscripts
     # printf 의 첫 낱말이 펼침에서 온다 — 재지정은 건너뛴다 / printf's first word comes from an expansion, redirections skipped
     r"|\bprintf\s+(?:(?:\d*|\{\w+\})&?[<>][<>&|]*\s*(?![<>&|])(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])+\s+)*[\"']*"
     r"(?:-[\"']*\$|\$(?:[\w{]|[\"'](?:-|\\(?:x2[dD]|0?55|[uU]0*2[dD]))))")
