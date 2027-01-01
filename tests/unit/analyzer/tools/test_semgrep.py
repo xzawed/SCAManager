@@ -286,14 +286,15 @@ class TestSemgrepRunSubprocessCall:
         call_args = mock_run.call_args[0][0]
         assert "/tmp/specific_file.py" in call_args
 
-    def test_run_passes_timeout_30(self, make_ctx):
-        # semgrep subprocess 호출 시 timeout=30이 전달되어야 한다
+    def test_run_passes_the_per_tool_timeout(self, make_ctx):
+        # 도구 하나의 상한을 넘긴다 — 수는 상수가 갖는다 / passes the per-tool limit; the number lives in the constant
         from src.analyzer.io.tools.semgrep import _SemgrepAnalyzer
+        from src.constants import STATIC_ANALYSIS_TIMEOUT
         ctx = make_ctx(language="python", tmp_path="/tmp/sample.py")
         with patch("subprocess.run", return_value=_mock_semgrep_proc(SAMPLE_OUTPUT_EMPTY)) as mock_run:
             _SemgrepAnalyzer().run(ctx)
         kwargs = mock_run.call_args[1]
-        assert kwargs.get("timeout") == 30
+        assert kwargs.get("timeout") == STATIC_ANALYSIS_TIMEOUT
 
 
 # ──────────────────────────────────────────────────────────────────────────────

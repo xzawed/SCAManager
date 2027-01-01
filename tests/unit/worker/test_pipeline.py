@@ -725,7 +725,7 @@ async def test_run_static_with_timeout_incomplete_on_tool_subprocess_timeout():
     """도구 subprocess 타임아웃으로 StaticAnalysisResult.incomplete=True 면
     _run_static_with_timeout 가 incomplete=True 를 전파해야 한다 (#7 fail-closed).
 
-    per-tool 타임아웃(30s)은 파일 deadline(60s)을 트립하지 않으므로, analyze_file 의 incomplete
+    도구 하나의 타임아웃은 전체 deadline 을 트립하지 않으므로, analyze_file 의 incomplete
     신호가 없으면 미분석 코드가 만점 인플레로 auto-merge 될 수 있다.
     """
     import subprocess
@@ -1248,6 +1248,17 @@ async def test_run_static_with_timeout_returns_empty_on_timeout():
             result = await _run_static_with_timeout([ChangedFile("a.py", "x=1\n", "@@")])
 
     assert result == ([], True)
+
+
+def test_the_static_deadline_matches_the_ai_call_and_one_stuck_tool_takes_at_most_half():
+    """🔴 정적 기한이 나란히 도는 AI 호출 한 번보다 짧으면 큰 파일이 «미완료» 로 끝나고도 분석은 더 빨라지지 않는다(원장 #2119
+    P2-112). 더 길면 분석 전체가 길어져 컨테이너 교체가 기다리는 시간을 넘는다. 멈춘 도구 하나는 기한의 절반까지만 쓴다."""
+    from src.analyzer.io.ai_review import _CALL_TIMEOUT_SECONDS
+    from src.constants import STATIC_ANALYSIS_TIMEOUT
+    from src.worker.pipeline import PIPELINE_ANALYSIS_TIMEOUT
+
+    assert PIPELINE_ANALYSIS_TIMEOUT == _CALL_TIMEOUT_SECONDS
+    assert STATIC_ANALYSIS_TIMEOUT * 2 == PIPELINE_ANALYSIS_TIMEOUT
 
 
 @pytest.mark.asyncio

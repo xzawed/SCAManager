@@ -112,8 +112,8 @@ LANG_GUIDE_COMPACT_LIMIT = 5   # N>10: 상위 5개만 compact, 나머지 이름�
 
 # ── 머지 검증자 (2nd-LLM cross-vendor 거버넌스 가드) ─────────────────────
 # ── Merge verifier (2nd-LLM cross-vendor governance guard) ────────────────
-OPENAI_VERIFIER_TIMEOUT = 60.0      # OpenAI 검증 호출 타임아웃(초) — Claude review 60s 와 대칭
-# OpenAI verifier call timeout (seconds) — symmetric with Claude review 60s
+OPENAI_VERIFIER_TIMEOUT = 60.0      # OpenAI 검증 호출 타임아웃(초)
+# OpenAI verifier call timeout (seconds)
 VERIFIER_DIFF_CHAR_CAP = 60000      # 검증자 diff 상한(문자, ~15k 토큰) — 초과 시 OpenAI 미호출 + fail-closed 차단(대형 PR 수동 머지)
 # Verifier diff cap (chars, ~15k tokens) — over cap → skip OpenAI + fail-closed block (large PRs go to manual merge)
 VERIFIER_MAX_OUTPUT_TOKENS = 8192   # 검증자 응답 토큰 상한 — 소형 JSON + (gpt-5 계열) reasoning 여유
@@ -121,7 +121,9 @@ VERIFIER_MAX_OUTPUT_TOKENS = 8192   # 검증자 응답 토큰 상한 — 소형 
 
 # ── 분석 도구 설정 ─────────────────────────────────────────────────────────
 # ── Analysis tool configuration ───────────────────────────────────────────
-STATIC_ANALYSIS_TIMEOUT = 30    # 도구 1개당 subprocess 타임아웃 (초)
+# 도구 1개당 subprocess 타임아웃(초) — 전체 기한의 절반이라 멈춘 도구 하나가 나머지의 시간을 다 쓰지 못한다
+# Per-tool subprocess timeout in seconds: half the overall deadline, so one stuck tool cannot use it all
+STATIC_ANALYSIS_TIMEOUT = 45
 # PIPELINE_ANALYSIS_TIMEOUT 단일 출처는 src/worker/pipeline.py (정합성 감사 — 미사용 중복 상수 제거)
 # Single source for PIPELINE_ANALYSIS_TIMEOUT is src/worker/pipeline.py (integrity-audit — removed unused duplicate)
 # 한 프로세스에서 동시에 도는 분석 파이프라인 수. 파이프라인은 이벤트 루프 위의 BackgroundTask 라 동기 DB 블록이
