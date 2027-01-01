@@ -83,7 +83,7 @@ _ONLY_TEXT = [
     "sed '/gh pr view/d # e x' notes.txt",
     "sed 's/gh pr view/x/w e.txt' notes.txt",
     "/usr/bin/sed 's/gh pr view/x/' notes.txt",
-    "sed 's/[/]gh pr view/x/' notes.txt",
+    "sed 's/[/]a.gh pr view/y/' notes.txt",
     "sed -l 5 's/gh pr view/x/' notes.txt",
     "echo sed 's/x/gh pr view/e'",
     "x=$(sed -n '/gh pr view/p' notes.txt)",
