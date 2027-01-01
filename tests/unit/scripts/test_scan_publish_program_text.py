@@ -6,7 +6,12 @@ import pytest
 
 import scripts.scan_publish as scan
 from tests.unit.scripts.test_scan_publish import _denied, _hook
-from tests.unit.scripts.test_scan_publish_fail_closed import work  # noqa: F401  # pylint: disable=unused-import
+
+
+@pytest.fixture(name="work")
+def _work(tmp_path):
+    return tmp_path
+
 
 _CALL = "gh gist create x"
 _RUNS_IT = [
@@ -67,19 +72,81 @@ _ONLY_TEXT = [
 
 
 @pytest.mark.parametrize("command", _RUNS_IT)
-def test_program_text_that_can_run_gh_is_denied(command, work, monkeypatch, capsys):  # noqa: F811  # pylint: disable=redefined-outer-name
+def test_program_text_that_can_run_gh_is_denied(command, work, monkeypatch, capsys):
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
     _counts, unread = scan.judge_command(command, str(work), "bash")
     assert any(note.startswith("(알아보지 못한 꼴로 부른 gh") for note in unread), command
 
 
 @pytest.mark.parametrize("command", _ONLY_TEXT)
-def test_program_text_that_only_matches_or_edits_passes(command, work, monkeypatch, capsys):  # noqa: F811  # pylint: disable=redefined-outer-name
+def test_program_text_that_only_matches_or_edits_passes(command, work, monkeypatch, capsys):
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
 @pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${"])
-def test_long_program_text_is_judged_quickly(filler, work, monkeypatch, capsys):  # noqa: F811  # pylint: disable=redefined-outer-name
+def test_long_program_text_is_judged_quickly(filler, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"echo a | sed '{filler * 2000} /{_CALL}'", work)
     assert time.perf_counter() - began < 5, filler
+
+
+# witness-corpus: 무작위로 만든 식에 GNU sed 4.9 `--sandbox` 가 «셸을 부른다» 며 거절한 것 — 답은 우리 코드가 아니라 sed 가 냈다
+_SED_SAYS_IT_RUNS = [
+    'l 3\n{p;e}',
+    '2,4els\n$q',
+    '$be; 5!els',
+    '1~2e; 2,4}',
+    'e\n$s,a,,Me',
+    '1els; \\,e,}',
+    '$els :x;b x',
+    '5!z;/e/Iels',
+    '5!=; 1s___ee',
+    '{p}\n0,/x/els',
+    '/a/e\n/e/Ib e',
+    '/a/{p;e}\n5!t',
+    'e ls $:a;t a',
+    '1,+2e ls : x',
+    '${p;e} :x;t x',
+    '5!N;P;D;\\,e,e',
+    '5!t;s_ee_\\na_e',
+    '/e/Iels\n0,/x/}',
+    ': x;/e/IsxexxeM',
+    '1,+2s/// e;/a/z',
+    '/e/Is,[/],,pe\np',
+    'els;5!{s/a/b/;d}',
+    's_{1e_e\\/\\n_eI;t',
+    '1,+2e ls;$ ! els',
+]
+# witness-corpus: 같은 방법으로 만든 식 가운데 GNU sed 가 셸 없이 받아들인 것 — e 글자가 글 · 이름표 · 주석에만 있다
+_SED_SAYS_IT_DOES_NOT = [
+    '=; # e x',
+    'sQ}eQ\\\\Q;t',
+    '5!q5; \\,e,F',
+    '\\,e,q5\n\\,e,l',
+    ':x;tx; \\,e,q',
+    'i\\\ne x;1~2e ls',
+    '0,/x/z\n5!a e x',
+    'sx;e;e}xxgp;1n',
+    '/e/Ii\\\ne x;5!t',
+    's|e|\\\\$x|I2\n: w',
+    '/e/I=\n1s=\\n==2M',
+    '1~2i\\\ne x; \\,e,q',
+    '\\,e,n;1~2s##{# g',
+    ':e\n$s:;ea:\\/.*: p',
+    '\\,e,F\n1{s/a/b/;d}',
+    '1q; 1c\\\n1e x\\\ne y',
+    's#.*#;e$[^]/]#Mp\nl',
+    '5!s:{::M; 5!i\\\ne x',
+    '1~2i\\\ne x 1sQ\\\\Q1eQ',
+    '0,/x/s::1e:22;1,+2v',
+    '0,/x/a e x\n2,4s___2 ',
+    '\\,e,s_a_{\\n e _ g; t',
+    '5!s#\\/ex#ee# M\n$ ! =',
+    '/a/a e x;0,/x/:s;T s',
+]
+
+
+@pytest.mark.parametrize(("script", "runs"), [(s, True) for s in _SED_SAYS_IT_RUNS] + [(s, False) for s in _SED_SAYS_IT_DOES_NOT])
+def test_the_reader_agrees_with_real_sed(script, runs):
+    """🔴 해석기의 답이 진짜 sed 의 답과 같다 — 못 읽음(None)도 다른 답이다."""
+    assert scan._sed_runs_a_command(script) is runs, script  # pylint: disable=protected-access
