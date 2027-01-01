@@ -1173,11 +1173,12 @@ def _is_read_only_gh(words: list[str], rest: str | None = None) -> bool:
 
 
 # 하위 명령 낱말의 글자 목록을 도는 반복문 머리 — 그 몸통의 첫 명령이 gh 이거나 글자를 찍는 echo 하나 다음이 gh 일 때만 맞는다.
-# The head of a loop over literal subcommand words, right before the gh call (one literal echo may come first).
+# 반복 변수는 소문자로 시작한다 — 셸이 뜻을 정한 변수(`IFS` · `RANDOM` · `_`)는 글자 그대로 펼쳐지지 않는다.
+# The head of a loop over literal subcommand words (a lowercase name, never a shell variable), right before the gh call (one literal echo may come first).
 _HELP_WORD = re.compile(r"[a-z][a-z0-9-]*")
 _HELP_ITEM = r"(?:\"[a-z0-9 -]+\"|'[a-z0-9 -]+'|[a-z0-9-]+)"
 _HELP_LOOP = re.compile(
-    r"(?:^|[;\n])[ \t]*for[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]+in[ \t]+(?P<items>" + _HELP_ITEM + r"(?:[ \t]+" + _HELP_ITEM
+    r"(?:^|[;\n])[ \t]*for[ \t]+(?P<name>[a-z]\w*)[ \t]+in[ \t]+(?P<items>" + _HELP_ITEM + r"(?:[ \t]+" + _HELP_ITEM
     + r")*)[ \t]*[;\n]\s*do\s+(?:echo[ \t]+(?:\"(?:[^\"`$\\]|\$[A-Za-z_]\w*)*\"|[\w=.-]+)[ \t]*[;\n]\s*)?$")
 
 
@@ -1203,7 +1204,7 @@ def _prints_help(words: list[str], text: str, start: int) -> bool:
     calls = [words[:-1]]
     if words[0].startswith("$"):
         loop = _HELP_LOOP.search(text[:start])
-        if (not loop or len(words) != 2 or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
+        if (not loop or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
                 or not _ONLY_CD.fullmatch(text[:loop.start()]) or not _HELP_LOOP_END.match(text, start)):
             return False
         calls = [item.strip("\"'").split() for item in re.findall(_HELP_ITEM, loop["items"])]

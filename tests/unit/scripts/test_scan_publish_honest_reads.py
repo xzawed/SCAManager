@@ -323,6 +323,9 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
     pytest.param(". ./setup.sh; " + _HELP_LOOP, id="a-sourced-file"),
     pytest.param("true; " + _HELP_LOOP, id="anything-but-cd-before-the-loop"),
     pytest.param("cd a cd b; " + _HELP_LOOP, id="two-cd-without-a-separator"),
+    pytest.param('for IFS in "pr create"; do gh $IFS --help; done', id="the-word-split-as-the-variable"),
+    pytest.param('for RANDOM in "pr create"; do gh $RANDOM --help; done', id="a-shell-variable-as-the-variable"),
+    pytest.param('for _ in "pr create"; do echo a; gh $_ --help; done', id="the-last-argument-as-the-variable"),
     # 몸통의 뒤쪽은 다음 바퀴 앞에서 돈다 / what follows the call runs before the next round
     pytest.param('for c in "pr create" "gist create"; do echo a; gh $c --help; echo() { c=$X; }; done', id="echo-redefined-after-the-call"),
     pytest.param('for c in "pr create" "gist create"; do gh $c --help; trap "c=$X" DEBUG; done', id="a-trap-after-the-call"),
