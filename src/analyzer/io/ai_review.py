@@ -52,7 +52,9 @@ _CUT_RETRY_EFFORT = "medium"
 _CUT = "max_tokens"
 _CALL_TIMEOUT_SECONDS = 90.0
 # 첫 호출부터의 합계 — 지금도 있는 최악(90초 × SDK 재시도 1회)을 넘기지 않는다. 남은 시간이 아래보다 적으면 부르지 않는다.
+# 컨테이너 교체가 기다리는 120초(deploy.md)는 넘을 수 있다 — SDK 재시도가 이미 그렇다.
 # Total from the first call: never beyond the existing worst case (90 s x one SDK retry). Below the minimum, no call.
+# It can outlast the 120 s a container swap waits for, as the SDK retry already can.
 _REVIEW_TOTAL_SECONDS = 180.0
 _CUT_RETRY_MIN_SECONDS = 45.0
 
@@ -164,7 +166,9 @@ async def _ask_again_if_cut(  # pylint: disable=too-many-arguments
         # The deadline covers the whole call: the helper may call several times and the SDK timeout is per attempt.
         again = await asyncio.wait_for(create_json_message(
             client.with_options(timeout=min(_CALL_TIMEOUT_SECONDS, seconds), max_retries=0),
-            **request, effort=_CUT_RETRY_EFFORT, record=record, unfinished=unfinished,
+            # 잘린 바로 그 판에 다시 묻는다 — 저장값(auto · Haiku)부터 다시 풀면 거절한 판을 한 번 더 부른다.
+            # Ask the very model that was cut: resolving the stored value again would call a model that refused.
+            **{**request, "model_value": cut.requested}, effort=_CUT_RETRY_EFFORT, record=record, unfinished=unfinished,
         ), timeout=seconds)
     except Exception as exc:  # pylint: disable=broad-exception-caught  # noqa: BLE001
         # 기한에 걸린 시도는 도우미가 적지 못했다 — 여기서 적는다 / a timed-out attempt has no row yet

@@ -47,6 +47,7 @@ class _Run:  # pylint: disable=too-few-public-methods
         self.efforts = [c.kwargs["output_config"].get("effort") for c in client.messages.create.await_args_list]
         self.rows = [(c.kwargs["status"], c.kwargs.get("error_type", ""), c.kwargs["output_tokens"])
                      for c in cost_row.call_args_list]
+        self.models = [c.kwargs["model"] for c in client.messages.create.await_args_list]
         self.options = [c.kwargs for c in client.with_options.call_args_list]
 
 
@@ -85,6 +86,16 @@ async def test_no_second_call_when_it_would_not_lower_the_effort(effort, model):
     run = await _review([_cut(model=model)], effort=effort, model=model)
     assert run.result.status == "parse_error"
     assert len(run.efforts) == 1 and len(run.rows) == 1
+
+
+async def test_the_second_call_goes_to_the_model_that_was_cut():
+    """Haiku 가 거절해 Sonnet 이 답하다 잘리면 Sonnet 에 다시 묻는다 — 거절한 판을 또 부르지 않는다.
+    When Haiku refused and Sonnet's answer was cut, Sonnet is asked again, not the model that refused."""
+    run = await _review([_message(None, stop_reason="refusal", model=_HAIKU), _cut(), _message(_review_json("second"))],
+                        model=_HAIKU)
+    assert (run.result.summary, run.result.used_model) == ("second", _SONNET)
+    assert run.models == [_HAIKU, _SONNET, _SONNET]
+    assert [row[0] for row in run.rows] == ["refused", "error", "success"]
 
 
 async def test_a_second_cut_is_the_last_one():
