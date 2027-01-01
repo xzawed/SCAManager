@@ -33,6 +33,14 @@ _POSTED_URL = "https://github.com/example/repo/pull/1836#issuecomment-5555"
 _NOW = datetime(2026, 11, 27, 1, 30, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _check_log(tmp_path, monkeypatch):
+    """묻기 전 점검 기록은 이 PC 의 홈에 쌓인다 — 시험은 임시 폴더에 쓴다 / keep tests out of the home folder."""
+    path = tmp_path / "merge-checks.jsonl"
+    monkeypatch.setattr(ma, "_CHECK_LOG", path)
+    return path
+
+
 def _approval_body(head=_HEAD, approval=_APPROVAL, responded=_RESPONDED, visual=None):
     """사용자 승인 기록 — 첫 줄 · head 줄 · 발화 줄 · 옮겨 적음 · 응답 시각 줄 · (화면이 바뀌면) 화면을 본 발화 줄."""
     return "\n".join(["**사용자 승인**", f"- head: `{head}`", f"- 발화: «{approval}»",
@@ -299,7 +307,9 @@ class _Fake:
         if head == ["gh", "api", "graphql"]:
             if self.thread_payloads:
                 return json.dumps(self.thread_payloads.pop(0))
-            return json.dumps(self.thread_payload)
+            # 묻지 않은 값은 주지 않는다 — 진짜 GraphQL 처럼 / like the real API, only what the query asks for
+            asked = json.dumps(self.thread_payload)
+            return asked if any("createdAt" in part for part in args) else asked.replace('"createdAt"', '"unasked"')
         if args[:2] == ["gh", "api"]:
             endpoint = next((part for part in args if part.startswith("repos/")), "")
             if endpoint.endswith("/comments"):
@@ -1569,7 +1579,8 @@ def test_main_reads_the_ledger_a_delegation_names_and_none_without_checks():
     code, _out = _main(delegated, "--check")
     assert code == 0, _out
     assert ["gh", "issue", "view", "1963", "--json", "body"] in [c[:6] for c in delegated.calls]
-    direct = _Fake(view=_view_with(body=_pr_body(checks=())))
+    # 대조할 확인 항목도 검토 id 도 없으면 읽지 않는다 / nothing to compare, nothing to read
+    direct = _Fake(view=_view_with(body=_pr_body(checks=(), verdicts=())))
     _main(direct, "--check")
     assert not [c for c in direct.calls if c[:3] == ["gh", "issue", "view"]]
 
@@ -1982,3 +1993,131 @@ _MISSED_SCORING_FILES = ["package.json", "requirements.txt", "Dockerfile"]
 def test_a_dependency_file_that_can_move_scores_is_not_seen(path):
     """알려진 한계 — 분석기 판을 올리면 점수가 달라질 수 있지만 이 알림은 코드 경로만 본다."""
     assert "점수를 움직일 수 있는 파일" not in _question(files=[path], body="")
+
+
+# --- 알림 — 막지 않고, 묻거나 머지할 때 빠진 것을 보인다([WBS] #2119) ---------------------
+
+_LATER = "2026-11-27T01:20:00Z"   # 아래 승인(01:10Z) 뒤 / after the answer below
+_EARLIER = "2026-11-27T01:05:00Z"
+
+
+def _answered(extra="", approval=_APPROVAL):
+    """01:10Z 에 답하고 01:12Z 에 옮겨 적은 승인 / an approval answered at 01:10Z."""
+    return _raw_comment(_approval_body(approval=approval, responded="2026-11-27T01:10Z") + extra, ident=7,
+                        created_at="2026-11-27T01:12:03Z")
+
+
+def _dated_thread(when):
+    node = _raw_thread(True)
+    node["comments"]["nodes"][0]["createdAt"] = when
+    return node
+
+
+_SELF_BODY = "## 🟢 SCAManager 분석 결과\n\n**총점: 90/100** (등급 A)\n"
+
+
+@pytest.mark.parametrize("fake, late", [
+    ({"threads": [_dated_thread(_LATER)]}, _THREAD_URL),
+    ({"threads": [_dated_thread(_EARLIER)]}, None),
+    ({"reviews": [_raw_review("지적", submitted_at=_LATER, state="COMMENTED")]}, _REVIEW_URL),
+    ({"reviews": [_raw_review("지적", submitted_at=_EARLIER, state="COMMENTED")]}, None),
+    ({"reviews": [_raw_review("", submitted_at=_LATER, state="COMMENTED")]}, None),
+    ({"reviews": [_raw_review("> **사용자 승인**\n새 지적", submitted_at=_LATER, state="COMMENTED")]}, _REVIEW_URL),
+    ({"threads": [_dated_thread("2026-11-27T01:11:00Z")]}, _THREAD_URL),
+    ({"comments": [_answered(), _raw_comment(_SELF_BODY, ident=8, created_at=_LATER, url="https://x/self")]},
+     "https://x/self"),
+    ({"comments": [_answered(), _raw_comment("사람이 단 말", ident=8, created_at=_LATER, url="https://x/talk")]}, None),
+], ids=["뒤 스레드", "앞 스레드", "뒤 리뷰", "앞 리뷰", "빈 리뷰", "표지를 인용한 뒤 리뷰", "바로 다음 분", "뒤 자기 리뷰", "뒤 잡담"])
+def test_a_finding_that_came_after_the_answer_is_shown(fake, late):
+    """🔴 사용자가 답한 뒤에 온 지적은 질문에 없었다 — 닫힌 스레드라도 보인다. 막지는 않는다.
+    A finding newer than the user's answer was not in the question; it is shown, resolved or not, without blocking."""
+    code, out = _main(_Fake(**{"comments": [_answered()], **fake}))
+    assert code == 0, out
+    assert ("답한 뒤에 온 지적" in out) is (late is not None) and (late is None or late in out), out
+
+
+def test_a_finding_in_the_same_minute_as_the_answer_is_not_called_late():
+    """응답 시각은 분까지만 안다 — 같은 분이면 앞뒤를 모른다. / The answer time has no seconds."""
+    _code, out = _main(_Fake(comments=[_answered()], threads=[_dated_thread("2026-11-27T01:10:59Z")]))
+    assert "답한 뒤에 온 지적" not in out
+
+
+@pytest.mark.parametrize("checked_at, noted", [
+    (datetime(2026, 11, 27, 1, 5, tzinfo=timezone.utc), False),
+    (datetime(2026, 11, 27, 1, 15, tzinfo=timezone.utc), True),
+    (None, True),
+], ids=["답하기 전에 점검", "답한 뒤에 점검", "점검 없음"])
+def test_a_merge_says_when_this_head_was_not_checked_before_the_answer(checked_at, noted):
+    """🔴 묻기 전에 그 head 로 `--check` 를 돌린 기록이 없으면 알린다 — 질문에 빠진 것이 있을 수 있다."""
+    fake = _Fake(comments=[_answered()])
+    if checked_at:
+        _main(fake, "--check", now=checked_at)
+    code, out = _main(fake)
+    assert code == 0 and ("묻기 전 점검 기록이 없다" in out) is noted, out
+
+
+def test_a_check_of_another_head_or_pr_does_not_count(_check_log):
+    _check_log.write_text("".join(json.dumps({"at": "2026-11-27T01:00Z", "pr": pr, "head": head}) + "\n"
+                                  for pr, head in ((1836, "a" * 40), (1837, _HEAD))) + "끊긴 줄\n" + "[" * 200_000 + "\n", encoding="utf-8")
+    assert "묻기 전 점검 기록이 없다" in _main(_Fake(comments=[_answered()]))[1]
+
+
+def test_an_unwritable_check_log_is_said_and_never_blocks(monkeypatch, tmp_path):
+    monkeypatch.setattr(ma, "_CHECK_LOG", tmp_path)  # 폴더라 쓸 수 없다 / a folder, so it cannot be written
+    code, out = _main(_Fake(), "--check")
+    assert code == 0 and "점검 기록을 남기지 못했다" in out
+
+
+@pytest.mark.parametrize("warning", ["> ⚠️ **변경의 일부만 분석해 자동 승인과 자동 머지를 하지 않습니다**",
+                                     "> ⚠️ **AI 리뷰에 실패해 이 점수를 신뢰할 수 없습니다**"])
+def test_the_self_review_line_carries_the_warning_above_the_score(warning):
+    """🔴 점수만 옮기면 «일부만 봤다» · «믿을 수 없다» 가 빠진다 — 제목 앞의 인용문을 함께 찍는다."""
+    body = f"{warning}\n\n{_SELF_BODY}\n> 본문 속 인용\n"
+    _code, out = _main(_Fake(comments=[_answered(), _raw_comment(body, ident=8, created_at=_EARLIER)]), "--check")
+    line = next(x for x in out.split("\n") if "자기 리뷰: 90점" in x)
+    assert warning.removeprefix("> ") in line and "본문 속 인용" not in line
+    _code, plain = _main(_Fake(comments=[_answered(), _raw_comment(_SELF_BODY, ident=8, created_at=_EARLIER)]), "--check")
+    assert "⚠️" not in next(x for x in plain.split("\n") if "자기 리뷰: 90점" in x), "대조 — 경고가 없으면 붙이지 않는다"
+
+
+_GROK_ID, _WF_ID = "019f5a10-1111-7000-8000-000000000001", "wf_0a1b2c3d-4e5"
+
+
+@pytest.mark.parametrize("ledger_has, missing", [((), (_GROK_ID, _WF_ID)), ((_GROK_ID,), (_WF_ID,)),
+                                                 ((_GROK_ID, _WF_ID), ())])
+def test_review_run_ids_missing_from_the_ledger_are_listed(ledger_has, missing):
+    """🔴 본문의 검토 run id 가 원장에 없으면 그 id 를 적는다 — 검토 횟수를 원장에서 센다."""
+    fake = _Fake()
+    fake.view.update(title="fix: x ([WBS] #2119)", body="\n".join([
+        "## Grok claim-review", "", f"- session: {_WF_ID}", "- claim: 열여섯 글자를 넘기는 주장 한 줄이다",
+        "- verdict: SURVIVES — 없음", f"- session: {_GROK_ID}", "- claim: 열여섯 글자를 넘기는 주장 한 줄이다",
+        "- verdict: SURVIVES — 없음"]))
+    fake.ledger = _LEDGER + "\n" + " ".join(ledger_has)
+    code, out = _main(fake)
+    noted = [line for line in out.split("\n") if "원장 #2119 에 없는 검토 id" in line]
+    assert code == 0 and bool(noted) is bool(missing), out
+    assert all((i in noted[0]) is (i in missing) for i in (_GROK_ID, _WF_ID)) if noted else True
+
+
+def test_the_outcome_lines_are_shown_next_to_what_the_gate_measured():
+    """🔴 이행 줄에 계획이 적혀도 글자만 있으면 통과했다 — 관문이 잰 검사와 나란히 보인다."""
+    said = "CI 통과하면 머지 (Recommended)"
+    fake = _Fake(comments=[_answered("\n- 이행: CI 통과 → 끝나면 머지한다", approval=said)])
+    code, out = _main(fake, approval=said)
+    shown = next((block for block in out.split("\n") if "끝나면 머지한다" in block), "")
+    assert code == 0 and "관문이 잰 검사" in out and shown, out
+    assert "관문이 잰 검사" not in _main(_Fake())[1], "대조 — 조건 없는 승인에는 찍지 않는다"
+    hidden = _Fake(comments=[_answered("\n<!--\n- 이행: CI 통과 → 통과\n-->", approval=said)])
+    assert "이행 줄이 없다" in _main(hidden, approval=said)[1], "보이지 않는 줄은 이행이 아니다"
+
+
+@pytest.mark.parametrize("extra, noted", [((), True), (("- 범위: 네 꼴 · 한 줄 → 네 꼴 · 두 줄",), False),
+                                          (("- 범위: 네 꼴",), True),
+                                          (("<!--", "- 범위: 네 꼴 → 다섯 꼴", "-->"), True)])
+def test_a_delegated_merge_is_asked_for_its_scope_line(extra, noted):
+    """🔴 물을 때보다 넓어진 위임은 사용자가 머지 뒤에야 안다 — «물을 때 → 실제» 줄이 없으면 알린다."""
+    fake = _Fake(comments=[_raw_comment(_delegated(extra=extra))])
+    fake.view.update(title="fix(x): 고침 (원장 #1963 N04 P1-12)", body=_pr_body())
+    code, out = _main(fake)
+    assert code == 0 and ("범위 줄이 없다" in out) is noted, out
+    assert "묻기 전 점검 기록이 없다" not in out, "위임은 머지를 묻지 않는다"
