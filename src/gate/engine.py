@@ -658,7 +658,7 @@ async def _run_auto_merge_legacy(  # pylint: disable=too-many-arguments,too-many
                 )
             except Exception as exc:  # pylint: disable=broad-except
                 logger.warning(
-                    "create_merge_failure_issue 실패 (pr=%d): %s", pr_number, exc
+                    "create_merge_failure_issue 실패 (pr=%d): %s", pr_number, failure_reason(exc)
                 )
     # Phase F QW4: RuntimeError/ValueError 도 포착해 알림 스킵 방지
     # Phase F QW4: also catch RuntimeError/ValueError to prevent notification skip.
@@ -734,7 +734,7 @@ async def _handle_terminal_merge_failure(  # pylint: disable=too-many-arguments
             )
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "create_merge_failure_issue 실패 (pr=%d): %s", pr_number, exc
+                "create_merge_failure_issue 실패 (pr=%d): %s", pr_number, failure_reason(exc)
             )
 
 
