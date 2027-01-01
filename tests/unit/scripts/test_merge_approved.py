@@ -2023,11 +2023,13 @@ _SELF_BODY = "## 🟢 SCAManager 분석 결과\n\n**총점: 90/100** (등급 A)\
     ({"reviews": [_raw_review("지적", submitted_at=_EARLIER, state="COMMENTED")]}, None),
     ({"reviews": [_raw_review("", submitted_at=_LATER, state="COMMENTED")]}, None),
     ({"reviews": [_raw_review("> **사용자 승인**\n새 지적", submitted_at=_LATER, state="COMMENTED")]}, _REVIEW_URL),
+    ({"reviews": [_raw_review("**사용자 승인** 뒤에 온 지적", submitted_at=_LATER, state="COMMENTED")]}, _REVIEW_URL),
+    ({"reviews": [_raw_review("**사용자 승인**\n- head: `x`", submitted_at=_LATER, state="COMMENTED")]}, None),
     ({"threads": [_dated_thread("2026-11-27T01:11:00Z")]}, _THREAD_URL),
     ({"comments": [_answered(), _raw_comment(_SELF_BODY, ident=8, created_at=_LATER, url="https://x/self")]},
      "https://x/self"),
     ({"comments": [_answered(), _raw_comment("사람이 단 말", ident=8, created_at=_LATER, url="https://x/talk")]}, None),
-], ids=["뒤 스레드", "앞 스레드", "뒤 리뷰", "앞 리뷰", "빈 리뷰", "표지를 인용한 뒤 리뷰", "바로 다음 분", "뒤 자기 리뷰", "뒤 잡담"])
+], ids=["뒤 스레드", "앞 스레드", "뒤 리뷰", "앞 리뷰", "빈 리뷰", "표지를 인용한 뒤 리뷰", "표지로 시작하는 뒤 리뷰", "승인 기록인 리뷰", "바로 다음 분", "뒤 자기 리뷰", "뒤 잡담"])
 def test_a_finding_that_came_after_the_answer_is_shown(fake, late):
     """🔴 사용자가 답한 뒤에 온 지적은 질문에 없었다 — 닫힌 스레드라도 보인다. 막지는 않는다.
     A finding newer than the user's answer was not in the question; it is shown, resolved or not, without blocking."""
@@ -2113,6 +2115,7 @@ def test_the_outcome_lines_are_shown_next_to_what_the_gate_measured():
 
 @pytest.mark.parametrize("extra, noted", [((), True), (("- 범위: 네 꼴 · 한 줄 → 네 꼴 · 두 줄",), False),
                                           (("- 범위: 네 꼴",), True),
+                                          (("- 범위: <물을 때> → <실제>",), True),
                                           (("<!--", "- 범위: 네 꼴 → 다섯 꼴", "-->"), True)])
 def test_a_delegated_merge_is_asked_for_its_scope_line(extra, noted):
     """🔴 물을 때보다 넓어진 위임은 사용자가 머지 뒤에야 안다 — «물을 때 → 실제» 줄이 없으면 알린다."""

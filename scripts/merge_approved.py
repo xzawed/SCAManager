@@ -497,8 +497,8 @@ _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
 _GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}")
 # 검토 run id — Grok 세션(uuid) · 고정 검토 워크플로(wf_…) / review run ids
 _RUN_ID = re.compile(r"\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|wf_[a-z0-9]{6,}(?:-[a-z0-9]+)*)\b")
-# 위임의 범위 줄 / the scope line of a delegated approval
-_SCOPE_LINE = re.compile(r"^- 범위: \S.* → \S", re.M)
+# 위임의 범위 줄 — 채우지 않은 본보기(`<물을 때> → <실제>`)는 아니다 / a delegated scope line; the unfilled template is not one
+_SCOPE_LINE = re.compile(r"^- 범위: (?!<)\S.* → (?!<)\S", re.M)
 _WORKFLOW_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}")
 _DECISIONS_HEADER = re.compile(r"^##\s*정할 것")
 _VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN|CONFIRMED|REFUTED|HOLDS)\b")
@@ -1014,7 +1014,7 @@ def _late_findings(state: dict, record: dict | None) -> list[str]:
         return []
     found = [(t.get("created_at"), t.get("author"), t.get("url")) for t in state.get("threads") or []]
     found += [(r.get("submitted_at"), r.get("author"), r.get("html_url")) for r in state.get("reviews") or []
-              if (r.get("body") or "").strip() and not r["body"].strip().startswith(_USER_APPROVAL)]
+              if (r.get("body") or "").strip() and r["body"].strip().splitlines()[0].rstrip() != _USER_APPROVAL]
     found += [(c.get("created_at"), "SCAManager 자기 리뷰", c.get("html_url")) for c in state.get("comments") or []
               if _SELF_REVIEW.search(c.get("body") or "")]
     late = [f"  - {who or '?'} {url or ''}" for when, who, url in found if (when or "")[:16] > answered[:16]]
