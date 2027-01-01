@@ -5,7 +5,7 @@ Publish scan: four honest shapes pass, and their look-alikes stay denied.
 import pytest
 
 import scripts.scan_publish as scan
-from tests.unit.scripts.test_scan_publish import _PLANTED, _denied, _hook, _reason
+from tests.unit.scripts.test_scan_publish import _HOME, _PLANTED, _denied, _hook, _reason
 
 _COMMENTS = "gh api repos/o/r/issues/$n/comments"
 
@@ -272,3 +272,125 @@ def test_graphql_is_not_a_read_however_its_address_is_written(address, work, mon
 def test_a_repository_named_like_graphql_is_still_read(work, monkeypatch, capsys):
     command = 'gh api repos/graphql/graphql-js/issues -X GET -f labels="$L"'
     assert not _denied(_hook(monkeypatch, capsys, command, work))
+
+
+# --- 5. 도움말만 읽는 gh / a gh call that only prints help --------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    pytest.param("gh pr edit --help", id="one"),
+    pytest.param("gh gist create --help 2>/dev/null | grep -E '^ +-' | head -3", id="piped"),
+    pytest.param("gh issue develop --help; gh gist edit --help; gh release create --help", id="several"),
+    pytest.param("gh gist create --help; gh pr view 1", id="next-to-a-read"),
+    pytest.param('for c in "pr create" "gist create" label; do gh $c --help 2>/dev/null; done', id="loop"),
+    pytest.param("for c in 'pr create' 'gist edit'\ndo\n  echo \"== $c\"\n  gh ${c} --help | head -3\ndone", id="loop-lines"),
+    pytest.param('cd /tmp; for c in "repo create"; do echo "== $c"; gh $c --help; done; gh --version', id="loop-after-cd"),
+])
+def test_reading_help_passes(command, work, monkeypatch, capsys):
+    """`--help` 가 마지막이고 앞이 하위 명령 낱말뿐이면 gh 는 도움말만 찍는다."""
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+_HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
+
+
+@pytest.mark.parametrize("command", [
+    # `--help` 가 앞 플래그의 값으로 먹히면 게시한다 / swallowed as the value of the flag before it
+    pytest.param("gh gist create dirty.md --desc --help", id="swallowed-by-a-flag"),
+    pytest.param("gh pr comment 1 --body-file dirty.md --title --help", id="swallowed-next-to-a-file"),
+    pytest.param("gh gist create dirty.md -- --help", id="after-the-end-of-options"),
+    pytest.param("gh gist create dirty.md; gh gist create --help", id="a-real-post-first"),
+    pytest.param("gh gist create --help; gh gist create dirty.md", id="a-real-post-after"),
+    pytest.param("gh $c --help", id="a-variable-with-no-loop"),
+    pytest.param("for c in $X; do gh $c --help; done", id="items-from-a-variable"),
+    pytest.param("for c in $(cat list.txt); do gh $c --help; done", id="items-from-a-file"),
+    pytest.param('for c in "pr comment 1 --title"; do gh $c --help; done', id="a-flag-among-the-items"),
+    pytest.param("for c in myalias; do gh $c --help; done", id="a-user-alias"),
+    pytest.param("for c in copilot; do gh $c --help; done", id="another-program"),
+    pytest.param('for c in "extension exec x"; do gh $c --help; done', id="an-extension"),
+    pytest.param('for c in "pr create"; do c="$X"; gh $c --help; done', id="reassigned"),
+    pytest.param('for c in "pr create"; do read -r c; gh $c --help; done', id="read-again"),
+    pytest.param('for c in "pr create"; do echo "$(c=$X)"; gh $c --help; done', id="a-substitution-in-the-echo"),
+    pytest.param('for d in "pr create"; do gh $c --help; done', id="another-name"),
+    pytest.param('for c in "pr create"; do true; done; gh $c --help', id="after-the-loop"),
+    pytest.param('true # ;for c in "pr create"; do\ngh $c --help', id="a-loop-inside-a-comment"),
+    pytest.param(f"IFS=p; {_HELP_LOOP}", id="another-word-split"),
+    pytest.param("echo() { c=$X; }; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="a-redefined-echo"),
+    pytest.param('for c in "pr create"; do gh $c $X --help; done', id="another-variable"),
+])
+def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):
+    """🔴 `--help` 가 도움말이 아닐 수 있거나, 반복 변수의 값을 글자로 다 볼 수 없으면 계속 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+def test_help_does_not_hide_a_secret_in_the_command(work, monkeypatch, capsys):
+    """게시하는 호출이 함께 있으면 명령 글자의 비밀값 꼴은 그대로 센다."""
+    command = f"gh gist create --help; gh pr comment 1 --body '{_PLANTED['github-token']}'"
+    result = _hook(monkeypatch, capsys, command, work)
+    assert _denied(result) and "github-token" in _reason(result), result
+
+
+# ── 6. 로컬 파일에 쓰는 글 / text written to a local file ──────────────────
+
+
+_SCRIPT = f"import subprocess\np = r'{_HOME}'\nsubprocess.run(['gh', 'pr', 'view'])\n"
+
+
+def _write(head, body=_SCRIPT, tail="", after=""):
+    return f"{head} <<'EOF'{tail}\n{body}EOF\n{after}"
+
+
+@pytest.mark.parametrize("command", [
+    _write("cat > s.py"), _write("cat >> s.py"), _write("cat", tail=" > s.py"), _write('cat > "a b/s.py"'),
+    _write("cat > s.py", after="python s.py"), _write("cat > s.py", tail=" && python s.py"),
+    _write('cd "d" && cat > s.py', after="python s.py | tail -3"),
+    _write("cat > a.py", body="print(1)\n") + _write("cat > b.py", after="python b.py"),
+])
+def test_a_home_path_in_a_script_written_to_a_file_passes(command, work, monkeypatch, capsys):
+    """🔴 로컬 파일에 쓰는 글은 게시되지 않는다 — 쓴 파일을 같은 명령에서 돌려도 그렇다(원장 #2119 «정할 것» 31)."""
+    assert _hook(monkeypatch, capsys, command, work) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    # 같은 명령에 gh 가 있다 / gh in the same command
+    _write("cat > b.md", body=f"see {_HOME}\n", after="gh pr comment 1 --body-file b.md"),
+    _write("cat > b.md", after="gh pr view 1; gh pr comment 1 --body hi"),
+    "gh pr comment 1 --body hi; " + _write("cat > s.py"),
+    _write("cat > s.py", tail=" && gh pr comment 1 --body hi"),
+    _write("cat > s.py", after="bash -c 'gh pr comment 1 --body-file s.py'"),
+    _write("cat > s.py", after="echo s.py | xargs gh pr comment 1 --body-file"),
+    _write("cat > s.py") + _write("bash", body="gh pr comment 1 --body-file s.py\n"),
+    _write("cat > s.py") + _write("python -", body="run(['gh', 'pr', 'comment'])\n"),
+    # 글이 파일로만 가지 않는다 / the text goes somewhere else
+    _write("bash"), _write("python -"), _write("cat"), _write("cat", tail=" | python -"), _write("cat", tail=" | tee s.py"),
+    _write("cat > s.py", tail=" | bash"), _write("tee s.py"), _write("python - > s.txt"), _write("cat - > s.py"),
+    _write("cat > /dev/stdout"), _write("cat > /dev/stderr"), _write('cat > "/dev/tty"'), _write("cat > /proc/self/fd/1"),
+    _write("cat > >(python -)"), _write("cat 2> err.txt"), _write("cat >&2"), _write("X=$(cat", tail="") + ")",
+    _write('cat > "$OUT"'), _write("cat > $(name)"), _write("cat", tail=" > a.py > b.py"), _write("cat > a.py", tail=" x.md"),
+    # 끝 표시에 따옴표가 없으면 펼쳐진다 / an unquoted delimiter expands
+    _write("cat > s.py").replace("'EOF'", "EOF"),
+    _write("cat > a.py", body="gh pr view\n").replace("'EOF'", "EOF") + _write("cat > s.py"),
+    # 표준 입력이 아닌 fd 로 간다 / another file descriptor
+    _write("cat > s.py").replace("<<'EOF'", "3<<'EOF'"),
+], ids=lambda command: command.split("\n")[0][:40] + "…" + command.rstrip().split("\n")[-1][-30:])
+def test_a_home_path_that_may_be_published_is_still_denied(command, work, monkeypatch, capsys):
+    """🔴 게시될 수 있거나 가릴 수 없으면 계속 막는다."""
+    result = _hook(monkeypatch, capsys, command, work)
+    assert _denied(result) and "local-home-path" in _reason(result), command
+
+
+@pytest.mark.parametrize("kind", sorted(set(_PLANTED) - {"local-home-path"}))
+def test_a_secret_in_a_script_written_to_a_file_is_still_counted(kind, work, monkeypatch, capsys):
+    """홈 경로만 세지 않는다 — 다른 꼴은 파일에 쓰는 글에서도 막는다."""
+    result = _hook(monkeypatch, capsys, _write("cat > s.py", body=_SCRIPT + _PLANTED[kind] + "\n"), work)
+    assert _denied(result) and kind in _reason(result) and "local-home-path" not in _reason(result)
+
+
+# ── 7. 안내 / what the denial says ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("flag", ["--add-label", "--remove-label", "--add-assignee"])
+def test_the_denial_says_which_flags_take_a_variable(flag, work, monkeypatch, capsys):
+    """🔴 «값을 받는 플래그의 값으로 쓰라» 만으로는 그대로 따른 명령이 다시 막혔다(원장 #2119 P2-128)."""
+    reason = _reason(_hook(monkeypatch, capsys, f'L=bug; gh pr edit 1 {flag} "$L"', work))
+    assert "_VALUE_FLAGS" in reason and "글자로 적는다" in reason
+    assert flag not in scan._VALUE_FLAGS

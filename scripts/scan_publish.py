@@ -798,6 +798,36 @@ def _heredoc_runs_as_script(prefix: str, tail: str) -> bool:
     return _runs_stdin(owner) or _pipes_into_a_shell(tail[head:])
 
 
+# 로컬 파일로 가는 재지정의 대상 — 글자 경로만이다. `/dev` · `/proc` 은 화면 · 다른 명령으로 갈 수 있고, 변수 · 치환은 모른다.
+# A redirection to a local file by a literal path; /dev and /proc may lead elsewhere, and expansions are unknown.
+_TO_LOCAL_FILE = r"[ \t]*>{1,2}[ \t]*(?![\"']?/+(?:dev|proc)/)(?:\"[^\"$`\\\n]+\"|'[^'\n]+'|[\w./:~+-]+)"
+_CAT_TO_FILE_BEFORE = re.compile(rf"\s*cat(?P<to>{_TO_LOCAL_FILE})?[ \t]*")
+_CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:$|;|&&)")
+
+
+def _only_writes_a_file(prefix: str, tail: str) -> bool:
+    """이 stdin heredoc 이 `cat` 을 거쳐 로컬 파일 하나로만 가는가 — 앞뒤를 통틀어 재지정이 하나뿐일 때만이다.
+    Does this stdin heredoc go through `cat` into exactly one local file?"""
+    before = _CAT_TO_FILE_BEFORE.fullmatch(_last_simple_command(prefix))
+    after = _CAT_TO_FILE_AFTER.match(tail)
+    return bool(before and after) and bool(before.group("to")) != bool(after.group("to"))
+
+
+def _local_texts(command: str, heredocs: list) -> set[int]:
+    """게시되지 않고 로컬 파일에 쓰이기만 하는 heredoc 들(시작 자리) — 그 본문들을 뺀 나머지에 gh 낱말이 하나라도 있으면 없다.
+    쓴 파일을 같은 명령에서 돌려도 같다: 그 안의 gh 는 보지 못한다(쓰기와 실행을 나눠도 같은 한계 — 원장 #2119 «정할 것» 31).
+    Heredocs only written to a local file; none when any gh word stands outside them. A gh inside a file that then runs is
+    not seen, as when writing and running are two calls."""
+    local = [heredoc for heredoc, _body, prefix, _script in heredocs
+             if heredoc.group("quote") and _is_stdin_fd(heredoc.group("fd"))
+             and _only_writes_a_file(prefix, heredoc.group("tail"))]
+    rest, at = [], 0
+    for heredoc in local:
+        rest.append(command[at:heredoc.end("tail")])
+        at = heredoc.end()
+    return set() if _mentions_gh("".join([*rest, command[at:]])) else {heredoc.start() for heredoc in local}
+
+
 def _last_simple_command(text: str) -> str:
     """`text` 의 마지막 단순 명령 글자 / The last simple command of `text`."""
     breaks = list(_SIMPLE_COMMAND_BREAK.finditer(_mask_quoted(text)))
@@ -1135,6 +1165,35 @@ def _is_read_only_gh(words: list[str], rest: str | None = None) -> bool:
         return False
     allowed = _READ_ONLY_GH[group]
     return allowed is None or (len(words) > 1 and words[1] in allowed)
+
+
+# 하위 명령 낱말의 글자 목록을 도는 반복문 머리 — 그 몸통의 첫 명령이 gh 이거나 글자를 찍는 echo 하나 다음이 gh 일 때만 맞는다.
+# The head of a loop over literal subcommand words, right before the gh call (one literal echo may come first).
+_HELP_WORD = re.compile(r"[a-z][a-z0-9-]*")
+_HELP_ITEM = r"(?:\"[a-z0-9 -]+\"|'[a-z0-9 -]+'|[a-z0-9-]+)"
+_HELP_LOOP = re.compile(
+    r"(?:^|[;\n])[ \t]*for[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]+in[ \t]+(?P<items>" + _HELP_ITEM + r"(?:[ \t]+" + _HELP_ITEM
+    + r")*)[ \t]*[;\n]\s*do\s+(?:echo[ \t]+(?:\"(?:[^\"`$\\]|\$[A-Za-z_]\w*)*\"|[\w=.-]+)[ \t]*[;\n]\s*)?$")
+
+
+def _prints_help(words: list[str], before: str) -> bool:
+    """이 gh 호출이 도움말만 찍는가 — `--help` 가 마지막이고 앞이 내장 하위 명령의 낱말뿐이다(플래그가 앞에 있으면 `--help` 가 그
+    값일 수 있다). 하위 명령이 반복 변수면 바로 앞 반복문의 글자 목록(`before` 의 끝)이 모두 그래야 한다.
+    Does this gh call only print help? `--help` is last after plain built-in subcommand words, or after a loop variable whose
+    literal items are all such words."""
+    words = _without_trailing_redirections(list(words))
+    if len(words) < 2 or words[-1] != "--help":
+        return False
+    calls = [words[:-1]]
+    if words[0].startswith("$"):
+        loop = _HELP_LOOP.search(before)
+        if (not loop or len(words) != 2 or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
+                or "#" in before[:loop.start("name")].rsplit("\n", 1)[-1] or "IFS" in before or "()" in before):
+            return False
+        calls = [item.strip("\"'").split() for item in re.findall(_HELP_ITEM, loop["items"])]
+    return all(call and all(_HELP_WORD.fullmatch(word) for word in call) and call[0] in _GH_BUILT_IN_COMMANDS
+               and call[0] not in _RUNS_ANOTHER_PROGRAM and _RUNS_ANOTHER_COMMAND.get(call[0]) not in call[1:]
+               for call in calls)
 
 
 def _substitution_end(text: str) -> int | None:
@@ -2069,6 +2128,10 @@ def _measure_stdin(rest: str, before: str, assigned: dict[str, str | None], path
 
 # PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다(원장 #1963 결정 5) / gh from the PowerShell tool is refused
 _POWERSHELL_GH = "(PowerShell 도구의 gh — 이 검사는 PowerShell 을 재지 않는다 · gh 는 Bash 도구로 부른다)"
+# gh 에 그대로 넘어가는 변수 — 받아 주는 플래그의 정본을 사유에 싣는다 / names the list of flags that may take one
+_ARGUMENT_EXPANSION = (
+    "(gh 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 무엇이 게시되는지 못 잰다 · 큰따옴표로 감싼 변수는 `scripts/scan_publish.py` 의 "
+    "`_VALUE_FLAGS` 에 있는 플래그(`--body-file` · `--label` 등)의 값으로만 쓴다. `--add-label` 처럼 목록 밖이면 값을 글자로 적는다)")
 # 읽기로 보이는 api 의 펼침 — 정직한 읽기(반복문 경로 변수)가 가장 자주 걸리는 꼴이라 통과하는 꼴을 사유에 싣는다(원장 #1963
 # N01 P2-1). / The most common honest read that is blocked; the reason carries the form that passes.
 _API_EXPANSION = ("(gh api 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 쓰기로 바뀔 수 있어 못 잰다 · 값을 글자로 적거나, "
@@ -2158,14 +2221,17 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
         unread.append("(gh 를 변수 · 명령 치환으로 부른다 — 어떤 인자가 게시되는지 못 잰다 · gh 를 바로 부른다)")
-    elif (segments and all(words is not None and _is_read_only_gh(words, rest) for _start, _end, rest, words in segments)
+    elif (segments and all(words is not None and (_is_read_only_gh(words, rest) or _prints_help(words, stripped[:start]))
+                           for start, _end, rest, words in segments)
           and _every_gh_word_is_a_call(stripped, segments) and not any(script for *_rest, script in heredocs)):
         # 읽기만 하는 gh 뿐이고 다른 꼴로 부른 gh · 셸이 실행하는 gh 가 없다 — 게시가 아니다(P2-12)
         # Only read-only gh calls, no gh word outside them and no executed script: nothing is published.
         return counts, unread
+    local_texts = _local_texts(command, heredocs)
     for heredoc, body, prefix, script in heredocs:
         if heredoc.group("quote"):
-            _add(counts, count_kinds(body))  # 글자 그대로 게시된다 / published verbatim
+            # 글자 그대로 게시된다 — 로컬 파일에만 쓰는 글이면 홈 경로는 세지 않는다 / published verbatim, unless only saved
+            _add(counts, count_kinds(body, skip=("local-home-path",) if heredoc.start() in local_texts else ()))
             if script:
                 _judge_script(body, prefix, cwd, counts, unread, _depth)
             continue
@@ -2188,6 +2254,8 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         if words is None:
             unread.append("(gh 명령을 낱말로 나누지 못했다)")
             continue
+        if _prints_help(words, stripped[:seg_start]):
+            continue  # 도움말만 찍는다 — 게시되는 글이 없다 / only prints help
         if words and not _PLAIN_SUBCOMMAND.fullmatch(words[0]):
             # 하위 명령 자리가 평범한 낱말이 아니다 — 실제 인자는 다른 꼴로 넘어간다 / the subcommand slot is not a plain word
             unread.append("(gh 의 하위 명령 자리가 평범한 낱말이 아니다 — 인자를 못 잰다 · gh 를 바로 부른다)")
@@ -2218,8 +2286,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
         if words and words[0] != "api" and not _is_read_only_gh(words) and _expands_into_arguments(rest, words):
             # 이름 붙은 변수 · 명령 치환이 인자로 펼쳐진다 — 펼친 값이 플래그 · 파일이 될 수 있다(원장 #1940 M03). 뒤의 측정은
             # 그대로 돌린다(다른 사유도 함께 알린다). / expansions become arguments; later measurement still runs
-            unread.append("(gh 호출 안에서 변수 · 명령 치환이 인자로 펼쳐진다 — 무엇이 게시되는지 못 잰다 · 값을 글자로 적거나, "
-                          "큰따옴표로 감싸 값을 받는 플래그의 값으로만 쓴다)")
+            unread.append(_ARGUMENT_EXPANSION)
         before = stripped[:seg_start]
         assigned = _assignments(before)  # 게시될 글 — 사이 명령에서 잊는다 / published text: forgets on commands
         path_assigned = _assignments(before, forget=False)  # 경로 — 마지막 글자 대입 / paths: last literal value
@@ -2394,7 +2461,7 @@ def _hook() -> int:
         lines.append(f"못 읽은 본문 {len(unread)}개 — 경로 · 인라인 글의 변수를 못 풀었거나(명령 치환 · 같은 명령 안에서 대입하지 "
                      "않은 변수) 파일을 못 읽었다. 경로 · 글을 그대로 적거나 본문 파일로 다시 시도한다(못 재면 막는다).")
         lines.extend(note for note in dict.fromkeys(unread) if "나눠 부른다" in note)
-        lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION, _SCRIPT_TOO_DEEP)
+        lines.extend(note for note in (_POWERSHELL_GH, _API_EXPANSION, _ARGUMENT_EXPANSION, _SCRIPT_TOO_DEEP)
                      if note in unread)  # 무엇을 하면 풀리는지 / how through
     _record_denial(command, "비밀값 · 개인정보 꼴" if counts else "못 읽은 본문", payload, None if counts else unread)
     return _deny("\n".join(lines))
