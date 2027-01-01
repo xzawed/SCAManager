@@ -4,10 +4,40 @@ Whether a failed in-app navigation or save is visible to the user, measured in a
 from unittest.mock import patch
 
 import pytest
+from playwright.sync_api import expect
 
 _SETTINGS = "/repos/owner%2Ftestrepo/settings"
 _POST = "**/repos/owner/testrepo/settings"  # 폼의 action 은 빗금을 바꾸지 않는다 / the action keeps the slash
 _NOTICE = "#stayNotice"
+_MENU_BUTTON = "#navHamburger"
+
+
+# 안내의 낭독 조건을 잰다 — 알림 자리가 화면에 있는 채로 한 차례 지난 뒤에 글이 들어와야 화면 읽기 프로그램이 읽는다.
+# 상자를 여는 일과 글을 넣는 일이 같은 차례에 일어나면 관찰자의 한 묶음에 함께 온다.
+# Announced only if the live region was already rendered before its text arrives; both in one turn land in one batch.
+WATCH_ANNOUNCEMENT = """(sel) => {
+    const box = document.querySelector(sel); window.__said = [];
+    new MutationObserver((records) => {
+        const opened = records.some(r => r.type === 'attributes' && r.target === box);
+        const filled = records.filter(r => r.type === 'childList' && [...r.addedNodes].some(n => n.textContent.trim()));
+        filled.forEach(r => window.__said.push({
+            together: opened, text: r.target.textContent,
+            region: (r.target.closest('[role=alert]') || {className: ''}).className,
+            button: !!(r.target.closest('[role=alert]') || box).querySelector('button')}));
+    }).observe(box, {attributes: true, attributeFilter: ['class'], childList: true, subtree: true});
+}"""
+
+
+def assert_announced(page):
+    """글이 보인 뒤에 부른다 — 글이 든 자리마다 알림 범위가 글 상자뿐이고(닫기 단추는 밖), 상자가 먼저 열려 있었다."""
+    said = page.evaluate("window.__said")
+    assert said and all(s["region"] == "alert__body" and not s["button"] and not s["together"] for s in said), said
+
+
+def _notice_text(page):
+    """안내의 글 — 상자가 열린 뒤에 들어오므로 글이 보일 때까지 기다린다. / The text arrives after the box opens."""
+    page.wait_for_selector(f"{_NOTICE} .alert__title", state="visible")
+    return page.locator(_NOTICE).inner_text()
 
 
 def _hold_in(held):
@@ -33,8 +63,7 @@ def test_a_failed_save_says_so_where_the_user_is_looking(seeded_page, base_url, 
     page = seeded_page
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
     _submit_settings(page, base_url, lambda r: r.fulfill(status=status, content_type="application/json", body="{}"))
-    page.wait_for_selector(_NOTICE, state="visible")
-    assert str(status) in page.locator(_NOTICE).inner_text()
+    assert str(status) in _notice_text(page)
     got = page.evaluate("""() => { const r = document.getElementById('stayNotice').getBoundingClientRect(),
         n = document.querySelector('nav').getBoundingClientRect();
         const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -70,8 +99,7 @@ def test_a_lost_connection_says_so_and_the_next_navigation_clears_it(seeded_page
     page.route("**/dashboard*", lambda r: r.abort())
     link = page.locator("nav a[href='/dashboard']").first
     link.click()
-    page.wait_for_selector(_NOTICE, state="visible")
-    first = page.locator(_NOTICE).inner_text()
+    first = _notice_text(page)
     assert "500" not in first and page.url.rstrip("/") == base_url
     page.unroute("**/dashboard*")
     link.click()
@@ -93,6 +121,67 @@ def test_the_notice_can_be_dismissed_and_goes_away_when_retrying(seeded_page, ba
     page.wait_for_selector(_NOTICE, state="hidden")
     page.wait_for_timeout(200)
     assert len(held) == 1, "전제 — 다시 보낸 요청이 응답을 기다린다"
+
+
+def test_the_notice_is_announced_and_closing_it_returns_the_focus(seeded_page, base_url):
+    """🔴 화면 읽기 프로그램이 안내를 읽고, 키보드로 닫으면 초점이 다시 시도할 자리로 간다 — 보낸 단추나 누른 링크다.
+    The notice is announced, and closing it by keyboard puts the focus back on what was pressed."""
+    page = seeded_page
+    page.goto(f"{base_url}{_SETTINGS}")
+    page.wait_for_load_state("networkidle")
+    page.evaluate(WATCH_ANNOUNCEMENT, _NOTICE)
+    page.route(_POST, lambda r: r.fulfill(status=500, body="") if r.request.method == "POST" else r.continue_())
+    page.evaluate("document.getElementById('settingsForm').requestSubmit(document.getElementById('saveBtn'))")
+    _notice_text(page)
+    assert_announced(page)
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    assert page.evaluate("document.activeElement.id") == "saveBtn"
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    _lose_the_connection(page, base_url)
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    assert page.evaluate("document.activeElement.getAttribute('href')") == "/dashboard"
+
+
+def test_on_a_phone_the_focus_goes_to_the_menu_button_when_the_link_is_folded_away(seeded_page, base_url):
+    """🔴 폰에서는 누른 메뉴 링크가 접혀 숨는다 — 초점을 받지 못하니 메뉴 단추로 간다.
+    On a phone the pressed link is folded away and cannot take the focus, so the menu button gets it."""
+    page = seeded_page
+    page.set_viewport_size({"width": 375, "height": 667})
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.locator(_MENU_BUTTON).click()
+    _lose_the_connection(page, base_url)
+    expect(page.locator("nav a[href='/dashboard']").first).to_be_hidden()
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    expect(page.locator(_MENU_BUTTON)).to_be_focused()
+
+
+def test_closing_the_notice_never_drops_the_focus(seeded_page, base_url):
+    """눌렀던 단추가 그때 비활성이어도 초점은 화면의 한 자리에 남는다. / Even a disabled target never loses the focus."""
+    page = seeded_page
+    _submit_settings(page, base_url, lambda r: r.fulfill(status=500, body=""))
+    _notice_text(page)
+    page.evaluate("document.getElementById('saveBtn').disabled = true")
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    expect(page.locator("nav a.nav-logo")).to_be_focused()
+
+
+def test_closing_the_notice_leaves_the_focus_the_user_moved(seeded_page, base_url):
+    """대조 — 초점이 이미 다른 데 있으면 닫기가 끌어오지 않는다. / Control: a focus elsewhere is not pulled back."""
+    page = seeded_page
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    _lose_the_connection(page, base_url)
+    page.locator("#langToggle, #themeToggle").first.focus()
+    kept = page.evaluate("document.activeElement.id")
+    page.evaluate("document.querySelector('#stayNotice button').click()")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    assert kept and page.evaluate("document.activeElement.id") == kept
 
 
 def test_going_back_and_forward_does_not_bring_an_old_notice_back(seeded_page, base_url):
@@ -169,10 +258,10 @@ def test_a_lost_connection_mentions_saving_only_when_something_was_sent(seeded_p
     page.goto(f"{base_url}/")
     page.wait_for_load_state("networkidle")
     _lose_the_connection(page, base_url)
-    link = page.locator(_NOTICE).inner_text()
+    link = _notice_text(page)
     _submit_settings(page, base_url, lambda r: r.abort())
-    page.wait_for_selector(_NOTICE, state="visible")
-    form = page.locator(_NOTICE).inner_text()
+    expect(page.locator(f"{_NOTICE} .alert__msg")).to_contain_text("saved")
+    form = _notice_text(page)
     assert "connection" in link and "saved" not in link, link
     assert "connection" in form and "may not have been saved" in form, form
 
