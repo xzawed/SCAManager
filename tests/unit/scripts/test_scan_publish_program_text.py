@@ -28,6 +28,7 @@ _RUNS_IT = [
     f"echo a | sed 's/.*/{_CALL}/;k'",
     f"echo a | sed '# x\\\ne ./{_CALL}'",
     f"echo a | sed ':x;t x s/.*/{_CALL}/e'",
+    f"echo a | sed ':a;t a s/.*/{_CALL}/e'",
     f"echo a | sed ': x s/.*/{_CALL}/e'",
     f"echo a | awk '{{ print | \"/usr/bin/{_CALL}\" }}'",
     f"perl -e 'open(P, \"/usr/bin/{_CALL}|\")'",
