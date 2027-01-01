@@ -25,7 +25,8 @@ def _review_json(summary: str) -> str:
                        "summary": summary, "suggestions": []})
 
 
-def _message(text: str | None, *, stop_reason: str = "end_turn", model: str = _SONNET, output_tokens: int = 5) -> Message:
+def _message(text: str | None, *, stop_reason: str = "end_turn", model: str = _SONNET,
+             output_tokens: int = 5) -> Message:
     return Message.model_validate({
         "id": "msg", "type": "message", "role": "assistant", "model": model,
         "content": [{"type": "text", "text": text}] if text is not None else [],
@@ -117,7 +118,7 @@ async def test_when_the_second_call_gives_nothing_the_first_answer_is_kept(secon
     assert run.rows == [("error", "max_tokens", 12000), row]
 
 
-async def test_the_second_call_stays_inside_the_existing_total_time(monkeypatch):
+async def test_the_second_call_stays_inside_the_existing_total_time(monkeypatch, caplog):
     """합계는 첫 호출부터 180초(지금의 최악 90초 × 2)다 — 남은 시간만 주고 SDK 재시도는 끈다.
     The total is 180 s from the first call; the second call gets what is left, without SDK retries."""
     now = {"t": 1000.0}
@@ -139,8 +140,15 @@ async def test_the_second_call_stays_inside_the_existing_total_time(monkeypatch)
 
     assert (await run(80)).options == [{"timeout": 90.0, "max_retries": 0}]
     assert (await run(120)).options == [{"timeout": 60.0, "max_retries": 0}]
-    late = await run(150)
+    with caplog.at_level("INFO", logger=ai_review.logger.name):
+        late = await run(150)
     assert late.options == [] and late.result.status == "parse_error", "남은 시간이 모자라면 다시 부르지 않는다"
+    assert "not asked again (30s left, lower effort possible=True)" in caplog.text, "부르지 않은 까닭이 로그에 남는다"
+
+    async def slow_write(*_args, **_kwargs):
+        now["t"] += 30
+    monkeypatch.setattr(ai_review, "record_response", slow_write)
+    assert (await run(80)).options == [{"timeout": 70.0, "max_retries": 0}], "행을 쓴 시간도 합계에 든다"
 
 
 async def test_a_second_call_that_hangs_is_stopped_and_leaves_its_row(monkeypatch):
@@ -174,7 +182,8 @@ async def test_cancelling_the_second_call_keeps_both_rows():
          patch("src.analyzer.io.ai_review.aclose_anthropic_client", AsyncMock()), \
          patch("src.analyzer.io.ai_review.log_claude_api_call",
                side_effect=lambda **kw: rows.append((kw["status"], kw["output_tokens"]))):
-        task = asyncio.create_task(review_code("sk-test", "feat: add", [("a.py", "+ x = 1")], model=_SONNET, effort="high"))
+        task = asyncio.create_task(
+            review_code("sk-test", "feat: add", [("a.py", "+ x = 1")], model=_SONNET, effort="high"))
         await asyncio.wait_for(started.wait(), timeout=5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -185,7 +194,8 @@ async def test_cancelling_the_second_call_keeps_both_rows():
 async def test_the_second_client_keeps_the_retry_after_cap():
     """`with_options` 로 만든 클라이언트도 Retry-After 상한 미들웨어와 연결 풀을 그대로 쓴다(실제 SDK).
     The derived client keeps the Retry-After cap middleware and the connection pool (real SDK)."""
-    client = ai_review.new_async_anthropic(api_key="sk-test", timeout=90.0, max_retries=1, caller="t", retry_after_cap=60.0)
+    client = ai_review.new_async_anthropic(
+        api_key="sk-test", timeout=90.0, max_retries=1, caller="t", retry_after_cap=60.0)
     try:
         second = client.with_options(timeout=60.0, max_retries=0)
         assert (second.timeout, second.max_retries) == (60.0, 0)

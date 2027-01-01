@@ -154,13 +154,18 @@ async def _ask_again_if_cut(  # pylint: disable=too-many-arguments
     The second answer is read only when it is complete, else the first one. Nothing but cancellation is raised, and
     an answer whose row is written here is left out of the second slot so the caller's finally never repeats it.
     """
-    seconds = _REVIEW_TOTAL_SECONDS - (time.perf_counter() - review_started)
-    if seconds < _CUT_RETRY_MIN_SECONDS or not lowers_effort(cut.requested, asked_effort, _CUT_RETRY_EFFORT):
+    def left() -> float:
+        return _REVIEW_TOTAL_SECONDS - (time.perf_counter() - review_started)
+
+    lowers = lowers_effort(cut.requested, asked_effort, _CUT_RETRY_EFFORT)
+    if left() < _CUT_RETRY_MIN_SECONDS or not lowers:
+        logger.info("AI review cut and not asked again (%.0fs left, lower effort possible=%s)", left(), lowers)
         return cut, cut
     logger.info("AI review cut at max_tokens=%d — asking once more at effort=%s",
                 request["max_tokens"], _CUT_RETRY_EFFORT)
     await record_response(record, cut.response, model=cut.requested, duration_ms=_ms_since(cut), status="error",
                           error_type=_CUT)
+    seconds = left()  # 행을 쓴 시간도 합계에 든다 / writing the row counts toward the total
     try:
         # 기한은 호출 전체에 건다 — 도우미는 안에서 여러 번 부를 수 있고, SDK 의 timeout 은 시도마다다.
         # The deadline covers the whole call: the helper may call several times and the SDK timeout is per attempt.
