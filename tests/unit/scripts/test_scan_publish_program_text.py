@@ -32,6 +32,33 @@ _RUNS_IT = [
     f"echo a | sed ':z;/x/bz;\\,a,Ie ./{_CALL}'",
     f"echo a | sed 's/.*/{_CALL}/;k'",
     f"echo a | sed '# x\\\ne ./{_CALL}'",
+    f"echo a | /usr/bin/sed 's/.*/{_CALL}/e'",
+    f"echo a | sed $'s/.*/{_CALL} \\'y\\'/e'",
+    f"x=$(sed 's/.*/{_CALL}/e' notes.txt)",
+    f"sed 's/.*/{_CALL}/e' -- -e",
+    f"perl -ne 'print if /@{{[system \"\\/usr\\/bin\\/{_CALL}\"]}}/' notes.txt",
+    f"echo a | \"sed\" 's/.*/{_CALL}/e'",
+    f"echo a | s\\ed 's/.*/{_CALL}/e'",
+    f"echo a | SED.exe 's/.*/{_CALL}/e'",
+    f"echo a | gsed 's/.*/{_CALL}/e'",
+    f"echo a | sudo -u me sed 's/.*/{_CALL}/e'",
+    f"find . -exec sed 's/.*/{_CALL}/e' {{}} +",
+    f"bash -c \"echo a | sed 's/.*/{_CALL}/e'\"",
+    f"eval \"echo a | sed 's/.*/{_CALL}/e'\"",
+    f"x=$(echo a | sed 's/.*/{_CALL}/e')",
+    f"echo \"$(echo a | sed 's/.*/{_CALL}/e')\"",
+    f"sed $(true) 's/.*/{_CALL}/e' notes.txt",
+    "echo a | sed 's/.*/gh -R o\\/r gist create x/e'",
+    "echo a | sed 's/.*/gh\\tgist create x/e'",
+    f"f=e; echo a | sed \"s/.*/{_CALL}/$f\"",
+    f"f=e; echo a | sed \"s/.*/{_CALL}/${{f}}p\"",
+    f"echo a | sed --expr='s/.*/{_CALL}/e'",
+    f"echo a | sed -l 5 's/.*/{_CALL}/e'",
+    f"echo a | sed -- 's/.*/{_CALL}/e'",
+    f"ruby -ropen3 -e 'Open3.capture2(\"/usr/bin/{_CALL}\")'",
+    f"perl -pe 's/x/@{{[system \"\\/usr\\/bin\\/{_CALL}\"]}}/' notes.txt",
+    f"perl -ne 's/.*/{_CALL}/; system $_' notes.txt",
+    f"awk -v c='/usr/bin/{_CALL}' '{{ print | c }}' notes.txt",
     f"echo a | sed ':x;t x s/.*/{_CALL}/e'",
     f"echo a | sed ':a;t a s/.*/{_CALL}/e'",
     f"echo a | sed ': x s/.*/{_CALL}/e'",
@@ -55,6 +82,21 @@ _ONLY_TEXT = [
     "sed '/gh pr view/a 1;e text' notes.txt",
     "sed '/gh pr view/d # e x' notes.txt",
     "sed 's/gh pr view/x/w e.txt' notes.txt",
+    "/usr/bin/sed 's/gh pr view/x/' notes.txt",
+    "sed 's/[/]gh pr view/x/' notes.txt",
+    "sed -l 5 's/gh pr view/x/' notes.txt",
+    "echo sed 's/x/gh pr view/e'",
+    "x=$(sed -n '/gh pr view/p' notes.txt)",
+    "bash -c \"sed -n '/gh pr view/p' notes.txt\"",
+    "sed -fe.sed 'docs/gh notes.txt'",
+    "sed --file=e.sed 'docs/gh notes.txt'",
+    'n=3; sed -n "/gh pr view/,$((n+1))p" notes.txt',
+    "git commit -m \"sed 's/x/gh pr view/e' note\"",
+    "echo \"sed 's/x/gh pr view/e'\"",
+    "perl -ne 'print if /a.gh pr view/' notes.txt",
+    "perl -i.bak -pe 's/gh pr view/done/g; s/a$/b/' notes.txt",
+    "perl -e 'print \"through the high gate\"'",
+    "awk -F: '/gh pr view/ && !/x/ {print $1, $2}' notes.txt",
     "sed '/gh pr view/Id' notes.txt",
     "sed -n -e '/gh pr view/{p;q5}' -e '2,4!p' e",
     "sed -ie '/gh pr view/d' notes.txt",
@@ -78,12 +120,18 @@ def test_program_text_that_can_run_gh_is_denied(command, work, monkeypatch, caps
     assert any(note.startswith("(알아보지 못한 꼴로 부른 gh") for note in unread), command
 
 
+@pytest.mark.parametrize("command", [f"echo a | sed 's|.*|{_CALL}|e'", f"echo a | sed 's,.*,{_CALL},e'", f"echo a | sed 'e {_CALL}'"])
+def test_a_gh_word_of_its_own_was_already_denied(command, work, monkeypatch, capsys):
+    """대조군 — 낱말로 선 gh 는 이 규칙이 아니라 앞의 규칙이 막는다."""
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
 @pytest.mark.parametrize("command", _ONLY_TEXT)
 def test_program_text_that_only_matches_or_edits_passes(command, work, monkeypatch, capsys):
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
-@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${"])
+@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${", "$(", "(", "`", "\\\"", "sed "])
 def test_long_program_text_is_judged_quickly(filler, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"echo a | sed '{filler * 2000} /{_CALL}'", work)
@@ -119,6 +167,8 @@ _SED_SAYS_IT_RUNS = [
 ]
 # witness-corpus: 같은 방법으로 만든 식 가운데 GNU sed 가 셸 없이 받아들인 것 — e 글자가 글 · 이름표 · 주석에만 있다
 _SED_SAYS_IT_DOES_NOT = [
+    'v 4.2# e ls',
+    'b x# e\n:x',
     '=; # e x',
     'sQ}eQ\\\\Q;t',
     '5!q5; \\,e,F',
@@ -144,6 +194,14 @@ _SED_SAYS_IT_DOES_NOT = [
     '5!s#\\/ex#ee# M\n$ ! =',
     '/a/a e x;0,/x/:s;T s',
 ]
+
+
+@pytest.mark.parametrize("program", ["/a/ && ", "{ ", "s/a/b/;", "print ", "$1", "if /a/ ", "  ", ";"])
+@pytest.mark.parametrize("head", ["awk", "perl -ne"])
+def test_long_perl_and_awk_text_is_judged_quickly(head, program, work, monkeypatch, capsys):
+    began = time.perf_counter()
+    _hook(monkeypatch, capsys, f"{head} '/gh pr view/ {program * 4000}@' notes.txt", work)
+    assert time.perf_counter() - began < 5, program
 
 
 @pytest.mark.parametrize(("script", "runs"), [(s, True) for s in _SED_SAYS_IT_RUNS] + [(s, False) for s in _SED_SAYS_IT_DOES_NOT])
