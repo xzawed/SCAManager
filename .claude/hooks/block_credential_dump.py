@@ -2689,6 +2689,13 @@ def _git_only_reads(stage):
             and all(word in _GIT_READ_OPTIONS or word[:1] not in ("-", "$", "{", "`") for word in rest[1:]))
 
 
+# printf 의 첫 낱말이 옵션일 수 있는 꼴 — 펼침 · 빈 따옴표 · `-` · 중괄호로 시작한다. 글자 파일로 보내는 단순한 재지정만 건너뛰고,
+# 다른 재지정이 앞에 있으면 첫 낱말을 모른다
+# A first word of printf that may turn into an option; only plain output redirections are skipped, any other hides the word.
+_PRINTF_MAY_TAKE_OPTION = (
+    r"\bprintf\s+(?:\d*>>?\s*[\w./][\w./-]*\s+)*"
+    r"(?:\{|-(?![-\s])|\\-|'(?:['-]|\$[\w{])|\"[\"$-]|\$[\w{\"@*#?$!-]|\$'(?:['-]|\\(?![abefnrtv\\'\"?]|0?33|x1[bB]))"
+    r"|(?!\d*>>?\s*[\w./][\w./-]*\s)\d*&?[<>])")
 # 값을 다시 명령 · 식 · 이름으로 읽는 자리 — 펼침의 문법을 조합해 실제 Bash 로 잰 대로 적는다(글로만 적은 `${user.name}` 은 펼침이 아니다)
 # Places that read a value again as code, as measured in real Bash over the whole `${…}` grammar
 _REREADS_TEXT = re.compile(
@@ -2698,9 +2705,7 @@ _REREADS_TEXT = re.compile(
     r"|\$\{[!#]?\w+\[(?!(?:-?\d+|[@*])\])"  # 첨자가 식이다 / a subscript that is an expression
     r"|\$\{[!#]?(?:\w+|[@*#?$!-])(?:\[(?:-?\d+|[@*])\])?:(?![-+=?]|[\s\d:()*/%+-]*\})"  # 자리 · 길이가 식이다 / so is an offset or length
     r"|=\(\[(?!-?\d+\])|(?<!\$)\{\w+\[(?!-?\d+\])[^\n]*?\]\}[<>]"  # 배열 대입 · 서술자 이름의 첨자 / array-literal and descriptor subscripts
-    # printf 의 첫 낱말이 펼침에서 온다 — 재지정은 건너뛴다 / printf's first word comes from an expansion, redirections skipped
-    r"|\bprintf\s+(?:(?:\d*|\{\w+\})&?[<>][<>&|]*\s*(?![<>&|])(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])+\s+)*[\"']*"
-    r"(?:-[\"']*\$|\$(?:[\w{]|[\"'](?:-|\\(?:x2[dD]|0?55|[uU]0*2[dD]))))")
+    r"|" + _PRINTF_MAY_TAKE_OPTION)
 
 
 def _quotes_a_substitution(text):

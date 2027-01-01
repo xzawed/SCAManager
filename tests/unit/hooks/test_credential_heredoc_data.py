@@ -286,6 +286,12 @@ def test_every_rereading_expansion_keeps_the_body(expansion, repo):
     "f_o=v; printf '-'\"$f_o\" 'a[$(sh l.md)]' x", "f_o=-v; printf 2>/dev/null $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf >\"k.md\" $f_o 'a[$(sh l.md)]' x",
     "f_o=-v; printf 2>&1 > k.md $f_o 'a[$(sh l.md)]' x", "printf $'-v' 'a[$(sh l.md)]' x", "printf $'\\x2dv' 'a[$(sh l.md)]' x",
     "printf $'\\055v' 'a[$(sh l.md)]' x", "printf $'\\u002dv' 'a[$(sh l.md)]' x", "f_o=-v; printf {f_d}>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf &>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf ${f_o} 'a[$(sh l.md)]' x",
+    # 첫 낱말의 앞이 빈 따옴표이거나, 재지정이 단순한 파일이 아니다 / empty quotes come first, or the redirection is not a plain file
+    "f_o=-v; printf $''$f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $\"\"$f_o 'a[$(sh l.md)]' x", "f_o=-v; printf \"\"$f_o 'a[$(sh l.md)]' x", "printf $''-v 'a[$(sh l.md)]' x",
+    "f_o=-v; printf {f_d[0]}>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf < k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf >k.md 2>k.txt $f_o 'a[$(sh l.md)]' x",
+    "f_b='a[$(sh l.md)]'; c=( [f_b]=1 )", "f_b='a[$(sh l.md)]'; c=([0]=a [f_b]=1)", "printf -v\"\" 'a[$(sh l.md)]' x", "f_w=v; printf \"-$f_w\" 'a[$(sh l.md)]' x", "f_w=v; printf -\"$f_w\" 'a[$(sh l.md)]' x",
+    "f_o=-v; printf $@ $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $* $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $! $f_o 'a[$(sh l.md)]' x",  # 비어서 사라지는 낱말 / a word that vanishes
+    "f_o=-v; printf \"$f_o\" 'a[$(sh l.md)]' x", "f_w=v; printf \\-$f_w 'a[$(sh l.md)]' x", "printf '$f_o' 'a[$(sh l.md)]' x",
 ])
 def test_rereading_outside_an_expansion_keeps_the_body(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo), rest
@@ -296,7 +302,8 @@ def test_rereading_outside_an_expansion_keeps_the_body(rest, repo):
     # 글에 적은 `${…}` 가 Bash 의 펼침이 아니거나, 이름 · 숫자만 읽는 펼침 / not a Bash expansion, or one that reads names and numbers only
     "echo '`x`' \"${!f_*}\" \"${!f_@}\" \"${!A[@]}\" \"${!A[*]}\"", "echo '`x`' \"${A[0]:1:2}\" \"${b:(-2)}\" \"${b: -2:1}\" \"${b::2}\" \"${@:2}\"",
     "git commit -m 'fix: `${user.name}` 자리'", "git commit -m 'docs: `${…}` 설명'", "git commit -m 'docs: `x` [a]=b'", "echo '`x`' \"${b:?none}\" \"${b:=$C}\" \"${#A[@]}\"",
-    "printf '%s `x`\\n' \"$b\"", "printf -- \"$b\" '`x`'", "printf > k.md '%s `x`' \"$b\"", "printf $'\\033[1m`x`\\n'", "c=(\"${A[@]}\"); echo '`x`'", "echo '`x`' ${A[0]} ${A[@]}>k.md", "c=([0]=a); echo '`x`'", "echo '`x` {c[0]}>k.md'",
+    "printf '%s `x`\\n' \"$b\"", "printf -- \"$b\" '`x`'", "printf > k.md '%s `x`' \"$b\"", "printf $'\\033[1m`x`\\n'", "printf '\\n`x`\\n'", "printf \"\\n%s\" '`x`'", "printf %s '`x`'", "printf $'\\n%s' '`x`'", "printf 2>/dev/null >> k.md '%s' '`x`'",
+    "printf -- '- %s' '`x`'", "git commit -m 'docs: `x` printf - 설명'", "git commit -m 'docs: printf `x` — 설명'", "printf $'\\e[1m%s' '`x`'", "c=(\"${A[@]}\"); echo '`x`'", "echo '`x`' ${A[0]} ${A[@]}>k.md", "c=([0]=a); echo '`x`'", "echo '`x` {c[0]}>k.md'",
 ])
 def test_ordinary_text_beside_a_quoted_substitution_still_passes(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest
