@@ -2662,7 +2662,7 @@ _STATE_OPENERS = {
         document.body.setAttribute('data-settings-mode', 'advanced');
         document.querySelector('.setup-actions > summary').click();
     }"""),
-    # `add_repo.html::notice.classList.remove('hidden')` — 저장소 등록 실패의 안내.
+    # `add_repo.html::_openNotice(` — 저장소 등록 실패의 안내.
     "#registerError": ("/repos/add", """() => {
         const box = document.getElementById('registerError');
         box.querySelector('.alert__body').textContent = 'e2e: 이미 등록된 리포지터리입니다 / already registered';

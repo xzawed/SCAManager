@@ -159,12 +159,12 @@
    Wrap illustration and card in the same 560px column for alignment consistency #}
 <div class="addrepo-col">
 
-  {# 등록 실패 안내 — 확인할 것이 여럿이라 닫을 때까지 남긴다. 글은 띄울 때 넣어야 화면 읽기 프로그램이 읽는다.
-     Registration failure: stays until closed; the text is set on show so it is announced. #}
-  <div class="alert alert--danger register-error hidden" id="registerError" role="alert">
-    <div class="alert__body"></div>
+  {# 등록 실패 안내 — 확인할 것이 여럿이라 닫을 때까지 남긴다. 여닫기는 base.html 의 _openNotice · _closeNotice.
+     Registration failure: stays until closed; opened and closed by base.html's helpers. #}
+  <div class="alert alert--danger register-error hidden" id="registerError">
+    <div class="alert__body" role="alert"></div>
     <button type="button" class="btn btn--ghost btn--sm" aria-label="{{ 'errors.stay.close_aria' | i18n_args(locale | default('ko')) }}"
-            onclick="document.getElementById('registerError').classList.add('hidden')">✕</button>
+            onclick="_closeNotice(document.getElementById('registerError'))">✕</button>
   </div>
 
   {# Cycle 94 Step 2-B — repository 분석 파이프라인 일러스트 (1792x1024 가로형)
@@ -319,9 +319,7 @@
       github_unavailable: I18N.errorGithubUnavailable
     };
     var displayMsg = Object.prototype.hasOwnProperty.call(ERROR_MAP, errorMsg) ? ERROR_MAP[errorMsg] : I18N.errorUnknown;
-    const notice = document.getElementById('registerError');
-    notice.querySelector('.alert__body').textContent = displayMsg;
-    notice.classList.remove('hidden');
+    _openNotice(document.getElementById('registerError'), {'.alert__body': displayMsg}, select);
     // URL에서 쿼리 파라미터 제거
     // Remove query parameter from URL
     history.replaceState(null, '', '/repos/add');

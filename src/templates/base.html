@@ -843,20 +843,42 @@
   </nav>
   <!-- 네비게이션 로딩 프로그레스 바 / Navigation loading progress bar -->
   <div id="page-progress"></div>
-  {# 이동 · 저장이 실패해 화면이 그대로 남을 때의 안내. 글은 띄울 때 넣는다 — 그래야 화면 읽기 프로그램이 읽는다.
-     Shown when a failed navigation or save leaves the page as it was; the text is set on show so it is announced. #}
-  <div class="alert alert--danger stay-notice hidden" id="stayNotice" role="alert"
+  <script>
+    // 실패 안내 상자(#stayNotice · add_repo.html 의 #registerError)를 여닫는다 — 본문 스크립트보다 먼저 있어야 한다.
+    // 상자를 먼저 열고 글은 한 차례 뒤에 넣는다: 화면 읽기 프로그램은 이미 나와 있는 알림 자리에 들어온 글만 읽는다.
+    // 닫을 때 초점이 상자 안에 있었으면 다음에 누를 것(next)으로 옮긴다 — 숨긴 단추와 함께 초점을 잃지 않게.
+    // Opens and closes the failure notices. The box opens first and its text follows a turn later, because only text
+    // added to a live region already on screen is announced; closing moves a focus that was inside on to `next`.
+    window._openNotice = function (box, texts, next) {
+      var fill = function (empty) {
+        Object.keys(texts).forEach(function (sel) { box.querySelector(sel).textContent = empty ? '' : texts[sel]; });
+      };
+      fill(true);
+      box._next = next;
+      box.classList.remove('hidden');
+      clearTimeout(box._fill);
+      box._fill = setTimeout(fill, 100);
+    };
+    window._closeNotice = function (box) {
+      var inside = box.contains(document.activeElement);
+      box.classList.add('hidden');
+      if (inside && box._next && box._next.isConnected) box._next.focus();
+    };
+  </script>
+  {# 이동 · 저장이 실패해 화면이 그대로 남을 때의 안내. 알림 범위는 글뿐이다 — 닫기 단추의 이름까지 읽지 않게.
+     Shown when a failed navigation or save leaves the page as it was; only the text is the live region. #}
+  <div class="alert alert--danger stay-notice hidden" id="stayNotice"
        data-i18n-response-title="{{ 'errors.stay.response_title' | i18n_args(locale | default('ko')) }}"
        data-i18n-response-desc="{{ 'errors.stay.response_desc' | i18n_args(locale | default('ko'), status='__STATUS__') }}"
        data-i18n-connection-title="{{ 'errors.stay.connection_title' | i18n_args(locale | default('ko')) }}"
        data-i18n-connection-desc="{{ 'errors.stay.connection_desc' | i18n_args(locale | default('ko')) }}"
        data-i18n-connection-link-desc="{{ 'errors.stay.connection_link_desc' | i18n_args(locale | default('ko')) }}">
-    <div class="alert__body">
+    <div class="alert__body" role="alert">
       <div class="alert__title"></div>
       <div class="alert__msg"></div>
     </div>
     <button type="button" class="btn btn--ghost btn--sm" aria-label="{{ 'errors.stay.close_aria' | i18n_args(locale | default('ko')) }}"
-            onclick="document.getElementById('stayNotice').classList.add('hidden')">✕</button>
+            onclick="_closeNotice(document.getElementById('stayNotice'))">✕</button>
   </div>
   <div class="container">{% block content %}{% endblock %}</div>
   {# 본문 쌓임 맥락(.container, z-index 1) 밖의 층 — 여기 둔 모달 배경은 sticky nav 까지 덮는다(회고 원장 R-11). body 안이라
@@ -1448,12 +1470,16 @@
         var box = document.getElementById('stayNotice'), d = e.detail || {};
         if (!box || !d.boosted) return;
         var status = (d.xhr && d.xhr.status) || '';
-        box.querySelector('.alert__title').textContent = box.dataset['i18n' + kind + 'Title'];
         // 링크 이동은 보낸 것이 없다 — 저장 이야기는 폼을 보냈을 때만 한다(오류 응답으로 남는 것은 폼뿐이다).
         // A link sends nothing, so only form submissions mention saving (error responses that stay are always forms).
         var link = kind === 'Connection' && d.requestConfig && d.requestConfig.verb === 'get' ? 'Link' : '';
-        box.querySelector('.alert__msg').textContent = box.dataset['i18n' + kind + link + 'Desc'].replace('__STATUS__', status);
-        box.classList.remove('hidden');
+        // 닫은 뒤의 초점 = 다시 누를 것: 폼이면 보낸 단추, 아니면 누른 링크 / what to press again once closed
+        var by = d.requestConfig && d.requestConfig.triggeringEvent, el = d.elt;
+        if (el && el.tagName === 'FORM') el = (by && by.submitter) || el.querySelector('[type="submit"]');
+        _openNotice(box, {
+          '.alert__title': box.dataset['i18n' + kind + 'Title'],
+          '.alert__msg': box.dataset['i18n' + kind + link + 'Desc'].replace('__STATUS__', status)
+        }, el);
       }
       function hide() {
         // 저장소 등록의 실패 안내(add_repo.html)도 같은 때에 거둔다 / the registration notice goes away with it
