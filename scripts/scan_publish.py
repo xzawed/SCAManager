@@ -1948,7 +1948,10 @@ def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, lis
 
 # 프로그램 글을 받아 돌리는 명령 — 그 글이 셸을 부를 때만 본다 / commands that take program text, judged only if it can run a shell
 _PROGRAM_HEAD = re.compile(r"(?<![\w./\\-])(?P<head>sed|perl|ruby|g?awk)(?:\.exe)?(?=\s)", re.I)
-_PROGRAM_RUNS_A_COMMAND = re.compile(r"qx|system|exec|open|spawn|readpipe|getline|%x|[`|]")
+# 부르는 낱말 뒤에는 인자가 온다 · `|` 는 awk 의 `print | 명령` 만이다(정규식의 «또는» 이 아니다)
+# a calling word is followed by its argument; `|` counts only after an awk print, not as a regex "or"
+_PROGRAM_RUNS_A_COMMAND = re.compile(
+    r"(?:\bqx|%x)\s*[^\w\s]|\b(?:system|exec|p?open\w*|spawn\w*|readpipe)\b\s*[\s(\"'$]|\bgetline\b|`|\bprintf?\b[^;}\n]*\|(?!\|)")
 # 구분자나 경로 바로 뒤의 gh 호출 — `_GH_BARE_WORD` 는 경로의 한 마디로 보고 뺀다 / a gh call right after a delimiter or a path
 _GH_AFTER_DELIMITER = re.compile(r"(?<=[\w.=/\\-])gh(?:\.exe)?\s+[a-z]", re.I)
 _SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]\d+")
@@ -2032,8 +2035,10 @@ def _sed_runs_a_command(script: str) -> bool | None:
             at = _SED_TEXT.match(script, at).end()
         elif name in "rRwW#":  # 파일 이름 · 주석은 그 줄에서 끝난다 / a file name or a comment ends with its line
             at = _line_end(script, at)
-        elif name in ":btTqQlLv":
-            while script[at:at + 1] and script[at] not in ";}\n":
+        elif name in ":btTqQlLv":  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
+            while script[at:at + 1] in (" ", "\t"):
+                at += 1
+            while script[at:at + 1] and script[at] not in " \t;}\n":
                 at += 1
         elif name not in "{}=dDgGhHnNpPxzF":
             return None
