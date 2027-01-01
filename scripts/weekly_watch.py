@@ -4,12 +4,13 @@
 - **보류**: `#1733` 의 해제 조건. 적어 둔 상류 요구가 달라지면 알린다.
 - **엔진**: `Dockerfile` 이 직접 받는 분석기 판(Dependabot 이 보지 않는다)과 Node 의 지원 종료일.
 - **PR**: 사흘 넘게 기다리는 Dependabot PR. **경고**: main 에 열린 CodeQL 경고. **앱 감사**: 전이 의존까지 푼 pip-audit.
+- **npm**: 잠금 파일의 npm 권고. 고치는 PR 이 열리지 않는 것도 알린다.
 
 `--collect <파일>` 이 재고(쓰기 권한 없음), `--publish <파일>` 이 이슈를 쓴다 — 잡을 나눠 쓰기 토큰을 제3자 코드와 떼어 놓는다
 (`.github/workflows/semgrep-audit-weekly.yml`). 못 잰 것은 «이상 없음» 이 아니라 «못 쟀다» 로 알린다.
 
 The weekly watch: dependency holds, engine versions Dependabot cannot see, waiting Dependabot PRs, open CodeQL
-alerts and the app audit, reported in one issue. It never blocks; what could not be measured is reported as such.
+alerts, the app audit and npm advisories, reported in one issue. It never blocks; what could not be measured is reported as such.
 """
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ import argparse
 import datetime as dt
 import json
 import re
+import shutil
+import subprocess  # nosec B404 — 고정 인자로 npm 만 부른다 / npm with fixed arguments only
 import sys
 import tempfile
 import urllib.request
@@ -66,6 +69,15 @@ HOLDS: tuple[Hold, ...] = (
     Hold("eslint-plugin-html", "https://registry.npmjs.org/eslint-plugin-html/latest", "dependencies", "htmlparser2",
          "^10.0.0"),
 )
+
+
+# 받아들인 npm 권고 — 템플릿을 검사하는 개발 도구 안이고 바깥 입력이 닿지 않는다. GitHub 에서 기각한 경보와 같은 목록이고, 위
+# `eslint-plugin-html` 보류가 풀리면 함께 지운다. / Accepted npm advisories: a dev-only linter that outside input never
+# reaches; the same list as the alerts dismissed on GitHub, dropped together with the hold above.
+NPM_ACCEPTED = frozenset({
+    "GHSA-42h4-gpjh-8xhf", "GHSA-5pwf-qwq7-cwxj", "GHSA-67qx-9g9r-35qr", "GHSA-f3vc-4w2g-4762", "GHSA-pvqx-4ghw-x6gp",
+    "GHSA-qx47-vpjg-465w",
+})
 
 
 def fetch_json(url: str):
@@ -201,6 +213,37 @@ def audit_items(rc: str, report: Path) -> list[Item]:
     return [Item("app-audit", f"앱 의존성 감사: {detail} — `py -3 -m pip_audit -r requirements.txt -r requirements-dev.txt`")]
 
 
+def _npm_audit() -> subprocess.CompletedProcess:
+    """잠금 파일만 읽는 npm audit — 패키지를 설치하거나 돌리지 않는다. / Reads the lock file; installs and runs nothing."""
+    npm = shutil.which("npm")
+    if npm is None:
+        raise OSError("npm 이 없다")
+    return subprocess.run(  # nosec B603
+        [npm, "audit", "--package-lock-only", "--json"], cwd=str(ROOT), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120, check=False)
+
+
+def npm_items(run: Callable = _npm_audit) -> list[Item]:
+    """받아들이지 않은 npm 권고마다 한 줄, 받아들였는데 사라진 것도 한 줄. 찾았다는 종료 코드인데 권고가 없으면 못 잰 것이다.
+    One line per npm advisory not accepted and per accepted one that is gone; an exit code that says «found» with no advisory
+    was not measured."""
+    try:
+        done = run()
+        found = {}
+        for package in json.loads(done.stdout)["vulnerabilities"].values():
+            for via in package["via"]:
+                if not isinstance(via, str):  # 글자는 다른 꾸러미를 가리킬 뿐이다 / a string only points at another package
+                    found[via["url"].rsplit("/", 1)[-1]] = via
+        if done.returncode != 0 and not found:
+            raise ValueError("권고 없이 실패했다")
+        return [Item(f"npm:{ghsa}", f"npm `{via['name']}` ({via['severity']}) {ghsa} — {via['title']}")
+                for ghsa, via in sorted(found.items()) if ghsa not in NPM_ACCEPTED] + [
+            Item(f"npm-accepted:{ghsa}", f"받아들인 npm 권고 {ghsa} 가 사라졌다 — `scripts/weekly_watch.py` 의 `NPM_ACCEPTED` 에서 지운다")
+            for ghsa in sorted(NPM_ACCEPTED - found.keys())]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        return [Item("npm:audit", f"npm 권고를 못 쟀다({type(exc).__name__}) — `npm audit --package-lock-only`")]
+
+
 def save(items: list[Item], path: Path) -> None:
     path.write_text(json.dumps([list(i) for i in items], ensure_ascii=False), encoding="utf-8")
 
@@ -288,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         engines = engine_items(engine_pins((ROOT / "Dockerfile").read_text(encoding="utf-8")), latest_version, now)
     except ValueError as exc:
         engines = [Item("engine:pins", f"엔진 판을 못 쟀다 — {exc}")]
-    items = hold_items() + engines + pr_items(_gh, now) + alert_items(_gh) + extra
+    items = hold_items() + engines + pr_items(_gh, now) + alert_items(_gh) + npm_items() + extra
     save(items, Path(args.collect))
     for item in items:
         print(f"- {item.key}: {item.text}")

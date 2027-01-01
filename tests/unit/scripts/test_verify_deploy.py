@@ -323,15 +323,25 @@ def test_a_skipped_deploy_is_a_problem_and_says_why():
     assert code == 1 and "CI check suite failed" in out, out
 
 
-# witness-corpus: 배포에 닿지 않는 경로(docs 아래 · 맨 위 .md)와 닮은꼴(다른 폴더의 .md · docs 로 시작하는 다른 이름 · 섞임 · 빈 목록)
+# witness-corpus: 배포에 닿지 않는 경로(이미지에서 빼는 폴더 · 맨 위 .md)와 닮은꼴(다른 폴더의 .md · 비슷한 이름 · 섞임 · 빈 목록)
 @pytest.mark.parametrize(("files", "code"), [
     (("docs/workflow/deploy.md", "README.md", "CLAUDE.md"), 0),
+    (("scripts/a.py", "tests/unit/test_a.py", "e2e/test_b.py", ".github/workflows/ci.yml", ".claude/hooks/x.py"), 0),
+    (("scripts/a.py", "requirements.txt"), 1), (("src/tests/a.py",), 1), (("github/x.yml",), 1), (("package-lock.json",), 1),
     (("src/scripts/README.md",), 1), (("docsite/x.html",), 1), (("docs/a.md", "src/main.py"), 1), ((), 1),
 ])
-def test_a_skipped_docs_only_merge_is_not_a_problem(files, code):
-    """문서만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록이 비면 문제다."""
+def test_a_skipped_merge_the_app_does_not_use_is_not_a_problem(files, code):
+    """앱이 쓰지 않는 파일만 바뀐 머지는 배포하지 않는다(#2053 «정할 것» 24) — 하나라도 다른 파일이 있거나 목록이 비면 문제다."""
     got, out = _main(_Fake(deployments=[_deployment("SKIPPED", skipped="No changes to watched files")], files=files))
     assert got == code and "No changes to watched files" in out, out
+
+
+def test_every_folder_that_needs_no_deploy_is_left_out_of_the_image():
+    """🔴 이미지에 드는 폴더를 «배포할 것이 없다» 에 넣으면 빠진 배포를 정상이라고 한다."""
+    ignored = (vd.Path(vd.__file__).resolve().parents[1] / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert vd.NOT_IN_IMAGE and set(vd.NOT_IN_IMAGE) <= set(ignored)
+    back = [line for line in ignored if line.startswith("!") and line[1:].strip("/").split("/")[0] in vd.NOT_IN_IMAGE]
+    assert back == [], "뺀 폴더의 파일을 다시 넣으면 그 파일만 바뀐 머지도 배포해야 한다"
 
 
 def test_a_docs_only_merge_skipped_for_a_ci_failure_is_still_a_problem():

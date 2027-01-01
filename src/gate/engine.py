@@ -264,12 +264,12 @@ async def _run_auto_merge_retry(  # pylint: disable=too-many-arguments,too-many-
         head_sha = ""
 
     # 1-1. 🔴 SHA 결속 가드 (fail-closed) — score 를 산출한 커밋과 현재 head 가 다르면 머지 금지.
-    # 분석(정적 60s + AI 리뷰)이 도는 동안 push/force-push 로 head 가 B 로 바뀌면, 이 가드가
+    # 분석(정적 + AI 리뷰)이 도는 동안 push/force-push 로 head 가 B 로 바뀌면, 이 가드가
     # 없을 때 B 가 A 의 점수로 머지된다(미검증 코드 자동 머지). 여기서 드롭해도 손실 없음 —
     # B 의 synchronize 웹훅이 B 를 분석해 자체 게이트를 돌린다. 큐 등록도 하지 않는다:
     # 잘못된 SHA 가 큐에 들어가면 나중에 재시도가 A 의 점수로 B 를 머지해버린다.
     # 1-1. SHA binding guard (fail-closed) — refuse to merge when the live head is not the commit
-    # that produced `score`. During analysis (60s static + AI review) a push can move the head to B;
+    # that produced `score`. During analysis (static + AI review) a push can move the head to B;
     # without this guard B gets merged under A's score. Dropping here loses nothing — B's own
     # synchronize webhook analyses and gates B. We also skip the retry queue on purpose: a row
     # keyed by the wrong SHA would let a later retry merge B under A's score.
