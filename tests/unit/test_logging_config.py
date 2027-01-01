@@ -12,12 +12,16 @@
 The app never configured logging, so every INFO log was dropped; only uvicorn/alembic were visible.
 """
 import copy
+import http.client
 import io
 import logging
 import logging.config
 import sys
 
+import h11
 import pytest
+import requests
+from github import Auth, Github
 from uvicorn.config import LOGGING_CONFIG as UVICORN_LOGGING_CONFIG
 
 from src.logging_config import _MARKER, _redact, _RedactSecretsFilter, configure_logging
@@ -837,11 +841,56 @@ def test_appended_patterns_never_reveal_what_the_older_chain_hid():
     ("Illegal header value b'Bearer FAKE GITHUB\\\\n'", "Illegal header value ***"),
     ('Illegal header value b"it\'s FAKE"', "Illegal header value ***"),
     ("Illegal header name", "Illegal header name"),
+    ("Invalid header value b'Bearer FAKE'", "Invalid header value ***"),
+    ("return character(s) in header value: 'token FAKE'", "return character(s) in header value: ***"),
+    ("Invalid header name b'X Y'", "Invalid header name b'X Y'"),
 ])
 def test_a_broken_header_value_is_masked(line, masked):
-    """httpx 는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값을 가린다.
-    httpx puts a malformed header value into its message; that value is masked."""
+    """HTTP 클라이언트는 깨진 헤더 값을 예외 문구에 싣는다 — 그 값을 가린다.
+    HTTP clients put a malformed header value into the message; that value is masked."""
     assert _redact(line) == masked
+
+
+# 트레이스백에는 호출한 소스 줄도 실린다 — 값이 그 줄에 적히지 않게 이름으로 넘긴다.
+# A traceback also prints the calling source line, so the value is passed by name.
+_BROKEN_HEADER = "FAKE GITHUB\n"
+
+
+def _requests_header_error():
+    requests.Request("GET", "http://localhost/", headers={"Authorization": _BROKEN_HEADER}).prepare()
+
+
+def _pygithub_header_error():
+    Github(auth=Auth.Token(_BROKEN_HEADER), base_url="http://localhost", retry=None).get_repo("owner/repo")
+
+
+def _http_client_header_error():
+    conn = http.client.HTTPConnection("localhost")
+    conn.putrequest("GET", "/")
+    conn.putheader("Authorization", _BROKEN_HEADER)
+
+
+def _h11_header_error():
+    h11.Request(method="GET", target="/", headers=[("Host", "x"), ("Authorization", _BROKEN_HEADER)])
+
+
+@pytest.mark.parametrize("call", [
+    _requests_header_error, _pygithub_header_error, _http_client_header_error, _h11_header_error,
+])
+def test_header_errors_of_the_real_clients_are_masked(call):
+    """문구를 베껴 적지 않고 실제 클라이언트가 낸 예외로 잰다 — 판을 올려 문구가 바뀌면 여기서 드러난다.
+    연결하기 전에 나는 오류라 네트워크를 쓰지 않는다.
+    Uses exceptions raised by the real clients, so a reworded message in a new version shows up here.
+    They are raised before any connection, so no network is used."""
+    with pytest.raises(Exception) as caught:
+        call()
+    assert "FAKE GITHUB" in str(caught.value), "이 예외는 값을 싣지 않는다 — 시험이 재는 것이 없다"
+    record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed: %s", (caught.value,),
+                               (caught.type, caught.value, caught.tb))
+    _RedactSecretsFilter().filter(record)
+    printed = logging.Formatter().format(record)
+    assert "FAKE GITHUB" not in printed
+    assert "header value" in printed and "***" in printed, "무슨 오류인지는 남아야 한다"
 
 
 def test_a_broken_header_in_a_traceback_is_masked():
