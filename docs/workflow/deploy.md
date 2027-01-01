@@ -31,7 +31,7 @@
 
 ## 의존성
 
-`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 점검이 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). 같은 점검(`scripts/weekly_watch.py`)이 앱 전이 의존 감사 · 엔진 판 · 보류 해제 조건 · 사흘 넘은 Dependabot PR 을 이슈 하나에 모은다 — 초록인 Dependabot PR 은 변경 기록을 읽고 머지를 묻는다, red 면 까닭과 해제 조건을 #1733 에 적는다. analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING · [secret-prevention.md](../runbooks/secret-prevention.md))도 같은 PR 에서 맞춘다.
+`requirements.txt` 는 직접 의존성 전부 `==` 정확 핀. semgrep 만 `requirements-semgrep.txt` — 그 정확 전이 핀이 앱 해석 · 감사를 묶지 않게 자기 venv 에 둔다. 그 감사는 이 파일을 바꾼 PR 만 막고 나머지는 경고 — 새 권고는 주간 점검이 이슈로 알린다(예외 · 근거 = `scripts/semgrep_audit.py`). 같은 점검(`scripts/weekly_watch.py`)이 앱 전이 의존 감사 · npm 권고 · 엔진 판 · 보류 해제 조건 · 사흘 넘은 Dependabot PR 을 이슈 하나에 모은다 — 초록인 Dependabot PR 은 변경 기록을 읽고 머지를 묻는다, red 면 까닭과 해제 조건을 #1733 에 적는다. analyzer 바이너리를 추가하면 `tests/unit/scripts/test_analyzer_provenance.py` `_PROVENANCE` 에 (바이너리, 조달모드, 사유) 를 등재해야 CI 가 통과한다. 의존성 파일을 더하거나 옮기면 새 PC 설치 절차(`Makefile` 의 `install` · README · CONTRIBUTING · [secret-prevention.md](../runbooks/secret-prevention.md))도 같은 PR 에서 맞춘다.
 
 ## 머지 뒤 배포 확인
 
