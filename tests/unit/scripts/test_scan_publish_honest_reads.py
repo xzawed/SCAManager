@@ -316,6 +316,7 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
     pytest.param(f"IFS=p; {_HELP_LOOP}", id="another-word-split"),
     pytest.param("echo() { c=$X; }; " + 'for c in "pr create"; do echo a; gh $c --help; done', id="a-redefined-echo"),
     pytest.param('for c in "pr create"; do gh $c $X --help; done', id="another-variable"),
+    pytest.param('for c in "gist create"; do gh $c dirty.md --desc --help; done', id="swallowed-inside-a-loop"),
 ])
 def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):
     """🔴 `--help` 가 도움말이 아닐 수 있거나, 반복 변수의 값을 글자로 다 볼 수 없으면 계속 막는다."""
@@ -366,6 +367,16 @@ def test_a_home_path_in_a_script_written_to_a_file_passes(command, work, monkeyp
     _write("cat > /dev/stdout"), _write("cat > /dev/stderr"), _write('cat > "/dev/tty"'), _write("cat > /proc/self/fd/1"),
     _write("cat > >(python -)"), _write("cat 2> err.txt"), _write("cat >&2"), _write("X=$(cat", tail="") + ")",
     _write('cat > "$OUT"'), _write("cat > $(name)"), _write("cat", tail=" > a.py > b.py"), _write("cat > a.py", tail=" x.md"),
+    # 여는 줄이 다음 줄로 이어진다 — 본문으로 읽은 첫 줄이 명령이다 / the operator line continues, so the next line is a command
+    _write("cat > b.md", body=f"gh issue create --body-file b.md\n{_HOME}\n", tail=" && \\"),
+    _write("cat > b.md", body=f'" && gh issue create --body-file b.md\n{_HOME}\n', tail=' && echo "'),
+    _write("cat > b.md", body=f"' && gh issue create --body-file b.md\n{_HOME}\n", tail=" ; echo '"),
+    _write("cat > b.md", body=f"gh issue create --body-file b.md)\n{_HOME}\n", tail=" && echo $("),
+    _write("cat > b.md", body=f"gh issue create --body-file b.md`\n{_HOME}\n", tail=" && echo `"),
+    # 주석 · 따옴표 안의 글자다 — heredoc 이 아니라 다음 줄이 명령이다 / the operator is only text here
+    _write("true # ; cat > b.md", body=f"gh issue create --body-file b.md\n{_HOME}\n"),
+    _write("# x && cat > b.md", body=f"gh issue create --body-file b.md\n{_HOME}\n"),
+    _write('echo "x; cat > b.md', body=f'" && gh issue create --body-file b.md\n{_HOME}\n'),
     # 끝 표시에 따옴표가 없으면 펼쳐진다 / an unquoted delimiter expands
     _write("cat > s.py").replace("'EOF'", "EOF"),
     _write("cat > a.py", body="gh pr view\n").replace("'EOF'", "EOF") + _write("cat > s.py"),

@@ -802,14 +802,19 @@ def _heredoc_runs_as_script(prefix: str, tail: str) -> bool:
 # A redirection to a local file by a literal path; /dev and /proc may lead elsewhere, and expansions are unknown.
 _TO_LOCAL_FILE = r"[ \t]*>{1,2}[ \t]*(?![\"']?/+(?:dev|proc)/)(?:\"[^\"$`\\\n]+\"|'[^'\n]+'|[\w./:~+-]+)"
 _CAT_TO_FILE_BEFORE = re.compile(rf"\s*cat(?P<to>{_TO_LOCAL_FILE})?[ \t]*")
-_CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:$|;|&&)")
+# 여는 줄의 나머지는 그 줄에서 끝나는 글자만이다 — 줄 이음 · 열린 따옴표 · 치환이면 다음 줄이 본문이 아니라 명령이다.
+# The rest of the operator line may hold only characters that end with it; otherwise the next line is a command, not text.
+_CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:(?:;|&&)[^\\\"'`$()<]*)?")
 
 
 def _only_writes_a_file(prefix: str, tail: str) -> bool:
-    """이 stdin heredoc 이 `cat` 을 거쳐 로컬 파일 하나로만 가는가 — 앞뒤를 통틀어 재지정이 하나뿐일 때만이다.
-    Does this stdin heredoc go through `cat` into exactly one local file?"""
+    """이 stdin heredoc 이 `cat` 을 거쳐 로컬 파일 하나로만 가는가 — 앞뒤를 통틀어 재지정이 하나뿐일 때만이다. 여는 줄에 주석이 있으면
+    연산자가 글자일 수 있어 아니다. / Does this stdin heredoc go through `cat` into exactly one local file? Not when a
+    comment opens on that line: the operator may be text."""
+    if _COMMENT.search(prefix.rsplit("\n", 1)[-1]):
+        return False
     before = _CAT_TO_FILE_BEFORE.fullmatch(_last_simple_command(prefix))
-    after = _CAT_TO_FILE_AFTER.match(tail)
+    after = _CAT_TO_FILE_AFTER.fullmatch(tail)
     return bool(before and after) and bool(before.group("to")) != bool(after.group("to"))
 
 
