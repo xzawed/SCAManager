@@ -2,10 +2,11 @@
 (원장 #2119 P1-4 · P2-78). 꼴마다 비슷하지만 값을 못 재는 것은 계속 막는다.
 Publish scan: four honest shapes pass, and their look-alikes stay denied.
 """
+import time
+
 import pytest
 
 import scripts.scan_publish as scan
-import time
 from tests.unit.scripts.test_scan_publish import _HOME, _PLANTED, _denied, _hook, _reason
 
 _COMMENTS = "gh api repos/o/r/issues/$n/comments"
@@ -346,7 +347,7 @@ def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, c
     pytest.param('for c in "pr create"; do gh $c --help | grep "' + "$aa" * 26 + "; done", id="in-the-pipe"),
 ])
 def test_an_unclosed_text_of_variables_is_read_quickly(command):
-    """🔴 이름을 나누어 읽는 길이 둘이면 닫히지 않은 글에서 시간이 두 배씩 는다 — 변수 26개에 몇 초가 걸렸다."""
+    """🔴 이름을 나누어 읽는 길이 둘이면 닫히지 않은 글에서 시간이 두 배씩 는다 — 변수 26개에 약 20초가 걸렸다."""
     start = command.index("gh $c")
     began = time.perf_counter()
     assert not scan._prints_help(["$c", "--help"], command, start)
