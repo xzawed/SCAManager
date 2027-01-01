@@ -2689,12 +2689,12 @@ def _git_only_reads(stage):
             and all(word in _GIT_READ_OPTIONS or word[:1] not in ("-", "$", "{", "`") for word in rest[1:]))
 
 
-# printf 의 첫 낱말이 옵션일 수 있는 꼴 — 펼침 · 빈 따옴표 · `-` · 중괄호로 시작한다. 글자 파일로 보내는 단순한 재지정만 건너뛰고,
-# 다른 재지정이 앞에 있으면 첫 낱말을 모른다
+# printf 의 첫 낱말이 옵션일 수 있는 꼴 — 펼침 · 빈 따옴표 · `-` · 중괄호 · 와일드카드로 시작한다. 글자 파일로 보내는 단순한 재지정만 건너뛰고,
+# 다른 재지정이 앞에 있으면 첫 낱말을 모른다. 이름을 따옴표 · `\` 로 나눠 써도 같은 명령이다
 # A first word of printf that may turn into an option; only plain output redirections are skipped, any other hides the word.
 _PRINTF_MAY_TAKE_OPTION = (
-    r"\bprintf\s+(?:\d*>>?\s*[\w./][\w./-]*\s+)*"
-    r"(?:\{|-(?![-\s])|\\-|'(?:['-]|\$[\w{])|\"[\"$-]|\$[\w{\"@*#?$!-]|\$'(?:['-]|\\(?![abefnrtv\\'\"?]|0?33|x1[bB]))"
+    r"\b" + r"[\"'\\]*".join("printf") + r"[\"'\\]*\s+(?:\d*>>?\s*[\w./][\w./-]*\s+)*"
+    r"(?:[{\[?*]|-(?![-\s])|\\-|'(?:['-]|\$[\w{])|\"[\"$-]|\$[\w{\"@*#?$!-]|\$'(?:['-]|\\(?![abefnrtv\\'\"?]|0?33|x1[bB]))"
     r"|(?!\d*>>?\s*[\w./][\w./-]*\s)\d*&?[<>])")
 # 값을 다시 명령 · 식 · 이름으로 읽는 자리 — 펼침의 문법을 조합해 실제 Bash 로 잰 대로 적는다(글로만 적은 `${user.name}` 은 펼침이 아니다)
 # Places that read a value again as code, as measured in real Bash over the whole `${…}` grammar

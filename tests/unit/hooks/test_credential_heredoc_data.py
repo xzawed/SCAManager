@@ -292,6 +292,8 @@ def test_every_rereading_expansion_keeps_the_body(expansion, repo):
     "f_b='a[$(sh l.md)]'; c=( [f_b]=1 )", "f_b='a[$(sh l.md)]'; c=([0]=a [f_b]=1)", "printf -v\"\" 'a[$(sh l.md)]' x", "f_w=v; printf \"-$f_w\" 'a[$(sh l.md)]' x", "f_w=v; printf -\"$f_w\" 'a[$(sh l.md)]' x",
     "f_o=-v; printf $@ $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $* $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $! $f_o 'a[$(sh l.md)]' x",  # 비어서 사라지는 낱말 / a word that vanishes
     "f_o=-v; printf \"$f_o\" 'a[$(sh l.md)]' x", "f_w=v; printf \\-$f_w 'a[$(sh l.md)]' x", "printf '$f_o' 'a[$(sh l.md)]' x",
+    "mkdir ./-v; printf [-]v 'a[$(sh l.md)]' x", "mkdir ./-v; printf ?v 'a[$(sh l.md)]' x", "mkdir ./-v; printf >k.md *v 'a[$(sh l.md)]' x",  # 이름이 옵션인 폴더 / a folder named like an option
+    "f_o=-v; 'printf' $f_o 'a[$(sh l.md)]' x", "f_o=-v; \"printf\" $f_o 'a[$(sh l.md)]' x", "f_o=-v; pri\"\"ntf $f_o 'a[$(sh l.md)]' x", "f_o=-v; pr\\intf $f_o 'a[$(sh l.md)]' x",
 ])
 def test_rereading_outside_an_expansion_keeps_the_body(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo), rest
