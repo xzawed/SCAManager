@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import subprocess
 
 import pytest
@@ -159,6 +160,83 @@ def test_the_app_audit_result_is_reported_only_on_failure(tmp_path):
     (item,) = watch.audit_items("1", report)
     assert item.key == "app-audit"
     assert len(watch.audit_items("", tmp_path / "missing.txt")) == 1, "감사가 안 돌았는데 조용하다"
+
+
+# ── npm 감사 / npm audit ──────────────────────────────────────────────────
+
+
+def _npm(*advisories, **extra):
+    """npm audit 의 답 — 취약하면 종료 코드가 1 이다. / An npm audit answer; it exits 1 when something is found."""
+    found = {"pkg": {"via": ["other", *advisories]}, "parent": {"via": ["pkg"]}} if advisories else {}
+    return lambda: _done(json.dumps({"vulnerabilities": found, **extra}), 1 if advisories else 0)
+
+
+def _advisory(ghsa, name="minimatch"):
+    return {"url": f"https://github.com/advisories/{ghsa}", "name": name, "severity": "high", "title": "ReDoS"}
+
+
+def test_an_npm_advisory_is_reported_once_by_its_id(monkeypatch):
+    """🔴 고치는 PR 이 열리지 않는 npm 권고는 어느 점검에도 나오지 않았다."""
+    monkeypatch.setattr(watch, "NPM_ACCEPTED", frozenset())
+    (item,) = watch.npm_items(_npm(_advisory("GHSA-aaaa-bbbb-cccc"), _advisory("GHSA-aaaa-bbbb-cccc")))
+    assert item.key == "npm:GHSA-aaaa-bbbb-cccc"
+    assert "minimatch" in item.text and "high" in item.text and "ReDoS" in item.text
+
+
+def test_an_accepted_npm_advisory_is_silent_and_a_new_one_beside_it_is_not():
+    assert watch.NPM_ACCEPTED, "받아들인 권고 목록이 비었다 — 이 시험이 재는 것이 없다"
+    accepted = [_advisory(ghsa, "domutils") for ghsa in sorted(watch.NPM_ACCEPTED)]
+    assert watch.npm_items(_npm(*accepted)) == []
+    assert [i.key for i in watch.npm_items(_npm(*accepted, _advisory("GHSA-new0-new0-new0")))] == ["npm:GHSA-new0-new0-new0"]
+
+
+def test_an_accepted_npm_advisory_that_is_gone_is_reported_for_removal():
+    """받아들인 까닭이 사라지면 목록에서도 지운다 — 남겨 두면 다시 생겨도 조용하다. 못 쟀으면 사라졌다고 하지 않는다."""
+    first, *others = sorted(watch.NPM_ACCEPTED)
+    (item,) = watch.npm_items(_npm(*[_advisory(ghsa) for ghsa in others]))
+    assert item.key == f"npm-accepted:{first}" and "NPM_ACCEPTED" in item.text
+    assert [i.key for i in watch.npm_items(_no_npm)] == ["npm:audit"]
+
+
+def _no_npm():
+    raise OSError("npm 이 없다")
+
+
+def _slow_npm():
+    raise subprocess.TimeoutExpired("npm", 120)
+
+
+# witness-corpus: npm audit 이 재지 못했을 때의 답 — 등록소 오류(JSON) · 빈 출력 · 다른 글 · 모양이 다른 JSON · npm 없음 · 시간 초과
+@pytest.mark.parametrize("run", [
+    lambda: _done('{"error": {"code": "ENOAUDIT"}}', 1), lambda: _done("", 1), lambda: _done("npm ERR!", 1),
+    lambda: _done("[]"), lambda: _done('{"vulnerabilities": {"a": {}}}', 1), lambda: _done('{"vulnerabilities": {}}', 1),
+    _npm({"title": "주소 없음"}), _no_npm, _slow_npm,
+], ids=["오류 답", "빈 출력", "글", "다른 모양", "via 없음", "찾았다는데 목록이 비었다", "주소 없는 권고", "npm 없음", "시간 초과"])
+def test_an_npm_audit_that_did_not_finish_is_reported(run):
+    (item,) = watch.npm_items(run)
+    assert item.key == "npm:audit" and re.search(r"못 쟀다\(\w+\)", item.text), item.text  # 까닭의 종류까지 / with its kind
+
+
+def test_the_npm_audit_reads_the_lock_file_without_installing(monkeypatch):
+    """패키지의 코드를 돌리지 않는다 — 잠금 파일만 읽는다."""
+    asked = []
+    monkeypatch.setattr(watch, "NPM_ACCEPTED", frozenset())
+    monkeypatch.setattr(watch.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(watch.subprocess, "run", lambda args, **kw: asked.append((args, kw)) or _done('{"vulnerabilities": {}}'))
+    assert watch.npm_items() == []
+    (args, kw), = asked
+    assert args == ["/bin/npm", "audit", "--package-lock-only", "--json"] and kw["cwd"] == str(_ROOT) and kw["timeout"]
+    monkeypatch.setattr(watch.shutil, "which", lambda name: None)
+    assert watch.npm_items()[0].key == "npm:audit"
+
+
+def test_collecting_includes_the_npm_audit(monkeypatch, tmp_path):
+    for name in ("hold_items", "engine_items", "pr_items", "alert_items"):
+        monkeypatch.setattr(watch, name, lambda *args: [])
+    monkeypatch.setattr(watch, "npm_items", lambda: [watch.Item("npm:x", "x")])
+    out = tmp_path / "watch.json"
+    assert watch.main(["--collect", str(out)]) == 0
+    assert [i.key for i in watch.load(out)] == ["npm:x"]
 
 
 # ── 이슈 / issue ──────────────────────────────────────────────────────────

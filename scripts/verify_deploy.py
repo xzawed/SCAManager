@@ -179,18 +179,24 @@ def _merged_minutes(run, sha: str, now: datetime) -> int | None:
     return int((now - merged).total_seconds() // 60)
 
 
-def _is_docs_only(run, sha: str) -> bool | None:
-    """머지가 문서만 바꿨는가 — `docs/` 아래와 맨 위 `.md`(Railway Watch Paths 가 빼는 것과 같다). 목록이 꽉 찼거나 끊겼으면 아니고,
-    명령이 실패하면 None 이다.
-    Did the merge change documents only, the same paths Watch Paths excludes? Full or cut lists count as no; None when the
-    command failed."""
+# 이미지에 들지 않는 폴더 — `.dockerignore` 가 뺀다(시험이 대조한다). Railway Watch Paths 의 제외 목록과 같아야 한다.
+# Folders left out of the image by `.dockerignore`; keep in step with the Watch Paths exclusions.
+NOT_IN_IMAGE = ("docs", "tests", "e2e", "scripts", ".github", ".claude")
+_NEEDS_NO_DEPLOY = re.compile(rf"(?:{'|'.join(map(re.escape, NOT_IN_IMAGE))})/.+|[^/]+\.md")
+
+
+def _only_unused_by_the_app(run, sha: str) -> bool | None:
+    """머지가 앱이 쓰지 않는 파일만 바꿨는가 — `NOT_IN_IMAGE` 폴더 아래와, 이미지에 들지만 아무도 읽지 않는 맨 위 `.md`
+    (Railway Watch Paths 가 빼는 것과 같다). 목록이 꽉 찼거나 끊겼으면 아니고, 명령이 실패하면 None 이다.
+    Did the merge change only files the app never reads, the same paths Watch Paths excludes? Full or cut lists count as no;
+    None when the command failed."""
     try:
         text = run(["gh", "api", f"repos/{{owner}}/{{repo}}/commits/{sha}?per_page=100", "--jq",
                     ".files[] | .filename, (.previous_filename // empty)"])  # 옮긴 파일은 옛 이름도 / old names too
     except (CommandFailed, OSError):
         return None
     files = text.split("\n")[:-1]
-    return text.endswith("\n") and 0 < len(files) < 100 and all(re.fullmatch(r"docs/.+|[^/]+\.md", name) for name in files)
+    return text.endswith("\n") and 0 < len(files) < 100 and all(map(_NEEDS_NO_DEPLOY.fullmatch, files))
 
 
 def _not_yet_or_late(run, sha, now, wait, out, what: str) -> int:
@@ -446,12 +452,12 @@ def _check(sha: str, wait: int, run, out, now: datetime, railway: str, items: li
         # 감시 경로 때문이라고 적힌 것만 정상이다 — CI 실패나 모르는 까닭은 문서만 바뀌었어도 문제다
         # Only a reason naming the watch paths is fine; a CI failure or an unknown reason stays a problem.
         named = re.search(r"\bwatch(?:ed)?\b", str(reason), re.I) and not re.search(r"\bci\b|fail", str(reason), re.I)
-        docs_only = _is_docs_only(run, sha) if named else False
-        if docs_only is None:
+        nothing_to_deploy = _only_unused_by_the_app(run, sha) if named else False
+        if nothing_to_deploy is None:
             out(f"⛔ 배포 {dep_id[:8]} SKIPPED — {reason} · 바뀐 파일을 못 읽었다(판정 불가)")
             return 2
-        if docs_only:
-            out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 문서만 바뀐 머지라 배포할 것이 없다")
+        if nothing_to_deploy:
+            out(f"✅ 배포 {dep_id[:8]} SKIPPED — {reason} · 앱이 쓰지 않는 파일만 바뀐 머지라 배포할 것이 없다")
             return 0
         out(f"🔴 배포 {dep_id[:8]} SKIPPED — {reason}")
         return 1
