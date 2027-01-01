@@ -335,6 +335,7 @@ _HELP_LOOP = 'for c in "pr create"; do gh $c --help; done'
     pytest.param('for c in "pr create" "gist create"; do gh $c --help | grep "$(cat x)"; done', id="a-substitution-in-the-pipe"),
     pytest.param('for c in "pr create" "gist create"; do gh $c --help | tee x; done', id="another-program-in-the-pipe"),
     pytest.param('for c in "pr create" "gist create"; do gh $c --help', id="a-loop-without-an-end"),
+    pytest.param('for c in "pr create"; do gh $c --help | head -3 | grep "x/gh gist"; done', id="another-gh-word-in-the-pipe"),
     pytest.param('for c in "gist create"; do gh $c dirty.md --desc --help; done', id="swallowed-inside-a-loop"),
 ])
 def test_what_only_looks_like_help_is_still_denied(command, work, monkeypatch, capsys):
@@ -456,10 +457,19 @@ def test_the_saved_text_alone_passes(work, monkeypatch, capsys):
     pytest.param("eval \"$X\"; ", id="an-eval"),
     pytest.param("source ./setup.sh; ", id="a-sourced-file"),
     pytest.param(". ./setup.sh; ", id="a-dotted-file"),
+    pytest.param("X=1 .  setup.sh; ", id="a-dotted-file-after-an-assignment"),
+    pytest.param(". -- setup.sh; ", id="a-dotted-file-after-the-end-of-options"),
+    pytest.param(". </dev/null ./setup.sh; ", id="a-dotted-file-after-a-redirection"),
 ])
 def test_a_saved_text_after_something_unreadable_is_still_counted(before, work, monkeypatch, capsys):
     """🔴 따옴표의 경계나 `cat` 의 뜻이 달라질 수 있으면 그 본문이 명령일 수 있다 — 홈 경로를 센다."""
     assert _denied(_hook(monkeypatch, capsys, before + _SAVED, work)), before
+
+
+@pytest.mark.parametrize("before", ["git add . && ", "git add .; ", "find . -name x; ", "ls .  | head -3; ", "ls .\n"])
+def test_a_dot_that_names_the_folder_does_not_matter(before, work, monkeypatch, capsys):
+    """`.` 뒤에 파일 이름이 없으면 폴더다 — 정상 명령을 막지 않는다."""
+    assert not _denied(_hook(monkeypatch, capsys, before + _SAVED, work)), before
 
 
 @pytest.mark.parametrize("before", [

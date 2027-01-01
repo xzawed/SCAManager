@@ -809,7 +809,8 @@ _CAT_TO_FILE_AFTER = re.compile(rf"(?P<to>{_TO_LOCAL_FILE})?[ \t]*(?:(?:;|&&)[^\
 
 # 앞부분을 다르게 읽히게 할 수 있는 것 — 따옴표의 경계를 옮기는 특수 인용과, `cat` 의 뜻을 바꾸는 함수 · 별칭 · 읽어 들인 글.
 # What may change how the text before the operator reads: special quoting, or anything that can redefine `cat`.
-_MAY_READ_DIFFERENTLY = re.compile(r"\$['\"]|\([ \t]*\)|\b(?:function|alias|eval|source)\b|(?:^|[\s;&|({])\.[ \t]")
+_MAY_READ_DIFFERENTLY = re.compile(r"\$['\"]|\([ \t]*\)|\b(?:function|alias|eval|source)\b"
+                                   r"|(?:^|[\s;&|({])\.[ \t]+(?![ \t\n;&|]|-\w|\Z)")  # 뒤에 파일이 없는 `.` 은 폴더다 / a folder
 
 
 def _only_writes_a_file(prefix: str, tail: str) -> bool:
@@ -1210,7 +1211,8 @@ def _prints_help(words: list[str], text: str, start: int) -> bool:
     if words[0].startswith("$"):
         loop = _HELP_LOOP.search(text[:start])
         if (not loop or words[0] not in (f"${loop['name']}", f"${{{loop['name']}}}")
-                or not _ONLY_CD.fullmatch(text[:loop.start()]) or not _HELP_LOOP_END.match(text, start)):
+                or not _ONLY_CD.fullmatch(text[:loop.start()])
+                or not (end := _HELP_LOOP_END.match(text, start)) or _mentions_gh(end.group()[len("gh"):])):
             return False
         calls = [item.strip("\"'").split() for item in re.findall(_HELP_ITEM, loop["items"])]
     return all(call and all(_HELP_WORD.fullmatch(word) for word in call) and call[0] in _GH_BUILT_IN_COMMANDS
