@@ -17,6 +17,17 @@ _RUNS_IT = [
     f"echo a | sed -E 's=.*={_CALL}=Ie; p'",
     f"echo a | LC_ALL=C sed \"s/.*/{_CALL}/e\"",
     f"echo a | sed 's/a\\/b/x/; s/x/{_CALL}/e'",
+    f"echo a | sed 's_.*_{_CALL}_e'",
+    f"echo a | sed 'sQ.*Q{_CALL}Qe'",
+    f"echo a | sed 's/a[/]b/{_CALL}/ e'",
+    f"echo a | sed 's/.*/{_CALL}/w out.txt\ns/x/y/e'",
+    f"echo a | sed -e 's/.*/{_CALL}/' -e 'e'",
+    f"echo a | sed -n --expression='s/.*/{_CALL}/;e'",
+    f"echo a | sed -Ee 's/.*/{_CALL}/;$!e'",
+    f"echo a | sed ':z;/x/bz;\\,a,Ie ./{_CALL}'",
+    f"echo a | sed 's/.*/{_CALL}/;k'",
+    f"echo a | sed '# x\\\ne ./{_CALL}'",
+    f"echo a | sed 'r x\\\ne ./{_CALL}'",
     f"echo a | sed '1e /usr/bin/{_CALL}'",
     f"echo a | sed '/a/e ./{_CALL}'",
     f"echo a | perl -ne 'print qx/{_CALL}/'",
@@ -28,6 +39,15 @@ _ONLY_TEXT = [
     "sed -n '/gh pr create/,$p' notes.txt",
     "sed -e 's/gh pr view/done/g' notes.txt",
     "sed 's/gh pr view/see/' notes.txt",
+    "sed 's/gh pr view/item 1e extra/' notes.txt",
+    "sed 's/gh pr view/a;e b/' e.txt",
+    "sed '/gh pr view/a 1;e text' notes.txt",
+    "sed '/gh pr view/d # e x' notes.txt",
+    "sed -n -e '/gh pr view/{p;q5}' -e '2,4!p' e",
+    "sed -ie '/gh pr view/d' notes.txt",
+    'm=9; sed -n "/gh pr view/,${m}p" notes.txt',
+    'sed -n "/gh pr view/,$m p" notes.txt',
+    "perl -pe 's/gh pr view/done/' notes.txt",
     "gh pr view 1 | sed 's/^/  /'",
     "gh pr view 1 | sed -n '1,20p'",
     "ls ~/.config/gh && perl -v",
@@ -47,7 +67,7 @@ def test_program_text_that_only_matches_or_edits_passes(command, work, monkeypat
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
-@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/", "s=\\=", "e "], ids=["escapes", "starts", "parts", "escaped-delimiters", "commands"])
+@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${"])
 def test_long_program_text_is_judged_quickly(filler, work, monkeypatch, capsys):  # noqa: F811  # pylint: disable=redefined-outer-name
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"echo a | sed '{filler * 2000} /{_CALL}'", work)

@@ -1946,27 +1946,149 @@ def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, lis
     return any(not _inside_a_call(at, segments) and not _in_spans(at, text_spans) for at in starts)
 
 
-# 프로그램 글을 받아 돌리는 명령 — `sed` 는 `e` 명령 · 플래그가 있을 때만 셸을 부른다 / commands that run program text
+# 프로그램 글을 받아 돌리는 명령 — 그 글이 셸을 부를 때만 본다 / commands that take program text, judged only if it can run a shell
 _PROGRAM_HEAD = re.compile(r"(?<![\w./\\-])(?P<head>sed|perl|ruby|g?awk)(?:\.exe)?(?=\s)", re.I)
+_PROGRAM_RUNS_A_COMMAND = re.compile(r"qx|system|exec|open|spawn|readpipe|getline|%x|[`|]")
 # 구분자나 경로 바로 뒤의 gh 호출 — `_GH_BARE_WORD` 는 경로의 한 마디로 보고 뺀다 / a gh call right after a delimiter or a path
 _GH_AFTER_DELIMITER = re.compile(r"(?<=[\w.=/\\-])gh(?:\.exe)?\s+[a-z]", re.I)
-_SED_PART = r"(?:\\.|(?!(?P=mark))[^\\])*"
-_SED_RUNS_A_COMMAND = re.compile(
-    rf"s(?P<mark>[^\w\s\\]){_SED_PART}(?P=mark){_SED_PART}(?P=mark)[gpimIM0-9]*e|(?:^|[;{{}}\n'\"]|(?<=[0-9$/!]))[ \t]*e(?=[ \t])", re.S)
+_SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]\d+")
+_SED_BRACKET = re.compile(r"\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\n])*\]")
+_SED_TEXT = re.compile(r"(?:\\.|[^\\\n])*", re.S)
+_SED_SHELL_VALUE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[^{}]*\}|\([^()]*\))")
+
+
+def _line_end(text: str, at: int) -> int:
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+def _sed_part_end(script: str, at: int, mark: str, *, pattern: bool) -> int | None:
+    """`mark` 로 끝나는 부분의 다음 자리 — 찾는 식(pattern)의 대괄호 안 구분자는 글자다(GNU sed 실측). 안 끝나면 None.
+    The place after the part ending in `mark`; inside a pattern's brackets the delimiter is plain text."""
+    last_bracket = script.rfind("]") if pattern else -1
+    while at < len(script):
+        if script[at] == "\\":
+            at += 2
+        elif script[at] == mark:
+            return at + 1
+        else:
+            bracket = _SED_BRACKET.match(script, at) if script[at] == "[" and at < last_bracket else None
+            at = bracket.end() if bracket else at + 1
+    return None
+
+
+def _sed_after_address(script: str, at: int) -> int | None:
+    """주소(줄 번호 · `$` · `/식/` · 둘의 범위 · `!`)를 지난 자리 — 못 읽으면 None / the place after the address, or None."""
+    for turn in range(2):
+        line = _SED_LINE_ADDRESS.match(script, at)
+        if line:
+            at = line.end()
+        elif script[at:at + 1] in ("/", "\\"):
+            mark_at = at + (script[at] == "\\")
+            end = _sed_part_end(script, mark_at + 1, script[mark_at:mark_at + 1], pattern=True)
+            if end is None:
+                return None
+            at = end + len(script[end:]) - len(script[end:].lstrip("IM")) if script[end:end + 1] in ("I", "M") else end
+        else:
+            break
+        while script[at:at + 1] in (" ", "\t"):
+            at += 1
+        if turn or script[at:at + 1] != ",":
+            break
+        at += 1
+        while script[at:at + 1] in (" ", "\t"):
+            at += 1
+    while script[at:at + 1] in (" ", "\t", "!"):
+        at += 1
+    return at
+
+
+def _sed_runs_a_command(script: str) -> bool | None:
+    """`sed` 식이 셸 명령을 돌리는가(`e` 명령 · `s` 의 `e` 플래그) — 명령을 차례로 읽고, 못 읽는 글이 나오면 None.
+    Does a `sed` script run a shell command? Reads the commands one by one; None when something cannot be read."""
+    at: int | None = 0
+    while at is not None:
+        while script[at:at + 1] in (" ", "\t", "\n", ";"):
+            at += 1
+        if at >= len(script):
+            return False
+        at = _sed_after_address(script, at)
+        if at is None or at >= len(script):
+            return None
+        name, at = script[at], at + 1
+        if name == "e":
+            return True
+        if name in "sy":
+            mark = script[at:at + 1]
+            if mark in ("", "\n", "\\"):
+                return None
+            at = _sed_part_end(script, at + 1, mark, pattern=name == "s")
+            at = None if at is None else _sed_part_end(script, at, mark, pattern=False)
+            while name == "s" and at is not None and script[at:at + 1] and script[at] in "gpimIMew0123456789 \t":
+                if script[at] == "e":
+                    return True
+                at = _line_end(script, at) if script[at] == "w" else at + 1
+        elif name in "aic":  # 넣을 글 — 역슬래시로 다음 줄까지 이어진다 / inserted text continues after a backslash
+            at = _SED_TEXT.match(script, at).end()
+        elif name in "rRwW#":  # 파일 이름 · 주석은 그 줄에서 끝난다 / a file name or a comment ends with its line
+            at = _line_end(script, at)
+        elif name in ":btTqQlLv":
+            while script[at:at + 1] and script[at] not in ";}\n":
+                at += 1
+        elif name not in "{}=dDgGhHnNpPxzF":
+            return None
+    return None
+
+
+def _sed_script(words: list[str]) -> str:
+    """`sed` 인자에서 식만 이은 글 — `-e` 가 있으면 그 값들, 없으면 첫 낱말(나머지는 파일 이름이다).
+    The script among sed's arguments: every `-e` value, or else the first plain word; the rest are file names."""
+    scripts, plain, from_file, skip = [], None, False, False
+    for i, word in enumerate(words):
+        glued = re.fullmatch(r"(?:-[nErsuz]*e|--expression=)(?P<script>.+)", word, re.S)
+        if skip:
+            skip = False
+        elif re.fullmatch(r"-[nErsuz]*e|--expression", word):
+            scripts.append(words[i + 1] if i + 1 < len(words) else "")
+            skip = True
+        elif glued:
+            scripts.append(glued.group("script"))
+        elif word in ("-f", "--file", "-l", "--line-length"):
+            from_file, skip = from_file or "f" in word, True
+        elif not word.startswith("-") and not _REDIRECT_WORD.fullmatch(word) and plain is None:
+            plain = word
+    return "\n".join(scripts) if scripts or from_file else plain or ""
 
 
 def _gh_in_program_text(stripped: str) -> bool:
-    """실행할 수 있는 프로그램 글 속에 구분자 뒤의 gh 호출이 있는가 — 글을 찾고 바꾸기만 하는 `sed` 는 아니다.
-    Is there a gh call after a delimiter inside program text that can run it? A `sed` that only matches or edits is not."""
+    """셸을 부를 수 있는 프로그램 글 속에 구분자 뒤의 gh 호출이 있는가 — 글을 찾고 바꾸기만 하는 식은 아니다.
+    Is there a gh call after a delimiter inside program text that can run a shell? Text that only matches or edits is not."""
     if not _GH_AFTER_DELIMITER.search(stripped):
         return False
     masked = _mask_quoted(stripped)
     for head in _PROGRAM_HEAD.finditer(masked):
         stop = _SIMPLE_COMMAND_BREAK.search(masked, head.end())
         text = stripped[head.end():stop.start() if stop else len(stripped)]
-        if _GH_AFTER_DELIMITER.search(text) and (head.group("head").lower() != "sed" or _SED_RUNS_A_COMMAND.search(text)):
+        if not _GH_AFTER_DELIMITER.search(text):
+            continue
+        if head.group("head").lower() != "sed":
+            if _PROGRAM_RUNS_A_COMMAND.search(text):
+                return True
+            continue
+        words = _split(text)
+        script = _sed_script(words) if words is not None else ""
+        runs = _sed_runs_a_command(script) if words is not None else None
+        if runs is None:  # 셸 변수가 든 식 — 값을 줄 번호로 보고 한 번 더 읽는다 / shell values read once more as line numbers
+            runs = _sed_runs_a_command(_SED_SHELL_VALUE.sub("1", script)) if words is not None else None
+        if runs is not False:  # 끝까지 못 읽은 식도 못 잰 것이다 / a script that cannot be read is not measured
             return True
     return False
+
+
+def _may_call_gh(command: str) -> bool:
+    """gh 를 부를 수 있는 명령인가 — 낱말로 선 gh 나, 프로그램 글의 구분자에 붙은 gh 호출이 있다.
+    May this command call gh: a gh word of its own, or a gh call glued to a delimiter in program text?"""
+    return _mentions_gh(command) or _gh_in_program_text(_join_continuations(command))
 
 
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
@@ -2212,7 +2334,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     """
     unread: list[str] = []
     counts: dict[str, int] = {}
-    if not _mentions_gh(command):
+    if not _may_call_gh(command):
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
     if shell == "powershell":
         # PowerShell 은 재지 않는다 — 문법을 흉내 낼 때마다 적대 패스가 새 꼴을 찾았다(원장 #1963 결정 5). gh 는 Bash 로 부른다.
@@ -2493,7 +2615,7 @@ def _hook() -> int:
     except (ValueError, TypeError, AttributeError, RecursionError):
         _record_denial(raw, "판정 불가", payload)
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
-    if tool == "Monitor" and not _mentions_gh(command):
+    if tool == "Monitor" and not _may_call_gh(command):
         # 이 훅은 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
         # 부른 gh 도 낱말은 있다 — Cursor 보안 검토 #1945). / With no gh word anywhere nothing is published.
         return 0
