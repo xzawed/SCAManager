@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 _SETTINGS = "/repos/owner%2Ftestrepo/settings"
 _POST = "**/repos/owner/testrepo/settings"  # 폼의 action 은 빗금을 바꾸지 않는다 / the action keeps the slash
 _NOTICE = "#stayNotice"
+_MENU_BUTTON = "#navHamburger"
 
 
 # 안내의 낭독 조건을 잰다 — 알림 자리가 화면에 있는 채로 한 차례 지난 뒤에 글이 들어와야 화면 읽기 프로그램이 읽는다.
@@ -142,6 +143,32 @@ def test_the_notice_is_announced_and_closing_it_returns_the_focus(seeded_page, b
     page.locator(f"{_NOTICE} button").press("Enter")
     page.wait_for_selector(_NOTICE, state="hidden")
     assert page.evaluate("document.activeElement.getAttribute('href')") == "/dashboard"
+
+
+def test_on_a_phone_the_focus_goes_to_the_menu_button_when_the_link_is_folded_away(seeded_page, base_url):
+    """🔴 폰에서는 누른 메뉴 링크가 접혀 숨는다 — 초점을 받지 못하니 메뉴 단추로 간다.
+    On a phone the pressed link is folded away and cannot take the focus, so the menu button gets it."""
+    page = seeded_page
+    page.set_viewport_size({"width": 375, "height": 667})
+    page.goto(f"{base_url}/")
+    page.wait_for_load_state("networkidle")
+    page.locator(_MENU_BUTTON).click()
+    _lose_the_connection(page, base_url)
+    expect(page.locator("nav a[href='/dashboard']").first).to_be_hidden()
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    expect(page.locator(_MENU_BUTTON)).to_be_focused()
+
+
+def test_closing_the_notice_never_drops_the_focus(seeded_page, base_url):
+    """눌렀던 단추가 그때 비활성이어도 초점은 화면의 한 자리에 남는다. / Even a disabled target never loses the focus."""
+    page = seeded_page
+    _submit_settings(page, base_url, lambda r: r.fulfill(status=500, body=""))
+    _notice_text(page)
+    page.evaluate("document.getElementById('saveBtn').disabled = true")
+    page.locator(f"{_NOTICE} button").press("Enter")
+    page.wait_for_selector(_NOTICE, state="hidden")
+    expect(page.locator("nav a.nav-logo")).to_be_focused()
 
 
 def test_closing_the_notice_leaves_the_focus_the_user_moved(seeded_page, base_url):

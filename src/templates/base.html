@@ -862,7 +862,13 @@
     window._closeNotice = function (box) {
       var inside = box.contains(document.activeElement);
       box.classList.add('hidden');
-      if (inside && box._next && box._next.isConnected) box._next.focus();
+      if (!inside) return;
+      // 누른 것이 그사이 숨거나(폰의 접힌 메뉴) 비활성이면 초점을 받지 못한다 — 메뉴 단추, 없으면 로고로 물러난다.
+      // A target since hidden (the folded phone menu) or disabled cannot take the focus: fall back to what can.
+      [box._next, document.getElementById('navHamburger'), document.querySelector('.nav-logo')].some(function (el) {
+        if (el) el.focus();
+        return el && document.activeElement === el;
+      });
     };
   </script>
   {# 이동 · 저장이 실패해 화면이 그대로 남을 때의 안내. 알림 범위는 글뿐이다 — 닫기 단추의 이름까지 읽지 않게.
@@ -1475,7 +1481,7 @@
         var link = kind === 'Connection' && d.requestConfig && d.requestConfig.verb === 'get' ? 'Link' : '';
         // 닫은 뒤의 초점 = 다시 누를 것: 폼이면 보낸 단추, 아니면 누른 링크 / what to press again once closed
         var by = d.requestConfig && d.requestConfig.triggeringEvent, el = d.elt;
-        if (el && el.tagName === 'FORM') el = (by && by.submitter) || el.querySelector('[type="submit"]');
+        if (el && el.tagName === 'FORM') el = (by && by.submitter) || el.querySelector('[type="submit"], button:not([type])');
         _openNotice(box, {
           '.alert__title': box.dataset['i18n' + kind + 'Title'],
           '.alert__msg': box.dataset['i18n' + kind + link + 'Desc'].replace('__STATUS__', status)
