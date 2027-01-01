@@ -49,7 +49,9 @@ logger = logging.getLogger(__name__)
 # incomplete 신호 반환(auto-merge 차단), AI 리뷰는 계속 진행
 # Single source of truth for the static-analysis deadline (seconds) — on overrun keeps the
 # partial results of completed files and returns an incomplete flag (blocks auto-merge); AI review continues
-PIPELINE_ANALYSIS_TIMEOUT = 60
+# 나란히 도는 AI 호출 한 번의 상한(`ai_review.py::_CALL_TIMEOUT_SECONDS`)과 같다 — 더 짧으면 큰 파일만 못 끝내고, 더 길면 분석이 길어진다.
+# Equal to the cap of the AI call running beside it: shorter only cuts big files, longer makes the analysis longer.
+PIPELINE_ANALYSIS_TIMEOUT = 90
 
 
 @dataclass
@@ -397,7 +399,7 @@ async def _run_static_with_timeout(
             )
     # 파일 하나라도 «미완료» 면 실행 전체를 incomplete 로 전파 — 무음 폐기된 이슈가 만점 인플레로
     # auto-merge 되는 것 차단(#7). 원인은 파일마다 `analyze_file` 이 이미 로그에 남겼다: 도구 타임아웃
-    # (per-tool 30s, 파일 deadline 60s 미트립) · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎.
+    # (도구 상한에만 닿고 전체 deadline 은 남은 때) · 크래시 · 조달 분석기 부재 · 그 파일을 못 돎.
     # Any incomplete file marks the run incomplete (#7); `analyze_file` already logged each cause
     # (tool timeout, crash, provisioned analyzer missing, or unable to run that file).
     incomplete_files = sum(1 for r in results if getattr(r, "incomplete", False))

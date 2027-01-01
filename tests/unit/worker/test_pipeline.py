@@ -1250,6 +1250,17 @@ async def test_run_static_with_timeout_returns_empty_on_timeout():
     assert result == ([], True)
 
 
+def test_the_static_deadline_matches_the_ai_call_and_one_stuck_tool_takes_at_most_half():
+    """🔴 정적 기한이 나란히 도는 AI 호출 한 번보다 짧으면 큰 파일이 «미완료» 로 끝나고도 분석은 더 빨라지지 않는다(원장 #2119
+    P2-112). 더 길면 분석 전체가 길어져 컨테이너 교체가 기다리는 시간을 넘는다. 멈춘 도구 하나는 기한의 절반까지만 쓴다."""
+    from src.analyzer.io.ai_review import _CALL_TIMEOUT_SECONDS
+    from src.constants import STATIC_ANALYSIS_TIMEOUT
+    from src.worker.pipeline import PIPELINE_ANALYSIS_TIMEOUT
+
+    assert PIPELINE_ANALYSIS_TIMEOUT == _CALL_TIMEOUT_SECONDS
+    assert STATIC_ANALYSIS_TIMEOUT * 2 == PIPELINE_ANALYSIS_TIMEOUT
+
+
 @pytest.mark.asyncio
 async def test_run_static_with_timeout_returns_results_when_fast():
     """분석이 타임아웃 내에 완료되면 (정상 결과, incomplete=False) 를 반환해야 한다."""

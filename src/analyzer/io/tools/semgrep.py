@@ -216,7 +216,7 @@ def _scan(targets: list[str], *options: str, per_rule: int = STATIC_ANALYSIS_TIM
 class SemgrepBatch:  # pylint: disable=too-few-public-methods
     """한 분석의 파일들을 semgrep 한 번으로 훑고, 파일마다 제 몫의 출력을 내준다.
 
-    시간의 대부분은 시작 비용이라(실측: 1개 3.1초 · 40개 8.2초) 파일마다 띄우면 60초 기한이 약 11개에서 넘친다.
+    시간의 대부분은 시작 비용이라(실측: 1개 3.1초 · 40개 8.2초) 파일마다 띄우면 파일이 열 몇 개만 돼도 정적 기한이 넘친다.
     semgrep 이 처음 불릴 때 한 번 돈다 — semgrep 을 끈 저장소에서는 뜨지 않는다. 출력을 믿을 수 없거나 그 파일을 끝까지 훑지
     못했으면 `None` 을 내고, 부른 쪽이 그 파일만 따로 돌린다. 판정은 `_SemgrepAnalyzer.run` 한 곳에만 있다.
 
