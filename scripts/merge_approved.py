@@ -74,6 +74,9 @@ _COMMENT_ID = re.compile(r"#issuecomment-(\d+)$")
 # 외부 리뷰가 돌 틈 — 이보다 새 PR 은 승인 질문 전에 다시 본다(경고만 · #1944 는 연 지 16초에 물었다 · N05 P2-51)
 # External reviews need time to run; a younger PR gets a warning before the approval question.
 _REVIEW_SETTLE_MINUTES = 10
+# 묻기 전 점검(`--check`)의 기록 — 이 PC 에만 둔다. 승인을 물은 head 로 점검했는지 머지 때 되짚는다
+# Where `--check` runs are noted, on this PC only, so a merge can tell whether the asked head was checked first.
+_CHECK_LOG = Path.home() / ".scamanager" / "merge-checks.jsonl"
 # 세는 리뷰 state — 이 둘만. 빠짐 · 빈 값 · 대소문자 · 공백은 제출이 아니다
 # Review states that count. Missing, empty, case, and padding do not.
 _COUNTED_REVIEW_STATES = frozenset({"APPROVED", "COMMENTED"})
@@ -82,7 +85,7 @@ _COUNTED_REVIEW_STATES = frozenset({"APPROVED", "COMMENTED"})
 _THREADS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
     "pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}"
-    "nodes{isResolved comments(first:1){nodes{author{login} url}}}}}}}"
+    "nodes{isResolved comments(first:1){nodes{author{login} url createdAt}}}}}}}"
 )
 
 
@@ -161,16 +164,16 @@ def _load_notes(run, path: str, norm) -> list:
 
 
 def _first_comment(node: dict) -> dict:
-    """스레드의 첫 지적 — 작성자 · 주소만. 꼴이 다르면 빈 값(알림 문구에만 쓴다).
-    The thread's first comment: author and URL only, empty when the shape differs (used in the message only).
+    """스레드의 첫 지적 — 작성자 · 주소 · 시각만. 꼴이 다르면 빈 값(알림 문구에만 쓴다).
+    The thread's first comment: author, URL and time, empty when the shape differs (used in messages only).
     """
     comments = node.get("comments")
     nodes = comments.get("nodes") if isinstance(comments, dict) else None
     first = nodes[0] if isinstance(nodes, list) and nodes and isinstance(nodes[0], dict) else {}
     author = first.get("author")
     login = author.get("login") if isinstance(author, dict) else None
-    url = first.get("url")
-    return {"author": login if isinstance(login, str) else "", "url": url if isinstance(url, str) else ""}
+    return {"author": login if isinstance(login, str) else "", "url": _text_field(first, "url"),
+            "created_at": _text_field(first, "createdAt")}
 
 
 def _norm_thread(node) -> dict:
@@ -492,6 +495,10 @@ _OUTCOME_LINE = re.compile(r"^- 이행: \S", re.M)
 _REVIEW_HEADER = re.compile(r"^##+\s*Grok claim-review\s*$")
 _SESSION_LINE = re.compile(r"^[-*|\s]*session\s*[:|]")
 _GROK_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?[0-9a-f]{8}-[0-9a-f]{4}")
+# 검토 run id — Grok 세션(uuid) · 고정 검토 워크플로(wf_…) / review run ids
+_RUN_ID = re.compile(r"\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|wf_[a-z0-9]{6,}(?:-[a-z0-9]+)*)\b")
+# 위임의 범위 줄 — 채우지 않은 본보기(`<물을 때> → <실제>`)는 아니다 / a delegated scope line; the unfilled template is not one
+_SCOPE_LINE = re.compile(r"^- 범위: (?!<물을 때>)\S.* → (?!<실제>)\S", re.M)
 _WORKFLOW_SESSION = re.compile(r"^[-*|\s]*session\s*[:|]\s*[`'\"]?wf_[a-z0-9-]{6,}")
 _DECISIONS_HEADER = re.compile(r"^##\s*정할 것")
 _VERDICT_LINE = re.compile(r"^[-*|\s]*verdict\s*[:|]\s*(SURVIVES|WEAKENED|BROKEN|CONFIRMED|REFUTED|HOLDS)\b")
@@ -632,6 +639,14 @@ def _uncarried(number, items: list[str], ledger: str) -> list[str] | None:
             if not any(re.search(start + re.escape(item) + r"(?: · |$)", line) for line in carried)]
 
 
+def _title_ledger(run, state: dict) -> tuple[int | None, str | None]:
+    """(PR 제목의 원장 번호, 그 본문) — 한 번만 읽는다 / the ledger named in the title and its body, read once."""
+    named = _TITLE_LEDGER.search(state.get("title") or "")
+    if named and "title_ledger" not in state:
+        state["title_ledger"] = _ledger_body(run, int(named.group(1)))
+    return (int(named.group(1)), state["title_ledger"]) if named else (None, None)
+
+
 def _direct_merge_notes(run, state: dict, record: dict | None) -> list[str]:
     """직접 승인한 머지 — 원장에 옮기지 않은 사용자 확인 항목을 알린다(막지 않는다 · 원장 #2027 O05 P2-14).
     For a directly approved merge, name the human checks the ledger does not carry; never refuses."""
@@ -643,14 +658,13 @@ def _direct_merge_notes(run, state: dict, record: dict | None) -> list[str]:
     if not items:
         return [f"⚠️ {kind} — PR 본문에서 사용자 확인 항목을 못 찾았다(«사람이 눈으로 확인할 것» 절) — 원장에 옮길 것이 있는지 직접 본다"]
     number = state.get("number")
-    named = _TITLE_LEDGER.search(state.get("title") or "")
-    ledger = _ledger_body(run, int(named.group(1))) if named else None
+    named, ledger = _title_ledger(run, state)
     missing = None if ledger is None else _uncarried(number, items, ledger)
     if missing is None:
-        reason = f"원장 #{named.group(1)} 의 «사용자 몫» 을 못 읽어" if named else "PR 제목에 원장 번호가 없어"
+        reason = f"원장 #{named} 의 «사용자 몫» 을 못 읽어" if named else "PR 제목에 원장 번호가 없어"
         head = f"⚠️ {kind} — {reason} 사용자 확인 항목을 대조하지 못했다. {keep}"
     elif missing:
-        head = (f"⚠️ {kind} — 원장 #{named.group(1)} «사용자 몫» 에 없는 사용자 확인 항목 {len(missing)}개. "
+        head = (f"⚠️ {kind} — 원장 #{named} «사용자 몫» 에 없는 사용자 확인 항목 {len(missing)}개. "
                 f"{keep}(우회 꼴 · 비밀은 «상세는 작성자 메모»)")
     else:
         return []
@@ -925,7 +939,11 @@ def _self_review_line(state: dict) -> str:
     if not found:
         return "SCAManager 자기 리뷰: 없음 — 없다고 질문에 적는다"
     rec, score = max(found, key=lambda pair: pair[0].get("created_at") or "")
-    return f"SCAManager 자기 리뷰: {score.group(1)}점(올린 계정 {rec.get('author') or '?'}) — 처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}"
+    # 제목 앞의 인용문은 점수를 읽는 법이다(«일부만 분석» · «신뢰할 수 없다») / quotes above the title qualify the score
+    above = rec["body"][:_SELF_REVIEW.search(rec["body"]).start()].splitlines()
+    warned = "".join(f" · {_shown(line.lstrip('> '))}" for line in above if line.startswith(">"))
+    return (f"SCAManager 자기 리뷰: {score.group(1)}점{warned}(올린 계정 {rec.get('author') or '?'}) — "
+            f"처리하지 않은 지적을 읽고 질문에 적는다: {rec.get('html_url')}")
 
 
 def _quoted_section(body: str, header: re.Pattern) -> list[str]:
@@ -973,13 +991,92 @@ def _main_ci_line(run) -> str:
 
 
 def _condition_notes(state: dict, approval: str, recorded: bool) -> list[str]:
-    """조건을 달아 받은 승인인데 맞는 기록 어디에도 이행 줄이 없으면 알린다(다시 올린 기록도 본다).
-    A conditional approval needs its outcome on some matching record, a reposted one included."""
+    """조건을 달아 받은 승인 — 맞는 기록 어디에도 이행 줄이 없으면 알리고(다시 올린 기록도 본다), 있으면 관문이 잰 것과
+    나란히 보인다: 글자만 보고는 결과인지 계획인지 모른다.
+    A conditional approval needs its outcome on some matching record; when present it is shown next to what was measured,
+    because the text alone does not tell an outcome from a plan."""
     if not recorded or not _CONDITION.search(approval):
         return []
-    if any(_OUTCOME_LINE.search(rec["body"]) for rec, _lines, _posted in _candidates(state, state["head"], approval.strip())):
-        return []
+    matching = [rec["body"] for rec, _lines, _posted in _candidates(state, state["head"], approval.strip())]
+    told = [_shown(line.removeprefix("- 이행: ")) for body in matching for line in _visible_lines(body)
+            if _OUTCOME_LINE.match(line)]
+    if told:
+        return ["이행 줄을 관문이 잰 것과 견준다 — 결과가 아니라 계획이면 고쳐 다시 올린다:\n"
+                + "\n".join(f"  {line}" for line in dict.fromkeys(told)) + f"\n  관문이 잰 검사: {_check_tally(state)}"]
     return ["⚠️ 조건이 달린 승인인데 승인 기록에 이행 줄이 없다 — 조건마다 적어 기록을 다시 올린다:\n- 이행: <조건> → <결과>"]
+
+
+def _late_findings(state: dict, record: dict | None) -> list[str]:
+    """사용자가 답한 뒤에 온 지적 — 질문에 없던 것이라 닫힌 스레드라도 보인다. 응답 시각은 분까지라 같은 분은 세지 않는다.
+    Findings newer than the user's answer were not in the question, so they are shown even when resolved."""
+    answered = _responded_label(record or {})
+    if answered is None:
+        return []
+    found = [(t.get("created_at"), t.get("author"), t.get("url")) for t in state.get("threads") or []]
+    found += [(r.get("submitted_at"), r.get("author"), r.get("html_url")) for r in state.get("reviews") or []
+              if (r.get("body") or "").strip() and r["body"].strip().splitlines()[0].rstrip() != _USER_APPROVAL]
+    found += [(c.get("created_at"), "SCAManager 자기 리뷰", c.get("html_url")) for c in state.get("comments") or []
+              if _SELF_REVIEW.search(c.get("body") or "")]
+    late = [f"  - {who or '?'} {url or ''}" for when, who, url in found if (when or "")[:16] > answered[:16]]
+    if not late:
+        return []
+    return [f"⚠️ 사용자가 답한 뒤에 온 지적 {len(late)}개 — 맞는 지적이면 머지하지 않고 다시 묻는다:\n" + "\n".join(late)]
+
+
+def _log_check(state: dict, now: datetime) -> str | None:
+    """`--check` 를 돌린 때와 head 를 적는다 — 못 적으면 그 말만 돌려준다 / note a check; say so when it cannot be written."""
+    entry = {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), "pr": state.get("number"),
+             "head": state["head"]}
+    try:
+        _CHECK_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with _CHECK_LOG.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry) + "\n")
+    except OSError as exc:
+        return f"⚠️ 점검 기록을 남기지 못했다({type(exc).__name__}) — 머지할 때 «묻기 전 점검 기록이 없다» 로 보인다"
+    return None
+
+
+def _unasked_note(state: dict, record: dict | None) -> list[str]:
+    """답을 받기 전에 이 head 로 `--check` 를 돌린 기록이 없으면 알린다 — 위임은 머지를 묻지 않으므로 뺀다.
+    Says when this head was not checked before the answer; a delegated merge asks nothing, so it is left out."""
+    answered = _responded_label(record or {})
+    if answered is None or _delegation(record)[0]:
+        return []
+    try:
+        lines = _CHECK_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            if (entry["pr"], entry["head"]) == (state.get("number"), state["head"]) and entry["at"] <= answered:
+                return []
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return ["⚠️ 이 head 의 묻기 전 점검 기록이 없다(이 PC 의 `--check`) — 질문에 빠진 확인 항목 · 지적 · 한계가 없었는지 본다"]
+
+
+def _review_id_note(run, state: dict) -> list[str]:
+    """본문의 검토 run id 가운데 원장에 없는 것 — 검토 횟수는 원장에서 센다 / run ids the ledger does not carry."""
+    section = "\n".join(_section_lines(state.get("body") or "", _REVIEW_HEADER) or [])
+    ids = list(dict.fromkeys(_RUN_ID.findall(section)))
+    number, ledger = _title_ledger(run, state) if ids else (None, None)
+    if number is None:
+        return []
+    if ledger is None:
+        return [f"⚠️ 원장 #{number} 을 못 읽어 검토 id 를 대조하지 못했다"]
+    missing = [i for i in ids if i not in ledger]
+    if not missing:
+        return []
+    return [f"⚠️ 원장 #{number} 에 없는 검토 id {len(missing)}개 — 항목 줄 끝에 옮긴다: {' · '.join(missing)}"]
+
+
+def _delegated_scope_note(record: dict | None) -> list[str]:
+    """위임 머지인데 범위 줄이 없으면 알린다 — 물을 때보다 넓어졌는지는 사람이 본다.
+    A delegated merge should say what was asked and what was done; only a reader can tell whether it grew."""
+    if not _delegation(record)[0] or _SCOPE_LINE.search("\n".join(_visible_lines((record or {}).get("body") or ""))):
+        return []
+    return ["⚠️ 위임 승인 기록에 범위 줄이 없다 — 넓어졌으면 머지하지 않고 다시 묻는다:\n- 범위: <물을 때> → <실제>"]
 
 
 def review_summary(state: dict, now: datetime) -> list[str]:
@@ -1079,13 +1176,16 @@ def main(argv=None, *, run=_run, out=print, now: datetime | None = None) -> int:
         problems.append(f"머지 기록 댓글에 비밀값 · 개인정보 꼴 {shapes}(값은 열지 않는다) — 발화 · 화면 확인 글에서 "
                         "그 부분을 뺀 발화를 다시 받는다")
     main_ci = _main_ci_line(run)
+    now = now or datetime.now(timezone.utc)
     if args.check:
-        for line in (review_summary(state, now or datetime.now(timezone.utc)) + [f"  - {main_ci}"]
-                     + _direct_merge_notes(run, state, evidence)):
+        unlogged = _log_check(state, now)
+        for line in (review_summary(state, now) + [f"  - {main_ci}"] + _direct_merge_notes(run, state, evidence)
+                     + ([unlogged] if unlogged else [])):
             out(line)
     elif main_ci.startswith("⚠️"):
         out(main_ci)
-    for note in _condition_notes(state, args.approval, evidence is not None):
+    for note in (_condition_notes(state, args.approval, evidence is not None) + _late_findings(state, evidence)
+                 + _unasked_note(state, evidence) + _review_id_note(run, state) + _delegated_scope_note(evidence)):
         out(note)
     if problems:
         out(f"⛔ PR #{args.pr} 머지하지 않는다:")
