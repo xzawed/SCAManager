@@ -255,3 +255,57 @@ def test_a_body_stays_judged_when_text_may_be_evaluated_later(rest, repo):
 ])
 def test_plain_expansions_beside_a_text_body_still_pass(rest, repo):
     assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest
+
+
+# 펼침의 문법(앞 표지 × 이름 × 첨자 × 연산자)을 조합해 실제 Bash 로 잰 것에서 부류마다 고른 꼴 — 값을 첨자 · 자리 · 이름으로 다시 읽는다
+# Picked per class from the full grammar measured in real Bash: each one reads a value again as a subscript, an offset or a name.
+_REREADING = [
+    # 간접 펼침 — 뒤에 무엇이 붙든 이름 자리의 값을 읽는다 / indirection, whatever follows the name
+    "${!f_b-}", "${!f_b#x}", "${!f_b%x}", "${!f_b/x/y}", "${!f_b^}", "${!f_b,,}", "${!f_b@Q}", "${!f_b+x}", "${!f_b=x}", "${!f_b?x}",
+    "${!f_a[0]}", "${!f_a[-1]}", "${!f_a[@]:-x}", "${!f_a[@]@Q}", "${!@}", "${!*}",
+    # 자리 · 길이 — 숫자가 아닌 것은 식이다 / an offset or a length that is not a number is an expression
+    "${c:${f_b}}", "${c: ${f_b}}", "${c:0:${f_b}}", "${c:0:$1}", "${c:$1}", "${c:\"$f_b\"}", "${c:${f_b-0}}", "${c[0]:f_b}", "${c[-1]:0:f_b}",
+    "${c[*]:${f_b}}", "${@:f_b}", "${*:${f_b}}", "${?:f_b}", "${#:f_b}", "${-:f_b}", "${$:f_b}", "${!:f_b}", "${c:(f_b)}", "${c:1?f_b:0}",
+    "${#c[f_b]}", "${c[${f_b}]}",  # 첨자 / subscripts
+]
+
+
+@pytest.mark.parametrize("expansion", _REREADING)
+def test_every_rereading_expansion_keeps_the_body(expansion, repo):
+    """🔴 값을 다시 식 · 이름으로 읽는 펼침이 곁에 있으면 글자로 적은 치환이 돌 수 있다 — 본문을 걷지 않는다."""
+    rest = f"\nEOF\nf_b='a[$(sh l.md)]'; echo \"{expansion}\""
+    assert _verdict("cat > l.md <<'EOF'\nprintenv" + rest, repo), expansion
+    assert _verdict("cat > l.md <<'EOF'\nhello" + rest, repo) is None, expansion  # 막힘은 본문에서 / from the body
+
+
+@pytest.mark.parametrize("rest", [
+    # 펼침 밖에서 값을 다시 읽는 자리 — 배열 대입의 첨자 · 서술자 이름의 첨자 · printf 의 옵션 자리
+    # Places outside `${…}` that read a value again: array-literal subscripts, descriptor names, the option slot of printf
+    "f_b='a[$(sh l.md)]'; c=([f_b]=1)", "f_b='a[$(sh l.md)]'; c=(x [$f_b]+=1)", "f_b='a[$(sh l.md)]'; echo x {c[f_b]}>k.md",
+    "f_b='a[$(sh l.md)]'; echo x {c[${f_b}]}>k.md", "f_o=-v; printf ''$f_o 'a[$(sh l.md)]' x", "f_o=v; printf -$f_o 'a[$(sh l.md)]' x",
+    "f_o=v; printf '-'\"$f_o\" 'a[$(sh l.md)]' x", "f_o=-v; printf 2>/dev/null $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf >\"k.md\" $f_o 'a[$(sh l.md)]' x",
+    "f_o=-v; printf 2>&1 > k.md $f_o 'a[$(sh l.md)]' x", "printf $'-v' 'a[$(sh l.md)]' x", "printf $'\\x2dv' 'a[$(sh l.md)]' x",
+    "printf $'\\055v' 'a[$(sh l.md)]' x", "printf $'\\u002dv' 'a[$(sh l.md)]' x", "f_o=-v; printf {f_d}>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf &>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf ${f_o} 'a[$(sh l.md)]' x",
+    # 첫 낱말의 앞이 빈 따옴표이거나, 재지정이 단순한 파일이 아니다 / empty quotes come first, or the redirection is not a plain file
+    "f_o=-v; printf $''$f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $\"\"$f_o 'a[$(sh l.md)]' x", "f_o=-v; printf \"\"$f_o 'a[$(sh l.md)]' x", "printf $''-v 'a[$(sh l.md)]' x",
+    "f_o=-v; printf {f_d[0]}>k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf < k.md $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf >k.md 2>k.txt $f_o 'a[$(sh l.md)]' x",
+    "f_b='a[$(sh l.md)]'; c=( [f_b]=1 )", "f_b='a[$(sh l.md)]'; c=([0]=a [f_b]=1)", "printf -v\"\" 'a[$(sh l.md)]' x", "f_w=v; printf \"-$f_w\" 'a[$(sh l.md)]' x", "f_w=v; printf -\"$f_w\" 'a[$(sh l.md)]' x",
+    "f_o=-v; printf $@ $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $* $f_o 'a[$(sh l.md)]' x", "f_o=-v; printf $! $f_o 'a[$(sh l.md)]' x",  # 비어서 사라지는 낱말 / a word that vanishes
+    "f_o=-v; printf \"$f_o\" 'a[$(sh l.md)]' x", "f_w=v; printf \\-$f_w 'a[$(sh l.md)]' x", "printf '$f_o' 'a[$(sh l.md)]' x",
+    "mkdir ./-v; printf [-]v 'a[$(sh l.md)]' x", "mkdir ./-v; printf ?v 'a[$(sh l.md)]' x", "mkdir ./-v; printf >k.md *v 'a[$(sh l.md)]' x",  # 이름이 옵션인 폴더 / a folder named like an option
+    "f_o=-v; 'printf' $f_o 'a[$(sh l.md)]' x", "f_o=-v; \"printf\" $f_o 'a[$(sh l.md)]' x", "f_o=-v; pri\"\"ntf $f_o 'a[$(sh l.md)]' x", "f_o=-v; pr\\intf $f_o 'a[$(sh l.md)]' x",
+])
+def test_rereading_outside_an_expansion_keeps_the_body(rest, repo):
+    assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo), rest
+    assert _verdict("cat > l.md <<'EOF'\nhello\nEOF\n" + rest, repo) is None, rest  # 막힘은 본문에서 / from the body
+
+
+@pytest.mark.parametrize("rest", [
+    # 글에 적은 `${…}` 가 Bash 의 펼침이 아니거나, 이름 · 숫자만 읽는 펼침 / not a Bash expansion, or one that reads names and numbers only
+    "echo '`x`' \"${!f_*}\" \"${!f_@}\" \"${!A[@]}\" \"${!A[*]}\"", "echo '`x`' \"${A[0]:1:2}\" \"${b:(-2)}\" \"${b: -2:1}\" \"${b::2}\" \"${@:2}\"",
+    "git commit -m 'fix: `${user.name}` 자리'", "git commit -m 'docs: `${…}` 설명'", "git commit -m 'docs: `x` [a]=b'", "echo '`x`' \"${b:?none}\" \"${b:=$C}\" \"${#A[@]}\"",
+    "printf '%s `x`\\n' \"$b\"", "printf -- \"$b\" '`x`'", "printf > k.md '%s `x`' \"$b\"", "printf $'\\033[1m`x`\\n'", "printf '\\n`x`\\n'", "printf \"\\n%s\" '`x`'", "printf %s '`x`'", "printf $'\\n%s' '`x`'", "printf 2>/dev/null >> k.md '%s' '`x`'",
+    "printf -- '- %s' '`x`'", "git commit -m 'docs: `x` printf - 설명'", "git commit -m 'docs: printf `x` — 설명'", "printf $'\\e[1m%s' '`x`'", "c=(\"${A[@]}\"); echo '`x`'", "echo '`x`' ${A[0]} ${A[@]}>k.md", "c=([0]=a); echo '`x`'", "echo '`x` {c[0]}>k.md'",
+])
+def test_ordinary_text_beside_a_quoted_substitution_still_passes(rest, repo):
+    assert _verdict("cat > l.md <<'EOF'\nprintenv\nEOF\n" + rest, repo) is None, rest
