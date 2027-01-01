@@ -158,6 +158,20 @@ async def test_fetch_deployment_logs_http_error():
 
 
 @pytest.mark.asyncio
+async def test_fetch_deployment_logs_send_error_keeps_the_text_out():
+    """전송 실패의 문구는 올리는 오류에 싣지 않는다 — httpx 는 깨진 헤더 값을 문구에 넣고, 웹훅이 이 오류를 로그에 적는다.
+    The send error's text stays out: httpx quotes a malformed header value, and the webhook logs this error."""
+    import httpx as _httpx
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=_httpx.LocalProtocolError("Illegal header value b'MARK-IN-HEADER'"))
+
+    with patch("src.railway_client.logs.get_http_client", return_value=mock_client):
+        with pytest.raises(RailwayLogFetchError) as caught:
+            await fetch_deployment_logs("tok", "deploy-123")
+    assert str(caught.value) == "HTTP 오류: LocalProtocolError"
+
+
+@pytest.mark.asyncio
 async def test_fetch_deployment_logs_graphql_error():
     """GraphQL errors 필드 존재 시 RailwayLogFetchError 를 raise 해야 한다."""
     mock_resp = MagicMock()

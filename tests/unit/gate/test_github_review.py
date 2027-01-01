@@ -424,6 +424,20 @@ async def test_merge_pr_405_not_mergeable():
     assert result[2] == "sha405"
 
 
+@pytest.mark.parametrize("body", [{"content": b"<html>"}, {"json": {}}, {"json": []}], ids=["html", "no-message", "list"])
+async def test_merge_pr_reason_without_a_github_message_is_the_status(body):
+    """GitHub 이 메시지를 주지 않으면 사유는 상태 코드뿐이다 — 예외 문구(URL)는 알림과 DB 로 가지 않는다.
+    Without a GitHub message the reason is the status alone; the exception text (a URL) stays out of it."""
+    request = httpx.Request("PUT", "https://api.github.test/MARK-IN-URL")
+    get_response = MagicMock()
+    get_response.json.return_value = {"mergeable_state": "clean", "head": {"sha": "sha405"}}
+    with patch("src.gate.github_review.get_http_client") as mock_get:
+        mock_get.return_value.get = AsyncMock(return_value=get_response)
+        mock_get.return_value.put = AsyncMock(return_value=httpx.Response(405, request=request, **body))
+        result = await merge_pr("token", "owner/repo", 7)
+    assert result == (False, "not_mergeable: HTTP 405", "sha405")
+
+
 async def test_merge_pr_403_forbidden():
     """HTTP 403 → (False, "permission_denied:...", head_sha) 반환."""
     get_response = MagicMock()
