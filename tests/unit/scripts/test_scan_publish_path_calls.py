@@ -73,6 +73,7 @@ _HEREDOC_RUNS = [
     "timeout 5 sed e <<'X'\n@\nX",
     "cat <<'X' | nice sed e\n@\nX",
     "2>&1 bash <<'X'\n@\nX",
+    "2> err.txt bash <<'X'\n@\nX",
     # 묶음에 건 heredoc / a heredoc given to a group
     "{ sed e; } <<'X'\n@\nX",
     "for i in 1; do sed e; done <<'X'\n@\nX",
@@ -80,6 +81,7 @@ _HEREDOC_RUNS = [
     "( sed e ) <<'X'\n@\nX",
     "if true; then sed e; fi <<'X'\n@\nX",
     "{ bash; } <<'X'\n@\nX",
+    "{ true; bash; } <<'X'\n@\nX",
 ]
 _PASSES = [
     f"echo '{_CALL}'",
