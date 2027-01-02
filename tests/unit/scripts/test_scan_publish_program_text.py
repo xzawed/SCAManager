@@ -93,6 +93,42 @@ _RUNS_IT = [
     f"echo a | perl -ne 'print qx/{_CALL}/'",
     f"gh pr view 1 | perl -pe 's/x/`x`/; system q/{_CALL}/'",
     f"ruby -e 'puts %x/{_CALL}/'",
+    # 이름만 식이 만들고 인자는 입력이 준다 / the script only makes the name; the input supplies the arguments
+    "echo 'a gist create x' | sed 's/a/gh/e'",
+    "echo 'a gist create x' | sed 'sQaQghQe'",
+    "f=e; echo 'a gist create x' | sed \"s/a/gh/$f\"",
+    f"sed $(true) 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"echo \"$(case a in a) sed \"s/a/b/;s/.*/{_CALL}/e\" notes.txt;; esac)\"",
+    f"echo a#b; sed 'sQ.*Q{_CALL}Qe' notes.txt",
+    "echo $(" * 9 + f"sed 'sQ.*Q{_CALL}Qe' notes.txt" + ")" * 9,
+    "echo 'bin/gh gist create x' | sed 's/^/.\\//e'",
+    "echo 'a gist create x' | perl -ne 's/a/gh/; system $_'",
+    # 띄워 쓴 재지정의 대상은 식이 아니다 / a spaced redirection target is not the script
+    f"sed > p 's/.*/{_CALL}/e' notes.txt",
+    f"sed 2> p 's/.*/{_CALL}/e' notes.txt",
+    f"sed <<< p 's/.*/{_CALL}/e'",
+    # `$'…'` · `$"…"` 로 적은 이름 / names written with special quoting
+    f"$'sed' 's/.*/{_CALL}/e' notes.txt",
+    f"$'\\x73ed' 's/.*/{_CALL}/e' notes.txt",
+    f"$\"sed\" 's/.*/{_CALL}/e' notes.txt",
+    f"echo \"$($'sed' 's/.*/{_CALL}/e' notes.txt)\"",
+    f"echo \\$'a' | sed 'sQ.*Q{_CALL}Qe'",
+    f"bash -c \"\\$'sed' 's/.*/{_CALL}/e' notes.txt\"",
+    f"bash -c \"\\$'\\\\x73ed' 's/.*/{_CALL}/e' notes.txt\"",
+    "echo 'a gist create x' | bash -c \"sed \\$'s/a/\\\\x67h/e'\"",
+    f"bash -c \"echo \\$(sed 'sQ.*Q{_CALL}Qe' notes.txt)\"",
+    # 주석 속 따옴표는 짝이 아니다 / quotes inside a comment pair with nothing
+    f"true # it's\nsed 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"# say \"hi\nsed 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"echo \"$(true # it's\nsed 'sQ.*Q{_CALL}Qe' notes.txt)\"",
+    f"echo `true # it's` `sed 'sQ.*Q{_CALL}Qe' notes.txt`",
+    f"echo ${{u:- # }}; sed 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"echo ${{#u}} a#b; sed 'sQ.*Q{_CALL}Qe' notes.txt",
+    # 글 자리의 셸 변수가 줄바꿈이면 그 뒤가 명령이 된다 / a newline in a shell value ends the text
+    f"sed \"a x${{n}}s/.*/{_CALL}/e\" notes.txt",
+    f"sed \"# x$n s/.*/{_CALL}/e\" notes.txt",
+    f"sed \"w o$(x)s/.*/{_CALL}/e\" notes.txt",
+    f"sed \":a$n s/.*/{_CALL}/e\" notes.txt",
 ]
 _ONLY_TEXT = [
     "sed -n '/gh pr create/p' notes.txt",
@@ -139,6 +175,21 @@ _ONLY_TEXT = [
     "gh pr view 1 | sed -n '1,20p'",
     "ls ~/.config/gh && perl -v",
     "perl -ne 'print if /error/' ~/.config/gh/notes.txt",
+    "sed 's/a/gh/' notes.txt",
+    "sed -n 's/high/low/p' docs/gh/notes.txt",
+    "sed 's/a/b/' notes.txt > through.txt",
+    "sed -n '/a/p' notes.txt > p 2> /dev/null",
+    "echo through | sed \"$x\"",
+    "sed \"$1\" docs/gh/notes.txt",
+    "echo a | sed 's/a/date/e'",
+    "echo $(" * 9 + "echo used a.gh pages" + ")" * 9,
+    "ruby tool.rb ~/.config/gh/notes.txt",
+    "perl tool.pl docs/gh/notes.txt",
+    "awk -v a=1 -va=2 '/a.gh pr view/ {print $1}' notes.txt",
+    "true # sed 's/x/gh pr view/e'",
+    "bash -c \"awk '/a.gh pr view/ {print \\$1}' notes.txt\"",
+    "O=/tmp; cat > $O/a.py <<'E'\nsed 'sQxQghQe' " + "C:/Us" + "ers/somebody/x.txt\nE\npython $O/a.py",
+    "sed 's/gh pr view/x/' notes.txt # it's done",
 ]
 
 
@@ -149,9 +200,10 @@ def test_program_text_that_can_run_gh_is_denied(command, work, monkeypatch, caps
     assert any(note.startswith("(알아보지 못한 꼴로 부른 gh") for note in unread), command
 
 
-@pytest.mark.parametrize("command", [f"echo a | sed 's|.*|{_CALL}|e'", f"echo a | sed 's,.*,{_CALL},e'", f"echo a | sed 'e {_CALL}'"])
-def test_a_gh_word_of_its_own_was_already_denied(command, work, monkeypatch, capsys):
-    """대조군 — 낱말로 선 gh 는 이 규칙이 아니라 앞의 규칙이 막는다."""
+@pytest.mark.parametrize("command", [f"echo a | sed 's|.*|{_CALL}|e'", f"echo a | sed 's,.*,{_CALL},e'", f"echo a | sed 'e {_CALL}'",
+                                     f"cat <<E\n$(sed 's_.*_{_CALL}_e' notes.txt)\nE"])
+def test_what_another_rule_already_denies_stays_denied(command, work, monkeypatch, capsys):
+    """대조군 — 낱말로 선 gh 와 펼쳐지는 heredoc 은 이 규칙이 아니라 다른 규칙이 막는다."""
     assert _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
@@ -160,7 +212,7 @@ def test_program_text_that_only_matches_or_edits_passes(command, work, monkeypat
     assert not _denied(_hook(monkeypatch, capsys, command, work)), command
 
 
-@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${", "$(", "(", "`", "\\\"", "sed "])
+@pytest.mark.parametrize("filler", ["s/a\\\\", "s/", "s/a/b/;", "s=\\=", "p;", "[", "[[:", "[]", "/[a]/,", "$1", "${", "$(", "(", "`", "\\\"", "sed ", "# ", "${ # ", "$'"])
 def test_long_program_text_is_judged_quickly(filler, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"echo a | sed '{filler * 2000} /{_CALL}'", work)

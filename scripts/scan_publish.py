@@ -1951,10 +1951,16 @@ _PROGRAM_NAME = r"(?:(?P<sed>g?sed)|(?P<perl>perl[\d.]*)|(?P<awk>[gmn]?awk)|ruby
 _PROGRAM_LETTERS = re.compile(r"sed|perl|ruby|awk", re.I)  # 싼 사전 거르기 / a cheap first filter
 _PROGRAM_WORD = re.compile(rf"(?<![\w.-]){_PROGRAM_NAME}(?![\w-])", re.I)
 _PROGRAM_BASE = re.compile(rf"(?:.*[/\\])?{_PROGRAM_NAME}", re.I | re.S)
-# 글자에 붙은 gh 호출 — `_GH_BARE_WORD` 는 경로나 낱말의 한 마디로 보고 뺀다. 글자 · 숫자는 sed 의 구분자일 때만 뜻이 있다
-# a gh call glued to the character before it; a letter matters only as a sed delimiter
-_GH_GLUED = re.compile(r"(?<=[\w.=/\\-])gh(?:\.exe)?[\"']?[\s\\]", re.I)
+# 표시 글자에 붙은 gh 호출 — `_GH_BARE_WORD` 는 경로나 낱말의 한 마디로 보고 뺀다 / a gh call glued to a mark, skipped as a path part there
 _GH_GLUED_TO_A_MARK = re.compile(r"(?<=[_.=/\\-])gh(?:\.exe)?[\"']?[\s\\]", re.I)
+_GH_LETTERS = re.compile(r"gh", re.I)
+_ENCODED_LETTER = re.compile(r"\\(?:[xu][0-9a-f]|[0-7]{2})", re.I)  # `$'…'` 안의 부호 글자 — 풀어야 이름이 보인다 / hides a name
+# 이름 바로 뒤가 구분자인 꼴 — 인자는 입력이 준다. 경로 낱말은 아니다 / a name ended by a delimiter, its arguments coming from the input
+_GH_ENDED_BY_A_MARK = re.compile(r"(?<=[_.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
+_PROGRAM_PUNCTUATION = re.compile(r"[\s;{}()|`]")
+# 주석 — 낱말 머리의 `#` 부터 줄 끝(역따옴표 안이면 그 끝)까지 / a comment, from a word-initial `#`
+_COMMENT = re.compile(r"(?:\A|(?<=[\s;&|()<>`]))#[^\n]*")
+_COMMENT_IN_BACKTICKS = re.compile(r"(?<=[\s;&|()<>`])#[^\n`]*")
 # 글을 찾고 바꾸기만 하는 것이 분명한 식 — 허락 목록이다(부르는 낱말을 세면 빠뜨린다) / allowlists of programs that only match or edit
 _AWK_ONLY_PRINTS = re.compile(r"\s*(?:!?/(?:\\.|[^/\\])*/\s*(?:(?:&&|\|\|)\s*)?)*(?:\{[\w\s$,;]*\}\s*)?", re.S)
 _PERL_PATTERN = r"/(?:\\.|\$(?=[/)|])|[^/\\@`$])*/"
@@ -1963,7 +1969,6 @@ _PERL_ONLY_EDITS = re.compile(
     rf"(?:(?:if|unless)\s+!?m?{_PERL_PATTERN}[msixpodualngc]*\s*)?(?:;|\Z))+", re.S)
 _MAX_PROGRAM_DEPTH = 6
 _GLUED_OPTION = re.compile(r"-\w(?=[^=\s])|-{0,2}[A-Za-z_][\w-]*=")  # 글에 바로 붙은 옵션 · 대입(`-O"sed …"` · `PAGER="sed …"`)
-_ANSI_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'", re.S)
 _CASE_EDGE = re.compile(r"(?P<open>\bcase\s[^;\n]{1,200}?\sin)(?=\s)|\besac(?=[\s;)&|]|$)")
 _SINGLE_QUOTED = re.compile(r"'[^']*'")
 _SED_VALUE = "\0"  # 식에 든 셸 변수 — 줄 번호 자리에서만 읽는다 / a shell value, readable only as a line number
@@ -1971,6 +1976,7 @@ _SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]?\0|[+~]\d+")
 _SED_IGNORE_CASE = re.compile(r"[IM]*")
 _SED_BRACKET = re.compile(r"\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\n])*\]")
 _SED_TEXT = re.compile(r"(?:\\.|[^\\\n])*", re.S)
+_SED_ONE_WORD = re.compile(r"[ \t]*[^ \t;}\n#]*")
 _SED_SHELL_VALUE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[^{}]*\}|\((?:[^()]|\([^()]*\))*\))")
 
 
@@ -2047,15 +2053,16 @@ def _sed_runs_a_command(script: str) -> bool | None:
                 at = _line_end(script, at) if script[at] == "w" else at + 1
             if at is not None and script[at:at + 1] not in ("", ";", "}", "\n", "#"):
                 return None  # 플래그 자리의 셸 변수 · 없는 플래그 / a shell value or an unknown flag
-        elif name in "aic":  # 넣을 글 — 역슬래시로 다음 줄까지 이어진다 / inserted text continues after a backslash
-            at = _SED_TEXT.match(script, at).end()
-        elif name in "rRwW#":  # 파일 이름 · 주석은 그 줄에서 끝난다 / a file name or a comment ends with its line
-            at = _line_end(script, at)
-        elif name in ":btTqQlLv":  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
-            while script[at:at + 1] in (" ", "\t"):
-                at += 1
-            while script[at:at + 1] and script[at] not in " \t;}\n#":
-                at += 1
+        elif name in "aicrRwW#:btTqQlLv":
+            start = at
+            if name in "aic":  # 넣을 글 — 역슬래시로 다음 줄까지 이어진다 / inserted text continues after a backslash
+                at = _SED_TEXT.match(script, at).end()
+            elif name in "rRwW#":  # 파일 이름 · 주석은 그 줄에서 끝난다 / a file name or a comment ends with its line
+                at = _line_end(script, at)
+            else:  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
+                at = _SED_ONE_WORD.match(script, at).end()
+            if _SED_VALUE in script[start:at] or _SED_SHELL_VALUE.search(script, start, at):
+                return None  # 값이 줄바꿈이면 그 뒤가 명령이다 / a value holding a newline turns the rest into commands
         elif name not in "{}=dDgGhHnNpPxzF":
             return None
     return None
@@ -2067,6 +2074,10 @@ def _sed_script(words: list[str]) -> str:
     scripts, plain, from_file = [], [], False
     rest = iter(words)
     for word in rest:
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect:  # 띄워 쓴 대상은 다음 낱말이다 / a spaced target is the next word
+            _ = redirect.group("target") or next(rest, "")
+            continue
         name, has_value, value = word.partition("=")
         if word == "--":
             plain.extend(rest)
@@ -2081,17 +2092,21 @@ def _sed_script(words: list[str]) -> str:
             value = value if value or option in ("", "i") else next(rest, "")
             from_file = from_file or option == "f"
             scripts.extend([value] if option == "e" else [])
-        elif not _REDIRECT_WORD.fullmatch(word):
+        else:
             plain.append(word)
     return "\n".join(scripts) if scripts or from_file else "".join(plain[:1])
 
 
-def _sed_only_edits(words: list[str]) -> bool:
+def _sed_may_run_gh(words: list[str]) -> bool:
+    """이 `sed` 가 셸을 부르는가 — 못 읽은 식은 gh 글자가 있을 때만 그렇다고 본다.
+    Does this `sed` run a shell? A script that cannot be read counts only when gh letters are in it."""
     script = _sed_script(words)
     runs = _sed_runs_a_command(script)
     if runs is None:  # 셸 변수가 든 식 — 값을 줄 번호로 보고 한 번 더 읽는다 / shell values read once more as line numbers
         runs = _sed_runs_a_command(_SED_SHELL_VALUE.sub(_SED_VALUE, script))
-    return runs is False
+    if runs is None:
+        return any(_GH_LETTERS.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words) or bool(_GH_LETTERS.search(script))
+    return runs
 
 
 def _perl_only_edits(words: list[str]) -> bool:
@@ -2102,20 +2117,22 @@ def _perl_only_edits(words: list[str]) -> bool:
 
 
 def _awk_only_prints(words: list[str]) -> bool:
-    while words and words[0].startswith("-F"):
-        words = words[2 if words[0] == "-F" else 1:]
+    while words and words[0][:2] in ("-F", "-v"):
+        words = words[1 if words[0][2:] else 2:]
     return bool(words) and bool(_AWK_ONLY_PRINTS.fullmatch(words[0]))
 
 
-def _program_only_edits(name: re.Match[str], words: list[str]) -> bool:
-    """이 프로그램이 글을 찾고 바꾸기만 하는 것이 분명한가 / Is it certain that this program only matches or edits text?"""
+def _program_may_run_gh(name: re.Match[str], words: list[str]) -> bool:
+    """이 프로그램이 gh 를 돌릴 수 있는가 — 글을 찾고 바꾸기만 하는 것이 분명하면 아니다.
+    May this program run gh? Not when it certainly only matches or edits text."""
     if name.group("sed"):
-        return _sed_only_edits(words)
-    if not _GH_GLUED_TO_A_MARK.search(" ".join(words)):
-        return True
+        return _sed_may_run_gh(words)
+    if not _GH_GLUED_TO_A_MARK.search(" ".join(words)) and not any(
+            _GH_ENDED_BY_A_MARK.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words):
+        return False
     if name.group("perl"):
-        return _perl_only_edits(words)
-    return bool(name.group("awk")) and _awk_only_prints(words)
+        return not _perl_only_edits(words)
+    return not (name.group("awk") and _awk_only_prints(words))
 
 
 def _pad_parentheses(text: str) -> str:
@@ -2125,8 +2142,9 @@ def _pad_parentheses(text: str) -> str:
 
 def _lift_substitutions(text: str) -> tuple[str, list[str]]:
     """가장 바깥 치환(`$( … )` · `<( … )` · 역따옴표)의 본문을 떼어 내고 `_` 를 남긴다 — 치환 안의 따옴표는 바깥 따옴표와 따로
-    짝을 이뤄서, 통째로 낱말로 나누면 어긋난다. 안 닫히면 끝까지가 본문이다. 글자는 버리지 않는다.
-    Lift the outermost substitution bodies out: quotes inside one pair up on their own, so splitting the whole text misreads them."""
+    짝을 이뤄서, 통째로 낱말로 나누면 어긋난다. 안 닫히면 끝까지가 본문이다. 주석은 빼고 `$'…'` 는 풀어 보통 따옴표로 적는다.
+    Lift the outermost substitution bodies out: quotes inside one pair up on their own, so splitting the whole text misreads them.
+    Comments are dropped and `$'…'` is decoded into ordinary quotes."""
     kept: list[str] = []
     bodies: list[list[str]] = []
     open_marks: list[str] = []  # 열린 `"` · `(` · 역따옴표 / the quotes and parentheses still open
@@ -2138,9 +2156,22 @@ def _lift_substitutions(text: str) -> tuple[str, list[str]]:
         ch, top, size = text[at], open_marks[-1] if open_marks else "", 1
         target = bodies[-1] if nested else kept
         if ch == "\\":
-            size = 2
+            if top == '"' and not nested and text[at + 1:at + 2] in ("$", "`"):
+                at += 1  # 큰따옴표가 푸는 이스케이프 — shlex 는 풀지 않는다 / an escape the double quotes undo but shlex keeps
+            size = 2 if text[at] == "\\" else 1
+        elif text.startswith("$'", at) and top != '"' and (ansi := _ANSI_C_QUOTE.match(text, at)):
+            target.append(shlex.quote(_ansi_c_value(ansi.group(1))))
+            at = ansi.end()
+            continue
+        elif text.startswith('$"', at) and top != '"':
+            at += 1  # 번역할 글 — 따옴표는 그대로 읽는다 / a translated string; its quotes read as usual
+            continue
+        elif ch == "#" and top != '"' and (note := (_COMMENT_IN_BACKTICKS if "`" in open_marks else _COMMENT).match(text, at)) and (
+                "${" not in text[text.rfind("\n", 0, at) + 1:at]):  # `${x:- #}` 의 `#` 는 글자다 / plain text there
+            at = note.end()
+            continue
         elif ch == "'" and top != '"':
-            quoted = _ANSI_QUOTED.match(text, at) if text[at - 1:at] == "$" else _SINGLE_QUOTED.match(text, at)
+            quoted = _SINGLE_QUOTED.match(text, at)
             size = len(quoted.group()) if quoted else 1
         elif ch == '"' and top == '"':
             open_marks.pop()
@@ -2166,42 +2197,60 @@ def _lift_substitutions(text: str) -> tuple[str, list[str]]:
     return "".join(kept), ["".join(body) for body in bodies]
 
 
-def _gh_in_program_text(text: str, depth: int = 0) -> bool:
-    """셸을 부를 수 있는 프로그램 글 속에 앞 글자에 붙은 gh 호출이 있는가 — 글을 찾고 바꾸기만 하는 것이 분명한 식은 아니다.
-    Is there a glued gh call inside program text that may run a shell? Programs that clearly only match or edit are not."""
-    if not _GH_GLUED.search(text) or not _PROGRAM_LETTERS.search(_spelled(text)):
+def _gh_in_program_text(text: str) -> bool:
+    """셸을 부를 수 있는 프로그램 글이 gh 를 돌릴 수 있는가 — 글을 찾고 바꾸기만 하는 것이 분명한 식은 아니다.
+    May program text that can run a shell run gh? Programs that clearly only match or edit are not counted."""
+    return bool(_GH_LETTERS.search(_spelled(text)) or _ENCODED_LETTER.search(text)) and _program_text_runs_gh(text, 0)
+
+
+def _program_text_runs_gh(text: str, depth: int) -> bool:
+    """`_gh_in_program_text` 의 본체 — 치환 · 다른 셸에 넘긴 글은 안쪽을 다시 읽는다 / the body; nested text is read again."""
+    if not _PROGRAM_LETTERS.search(_spelled(text)) and not _ENCODED_LETTER.search(text):
         return False
     for at, to in _quoted_text_spans(text):  # 글자만 다루는 명령의 따옴표 인자는 프로그램이 아니다 / quoted text is not a program
         text = text[:at] + "_" * (to - at) + text[to:]
     text, bodies = _lift_substitutions(text) if depth <= _MAX_PROGRAM_DEPTH else (text, [])
-    if any(_gh_in_program_text(body, depth + 1) for body in bodies):
+    if any(_program_text_runs_gh(body, depth + 1) for body in bodies):
         return True
     masked, start = _mask_quoted(text), 0
     for stop in [m.span() for m in _SIMPLE_COMMAND_BREAK.finditer(masked)] + [(len(text), len(text))]:
         part, start = text[start:stop[0]], stop[1]
-        if not _GH_GLUED.search(part) or not _PROGRAM_LETTERS.search(_spelled(part)):
+        if not _PROGRAM_LETTERS.search(_spelled(part)) and not _ENCODED_LETTER.search(part):
             continue
         words = _split(_pad_parentheses(part))
         if words is None or depth > _MAX_PROGRAM_DEPTH:  # 낱말로 못 나눈다 — 못 잰 것이다 / cannot be split, so not measured
-            if _GH_GLUED_TO_A_MARK.search(part) and _PROGRAM_WORD.search(_spelled(part)):
+            if _GH_LETTERS.search(part) and _PROGRAM_WORD.search(_spelled(part)):
                 return True
             continue
         for i, word in enumerate(words):
             name = _PROGRAM_BASE.fullmatch(word)
-            if name and not _program_only_edits(name, words[i + 1:]):
+            if name and _program_may_run_gh(name, words[i + 1:]):
                 return True
             # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes
             glued = _GLUED_OPTION.match(word)
-            if re.search(r"\s", word) and any(_gh_in_program_text(inner, depth + 1)
+            if re.search(r"\s", word) and any(_program_text_runs_gh(inner, depth + 1)
                                              for inner in (word, word[glued.end():] if glued else "")):
                 return True
     return False
 
 
 def _may_call_gh(command: str) -> bool:
-    """gh 를 부를 수 있는 명령인가 — 낱말로 선 gh 나, 프로그램 글의 구분자에 붙은 gh 호출이 있다.
-    May this command call gh: a gh word of its own, or a gh call glued to a delimiter in program text?"""
-    return _mentions_gh(command) or _gh_in_program_text(_join_continuations(command))
+    """gh 를 부를 수 있는 명령인가 — 낱말로 선 gh 나, gh 를 돌릴 수 있는 프로그램 글이 있다. 따옴표로 닫은 heredoc 본문은 셸이
+    실행할 때만 본다(파일에 쓰는 글은 프로그램이 아니다).
+    May this command call gh: a gh word of its own, or program text that may run it? A quoted heredoc body counts only when a
+    shell executes it."""
+    if _mentions_gh(command):
+        return True
+    if _gh_in_program_text(_join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command))):
+        return True
+    return any(_gh_in_program_text(heredoc.group("body") or "")
+               and (not heredoc.group("quote") or _heredoc_runs_as_script(_before_heredoc(command, heredoc), heredoc.group("tail")))
+               for heredoc in _HEREDOC.finditer(command))
+
+
+def _before_heredoc(command: str, heredoc: re.Match[str]) -> str:
+    """이 heredoc 앞의 명령 글자 — 앞선 heredoc 본문은 표지로 바꾼다 / the command text before it, earlier bodies marked."""
+    return _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
 
 
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
@@ -2497,7 +2546,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     heredocs = []
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
-        prefix = _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
+        prefix = _before_heredoc(command, heredoc)
         script = (_is_stdin_fd(heredoc.group("fd")) and _may_call_gh(body)
                   and _heredoc_runs_as_script(prefix, heredoc.group("tail")))
         heredocs.append((heredoc, body, prefix, script))
