@@ -35,6 +35,24 @@ _RUNS_IT = [
     f"echo a | /usr/bin/sed 's/.*/{_CALL}/e'",
     f"echo a | sed $'s/.*/{_CALL} \\'y\\'/e'",
     f"x=$(sed 's/.*/{_CALL}/e' notes.txt)",
+    f"echo $(sed 's/.*/{_CALL}/e' notes.txt)",
+    f"echo <(sed 's/.*/{_CALL}/e' notes.txt)",
+    f"cat notes.txt > >(sed 's/.*/{_CALL}/e')",
+    f"echo `sed 's/.*/{_CALL}/e' notes.txt`",
+    f"echo \"echo a | sed 's/.*/{_CALL}/e'\" | bash",
+    f"git commit -m \"$(sed 's/.*/{_CALL}/e' notes.txt)\"",
+    f"git grep -O\"sed 's/.*/{_CALL}/e'\" x",
+    f"cat <<< \"$(env sed \"s/.*/{_CALL}/e\" notes.txt)\"",
+    f"test -n \"$(echo a | sed \"s/.*/{_CALL}/e\")\"",
+    f"echo \"$(perl -e 'open(P, \"./bin/{_CALL} |\")')\"",
+    f"echo \"$(echo \"$(sed \"s/.*/{_CALL}/e\" notes.txt)\")\"",
+    f"echo \"`sed 's/.*/{_CALL}/e' notes.txt`\"",
+    f"bash <<E\nsed 's_.*_{_CALL}_e' notes.txt\nE",
+    f"cat <<'E' | sh\nsed 's_.*_{_CALL}_e' notes.txt\nE",
+    f"echo \"$(case a in a) sed \"s/.*/{_CALL}/e\" notes.txt;; esac)\"",
+    f"echo $'it\\'s' \"$(sed \"s/.*/{_CALL}/e\" notes.txt)\"",
+    f"GIT_EDITOR=\"sed 's/.*/{_CALL}/e'\" git commit",
+    f"git rebase --exec=\"sed 's/.*/{_CALL}/e' a\" x",
     f"sed 's/.*/{_CALL}/e' -- -e",
     f"perl -ne 'print if /@{{[system \"\\/usr\\/bin\\/{_CALL}\"]}}/' notes.txt",
     f"echo a | \"sed\" 's/.*/{_CALL}/e'",
@@ -86,7 +104,13 @@ _ONLY_TEXT = [
     "sed 's/[/]a.gh pr view/y/' notes.txt",
     "sed -l 5 's/gh pr view/x/' notes.txt",
     "echo sed 's/x/gh pr view/e'",
+    "grep -n \"sed 's/x/gh pr view/e'\" notes.txt | head -3",
+    "perl -pe 's/gh pr view/done/r' notes.txt",
+    "echo 'the used docs/gh pages' && cat notes.txt",
+    "python tool.py --note='based on a.gh pages'",
     "x=$(sed -n '/gh pr view/p' notes.txt)",
+    "x=\"$(sed -n \"/gh pr view/p\" notes.txt)\"",
+    "echo \"$(sed \"s/gh pr view/x/\" notes.txt) $(date)\"",
     "bash -c \"sed -n '/gh pr view/p' notes.txt\"",
     "sed -fe.sed 'docs/gh notes.txt'",
     "sed --file=e.sed 'docs/gh notes.txt'",
@@ -202,6 +226,14 @@ def test_long_perl_and_awk_text_is_judged_quickly(head, program, work, monkeypat
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"{head} '/gh pr view/ {program * 4000}@' notes.txt", work)
     assert time.perf_counter() - began < 5, program
+
+
+@pytest.mark.parametrize("piece", ["$(", "`", "\"$(", "(", "case a in ", "$(case a in a) ", "esac ", "$(x) ", "\"`", "<(\"", ")"])
+def test_long_nesting_is_judged_quickly(piece, work, monkeypatch, capsys):
+    """🔴 치환을 깊이 겹치거나 많이 늘어놓아도 판정이 느려지지 않는다."""
+    began = time.perf_counter()
+    _hook(monkeypatch, capsys, f"echo {piece * 6000} sed 's/.*/{_CALL}/e'", work)
+    assert time.perf_counter() - began < 5, piece
 
 
 @pytest.mark.parametrize(("script", "runs"), [(s, True) for s in _SED_SAYS_IT_RUNS] + [(s, False) for s in _SED_SAYS_IT_DOES_NOT])

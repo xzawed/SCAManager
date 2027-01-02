@@ -1948,6 +1948,7 @@ def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, lis
 
 # 프로그램 글을 받아 돌리는 명령 — 이름은 셸이 읽는 낱말(따옴표 · 경로를 걷은 것)로 가린다 / commands that take program text
 _PROGRAM_NAME = r"(?:(?P<sed>g?sed)|(?P<perl>perl[\d.]*)|(?P<awk>[gmn]?awk)|ruby[\d.]*)(?:\.exe)?"
+_PROGRAM_LETTERS = re.compile(r"sed|perl|ruby|awk", re.I)  # 싼 사전 거르기 / a cheap first filter
 _PROGRAM_WORD = re.compile(rf"(?<![\w.-]){_PROGRAM_NAME}(?![\w-])", re.I)
 _PROGRAM_BASE = re.compile(rf"(?:.*[/\\])?{_PROGRAM_NAME}", re.I | re.S)
 # 글자에 붙은 gh 호출 — `_GH_BARE_WORD` 는 경로나 낱말의 한 마디로 보고 뺀다. 글자 · 숫자는 sed 의 구분자일 때만 뜻이 있다
@@ -1958,11 +1959,13 @@ _GH_GLUED_TO_A_MARK = re.compile(r"(?<=[_.=/\\-])gh(?:\.exe)?[\"']?[\s\\]", re.I
 _AWK_ONLY_PRINTS = re.compile(r"\s*(?:!?/(?:\\.|[^/\\])*/\s*(?:(?:&&|\|\|)\s*)?)*(?:\{[\w\s$,;]*\}\s*)?", re.S)
 _PERL_PATTERN = r"/(?:\\.|\$(?=[/)|])|[^/\\@`$])*/"
 _PERL_ONLY_EDITS = re.compile(
-    rf"(?:\s*(?:(?:s{_PERL_PATTERN}(?:\\.|\$[\d&]|[^/\\@`$])*/[gimsx]*|print|next|last)\s*)?"
-    rf"(?:(?:if|unless)\s+!?m?{_PERL_PATTERN}[imsx]*\s*)?(?:;|\Z))+", re.S)
-_READS_TEXT_ONLY = _TEXT_ONLY_HEADS | frozenset({"rg"})
+    rf"(?:\s*(?:(?:s{_PERL_PATTERN}(?:\\.|\$[\d&]|[^/\\@`$])*/[msixpodualngcr]*|print|next|last)\s*)?"
+    rf"(?:(?:if|unless)\s+!?m?{_PERL_PATTERN}[msixpodualngc]*\s*)?(?:;|\Z))+", re.S)
 _MAX_PROGRAM_DEPTH = 6
-_GIT_TEXT_COMMANDS = _GIT_MESSAGE_COMMANDS | frozenset({"log", "grep"})
+_GLUED_OPTION = re.compile(r"-\w(?=[^=\s])|-{0,2}[A-Za-z_][\w-]*=")  # 글에 바로 붙은 옵션 · 대입(`-O"sed …"` · `PAGER="sed …"`)
+_ANSI_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'", re.S)
+_CASE_EDGE = re.compile(r"(?P<open>\bcase\s[^;\n]{1,200}?\sin)(?=\s)|\besac(?=[\s;)&|]|$)")
+_SINGLE_QUOTED = re.compile(r"'[^']*'")
 _SED_VALUE = "\0"  # 식에 든 셸 변수 — 줄 번호 자리에서만 읽는다 / a shell value, readable only as a line number
 _SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]?\0|[+~]\d+")
 _SED_IGNORE_CASE = re.compile(r"[IM]*")
@@ -2120,29 +2123,75 @@ def _pad_parentheses(text: str) -> str:
     return "".join(f" {ch} " if shown in "()`" else ch for ch, shown in zip(text, _mask_quoted(text)))
 
 
+def _lift_substitutions(text: str) -> tuple[str, list[str]]:
+    """가장 바깥 치환(`$( … )` · `<( … )` · 역따옴표)의 본문을 떼어 내고 `_` 를 남긴다 — 치환 안의 따옴표는 바깥 따옴표와 따로
+    짝을 이뤄서, 통째로 낱말로 나누면 어긋난다. 안 닫히면 끝까지가 본문이다. 글자는 버리지 않는다.
+    Lift the outermost substitution bodies out: quotes inside one pair up on their own, so splitting the whole text misreads them."""
+    kept: list[str] = []
+    bodies: list[list[str]] = []
+    open_marks: list[str] = []  # 열린 `"` · `(` · 역따옴표 / the quotes and parentheses still open
+    nested = at = 0  # 열린 괄호 · 역따옴표 수 / how many substitutions are open
+    cases = {m.end(): 1 if m.group("open") else -1 for m in _CASE_EDGE.finditer(text)}
+    open_cases = 0  # 열린 case 의 `꼴)` 은 치환을 닫지 않는다 / a pattern's `)` in an open case closes nothing
+    while at < len(text):
+        open_cases = max(0, open_cases + cases.get(at, 0))
+        ch, top, size = text[at], open_marks[-1] if open_marks else "", 1
+        target = bodies[-1] if nested else kept
+        if ch == "\\":
+            size = 2
+        elif ch == "'" and top != '"':
+            quoted = _ANSI_QUOTED.match(text, at) if text[at - 1:at] == "$" else _SINGLE_QUOTED.match(text, at)
+            size = len(quoted.group()) if quoted else 1
+        elif ch == '"':
+            open_marks.pop() if top == '"' else open_marks.append('"')
+        elif (ch == "`" and "`" in open_marks) or (ch == ")" and top == "(" and not open_cases):
+            closed = ""
+            while closed != ("`" if ch == "`" else "("):
+                closed = open_marks.pop()
+                nested -= closed != '"'
+            target = bodies[-1] if nested else kept
+        elif ch == "`" or text.startswith("$(", at) or (top != '"' and text.startswith(("<(", ">("), at)) or (ch == "(" and nested and top != '"'):
+            size = 2 if ch in "$<>" else 1
+            open_marks.append("`" if ch == "`" else "(")
+            nested += 1
+            if nested == 1:
+                kept.append(text[at:at + size] + "_")
+                bodies.append([])
+                at += size
+                continue
+        target.append(text[at:at + size])
+        at += size
+    return "".join(kept), ["".join(body) for body in bodies]
+
+
 def _gh_in_program_text(text: str, depth: int = 0) -> bool:
     """셸을 부를 수 있는 프로그램 글 속에 앞 글자에 붙은 gh 호출이 있는가 — 글을 찾고 바꾸기만 하는 것이 분명한 식은 아니다.
     Is there a glued gh call inside program text that may run a shell? Programs that clearly only match or edit are not."""
-    if not _GH_GLUED.search(text) or not _PROGRAM_WORD.search(_spelled(text)):
+    if not _GH_GLUED.search(text) or not _PROGRAM_LETTERS.search(_spelled(text)):
         return False
+    for at, to in _quoted_text_spans(text):  # 글자만 다루는 명령의 따옴표 인자는 프로그램이 아니다 / quoted text is not a program
+        text = text[:at] + "_" * (to - at) + text[to:]
+    text, bodies = _lift_substitutions(text) if depth <= _MAX_PROGRAM_DEPTH else (text, [])
+    if any(_gh_in_program_text(body, depth + 1) for body in bodies):
+        return True
     masked, start = _mask_quoted(text), 0
     for stop in [m.span() for m in _SIMPLE_COMMAND_BREAK.finditer(masked)] + [(len(text), len(text))]:
         part, start = text[start:stop[0]], stop[1]
-        if not _GH_GLUED.search(part) or not _PROGRAM_WORD.search(_spelled(part)):
+        if not _GH_GLUED.search(part) or not _PROGRAM_LETTERS.search(_spelled(part)):
             continue
         words = _split(_pad_parentheses(part))
         if words is None or depth > _MAX_PROGRAM_DEPTH:  # 낱말로 못 나눈다 — 못 잰 것이다 / cannot be split, so not measured
-            if _GH_GLUED_TO_A_MARK.search(part):
+            if _GH_GLUED_TO_A_MARK.search(part) and _PROGRAM_WORD.search(_spelled(part)):
                 return True
             continue
-        reads_only = words[0] in _READS_TEXT_ONLY or (words[0] == "git" and words[1:2] and words[1] in _GIT_TEXT_COMMANDS)
         for i, word in enumerate(words):
             name = _PROGRAM_BASE.fullmatch(word)
-            if name and not reads_only and not _program_only_edits(name, words[i + 1:]):
+            if name and not _program_only_edits(name, words[i + 1:]):
                 return True
             # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes
-            inner = re.split(r"\$\(|`", word, maxsplit=1)[1:] if reads_only else [word]
-            if any(re.search(r"\s", piece) and _gh_in_program_text(piece, depth + 1) for piece in inner):
+            glued = _GLUED_OPTION.match(word)
+            if re.search(r"\s", word) and any(_gh_in_program_text(inner, depth + 1)
+                                             for inner in (word, word[glued.end():] if glued else "")):
                 return True
     return False
 
@@ -2447,7 +2496,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
         prefix = _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
-        script = (_is_stdin_fd(heredoc.group("fd")) and _mentions_gh(body)
+        script = (_is_stdin_fd(heredoc.group("fd")) and _may_call_gh(body)
                   and _heredoc_runs_as_script(prefix, heredoc.group("tail")))
         heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
