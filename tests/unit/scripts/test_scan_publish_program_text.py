@@ -129,6 +129,17 @@ _RUNS_IT = [
     f"sed \"# x$n s/.*/{_CALL}/e\" notes.txt",
     f"sed \"w o$(x)s/.*/{_CALL}/e\" notes.txt",
     f"sed \":a$n s/.*/{_CALL}/e\" notes.txt",
+    f"sed \"a x$1 s/.*/{_CALL}/e\" notes.txt",
+    f"sed \"a x${{n:-${{m}}}}s/.*/{_CALL}/e\" notes.txt",
+    f"sed \"# x`cat n` s/.*/{_CALL}/e\" notes.txt",
+    # `--` 뒤의 재지정 / a redirection after `--`
+    "echo 'a gist create x' | sed -- > p 's/a/gh/e'",
+    "echo 'a gist create x' | sed -e > p 's/a/gh/e'",
+    # `${…}` 가 있는 줄의 `#` 은 주석일 수도 글자일 수도 있다 / a `#` on such a line may be either
+    f"echo ${{HOME}} # don't\nsed 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"echo }} ${{u:- # }}; sed 'sQ.*Q{_CALL}Qe' notes.txt",
+    f"echo ${{HOME}} # don't\nsed 's_a_b_;sQ.*Q{_CALL}Qe' notes.txt # it's",
+    f"# a 'b\necho ${{u:- # }}; sed 's_a_b_;sQ.*Q{_CALL}Qe' notes.txt # it's",
 ]
 _ONLY_TEXT = [
     "sed -n '/gh pr create/p' notes.txt",
@@ -190,6 +201,8 @@ _ONLY_TEXT = [
     "bash -c \"awk '/a.gh pr view/ {print \\$1}' notes.txt\"",
     "O=/tmp; cat > $O/a.py <<'E'\nsed 'sQxQghQe' " + "C:/Us" + "ers/somebody/x.txt\nE\npython $O/a.py",
     "sed 's/gh pr view/x/' notes.txt # it's done",
+    "sed 's/gh pr view/x/' ${f} # done",
+    "sed -- 's/gh pr view/x/' notes.txt > p",
 ]
 
 

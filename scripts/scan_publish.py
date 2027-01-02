@@ -1972,6 +1972,7 @@ _GLUED_OPTION = re.compile(r"-\w(?=[^=\s])|-{0,2}[A-Za-z_][\w-]*=")  # 글에 �
 _CASE_EDGE = re.compile(r"(?P<open>\bcase\s[^;\n]{1,200}?\sin)(?=\s)|\besac(?=[\s;)&|]|$)")
 _SINGLE_QUOTED = re.compile(r"'[^']*'")
 _SED_VALUE = "\0"  # 식에 든 셸 변수 — 줄 번호 자리에서만 읽는다 / a shell value, readable only as a line number
+_SED_ANY_VALUE = re.compile(rf"[$`{_SED_VALUE}]")  # 글 자리에서는 무엇으로 펼쳐지든 못 읽는다 / unreadable in text, whatever it is
 _SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]?\0|[+~]\d+")
 _SED_IGNORE_CASE = re.compile(r"[IM]*")
 _SED_BRACKET = re.compile(r"\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\n])*\]")
@@ -2061,23 +2062,32 @@ def _sed_runs_a_command(script: str) -> bool | None:
                 at = _line_end(script, at)
             else:  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
                 at = _SED_ONE_WORD.match(script, at).end()
-            if _SED_VALUE in script[start:at] or _SED_SHELL_VALUE.search(script, start, at):
+            if _SED_ANY_VALUE.search(script, start, at):
                 return None  # 값이 줄바꿈이면 그 뒤가 명령이다 / a value holding a newline turns the rest into commands
         elif name not in "{}=dDgGhHnNpPxzF":
             return None
     return None
 
 
+def _without_redirections(words: list[str]) -> list[str]:
+    """재지정과 그 대상을 뺀 낱말 — 띄워 쓴 대상은 다음 낱말이다 / the words without redirections; a spaced target is the next word."""
+    kept = []
+    rest = iter(words)
+    for word in rest:
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect is None:
+            kept.append(word)
+        elif not redirect.group("target"):
+            next(rest, "")
+    return kept
+
+
 def _sed_script(words: list[str]) -> str:
     """`sed` 인자에서 식만 이은 글 — `-e` 가 있으면 그 값들, 없으면 첫 낱말(나머지는 파일 이름이다).
     The script among sed's arguments: every `-e` value, or else the first plain word; the rest are file names."""
     scripts, plain, from_file = [], [], False
-    rest = iter(words)
+    rest = iter(_without_redirections(words))
     for word in rest:
-        redirect = _REDIRECT_WORD.fullmatch(word)
-        if redirect:  # 띄워 쓴 대상은 다음 낱말이다 / a spaced target is the next word
-            _ = redirect.group("target") or next(rest, "")
-            continue
         name, has_value, value = word.partition("=")
         if word == "--":
             plain.extend(rest)
@@ -2105,7 +2115,8 @@ def _sed_may_run_gh(words: list[str]) -> bool:
     if runs is None:  # 셸 변수가 든 식 — 값을 줄 번호로 보고 한 번 더 읽는다 / shell values read once more as line numbers
         runs = _sed_runs_a_command(_SED_SHELL_VALUE.sub(_SED_VALUE, script))
     if runs is None:
-        return any(_GH_LETTERS.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words) or bool(_GH_LETTERS.search(script))
+        in_a_program_word = any(_GH_LETTERS.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words)
+        return in_a_program_word or bool(_GH_LETTERS.search(script))
     return runs
 
 
@@ -2140,11 +2151,12 @@ def _pad_parentheses(text: str) -> str:
     return "".join(f" {ch} " if shown in "()`" else ch for ch, shown in zip(text, _mask_quoted(text)))
 
 
-def _lift_substitutions(text: str) -> tuple[str, list[str]]:
+def _lift_substitutions(text: str, plain_hash: bool) -> tuple[str, list[str]]:
     """가장 바깥 치환(`$( … )` · `<( … )` · 역따옴표)의 본문을 떼어 내고 `_` 를 남긴다 — 치환 안의 따옴표는 바깥 따옴표와 따로
     짝을 이뤄서, 통째로 낱말로 나누면 어긋난다. 안 닫히면 끝까지가 본문이다. 주석은 빼고 `$'…'` 는 풀어 보통 따옴표로 적는다.
     Lift the outermost substitution bodies out: quotes inside one pair up on their own, so splitting the whole text misreads them.
-    Comments are dropped and `$'…'` is decoded into ordinary quotes."""
+    Comments are dropped and `$'…'` is decoded into ordinary quotes. `plain_hash` 면 앞에 `${` 가 있는 줄의 `#` 을 글자로 읽는다
+    / reads a `#` after `${` on its line as plain text."""
     kept: list[str] = []
     bodies: list[list[str]] = []
     open_marks: list[str] = []  # 열린 `"` · `(` · 역따옴표 / the quotes and parentheses still open
@@ -2166,8 +2178,8 @@ def _lift_substitutions(text: str) -> tuple[str, list[str]]:
         elif text.startswith('$"', at) and top != '"':
             at += 1  # 번역할 글 — 따옴표는 그대로 읽는다 / a translated string; its quotes read as usual
             continue
-        elif ch == "#" and top != '"' and (note := (_COMMENT_IN_BACKTICKS if "`" in open_marks else _COMMENT).match(text, at)) and (
-                "${" not in text[text.rfind("\n", 0, at) + 1:at]):  # `${x:- #}` 의 `#` 는 글자다 / plain text there
+        elif ch == "#" and top != '"' and (note := (_COMMENT_IN_BACKTICKS if "`" in open_marks else _COMMENT).match(text, at)) and not (
+                plain_hash and text.rfind("${", 0, at) > text.rfind("\n", 0, at)):  # `${x:- #}` 의 `#` 는 글자다 / plain text there
             at = note.end()
             continue
         elif ch == "'" and top != '"':
@@ -2200,17 +2212,20 @@ def _lift_substitutions(text: str) -> tuple[str, list[str]]:
 def _gh_in_program_text(text: str) -> bool:
     """셸을 부를 수 있는 프로그램 글이 gh 를 돌릴 수 있는가 — 글을 찾고 바꾸기만 하는 것이 분명한 식은 아니다.
     May program text that can run a shell run gh? Programs that clearly only match or edit are not counted."""
-    return bool(_GH_LETTERS.search(_spelled(text)) or _ENCODED_LETTER.search(text)) and _program_text_runs_gh(text, 0)
+    if not _GH_LETTERS.search(_spelled(text)) and not _ENCODED_LETTER.search(text):
+        return False
+    # `${…}` 뒤의 `#` 이 주석인지 글자인지는 가리지 않고 두 읽기를 다 본다 / both readings of a `#` after `${` are tried
+    return any(_program_text_runs_gh(text, 0, plain_hash) for plain_hash in ((True, False) if "${" in text and "#" in text else (False,)))
 
 
-def _program_text_runs_gh(text: str, depth: int) -> bool:
+def _program_text_runs_gh(text: str, depth: int, plain_hash: bool) -> bool:
     """`_gh_in_program_text` 의 본체 — 치환 · 다른 셸에 넘긴 글은 안쪽을 다시 읽는다 / the body; nested text is read again."""
     if not _PROGRAM_LETTERS.search(_spelled(text)) and not _ENCODED_LETTER.search(text):
         return False
     for at, to in _quoted_text_spans(text):  # 글자만 다루는 명령의 따옴표 인자는 프로그램이 아니다 / quoted text is not a program
         text = text[:at] + "_" * (to - at) + text[to:]
-    text, bodies = _lift_substitutions(text) if depth <= _MAX_PROGRAM_DEPTH else (text, [])
-    if any(_program_text_runs_gh(body, depth + 1) for body in bodies):
+    text, bodies = _lift_substitutions(text, plain_hash) if depth <= _MAX_PROGRAM_DEPTH else (text, [])
+    if any(_program_text_runs_gh(body, depth + 1, plain_hash) for body in bodies):
         return True
     masked, start = _mask_quoted(text), 0
     for stop in [m.span() for m in _SIMPLE_COMMAND_BREAK.finditer(masked)] + [(len(text), len(text))]:
@@ -2228,7 +2243,7 @@ def _program_text_runs_gh(text: str, depth: int) -> bool:
                 return True
             # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes
             glued = _GLUED_OPTION.match(word)
-            if re.search(r"\s", word) and any(_program_text_runs_gh(inner, depth + 1)
+            if re.search(r"\s", word) and any(_program_text_runs_gh(inner, depth + 1, plain_hash)
                                              for inner in (word, word[glued.end():] if glued else "")):
                 return True
     return False
