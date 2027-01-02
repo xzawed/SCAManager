@@ -90,6 +90,17 @@ _HEREDOC_RUNS = [
     "if sed e; then cat; fi <<'X'\n@\nX",
     "cat <<'X' | (time -p bash; true)\n@\nX",
     "case a in a) bash;; esac <<'X'\n@\nX",
+    "case a in\n  b)\n    ;;\n  a)\n    bash\n    ;;\nesac <<'X'\n@\nX",
+    "case a in (b) cat;; (a) bash;; esac <<'X'\n@\nX",
+    "case a in (a) bash;; esac <<'X'\n@\nX",
+    "case a in a) sed e $(true);; esac <<'X'\n@\nX",
+    # 열린 치환이 아니다 — 닫혔거나 글자인 역따옴표 / not an open substitution: closed, quoted or escaped
+    "(sed e; echo `date`; cat) <<'X'\n@\nX",
+    "(sed e; echo '`'; cat) <<'X'\n@\nX",
+    "(sed e; echo \\`; cat) <<'X'\n@\nX",
+    "(case a in a) cat;; esac; bash) <<'X'\n@\nX",
+    "cat <<'X' | case a in b) ;; a) bash;; esac\n@\nX",
+    "cat <<'X' | (case a in b) ;; a) true;; esac; sed e)\n@\nX",
     "case a in a) sed e <<'X'\n@\nX\n;; esac",
     "cat <<'X' | { (true); while true; do sed e; break; done; }\n@\nX",
     "(bash; cat) > out.txt <<'X'\n@\nX",
@@ -98,6 +109,8 @@ _HEREDOC_RUNS = [
     # 역따옴표 치환 안 / inside a backtick substitution
     "v=`sed e <<'X'\n@\nX\n`",
     "echo \"`bash <<'X'\n@\nX\n`\"",
+    "echo \\\\`sed e <<'X'\n@\nX\n`",
+    "echo \"it's `bash <<'X'\n@\nX\n`\"",
     # 식이 파일에 있다 — 무엇을 하는지 못 읽는다 / the script is in a file, so it stays unread
     "sed -f edit.sed <<'X'\n@\nX",
     "sed -n --file=edit.sed <<'X'\n@\nX",
@@ -134,6 +147,8 @@ _PASSES = [
     "sed e notes.txt; case a in a) cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX\n;; esac",
     "cat <<'X' | { cat; true; } > notes.md; sed e notes.txt\nrun ./bin/gh gist create x\nX",
     "cat <<'X' | (cat; true) > notes.md && sed e notes.txt\nrun ./bin/gh gist create x\nX",
+    "sed e notes.txt; case a in\na)\n;;\nesac > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "echo '`' sed e; cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "v=`date` sed e notes.txt; cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     # 큰따옴표 밖의 역따옴표는 `\"` 를 풀지 않는다 — 글자 따옴표가 낀 이름이라 gh 가 돌지 않는다
     # backticks outside double quotes keep `\"`: the quote stays in the name, so gh never runs

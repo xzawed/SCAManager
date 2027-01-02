@@ -770,33 +770,64 @@ def _runs_stdin(words: list[str]) -> bool:
     return True
 
 
-_GROUP_LEAD = re.compile(r"\s*(?P<mark>\(|(?:[{!]|if|while|until|for|case|select|do|then|else|elif|time(?:\s+-p)?)(?=\s|$))")
-_GROUP_END = re.compile(r"\s*(?:\}|done\b|fi\b|esac\b)")
+_GROUP_LEAD = re.compile(
+    r"\s*(?P<mark>\(|(?:[{!]|case(?:\s+\S+\s+in)?|if|while|until|for|select|do|then|else|elif|time(?:\s+-p)?)(?=\s|$))")
+_GROUP_END = re.compile(r"\s*(?:\}|(?:done|fi|esac)\b)")
 
 
 @functools.lru_cache(maxsize=1024)
-def _group_marks(text: str) -> tuple[str, int, int]:
-    """단순 명령 글자에서 묶음 부호를 뺀 글과, 그 앞머리에서 연 묶음 수 · 끝에서 닫은 묶음 수 — `(sed e` · `cat)` 의 낱말에 괄호가
-    붙지 않게 한다. `case` 의 `꼴)` 은 닫지 않고, 그 뒤가 명령이다.
-    A simple command without its group marks, and how many groups it opens and closes. A `case` pattern's `)` closes none."""
+def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...]]:
+    """단순 명령 글자의 묶음 부호 — 앞머리에서 연 것들, 닫는 낱말(`}` · `done` …)로 시작하는가, 나머지를 짝 없는 `)` 로 나눈 글.
+    A simple command's group marks: those it opens, whether it starts with a closing word, and the rest cut at each unmatched `)`."""
     masked = _mask_quoted(text)
-    at = opened = closed = 0
+    opened, at = [], 0
     while lead := _GROUP_LEAD.match(masked, at):
-        opened += lead.group("mark") in _COMPOUND_OPENERS
+        opened.append(lead.group("mark").split()[0])
         at = lead.end()
-    closed += bool(_GROUP_END.match(masked, at))
-    parts, depth = [], 0  # 짝 없는 `)` 로 나눈 글 / the text cut at each unmatched `)`
+    closes = bool(_GROUP_END.match(masked, at))
+    parts, depth = [], 0
     for place in range(at, len(text)):
         if masked[place] == ")" and not depth:
             parts.append(text[at:place])
             at = place + 1
         else:
             depth += {"(": 1, ")": -1}.get(masked[place], 0)
-    parts.append(text[at:])
-    while len(parts) > 1 and not _command_words(parts[-1]):  # 뒤에 명령이 오면 `꼴) 명령` 이다 / else it is a pattern's `)`
-        parts.pop()
-        closed += 1
-    return parts[-1], opened, closed
+    return tuple(m for m in opened if m in _COMPOUND_OPENERS), closes, (*parts, text[at:])
+
+
+def _enter_command(groups: list[tuple[str, int]], text: str, index: int) -> tuple[str, int]:
+    """열린 묶음 `groups` 를 이 단순 명령만큼 나아가게 하고, 명령 글자와 «여기서 닫힌 가장 바깥 묶음이 시작한 명령» 을 돌려준다.
+    열린 것이 `case` 면 `)` 는 묶음을 닫지 않는 `꼴)` 이고 그 뒤가 명령이다.
+    Step the open groups over one simple command; return its text and where the outermost group it closes began."""
+    opened, closes, (command, *rest) = _group_marks(text)
+    groups.extend((mark, index) for mark in opened)
+    first = index
+    if closes and groups:
+        first = groups.pop()[1]
+    for part in rest:
+        began = groups.pop()[1] if groups and groups[-1][0] == "(" else None
+        if groups and groups[-1][0] == "case":
+            command = part  # `꼴) 명령` · `(꼴) 명령` / a pattern, then its command
+        elif began is not None:
+            first = min(first, began)
+    return command, first
+
+
+def _open_backtick(text: str) -> int:
+    """끝까지 안 닫힌 역따옴표 치환의 본문이 시작하는 자리 — 없으면 -1 / Where a still open backtick body starts, or -1."""
+    start, quoted, at = -1, False, 0
+    while at < len(text):
+        ch = text[at]
+        if ch == "`":  # 치환은 따옴표와 상관없이 다음 역따옴표에서 닫힌다 / it closes at the next one, whatever the quotes inside
+            start = at + 1 if start < 0 else -1
+        elif ch == '"' and start < 0:
+            quoted = not quoted
+        elif ch == "'" and start < 0 and not quoted:
+            at = text.find("'", at + 1)
+            if at < 0:
+                break
+        at += 2 if ch == "\\" else 1
+    return start
 
 
 def _pipes_into(tail: str, runs: Callable[[list[str]], bool]) -> bool:
@@ -810,14 +841,13 @@ def _pipes_into(tail: str, runs: Callable[[list[str]], bool]) -> bool:
             breaks[-1] = (breaks[-1][0], brk.end(), "|&")
         else:
             breaks.append((brk.start(), brk.end(), brk.group()))
-    depth = 0  # `| { …; bash; }` — 묶음 안의 뒤 명령도 읽을 수 있다 / a later command in the group may read it too
+    groups: list[tuple[str, int]] = []  # `| { …; bash; }` — 묶음 안의 뒤 명령도 읽을 수 있다 / one in the group may read it too
     for (_start, end, kind), nxt in zip(breaks, [*breaks[1:], None]):
-        if kind not in ("|", "|&") and depth <= 0:
+        if kind not in ("|", "|&") and not groups:
             return False
-        stage, opened, closed = _group_marks(tail[end:nxt[0] if nxt else len(tail)])
+        stage, _first = _enter_command(groups, tail[end:nxt[0] if nxt else len(tail)], 0)
         if runs(_command_words(stage)):
             return True
-        depth += opened - closed
     return False
 
 
@@ -837,22 +867,18 @@ def _heredoc_runs_as_script(prefix: str, tail: str) -> bool:
 def _heredoc_goes_to(prefix: str, tail: str, runs: Callable[[list[str]], bool]) -> bool:
     """heredoc 을 받는 명령이나 파이프 뒤 단계가 stdin 을 실행하는가(`runs`) / Does its receiver or a later stage run stdin?"""
     head = _UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()
-    if len(re.findall(r"(?<!\\)`", prefix)) % 2:  # v=`sed e <<X` — 열린 치환 안 / inside an open substitution
-        if runs(_command_words(prefix[prefix.rfind("`") + 1:] + " " + tail[:head])):
-            return True
-    breaks = [brk.span() for brk in _SIMPLE_COMMAND_BREAK.finditer(_mask_quoted(prefix))]
-    receiver, opened, closed = _group_marks(prefix[breaks[-1][1] if breaks else 0:])
-    if runs(_command_words(receiver + " " + tail[:head])):
-        return True
-    depth = closed - opened  # `{ …; } <<X` — 그 묶음 안의 어느 명령이든 읽을 수 있다 / any command in that group may read it
-    for at in range(len(breaks) - 1, -1, -1):
-        if depth <= 0:
-            break
-        command, opened, closed = _group_marks(prefix[breaks[at - 1][1] if at else 0:breaks[at][0]])
-        if runs(_command_words(command)):
-            return True
-        depth += closed - opened
-    return _pipes_into(tail[head:], runs)
+    opened = _open_backtick(prefix)
+    if opened >= 0:  # v=`sed e <<X` — 열린 치환 안이 받는다 / the open substitution receives it
+        prefix = prefix[opened:]
+    groups: list[tuple[str, int]] = []
+    commands, first, at = [], 0, 0
+    for stop in [brk.span() for brk in _SIMPLE_COMMAND_BREAK.finditer(_mask_quoted(prefix))] + [(len(prefix), len(prefix))]:
+        command, first = _enter_command(groups, prefix[at:stop[0]], len(commands))
+        commands.append(command)
+        at = stop[1]
+    receiver = commands.pop() + " " + tail[:head]
+    # `{ …; } <<X` — 그 묶음 안의 어느 명령이든 읽을 수 있다 / any command in the group it is given to may read it
+    return any(runs(_command_words(text)) for text in (receiver, *commands[first:])) or _pipes_into(tail[head:], runs)
 
 
 def _heredoc_runs_in_sed(prefix: str, tail: str) -> bool:
@@ -872,9 +898,11 @@ def _sed_runs_its_input(words: list[str]) -> bool:
     않는다. / May a `sed` in this simple command run its input? Anything may stand before it, so its position does not matter."""
     names = ((i, _PROGRAM_BASE.fullmatch(_unquote(word))) for i, word in enumerate(words))
     for count, at in enumerate(i for i, name in names if name and name.group("sed")):
-        plain = _split(" ".join(words[at + 1:])) if count < _MAX_SED_CALLS else None
-        script, from_file = _sed_parts(plain or [])
-        if plain is None or from_file or _sed_reads_as(script) is not False:
+        plain = _split(" ".join(words[at + 1:]))
+        if plain is None or count >= _MAX_SED_CALLS:
+            return True
+        script, from_file = _sed_parts(plain)
+        if from_file or _sed_reads_as(script) is not False:
             return True
     return False
 
