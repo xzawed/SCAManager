@@ -144,3 +144,15 @@ def test_a_long_heredoc_command_is_judged_quickly(command, work, monkeypatch, ca
     began = time.perf_counter()
     _hook(monkeypatch, capsys, command.replace("@", _CALL), work)
     assert time.perf_counter() - began < 5
+
+
+# 검사의 셸 · 찾는 명령 목록에 없는 실제 프로그램 — 모르는 이름이면 넘긴 글을 돌린다고 본다
+# real programs on neither list: an unknown name counts as one that runs the text
+# witness-corpus: 글을 받아 돌리거나 찾는 실제 명령인데 검사의 두 목록에는 없다(셸 셋 · 찾는 명령 둘)
+_ON_NEITHER_LIST = ["fish", "elvish", "xonsh", "ack", "zgrep"]
+
+
+@pytest.mark.parametrize("program", _ON_NEITHER_LIST)
+def test_an_unknown_program_given_a_call_as_text_is_denied(program, work, monkeypatch, capsys):
+    assert program not in scan._SHELLS | scan._MATCHING_HEADS
+    assert _denied(_hook(monkeypatch, capsys, f"{program} -c '{_CALL}'", work))
