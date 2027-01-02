@@ -795,22 +795,29 @@ def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...]]:
     return tuple(m for m in opened if m in _COMPOUND_OPENERS), closes, (*parts, text[at:])
 
 
+_MAX_CASE_PATTERNS = 8  # 한 단순 명령에 `꼴)` 은 하나다 — 잘못 쓴 글을 끝없이 읽지 않는다 / one is real; the cap bounds junk
+
+
 def _enter_command(groups: list[tuple[str, int]], text: str, index: int) -> tuple[str, int]:
     """열린 묶음 `groups` 를 이 단순 명령만큼 나아가게 하고, 명령 글자와 «여기서 닫힌 가장 바깥 묶음이 시작한 명령» 을 돌려준다.
     열린 것이 `case` 면 `)` 는 묶음을 닫지 않는 `꼴)` 이고 그 뒤가 명령이다.
     Step the open groups over one simple command; return its text and where the outermost group it closes began."""
-    opened, closes, (command, *rest) = _group_marks(text)
-    groups.extend((mark, index) for mark in opened)
     first = index
-    if closes and groups:
-        first = groups.pop()[1]
-    for part in rest:
-        began = groups.pop()[1] if groups and groups[-1][0] == "(" else None
-        if groups and groups[-1][0] == "case":
-            command = part  # `꼴) 명령` · `(꼴) 명령` / a pattern, then its command
-        elif began is not None:
-            first = min(first, began)
-    return command, first
+    for _pattern in range(_MAX_CASE_PATTERNS):
+        opened, closes, parts = _group_marks(text)
+        groups.extend((mark, index) for mark in opened)
+        if closes and groups:
+            first = min(first, groups.pop()[1])
+        for at in range(1, len(parts)):
+            began = groups.pop()[1] if groups and groups[-1][0] == "(" else None
+            in_a_case = bool(groups) and groups[-1][0] == "case"
+            if in_a_case and (began is None or _command_words(parts[at])):
+                text = ")".join(parts[at:])  # `꼴) 명령` · `(꼴) 명령` — 그 뒤를 새 명령으로 읽는다 / a pattern; read on after it
+                break
+            first = first if began is None else min(first, began)
+        else:
+            break
+    return parts[0], first
 
 
 def _open_backtick(text: str) -> int:

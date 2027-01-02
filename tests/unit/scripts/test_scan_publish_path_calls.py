@@ -93,6 +93,9 @@ _HEREDOC_RUNS = [
     "case a in\n  b)\n    ;;\n  a)\n    bash\n    ;;\nesac <<'X'\n@\nX",
     "case a in (b) cat;; (a) bash;; esac <<'X'\n@\nX",
     "case a in (a) bash;; esac <<'X'\n@\nX",
+    "case a in a) (bash);; esac <<'X'\n@\nX",
+    "case a in b) ;; a) { true; bash; };; esac <<'X'\n@\nX",
+    "case a in\n(a)\n(true; sed e)\n;;\nesac <<'X'\n@\nX",
     "case a in a) sed e $(true);; esac <<'X'\n@\nX",
     # 열린 치환이 아니다 — 닫혔거나 글자인 역따옴표 / not an open substitution: closed, quoted or escaped
     "(sed e; echo `date`; cat) <<'X'\n@\nX",
@@ -191,7 +194,8 @@ def test_long_text_is_judged_quickly(piece, work, monkeypatch, capsys):
     assert time.perf_counter() - began < 5, piece
 
 
-@pytest.mark.parametrize("command", ["nice " + "sed p " * 3300 + "<<'X'\n@\nX", "cat " + ") " * 9000 + "<<'X'\n@\nX", "{ cat; } <<'X'\n@\nX\n" * 200])
+@pytest.mark.parametrize("command", ["nice " + "sed p " * 3300 + "<<'X'\n@\nX", "cat " + ") " * 9000 + "<<'X'\n@\nX",
+                                     "case a in a" + ") " * 9000 + "<<'X'\n@\nX", "{ cat; } <<'X'\n@\nX\n" * 200])
 def test_a_long_heredoc_command_is_judged_quickly(command, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, command.replace("@", _CALL), work)
