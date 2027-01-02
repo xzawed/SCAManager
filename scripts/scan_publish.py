@@ -776,9 +776,11 @@ _GROUP_END = re.compile(r"\s*(?:\}|(?:done|fi|esac)\b)")
 
 
 @functools.lru_cache(maxsize=1024)
-def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...]]:
-    """단순 명령 글자의 묶음 부호 — 앞머리에서 연 것들, 닫는 낱말(`}` · `done` …)로 시작하는가, 나머지를 짝 없는 `)` 로 나눈 글.
-    A simple command's group marks: those it opens, whether it starts with a closing word, and the rest cut at each unmatched `)`."""
+def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...], int]:
+    """단순 명령 글자의 묶음 부호 — 앞머리에서 연 것들, 닫는 낱말(`}` · `done` …)로 시작하는가, 나머지를 짝 없는 `)` 로 나눈 글, 중간에
+    열고 안 닫은 `(` 수(`[[ a == (a|b) ]]` · `$(a | b)` 는 `|` 에서 나뉜다).
+    A simple command's group marks: those it opens, whether it starts with a closing word, the rest cut at each
+    unmatched `)`, and how many `(` are left open in the middle."""
     masked = _mask_quoted(text)
     opened, at = [], 0
     while lead := _GROUP_LEAD.match(masked, at):
@@ -792,10 +794,10 @@ def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...]]:
             at = place + 1
         else:
             depth += {"(": 1, ")": -1}.get(masked[place], 0)
-    return tuple(m for m in opened if m in _COMPOUND_OPENERS), closes, (*parts, text[at:])
+    return tuple(m for m in opened if m in _COMPOUND_OPENERS), closes, (*parts, text[at:]), depth
 
 
-_MAX_CASE_PATTERNS = 8  # 한 단순 명령에 `꼴)` 은 하나다 — 잘못 쓴 글을 끝없이 읽지 않는다 / one is real; the cap bounds junk
+_MAX_CASE_PATTERNS = 50  # 한 단순 명령의 `꼴)` 은 겹친 case 수만큼이다 — 잘못 쓴 글을 끝없이 읽지 않는다 / one per nested case; bounds junk
 
 
 def _enter_command(groups: list[tuple[str, int]], text: str, index: int) -> tuple[str, int]:
@@ -804,18 +806,19 @@ def _enter_command(groups: list[tuple[str, int]], text: str, index: int) -> tupl
     Step the open groups over one simple command; return its text and where the outermost group it closes began."""
     first = index
     for _pattern in range(_MAX_CASE_PATTERNS):
-        opened, closes, parts = _group_marks(text)
+        opened, closes, parts, left_open = _group_marks(text)
         groups.extend((mark, index) for mark in opened)
         if closes and groups:
             first = min(first, groups.pop()[1])
         for at in range(1, len(parts)):
             began = groups.pop()[1] if groups and groups[-1][0] == "(" else None
             in_a_case = bool(groups) and groups[-1][0] == "case"
-            if in_a_case and (began is None or _command_words(parts[at])):
+            if in_a_case and (began is None or _command_words(parts[at]) or _GROUP_LEAD.match(parts[at])):
                 text = ")".join(parts[at:])  # `꼴) 명령` · `(꼴) 명령` — 그 뒤를 새 명령으로 읽는다 / a pattern; read on after it
                 break
             first = first if began is None else min(first, began)
         else:
+            groups.extend([("(", index)] * left_open)
             break
     return parts[0], first
 
@@ -830,7 +833,8 @@ def _open_backtick(text: str) -> int:
         elif ch == '"' and start < 0:
             quoted = not quoted
         elif ch == "'" and start < 0 and not quoted:
-            at = text.find("'", at + 1)
+            ansi = _ANSI_C_QUOTE.match(text, at - 1) if at and text[at - 1] == "$" else None
+            at = ansi.end() - 1 if ansi else text.find("'", at + 1)
             if at < 0:
                 break
         at += 2 if ch == "\\" else 1
@@ -2503,16 +2507,16 @@ def _mask_quoted(text: str) -> str:
     """
     out: list[str] = []
     quote: str | None = None
-    escaped = False
+    escaped = ansi = False  # ansi: `$'…'` 안 — `\\'` 는 닫지 않는다 / inside `$'…'`, where an escaped quote does not close it
     for ch in text:
         if escaped:
             escaped = False
-        elif ch == "\\" and quote != "'":
+        elif ch == "\\" and (quote != "'" or ansi):
             escaped = True
         elif quote:
             quote = None if ch == quote else quote
         elif ch in "'\"":
-            quote = ch
+            quote, ansi = ch, ch == "'" and out[-1:] == ["$"]
         else:
             out.append(ch)
             continue
