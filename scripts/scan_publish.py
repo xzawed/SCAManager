@@ -2031,11 +2031,12 @@ def _sed_runs_a_command(script: str) -> bool | None:
     """`sed` 식이 셸 명령을 돌리는가(`e` 명령 · `s` 의 `e` 플래그) — 명령을 차례로 읽고, 못 읽는 글이 나오면 None.
     Does a `sed` script run a shell command? Reads the commands one by one; None when something cannot be read."""
     at: int | None = 0
+    unread = False
     while at is not None:
         while script[at:at + 1] in (" ", "\t", "\n", ";"):
             at += 1
         if at >= len(script):
-            return False
+            return None if unread else False
         at = _sed_after_address(script, at)
         if at is None or at >= len(script):
             return None
@@ -2062,8 +2063,9 @@ def _sed_runs_a_command(script: str) -> bool | None:
                 at = _line_end(script, at)
             else:  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
                 at = _SED_ONE_WORD.match(script, at).end()
-            if _SED_ANY_VALUE.search(script, start, at):
-                return None  # 값이 줄바꿈이면 그 뒤가 명령이다 / a value holding a newline turns the rest into commands
+            # 값이 줄바꿈이면 그 뒤가 명령이다. 글자 그대로여도 다음 명령은 도니 끝까지 읽는다
+            # a newline in it turns the rest into commands, and those that follow run either way: read on
+            unread = unread or bool(_SED_ANY_VALUE.search(script, start, at))
         elif name not in "{}=dDgGhHnNpPxzF":
             return None
     return None

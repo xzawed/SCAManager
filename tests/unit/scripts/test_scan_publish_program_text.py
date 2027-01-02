@@ -135,6 +135,13 @@ _RUNS_IT = [
     # `--` 뒤의 재지정 / a redirection after `--`
     "echo 'a gist create x' | sed -- > p 's/a/gh/e'",
     "echo 'a gist create x' | sed -e > p 's/a/gh/e'",
+    # 글 자리에 값이 있어도 그 뒤의 명령은 돈다 — 부를 것은 입력이 준다 / the commands after such a value still run, on the input
+    "echo './bin/gh gist create x' | sed -e 'i $1' -e e",
+    "echo './bin/gh gist create x' | sed -e 'a `' -e e",
+    "echo './bin/gh gist create x' | sed -e '# $1' -e 's/x/y/e'",
+    "echo './bin/gh gist create x' | sed -e 'r f$' -e e",
+    "echo './bin/gh gist create x' | sed ':a$;e'",
+    "echo './bin/gh gist create x' | sed -e \"i $v\" -e e",
     # `${…}` 가 있는 줄의 `#` 은 주석일 수도 글자일 수도 있다 / a `#` on such a line may be either
     f"echo ${{HOME}} # don't\nsed 'sQ.*Q{_CALL}Qe' notes.txt",
     f"echo }} ${{u:- # }}; sed 'sQ.*Q{_CALL}Qe' notes.txt",
@@ -203,6 +210,8 @@ _ONLY_TEXT = [
     "sed 's/gh pr view/x/' notes.txt # it's done",
     "sed 's/gh pr view/x/' ${f} # done",
     "sed -- 's/gh pr view/x/' notes.txt > p",
+    "echo './bin/gh gist create x' | sed -e 'i $1' -e p",
+    "echo './bin/gh gist create x' | sed -e \"# $v\" -e 's/e/f/'",
 ]
 
 
@@ -258,6 +267,10 @@ _SED_SAYS_IT_RUNS = [
     'els;5!{s/a/b/;d}',
     's_{1e_e\\/\\n_eI;t',
     '1,+2e ls;$ ! els',
+    'i $1\ne',
+    'a `\n$e',
+    '# $1\ns/x/y/e',
+    ':a$;e ls',
 ]
 # witness-corpus: 같은 방법으로 만든 식 가운데 GNU sed 가 셸 없이 받아들인 것 — e 글자가 글 · 이름표 · 주석에만 있다
 _SED_SAYS_IT_DOES_NOT = [
@@ -310,3 +323,9 @@ def test_long_nesting_is_judged_quickly(piece, work, monkeypatch, capsys):
 def test_the_reader_agrees_with_real_sed(script, runs):
     """🔴 해석기의 답이 진짜 sed 의 답과 같다 — 못 읽음(None)도 다른 답이다."""
     assert scan._sed_runs_a_command(script) is runs, script  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize("script", ["i $1", "a `\np", "# $1\ns/e/f/", "r f$\n$!d", "i $1\na x"])
+def test_a_value_in_text_stays_unread_when_nothing_after_it_runs(script):
+    """값이 줄바꿈이면 그 뒤가 명령이 되므로 «아니다» 라고 답하지 않는다."""
+    assert scan._sed_runs_a_command(script) is None, script  # pylint: disable=protected-access
