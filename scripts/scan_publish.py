@@ -2300,14 +2300,16 @@ def _program_text_runs_gh(text: str, depth: int, plain_hash: bool) -> bool:
             if (_GH_LETTERS.search(part) and _PROGRAM_WORD.search(_spelled(part))) or _GH_BY_PATH_AFTER_A_QUOTE.search(part):
                 return True
             continue
-        read_elsewhere = False  # 프로그램 · gh · 찾는 명령의 인자 — 글이 호출인지는 그쪽이 안다 / arguments their own rule judges
+        in_a_shell = read_elsewhere = False  # 프로그램 · gh · 찾는 명령의 인자 — 글이 호출인지는 그쪽이 안다 / arguments their own rule judges
         for i, word in enumerate(words):
             name = _PROGRAM_BASE.fullmatch(word)
             if name and _program_may_run_gh(name, words[i + 1:]):
                 return True
             before = _REDIRECT_WORD.fullmatch(words[i - 1]) if i else None
             if _command_name(word) in _SHELLS:
-                read_elsewhere = False  # 그 뒤의 글은 이 셸이 돌린다 / this shell runs the text that follows
+                in_a_shell, read_elsewhere = True, False  # 그 뒤의 글은 이 셸이 돌린다 / this shell runs the text that follows
+            elif in_a_shell:
+                pass
             elif before is None or before.group("target"):  # 재지정의 대상은 명령이 아니다 / a redirection target is no command
                 read_elsewhere = read_elsewhere or bool(name or _GH_BASE.fullmatch(word) or word in _MATCHING_HEADS)
             # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes

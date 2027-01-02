@@ -46,6 +46,7 @@ _RUNS_IT = [
     # 재지정의 대상은 명령이 아니다 · 찾는 명령 뒤의 셸 / a redirection target is not a command; a shell after a matching one
     f"bash 2> rg -c '{_CALL}'",
     f"echo 2> rg '{_CALL}' | bash",
+    f"bash --rcfile rg -c '{_CALL}'",
     f"xargs -a notes.txt rg x bash -c '{_CALL}'",
     f"trap \"rg x\" EXIT; xargs sed p bash -c '{_CALL}'",
     # 낱말로 나누지 못한 글 / text that cannot be split into words
