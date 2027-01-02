@@ -1,0 +1,116 @@
+"""경로로 부른 gh 를 다른 명령에 글로 넘기는 꼴과, heredoc 을 명령으로 돌리는 `sed` — 무엇을 게시하는지 못 잰 것으로 막는다.
+A path-qualified gh handed to another command as text, and a heredoc that `sed` runs as commands: denied as unmeasured."""
+import time
+
+import pytest
+
+import scripts.scan_publish as scan
+from tests.unit.scripts.test_scan_publish import _denied, _hook
+
+_CALL = "./bin/gh gist create x"
+
+
+@pytest.fixture(name="work")
+def _work(tmp_path):
+    return tmp_path
+
+
+_RUNS_IT = [
+    # 역따옴표 치환 / a backtick substitution
+    f"`{_CALL}`",
+    f"echo \"`{_CALL}`\"",
+    f"x=` {_CALL}`",
+    f"echo $(echo `{_CALL}`)",
+    f"bash -c \"echo \\`{_CALL}\\`\"",
+    f"echo `echo \\`{_CALL}\\``",
+    # 따옴표로 묶어 셸에 넘긴 글 / quoted text handed to a shell
+    f"bash -c '{_CALL}'",
+    f"bash -c \"{_CALL}\"",
+    f"bash -c ' {_CALL}'",
+    f"bash -c $'{_CALL}'",
+    f"eval '{_CALL}'",
+    f"trap '{_CALL}' EXIT",
+    f"bash <<< '{_CALL}'",
+    f"echo '{_CALL}' | bash",
+    f"printf '%s\\n' '{_CALL}' | sh -s",
+    f"echo '{_CALL}' | xargs -I@ bash -c @",
+    f"bash -c \"bash -c '{_CALL}'\"",
+    f"echo \"$(bash -c '{_CALL}')\"",
+    f"git -c core.pager='{_CALL}' log",
+    "bash -c '/usr/bin/gh gist create x'",
+    "bash -c '~/bin/gh gist create x'",
+    "bash -c 'bin/GH.exe gist create x'",
+    "bash -c '\"C:/Program Files/GitHub CLI/gh.exe\" gist create x'",
+    "bash -c \"\\\"./bin/gh\\\" gist create x\"",
+    "bash -c '$HOME/bin/gh gist create x'",
+    # 입력이 준 글을 돌리는 프로그램 / a program that runs its input
+    f"echo '{_CALL}' | sed -e \"i x$1e\"",
+    f"echo '{_CALL}' | perl -ne 'system $_'",
+]
+_HEREDOC_RUNS = [
+    "sed e <<'X'\n@\nX",
+    "sed -n -e 's/a/b/' -e e <<'X'\n@\nX",
+    "/usr/bin/sed e <<'X'\n@\nX",
+    "'sed' 'e' <<'X'\n@\nX",
+    "env A=1 sed e <<'X'\n@\nX",
+    "sed e <<X\n@\nX",
+    "sed e <<'X' | cat\n@\nX",
+    "cat <<'X' | sed e\n@\nX",
+    "cat <<'X' | sort | sed '1e'\n@\nX",
+    "sed 's/x/x/e' > out.txt <<'X'\n@\nX",
+    "x=$(sed e <<'X'\n@\nX\n)",
+    "sed -e \"i x$1e\" <<'X'\n@\nX",
+    "{ sed e; } <<'X'\n@\nX",
+    "( sed e ) <<'X'\n@\nX",
+    "if true; then sed e; fi <<'X'\n@\nX",
+    "{ bash; } <<'X'\n@\nX",
+]
+_PASSES = [
+    f"echo '{_CALL}'",
+    f"grep -n '{_CALL}' notes.txt",
+    f"grep -n '{_CALL}' notes.txt; python tool.py",
+    f"rg '{_CALL}' docs | sort",
+    f"git commit -m '{_CALL}'",
+    "x=$(./bin/gh pr view 1)",
+    "/usr/bin/gh pr view 1 | sed 's/^/  /'",
+    "gh pr view 1 | sed \"s/a/$b/\"",
+    "bash -c 'ls docs/gh'",
+    "bash -c 'cat docs/gh.md notes.txt'",
+    "sed -e 's/gh pr view/done/g' notes.txt",
+    "bash -c \"sed -e 's/gh pr view/done/' notes.txt\"",
+    "sed -n '1,/gh pr view/p' notes.txt",
+    "perl -pe 's/gh pr view/open/' notes.txt",
+    "awk '/gh pr view/ {print $1}' notes.txt",
+    "cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "sed 's/a/b/' <<'X'\ngh pr view 1\nX",
+    "sed 's/a/b/' > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "sed e <<'X'\ndate\nX",
+    "{ cat; } > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "sed e cmds.txt; cat > notes.md <<'X'\ngh pr view 1\nX",
+]
+
+
+@pytest.mark.parametrize("command", _RUNS_IT)
+def test_a_path_call_handed_over_as_text_is_denied(command, work, monkeypatch, capsys):
+    assert _denied(_hook(monkeypatch, capsys, command, work)), command
+    _counts, unread = scan.judge_command(command, str(work), "bash")
+    assert any(note.startswith("(알아보지 못한 꼴로 부른 gh") for note in unread), command
+
+
+@pytest.mark.parametrize("call", ["gh gist create x", _CALL])
+@pytest.mark.parametrize("command", _HEREDOC_RUNS)
+def test_a_heredoc_that_sed_runs_is_denied(command, call, work, monkeypatch, capsys):
+    """🔴 `sed` 의 `e` 는 입력을 명령으로 돌린다 — heredoc 본문의 gh 는 글이 아니라 호출이다."""
+    assert _denied(_hook(monkeypatch, capsys, command.replace("@", call), work)), command
+
+
+@pytest.mark.parametrize("command", _PASSES)
+def test_text_that_nothing_runs_still_passes(command, work, monkeypatch, capsys):
+    assert not _denied(_hook(monkeypatch, capsys, command, work)), command
+
+
+@pytest.mark.parametrize("piece", ["'./bin/gh ", "`./bin/gh ", "'a/", "`", "\"./", "<<'X' ", "| sed e "])
+def test_long_text_is_judged_quickly(piece, work, monkeypatch, capsys):
+    began = time.perf_counter()
+    _hook(monkeypatch, capsys, f"echo {piece * 6000} gh", work)
+    assert time.perf_counter() - began < 5, piece
