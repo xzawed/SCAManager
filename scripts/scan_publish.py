@@ -778,7 +778,7 @@ _GROUP_END = re.compile(r"\s*(?:\}|(?:done|fi|esac)\b)")
 @functools.lru_cache(maxsize=1024)
 def _group_marks(text: str) -> tuple[tuple[str, ...], bool, tuple[str, ...], int]:
     """단순 명령 글자의 묶음 부호 — 앞머리에서 연 것들, 닫는 낱말(`}` · `done` …)로 시작하는가, 나머지를 짝 없는 `)` 로 나눈 글, 중간에
-    열고 안 닫은 `(` 수(`[[ a == (a|b) ]]` · `$(a | b)` 는 `|` 에서 나뉜다).
+    열고 안 닫은 `(` 수(`[[ a =~ (a|b) ]]` · `$(a | b)` 는 `|` 에서 나뉜다).
     A simple command's group marks: those it opens, whether it starts with a closing word, the rest cut at each
     unmatched `)`, and how many `(` are left open in the middle."""
     masked = _mask_quoted(text)

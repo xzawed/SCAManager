@@ -98,7 +98,7 @@ _HEREDOC_RUNS = [
     "case a in\na) (\nsed e\n)\n;;\nesac <<'X'\n@\nX",
     # `$'…'` 안의 `\\'` 는 따옴표를 닫지 않는다 / an escaped quote does not close `$'…'`
     "x=$'a\\'b'; bash <<'X'\n@\nX",
-    "(sed e; [[ a == (a|b) ]]) <<'X'\n@\nX",
+    "(sed e; [[ a =~ ^(a|b)$ ]]) <<'X'\n@\nX",
     "(bash; echo $(date | wc -l)) <<'X'\n@\nX",
     "cat <<'X' | (x=$(date | wc -l); sed e)\n@\nX",
     "x=$'a\\'b'; (sed e; cat) <<'X'\n@\nX",
