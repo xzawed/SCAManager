@@ -95,13 +95,20 @@ def test_other_numeric_loops_stay_denied_until_the_path_is_quoted(head, work, mo
     assert not _denied(_hook(monkeypatch, capsys, f'{head}; do gh api "repos/o/r/issues/$n/comments"; done', work)), head
 
 
-# witness-corpus: 이름을 쓰지 않고 변수를 다시 묶지만 이 검사가 알아보지 못하는 bash 꼴 — 정직한 세션이 치지 않는 알려진 한계
-_UNSEEN_REBINDS = ["typeset -gn", "unset -vn"]
+# 글자로는 변수 이름이 붙은 것처럼 보이지만 이름을 받지 않는 옵션 묶음 — 값은 그대로다(bash 5.2 실측). 아래 짝은 실제로 바꾼다.
+# Option clusters that only look like a glued name: bash keeps the value. The pair below really rebinds it.
+_ONLY_OPTIONS = ["typeset -gn", "unset -vn"]
+_GLUED_NAMES = ["read -an", "printf -vn 7", "wait -pn"]
 
 
-@pytest.mark.parametrize("rebind", _UNSEEN_REBINDS)
-def test_rebinding_through_a_glued_option_is_a_known_limit(rebind, work, monkeypatch, capsys):
-    assert not _denied(_hook(monkeypatch, capsys, f"for n in 1 2; do {rebind}; {_COMMENTS}; done", work)), rebind
+@pytest.mark.parametrize("command", _ONLY_OPTIONS)
+def test_an_option_cluster_ending_in_the_name_changes_nothing(command, work, monkeypatch, capsys):
+    assert not _denied(_hook(monkeypatch, capsys, f"for n in 1 2; do {command}; {_COMMENTS}; done", work)), command
+
+
+@pytest.mark.parametrize("command", _GLUED_NAMES)
+def test_a_name_glued_to_an_option_that_takes_it_is_denied(command, work, monkeypatch, capsys):
+    assert _denied(_hook(monkeypatch, capsys, f"for n in 1 2; do {command}; {_COMMENTS}; done", work)), command
 
 
 def test_a_secret_written_through_a_numeric_loop_is_still_counted(work, monkeypatch, capsys):

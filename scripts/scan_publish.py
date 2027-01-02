@@ -1946,6 +1946,330 @@ def _unrecognised_gh_call(stripped: str, segments: list[tuple[int, int, str, lis
     return any(not _inside_a_call(at, segments) and not _in_spans(at, text_spans) for at in starts)
 
 
+# 프로그램 글을 받아 돌리는 명령 — 이름은 셸이 읽는 낱말(따옴표 · 경로를 걷은 것)로 가린다 / commands that take program text
+_PROGRAM_NAME = r"(?:(?P<sed>g?sed)|(?P<perl>perl[\d.]*)|(?P<awk>[gmn]?awk)|ruby[\d.]*)(?:\.exe)?"
+_PROGRAM_LETTERS = re.compile(r"sed|perl|ruby|awk", re.I)  # 싼 사전 거르기 / a cheap first filter
+_PROGRAM_WORD = re.compile(rf"(?<![\w.-]){_PROGRAM_NAME}(?![\w-])", re.I)
+_PROGRAM_BASE = re.compile(rf"(?:.*[/\\])?{_PROGRAM_NAME}", re.I | re.S)
+# 표시 글자에 붙은 gh 호출 — `_GH_BARE_WORD` 는 경로나 낱말의 한 마디로 보고 뺀다 / a gh call glued to a mark, skipped as a path part there
+_GH_GLUED_TO_A_MARK = re.compile(r"(?<=[_.=/\\-])gh(?:\.exe)?[\"']?[\s\\]", re.I)
+_GH_LETTERS = re.compile(r"gh", re.I)
+_ENCODED_LETTER = re.compile(r"\\(?:[xu][0-9a-f]|[0-7]{2})", re.I)  # `$'…'` 안의 부호 글자 — 풀어야 이름이 보인다 / hides a name
+# 이름 바로 뒤가 구분자인 꼴 — 인자는 입력이 준다. 경로 낱말은 아니다 / a name ended by a delimiter, its arguments coming from the input
+_GH_ENDED_BY_A_MARK = re.compile(r"(?<=[_.=/\\-])gh(?:\.exe)?(?![\w.-])", re.I)
+_PROGRAM_PUNCTUATION = re.compile(r"[\s;{}()|`]")
+# 주석 — 낱말 머리의 `#` 부터 줄 끝(역따옴표 안이면 그 끝)까지 / a comment, from a word-initial `#`
+_COMMENT = re.compile(r"(?:\A|(?<=[\s;&|()<>`]))#[^\n]*")
+_COMMENT_IN_BACKTICKS = re.compile(r"(?<=[\s;&|()<>`])#[^\n`]*")
+# 글을 찾고 바꾸기만 하는 것이 분명한 식 — 허락 목록이다(부르는 낱말을 세면 빠뜨린다) / allowlists of programs that only match or edit
+_AWK_ONLY_PRINTS = re.compile(r"\s*(?:!?/(?:\\.|[^/\\])*/\s*(?:(?:&&|\|\|)\s*)?)*(?:\{[\w\s$,;]*\}\s*)?", re.S)
+_PERL_PATTERN = r"/(?:\\.|\$(?=[/)|])|[^/\\@`$])*/"
+_PERL_ONLY_EDITS = re.compile(
+    rf"(?:\s*(?:(?:s{_PERL_PATTERN}(?:\\.|\$[\d&]|[^/\\@`$])*/[msixpodualngcr]*|print|next|last)\s*)?"
+    rf"(?:(?:if|unless)\s+!?m?{_PERL_PATTERN}[msixpodualngc]*\s*)?(?:;|\Z))+", re.S)
+_MAX_PROGRAM_DEPTH = 6
+_GLUED_OPTION = re.compile(r"-\w(?=[^=\s])|-{0,2}[A-Za-z_][\w-]*=")  # 글에 바로 붙은 옵션 · 대입(`-O"sed …"` · `PAGER="sed …"`)
+_CASE_EDGE = re.compile(r"(?P<open>\bcase\s[^;\n]{1,200}?\sin)(?=\s)|\besac(?=[\s;)&|]|$)")
+_SINGLE_QUOTED = re.compile(r"'[^']*'")
+_SED_VALUE = "\0"  # 식에 든 셸 변수 — 줄 번호 자리에서만 읽는다 / a shell value, readable only as a line number
+_SED_ANY_VALUE = re.compile(rf"[$`{_SED_VALUE}]")  # 글 자리에서는 무엇으로 펼쳐지든 못 읽는다 / unreadable in text, whatever it is
+_SED_LINE_ADDRESS = re.compile(r"\d+(?:~\d+)?|\$|[+~]?\0|[+~]\d+")
+_SED_IGNORE_CASE = re.compile(r"[IM]*")
+_SED_BRACKET = re.compile(r"\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\n])*\]")
+_SED_TEXT = re.compile(r"(?:\\.|[^\\\n])*", re.S)
+_SED_ONE_WORD = re.compile(r"[ \t]*[^ \t;}\n#]*")
+_SED_SHELL_VALUE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[^{}]*\}|\((?:[^()]|\([^()]*\))*\))")
+
+
+def _line_end(text: str, at: int) -> int:
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+def _sed_part_end(script: str, at: int, mark: str, *, pattern: bool) -> int | None:
+    """`mark` 로 끝나는 부분의 다음 자리 — 찾는 식(pattern)의 대괄호 안 구분자는 글자다(GNU sed 실측). 안 끝나면 None.
+    The place after the part ending in `mark`; inside a pattern's brackets the delimiter is plain text."""
+    last_bracket = script.rfind("]") if pattern else -1
+    while at < len(script):
+        if script[at] == "\\":
+            at += 2
+        elif script[at] == mark:
+            return at + 1
+        else:
+            bracket = _SED_BRACKET.match(script, at) if script[at] == "[" and at < last_bracket else None
+            at = bracket.end() if bracket else at + 1
+    return None
+
+
+def _sed_after_address(script: str, at: int) -> int | None:
+    """주소(줄 번호 · `$` · `/식/` · 둘의 범위 · `!`)를 지난 자리 — 못 읽으면 None / the place after the address, or None."""
+    for turn in range(2):
+        line = _SED_LINE_ADDRESS.match(script, at)
+        if line:
+            at = line.end()
+        elif script[at:at + 1] in ("/", "\\"):
+            mark_at = at + (script[at] == "\\")
+            end = _sed_part_end(script, mark_at + 1, script[mark_at:mark_at + 1], pattern=True)
+            if end is None:
+                return None
+            at = _SED_IGNORE_CASE.match(script, end).end()
+        else:
+            break
+        while script[at:at + 1] in (" ", "\t"):
+            at += 1
+        if turn or script[at:at + 1] != ",":
+            break
+        at += 1
+        while script[at:at + 1] in (" ", "\t"):
+            at += 1
+    while script[at:at + 1] in (" ", "\t", "!"):
+        at += 1
+    return at
+
+
+def _sed_runs_a_command(script: str) -> bool | None:
+    """`sed` 식이 셸 명령을 돌리는가(`e` 명령 · `s` 의 `e` 플래그) — 명령을 차례로 읽고, 못 읽는 글이 나오면 None.
+    Does a `sed` script run a shell command? Reads the commands one by one; None when something cannot be read."""
+    at: int | None = 0
+    unread = False
+    while at is not None:
+        while script[at:at + 1] in (" ", "\t", "\n", ";"):
+            at += 1
+        if at >= len(script):
+            return None if unread else False
+        at = _sed_after_address(script, at)
+        if at is None or at >= len(script):
+            return None
+        name, at = script[at], at + 1
+        if name == "e":
+            return True
+        if name in "sy":
+            mark = script[at:at + 1]
+            if mark in ("", "\n", "\\"):
+                return None
+            at = _sed_part_end(script, at + 1, mark, pattern=name == "s")
+            at = None if at is None else _sed_part_end(script, at, mark, pattern=False)
+            while name == "s" and at is not None and script[at:at + 1] and script[at] in "gpimIMew0123456789 \t":
+                if script[at] == "e":
+                    return True
+                at = _line_end(script, at) if script[at] == "w" else at + 1
+            if at is not None and script[at:at + 1] not in ("", ";", "}", "\n", "#"):
+                return None  # 플래그 자리의 셸 변수 · 없는 플래그 / a shell value or an unknown flag
+        elif name in "aicrRwW#:btTqQlLv":
+            start = at
+            if name in "aic":  # 넣을 글 — 역슬래시로 다음 줄까지 이어진다 / inserted text continues after a backslash
+                at = _SED_TEXT.match(script, at).end()
+            elif name in "rRwW#":  # 파일 이름 · 주석은 그 줄에서 끝난다 / a file name or a comment ends with its line
+                at = _line_end(script, at)
+            else:  # 이름표 · 수 하나 — 공백에서도 끝나고 다음 명령이 이어진다 / one word; a blank ends it too
+                at = _SED_ONE_WORD.match(script, at).end()
+            # 값이 줄바꿈이면 그 뒤가 명령이다. 글자 그대로여도 다음 명령은 도니 끝까지 읽는다
+            # a newline in it turns the rest into commands, and those that follow run either way: read on
+            unread = unread or bool(_SED_ANY_VALUE.search(script, start, at))
+        elif name not in "{}=dDgGhHnNpPxzF":
+            return None
+    return None
+
+
+def _without_redirections(words: list[str]) -> list[str]:
+    """재지정과 그 대상을 뺀 낱말 — 띄워 쓴 대상은 다음 낱말이다 / the words without redirections; a spaced target is the next word."""
+    kept = []
+    rest = iter(words)
+    for word in rest:
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect is None:
+            kept.append(word)
+        elif not redirect.group("target"):
+            next(rest, "")
+    return kept
+
+
+def _sed_script(words: list[str]) -> str:
+    """`sed` 인자에서 식만 이은 글 — `-e` 가 있으면 그 값들, 없으면 첫 낱말(나머지는 파일 이름이다).
+    The script among sed's arguments: every `-e` value, or else the first plain word; the rest are file names."""
+    scripts, plain, from_file = [], [], False
+    rest = iter(_without_redirections(words))
+    for word in rest:
+        name, has_value, value = word.partition("=")
+        if word == "--":
+            plain.extend(rest)
+        elif word.startswith("--"):  # 긴 옵션은 줄여 쓸 수 있다 / long options may be abbreviated
+            option = next((o for o in ("--expression", "--file", "--line-length") if o.startswith(name)), "")
+            value = value if has_value or not option else next(rest, "")
+            from_file = from_file or option == "--file"
+            scripts.extend([value] if option == "--expression" else [])
+        elif word.startswith("-") and len(word) > 1:
+            cluster = re.match(r"-[^efil]*(?P<option>[efil]?)(?P<value>.*)", word, re.S)
+            option, value = cluster.group("option"), cluster.group("value")
+            value = value if value or option in ("", "i") else next(rest, "")
+            from_file = from_file or option == "f"
+            scripts.extend([value] if option == "e" else [])
+        else:
+            plain.append(word)
+    return "\n".join(scripts) if scripts or from_file else "".join(plain[:1])
+
+
+def _sed_may_run_gh(words: list[str]) -> bool:
+    """이 `sed` 가 셸을 부르는가 — 못 읽은 식은 gh 글자가 있을 때만 그렇다고 본다.
+    Does this `sed` run a shell? A script that cannot be read counts only when gh letters are in it."""
+    script = _sed_script(words)
+    runs = _sed_runs_a_command(script)
+    if runs is None:  # 셸 변수가 든 식 — 값을 줄 번호로 보고 한 번 더 읽는다 / shell values read once more as line numbers
+        runs = _sed_runs_a_command(_SED_SHELL_VALUE.sub(_SED_VALUE, script))
+    if runs is None:
+        in_a_program_word = any(_GH_LETTERS.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words)
+        return in_a_program_word or bool(_GH_LETTERS.search(script))
+    return runs
+
+
+def _perl_only_edits(words: list[str]) -> bool:
+    programs = [words[i + 1] if i + 1 < len(words) else "" for i, word in enumerate(words) if re.fullmatch(r"-[pnialws]*e", word)]
+    options = [word for word in words if word.startswith("-")]
+    return (bool(programs) and all(re.fullmatch(r"-[pnialws]*e?|-i\.\w+", word) for word in options)
+            and all("(?{" not in text and "(??{" not in text and _PERL_ONLY_EDITS.fullmatch(text) for text in programs))
+
+
+def _awk_only_prints(words: list[str]) -> bool:
+    while words and words[0][:2] in ("-F", "-v"):
+        words = words[1 if words[0][2:] else 2:]
+    return bool(words) and bool(_AWK_ONLY_PRINTS.fullmatch(words[0]))
+
+
+def _program_may_run_gh(name: re.Match[str], words: list[str]) -> bool:
+    """이 프로그램이 gh 를 돌릴 수 있는가 — 글을 찾고 바꾸기만 하는 것이 분명하면 아니다.
+    May this program run gh? Not when it certainly only matches or edits text."""
+    if name.group("sed"):
+        return _sed_may_run_gh(words)
+    if not _GH_GLUED_TO_A_MARK.search(" ".join(words)) and not any(
+            _GH_ENDED_BY_A_MARK.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words):
+        return False
+    if name.group("perl"):
+        return not _perl_only_edits(words)
+    return not (name.group("awk") and _awk_only_prints(words))
+
+
+def _pad_parentheses(text: str) -> str:
+    """따옴표 밖의 괄호 · 역따옴표를 낱말로 떼어 낸다(`$(sed … )`) / Make unquoted parentheses and backticks words of their own."""
+    return "".join(f" {ch} " if shown in "()`" else ch for ch, shown in zip(text, _mask_quoted(text)))
+
+
+def _lift_substitutions(text: str, plain_hash: bool) -> tuple[str, list[str]]:
+    """가장 바깥 치환(`$( … )` · `<( … )` · 역따옴표)의 본문을 떼어 내고 `_` 를 남긴다 — 치환 안의 따옴표는 바깥 따옴표와 따로
+    짝을 이뤄서, 통째로 낱말로 나누면 어긋난다. 안 닫히면 끝까지가 본문이다. 주석은 빼고 `$'…'` 는 풀어 보통 따옴표로 적는다.
+    Lift the outermost substitution bodies out: quotes inside one pair up on their own, so splitting the whole text misreads them.
+    Comments are dropped and `$'…'` is decoded into ordinary quotes. `plain_hash` 면 앞에 `${` 가 있는 줄의 `#` 을 글자로 읽는다
+    / reads a `#` after `${` on its line as plain text."""
+    kept: list[str] = []
+    bodies: list[list[str]] = []
+    open_marks: list[str] = []  # 열린 `"` · `(` · 역따옴표 / the quotes and parentheses still open
+    nested = at = 0  # 열린 괄호 · 역따옴표 수 / how many substitutions are open
+    cases = {m.end(): 1 if m.group("open") else -1 for m in _CASE_EDGE.finditer(text)}
+    open_cases = 0  # 열린 case 의 `꼴)` 은 치환을 닫지 않는다 / a pattern's `)` in an open case closes nothing
+    while at < len(text):
+        open_cases = max(0, open_cases + cases.get(at, 0))
+        ch, top, size = text[at], open_marks[-1] if open_marks else "", 1
+        target = bodies[-1] if nested else kept
+        if ch == "\\":
+            if top == '"' and not nested and text[at + 1:at + 2] in ("$", "`"):
+                at += 1  # 큰따옴표가 푸는 이스케이프 — shlex 는 풀지 않는다 / an escape the double quotes undo but shlex keeps
+            size = 2 if text[at] == "\\" else 1
+        elif text.startswith("$'", at) and top != '"' and (ansi := _ANSI_C_QUOTE.match(text, at)):
+            target.append(shlex.quote(_ansi_c_value(ansi.group(1))))
+            at = ansi.end()
+            continue
+        elif text.startswith('$"', at) and top != '"':
+            at += 1  # 번역할 글 — 따옴표는 그대로 읽는다 / a translated string; its quotes read as usual
+            continue
+        elif ch == "#" and top != '"' and (note := (_COMMENT_IN_BACKTICKS if "`" in open_marks else _COMMENT).match(text, at)) and not (
+                plain_hash and text.rfind("${", 0, at) > text.rfind("\n", 0, at)):  # `${x:- #}` 의 `#` 는 글자다 / plain text there
+            at = note.end()
+            continue
+        elif ch == "'" and top != '"':
+            quoted = _SINGLE_QUOTED.match(text, at)
+            size = len(quoted.group()) if quoted else 1
+        elif ch == '"' and top == '"':
+            open_marks.pop()
+        elif ch == '"':
+            open_marks.append('"')
+        elif (ch == "`" and "`" in open_marks) or (ch == ")" and top == "(" and not open_cases):
+            closed = ""
+            while closed != ("`" if ch == "`" else "("):
+                closed = open_marks.pop()
+                nested -= closed != '"'
+            target = bodies[-1] if nested else kept
+        elif ch == "`" or text.startswith("$(", at) or (top != '"' and text.startswith(("<(", ">("), at)) or (ch == "(" and nested and top != '"'):
+            size = 2 if ch in "$<>" else 1
+            open_marks.append("`" if ch == "`" else "(")
+            nested += 1
+            if nested == 1:
+                kept.append(text[at:at + size] + "_")
+                bodies.append([])
+                at += size
+                continue
+        target.append(text[at:at + size])
+        at += size
+    return "".join(kept), ["".join(body) for body in bodies]
+
+
+def _gh_in_program_text(text: str) -> bool:
+    """셸을 부를 수 있는 프로그램 글이 gh 를 돌릴 수 있는가 — 글을 찾고 바꾸기만 하는 것이 분명한 식은 아니다.
+    May program text that can run a shell run gh? Programs that clearly only match or edit are not counted."""
+    if not _GH_LETTERS.search(_spelled(text)) and not _ENCODED_LETTER.search(text):
+        return False
+    # `${…}` 뒤의 `#` 이 주석인지 글자인지는 가리지 않고 두 읽기를 다 본다 / both readings of a `#` after `${` are tried
+    return any(_program_text_runs_gh(text, 0, plain_hash) for plain_hash in ((True, False) if "${" in text and "#" in text else (False,)))
+
+
+def _program_text_runs_gh(text: str, depth: int, plain_hash: bool) -> bool:
+    """`_gh_in_program_text` 의 본체 — 치환 · 다른 셸에 넘긴 글은 안쪽을 다시 읽는다 / the body; nested text is read again."""
+    if not _PROGRAM_LETTERS.search(_spelled(text)) and not _ENCODED_LETTER.search(text):
+        return False
+    for at, to in _quoted_text_spans(text):  # 글자만 다루는 명령의 따옴표 인자는 프로그램이 아니다 / quoted text is not a program
+        text = text[:at] + "_" * (to - at) + text[to:]
+    text, bodies = _lift_substitutions(text, plain_hash) if depth <= _MAX_PROGRAM_DEPTH else (text, [])
+    if any(_program_text_runs_gh(body, depth + 1, plain_hash) for body in bodies):
+        return True
+    masked, start = _mask_quoted(text), 0
+    for stop in [m.span() for m in _SIMPLE_COMMAND_BREAK.finditer(masked)] + [(len(text), len(text))]:
+        part, start = text[start:stop[0]], stop[1]
+        if not _PROGRAM_LETTERS.search(_spelled(part)) and not _ENCODED_LETTER.search(part):
+            continue
+        words = _split(_pad_parentheses(part))
+        if words is None or depth > _MAX_PROGRAM_DEPTH:  # 낱말로 못 나눈다 — 못 잰 것이다 / cannot be split, so not measured
+            if _GH_LETTERS.search(part) and _PROGRAM_WORD.search(_spelled(part)):
+                return True
+            continue
+        for i, word in enumerate(words):
+            name = _PROGRAM_BASE.fullmatch(word)
+            if name and _program_may_run_gh(name, words[i + 1:]):
+                return True
+            # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes
+            glued = _GLUED_OPTION.match(word)
+            if re.search(r"\s", word) and any(_program_text_runs_gh(inner, depth + 1, plain_hash)
+                                             for inner in (word, word[glued.end():] if glued else "")):
+                return True
+    return False
+
+
+def _may_call_gh(command: str) -> bool:
+    """gh 를 부를 수 있는 명령인가 — 낱말로 선 gh 나, gh 를 돌릴 수 있는 프로그램 글이 있다. 따옴표로 닫은 heredoc 본문은 셸이
+    실행할 때만 본다(파일에 쓰는 글은 프로그램이 아니다).
+    May this command call gh: a gh word of its own, or program text that may run it? A quoted heredoc body counts only when a
+    shell executes it."""
+    if _mentions_gh(command):
+        return True
+    if _gh_in_program_text(_join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command))):
+        return True
+    return any(_gh_in_program_text(heredoc.group("body") or "")
+               and (not heredoc.group("quote") or _heredoc_runs_as_script(_before_heredoc(command, heredoc), heredoc.group("tail")))
+               for heredoc in _HEREDOC.finditer(command))
+
+
+def _before_heredoc(command: str, heredoc: re.Match[str]) -> str:
+    """이 heredoc 앞의 명령 글자 — 앞선 heredoc 본문은 표지로 바꾼다 / the command text before it, earlier bodies marked."""
+    return _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
+
+
 def _inside_a_call(pos: int, segments: list[tuple[int, int, str, list[str] | None]]) -> bool:
     """`pos` 가 알아본 gh 호출(호출 낱말 · 그 인자) 안인가 / Is `pos` inside a recognised gh call?"""
     return any(start <= pos < end for start, end, _rest, _words in segments)
@@ -2189,7 +2513,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     """
     unread: list[str] = []
     counts: dict[str, int] = {}
-    if not _mentions_gh(command):
+    if not _may_call_gh(command):
         return counts, unread  # gh 낱말이 없으면 gh 로 게시되는 글도 없다(원장 #1940 M03 P2-13) / no gh word, no gh publish
     if shell == "powershell":
         # PowerShell 은 재지 않는다 — 문법을 흉내 낼 때마다 적대 패스가 새 꼴을 찾았다(원장 #1963 결정 5). gh 는 Bash 로 부른다.
@@ -2207,7 +2531,7 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     # quoted text spans: gh words and body-file flags inside them are not calls
     text_spans = _quoted_text_spans(stripped)
     segments = _gh_segments(stripped, text_spans)
-    if _unrecognised_gh_call(stripped, segments, text_spans):
+    if _unrecognised_gh_call(stripped, segments, text_spans) or _gh_in_program_text(stripped):
         unread.append("(알아보지 못한 꼴로 부른 gh — 대소문자를 바꾸거나 따옴표 안 글로 넘겨 본문을 못 잰다 · gh 를 바로 부른다)")
     # 읽기 전용 지름길보다 먼저 — 보이는 인자로는 읽기여도 다른 길(`… | xargs gh api …`)로 온 본문 파일 플래그가 게시로 바꾼다
     # before the read-only shortcut: a file flag arriving another way turns a visible read into a publish
@@ -2239,8 +2563,8 @@ def judge_command(command: str, cwd: str | None, shell: str, *, _depth: int = 0)
     heredocs = []
     for heredoc in _HEREDOC.finditer(command):
         body = heredoc.group("body") or ""
-        prefix = _join_continuations(_HEREDOC.sub(lambda m: _HEREDOC_MARK + m.group("tail"), command[:heredoc.start()]))
-        script = (_is_stdin_fd(heredoc.group("fd")) and _mentions_gh(body)
+        prefix = _before_heredoc(command, heredoc)
+        script = (_is_stdin_fd(heredoc.group("fd")) and _may_call_gh(body)
                   and _heredoc_runs_as_script(prefix, heredoc.group("tail")))
         heredocs.append((heredoc, body, prefix, script))
     if _GH_INDIRECT.search(stripped):
@@ -2470,7 +2794,7 @@ def _hook() -> int:
     except (ValueError, TypeError, AttributeError, RecursionError):
         _record_denial(raw, "판정 불가", payload)
         return _deny("[게시 전 검사] 판정 불가 — 훅 입력을 읽지 못했다. 명령을 다시 시도하세요(scripts/scan_publish.py).")
-    if tool == "Monitor" and not _mentions_gh(command):
+    if tool == "Monitor" and not _may_call_gh(command):
         # 이 훅은 거름(`if`) 없이 모든 명령에 뜬다 — gh 낱말이 없으면 게시가 아니다(원장 #1940 «정할 것» 7 · 경로 · 치환으로
         # 부른 gh 도 낱말은 있다 — Cursor 보안 검토 #1945). / With no gh word anywhere nothing is published.
         return 0
