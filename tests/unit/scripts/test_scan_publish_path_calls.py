@@ -104,6 +104,7 @@ _HEREDOC_RUNS = [
     "x=$'a\\'b'; (sed e; cat) <<'X'\n@\nX",
     "x=$'a\\'b'; v=`sed e <<'X'\n@\nX\n`",
     "echo \"$'\"; (bash; cat) <<'X'\n@\nX",
+    "echo \\$'a\\'; v=`sed -e 'e' <<'X'\n@\nX\n`",
     "echo \\$'a\\'; (bash; cat) <<'X'\n@\nX",
     "case a in b) ;; a) { true; bash; };; esac <<'X'\n@\nX",
     "case a in\n(a)\n(true; sed e)\n;;\nesac <<'X'\n@\nX",

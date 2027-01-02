@@ -825,7 +825,7 @@ def _enter_command(groups: list[tuple[str, int]], text: str, index: int) -> tupl
 
 def _open_backtick(text: str) -> int:
     """끝까지 안 닫힌 역따옴표 치환의 본문이 시작하는 자리 — 없으면 -1 / Where a still open backtick body starts, or -1."""
-    start, quoted, at = -1, False, 0
+    start, quoted, dollar, at = -1, False, False, 0  # dollar: 바로 앞이 글자가 아닌 `$` / an unescaped `$` right before
     while at < len(text):
         ch = text[at]
         if ch == "`":  # 치환은 따옴표와 상관없이 다음 역따옴표에서 닫힌다 / it closes at the next one, whatever the quotes inside
@@ -833,10 +833,11 @@ def _open_backtick(text: str) -> int:
         elif ch == '"' and start < 0:
             quoted = not quoted
         elif ch == "'" and start < 0 and not quoted:
-            ansi = _ANSI_C_QUOTE.match(text, at - 1) if at and text[at - 1] == "$" else None
+            ansi = _ANSI_C_QUOTE.match(text, at - 1) if dollar else None
             at = ansi.end() - 1 if ansi else text.find("'", at + 1)
             if at < 0:
                 break
+        dollar = ch == "$"
         at += 2 if ch == "\\" else 1
     return start
 
