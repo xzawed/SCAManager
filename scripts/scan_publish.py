@@ -16,6 +16,7 @@ Count secret / personal-data shapes before a public write; values are never prin
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
@@ -769,6 +770,26 @@ def _runs_stdin(words: list[str]) -> bool:
     return True
 
 
+_OPENS_A_GROUP = re.compile(r"\s*(?:\(|(?:" + "|".join(sorted(re.escape(w) for w in _COMPOUND_OPENERS if w != "(")) + r")\s)")
+_CLOSES_A_GROUP = re.compile(r"\s*(?:\}|done\b|fi\b|esac\b)")
+
+
+@functools.lru_cache(maxsize=1024)
+def _without_group_marks(text: str) -> tuple[str, bool]:
+    """맨 앞의 `(` 와 짝 없는 `)` 를 빈칸으로 바꾼 글과, 짝 없는 `)` 가 있었는가 — `(sed e` · `cat)` 의 낱말에 괄호가 붙지 않게 한다.
+    Blank the leading `(` and any unmatched `)`, so they do not stick to words; also tell whether one was unmatched."""
+    masked = _mask_quoted(text)
+    lead = len(masked) - len(masked.lstrip(" \t\n("))
+    out, depth, closes = [" " * lead], 0, False
+    for ch, shown in zip(text[lead:], masked[lead:]):
+        depth += shown == "("
+        if shown == ")" and not depth:
+            ch, closes = " ", True
+        depth -= shown == ")" and depth > 0
+        out.append(ch)
+    return "".join(out), closes
+
+
 def _pipes_into(tail: str, runs: Callable[[list[str]], bool]) -> bool:
     """heredoc 연산자 줄의 나머지에서, 파이프로 이어진 뒤 단계 가운데 stdin 을 실행하는 것(`runs`)이 있는가(`cat <<EOF | bash` ·
     `|& bash`). 경계 정규식은 `|&` 를 `|` 와 `&` 둘로 내므로 붙어 있으면 하나로 읽는다(Cursor #1984).
@@ -780,10 +801,13 @@ def _pipes_into(tail: str, runs: Callable[[list[str]], bool]) -> bool:
             breaks[-1] = (breaks[-1][0], brk.end(), "|&")
         else:
             breaks.append((brk.start(), brk.end(), brk.group()))
+    in_a_group = False  # `| { …; bash; }` — 묶음 안의 뒤 명령도 읽을 수 있다 / a later command in the group may read it too
     for (_start, end, kind), nxt in zip(breaks, [*breaks[1:], None]):
-        if kind not in ("|", "|&"):
+        if kind not in ("|", "|&") and not in_a_group:
             return False
-        if runs(_command_words(tail[end:nxt[0] if nxt else len(tail)])):
+        stage = tail[end:nxt[0] if nxt else len(tail)]
+        in_a_group = in_a_group or bool(_OPENS_A_GROUP.match(stage))
+        if runs(_command_words(_without_group_marks(stage)[0])):
             return True
     return False
 
@@ -801,20 +825,18 @@ def _heredoc_runs_as_script(prefix: str, tail: str) -> bool:
     return _heredoc_goes_to(prefix, tail, _runs_stdin)
 
 
-_CLOSES_A_GROUP = re.compile(r"\s*(?:\}|\)|done\b|fi\b|esac\b)")
-
-
 def _heredoc_goes_to(prefix: str, tail: str, runs: Callable[[list[str]], bool]) -> bool:
     """heredoc 을 받는 명령이나 파이프 뒤 단계가 stdin 을 실행하는가(`runs`) / Does its receiver or a later stage run stdin?"""
     head = _UNQUOTED_SEGMENT.match(_mask_quoted(tail)).end()
-    receiver = _last_simple_command(prefix) + " " + tail[:head]
-    if _CLOSES_A_GROUP.match(receiver):  # `{ …; } <<X` — 묶음 안의 어느 명령이든 읽을 수 있다 / any command in the group may read it
+    receiver, closes = _without_group_marks(_last_simple_command(prefix))
+    if closes or _CLOSES_A_GROUP.match(receiver):  # `{ …; } <<X` — 묶음 안의 어느 명령이든 읽을 수 있다 / any command in it may read
         masked, start = _mask_quoted(prefix), 0
         for brk in _SIMPLE_COMMAND_BREAK.finditer(masked):
-            if runs(_command_words(prefix[start:brk.start()])):
+            if runs(_command_words(_without_group_marks(prefix[start:brk.start()])[0])):
                 return True
             start = brk.end()
-    return runs(_command_words(receiver)) or _pipes_into(tail[head:], runs)
+    receivers = [receiver, prefix[prefix.rfind("`") + 1:]] if "`" in prefix else [receiver]  # v=`sed e <<X` — 치환 안 / inside it
+    return any(runs(_command_words(text + " " + tail[:head])) for text in receivers) or _pipes_into(tail[head:], runs)
 
 
 def _heredoc_runs_in_sed(prefix: str, tail: str) -> bool:
@@ -835,7 +857,8 @@ def _sed_runs_its_input(words: list[str]) -> bool:
     names = ((i, _PROGRAM_BASE.fullmatch(_unquote(word))) for i, word in enumerate(words))
     for count, at in enumerate(i for i, name in names if name and name.group("sed")):
         plain = _split(" ".join(words[at + 1:])) if count < _MAX_SED_WORDS else None
-        if plain is None or _sed_reads_as(_sed_script(plain)) is not False:
+        script, from_file = _sed_parts(plain or [])
+        if plain is None or from_file or _sed_reads_as(script) is not False:
             return True
     return False
 
@@ -2012,7 +2035,7 @@ _PERL_ONLY_EDITS = re.compile(
 _MAX_PROGRAM_DEPTH = 6
 # 경로로 부른 gh — 따옴표로 묶어 다른 명령에 넘기면 `_GH_BARE_WORD` 도 `_GH_START_ANY_CASE` 도 호출로 보지 않는다
 # a path-qualified gh: handed over in quotes, neither pattern above takes it for a call
-_GH_BY_PATH = re.compile(r"[/\\]gh(?:\.exe)?[\\\"']*\s", re.I)
+_GH_BY_PATH = re.compile(r"[/\\]gh(?:\.exe)?(?:[\\\"']*\s|\\[tn])", re.I)  # `$'…'` 의 탭 · 줄바꿈도 / or an escaped tab
 _GH_BY_PATH_AFTER_A_QUOTE = re.compile(r"[\"'`]\s*" + _GH_WORD + r"\s", re.I)
 _GH_BASE = re.compile(r"(?:.*[/\\])?gh(?:\.exe)?", re.I | re.S)
 _MATCHING_HEADS = frozenset({"grep", "egrep", "fgrep", "rg"})  # 찾을 글을 받는다 — 돌리지 않는다 / take a pattern, never run it
@@ -2132,9 +2155,9 @@ def _without_redirections(words: list[str]) -> list[str]:
     return kept
 
 
-def _sed_script(words: list[str]) -> str:
-    """`sed` 인자에서 식만 이은 글 — `-e` 가 있으면 그 값들, 없으면 첫 낱말(나머지는 파일 이름이다).
-    The script among sed's arguments: every `-e` value, or else the first plain word; the rest are file names."""
+def _sed_parts(words: list[str]) -> tuple[str, bool]:
+    """`sed` 인자에서 식만 이은 글과 식을 파일에서도 읽는가 — `-e` 가 있으면 그 값들, 없으면 첫 낱말(나머지는 파일 이름이다).
+    The script among sed's arguments — every `-e` value, or else the first plain word — and whether a file holds more of it."""
     scripts, plain, from_file = [], [], False
     rest = iter(_without_redirections(words))
     for word in rest:
@@ -2154,7 +2177,7 @@ def _sed_script(words: list[str]) -> str:
             scripts.extend([value] if option == "e" else [])
         else:
             plain.append(word)
-    return "\n".join(scripts) if scripts or from_file else "".join(plain[:1])
+    return "\n".join(scripts) if scripts or from_file else "".join(plain[:1]), from_file
 
 
 def _sed_reads_as(script: str) -> bool | None:
@@ -2166,7 +2189,7 @@ def _sed_reads_as(script: str) -> bool | None:
 def _sed_may_run_gh(words: list[str]) -> bool:
     """이 `sed` 가 셸을 부르는가 — 못 읽은 식은 gh 글자가 있을 때만 그렇다고 본다.
     Does this `sed` run a shell? A script that cannot be read counts only when gh letters are in it."""
-    script = _sed_script(words)
+    script, _from_file = _sed_parts(words)
     runs = _sed_reads_as(script)
     if runs is None:
         in_a_program_word = any(_GH_LETTERS.search(word) and _PROGRAM_PUNCTUATION.search(word) for word in words)
@@ -2212,7 +2235,7 @@ def _lift_substitutions(text: str, plain_hash: bool) -> tuple[str, list[tuple[st
     Comments are dropped and `$'…'` is decoded into ordinary quotes. `plain_hash` 면 앞에 `${` 가 있는 줄의 `#` 을 글자로 읽는다
     / reads a `#` after `${` on its line as plain text."""
     kept: list[str] = []
-    bodies: list[list[str]] = []  # 첫 글자는 여는 표시 / the first item is the opening mark
+    bodies: list[list[str]] = []  # 첫 글은 여는 표시, 큰따옴표 안의 역따옴표면 `"` 도 / the opening mark first
     open_marks: list[str] = []  # 열린 `"` · `(` · 역따옴표 / the quotes and parentheses still open
     nested = at = 0  # 열린 괄호 · 역따옴표 수 / how many substitutions are open
     cases = {m.end(): 1 if m.group("open") else -1 for m in _CASE_EDGE.finditer(text)}
@@ -2255,14 +2278,15 @@ def _lift_substitutions(text: str, plain_hash: bool) -> tuple[str, list[tuple[st
             nested += 1
             if nested == 1:
                 kept.append(text[at:at + size] + "_")
-                bodies.append([text[at:at + size]])
+                bodies.append([text[at:at + size] + (top if ch == "`" else "")])
                 at += size
                 continue
         target.append(text[at:at + size])
         at += size
-    # 역따옴표는 안에서 이스케이프한 역따옴표 · `$` · 역빗금을 푼 뒤 돌린다 / backticks undo these escapes before running the body
-    return "".join(kept), [(body[0], re.sub(r"\\([`$\\])", r"\1", "".join(body[1:])) if body[0] == "`" else "".join(body[1:]))
-                           for body in bodies]
+    # 역따옴표는 안에서 이스케이프한 역따옴표 · `$` · 역빗금(큰따옴표 안이면 `"` 도)을 푼 뒤 돌린다
+    # backticks undo these escapes before running the body, and `\"` too when inside double quotes
+    undone = {"`": r"\\([`$\\])", '`"': r"\\([`$\\\"])"}
+    return "".join(kept), [(mark[0], re.sub(undone[mark], r"\1", "".join(body)) if mark in undone else "".join(body)) for mark, *body in bodies]
 
 
 def _gh_in_program_text(text: str) -> bool:
@@ -2419,6 +2443,7 @@ class _QuoteState:
                 self.quote = ch
 
 
+@functools.lru_cache(maxsize=1024)  # 앞 글자를 heredoc 마다 다시 훑는다 / every heredoc rescans what precedes it
 def _mask_quoted(text: str) -> str:
     """따옴표 안 글자(따옴표 · 이스케이프 포함)를 같은 길이의 `_` 로 가린다 — 연산자는 따옴표 밖에서만 찾는다(위치는 원문과 같다).
     Mask quoted and escaped characters with `_`, keeping positions, so operators are found outside quotes only.

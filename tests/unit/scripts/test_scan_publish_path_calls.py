@@ -23,6 +23,7 @@ _RUNS_IT = [
     f"echo $(echo `{_CALL}`)",
     f"bash -c \"echo \\`{_CALL}\\`\"",
     f"echo `echo \\`{_CALL}\\``",
+    "echo \"`\\\"./bin/gh\\\" gist create x`\"",
     # 따옴표로 묶어 셸에 넘긴 글 / quoted text handed to a shell
     f"bash -c '{_CALL}'",
     f"bash -c \"{_CALL}\"",
@@ -42,6 +43,7 @@ _RUNS_IT = [
     "bash -c 'bin/GH.exe gist create x'",
     "bash -c '\"C:/Program Files/GitHub CLI/gh.exe\" gist create x'",
     "bash -c \"\\\"./bin/gh\\\" gist create x\"",
+    "bash -c $'./bin/gh\\tgist create x'",
     "bash -c '$HOME/bin/gh gist create x'",
     # 재지정의 대상은 명령이 아니다 · 찾는 명령 뒤의 셸 / a redirection target is not a command; a shell after a matching one
     f"bash 2> rg -c '{_CALL}'",
@@ -78,6 +80,16 @@ _HEREDOC_RUNS = [
     # 묶음에 건 heredoc / a heredoc given to a group
     "{ sed e; } <<'X'\n@\nX",
     "for i in 1; do sed e; done <<'X'\n@\nX",
+    "(sed e; cat) <<'X'\n@\nX",
+    "(bash; cat) > out.txt <<'X'\n@\nX",
+    "cat <<'X' | (sed e; cat)\n@\nX",
+    "cat <<'X' | { true; bash; }\n@\nX",
+    # 역따옴표 치환 안 / inside a backtick substitution
+    "v=`sed e <<'X'\n@\nX\n`",
+    "echo \"`bash <<'X'\n@\nX\n`\"",
+    # 식이 파일에 있다 — 무엇을 하는지 못 읽는다 / the script is in a file, so it stays unread
+    "sed -f edit.sed <<'X'\n@\nX",
+    "sed -n --file=edit.sed <<'X'\n@\nX",
     "case a in a) sed e;; esac <<'X'\n@\nX",
     "( sed e ) <<'X'\n@\nX",
     "if true; then sed e; fi <<'X'\n@\nX",
@@ -104,6 +116,10 @@ _PASSES = [
     "sed 's/a/b/' <<'X'\ngh pr view 1\nX",
     "sed 's/a/b/' > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e <<'X'\ndate\nX",
+    "sed -f edit.sed <<'X'\ndate\nX",
+    "(cat; true) > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "sed e notes.txt; cat $(echo a) <<'X'\nrun ./bin/gh gist create x\nX",
+    "cat <<'X' | tee notes.md; sed e notes.txt\nrun ./bin/gh gist create x\nX",
     "gh pr view 1; sed \"i $v\" <<'X'\ndate\nX",
     "sed e notes.txt 3<<'X'\ngh pr view 1\nX",
     "awk '{print $1}' <<'X'\ngh pr view 1\nX",
