@@ -772,7 +772,8 @@ def _runs_stdin(words: list[str]) -> bool:
 
 _GROUP_LEAD = re.compile(
     r"\s*(?P<mark>\(|(?:[{!]|case(?:\s+\S+\s+in)?|if|while|until|for|select|do|then|else|elif|time(?:\s+-p)?)(?=\s|$))")
-_GROUP_END = re.compile(r"\s*(?:\}|(?:done|fi|esac)\b)")
+# 낱말이 거기서 끝나야 닫는 낱말이다 — `done.sh` · `}x` 는 명령 이름이다 / the word must end there: `done.sh` is a command
+_GROUP_END = re.compile(r"\s*(?:\}|done|fi|esac)(?=[\s<>()`&]|$)")
 
 
 @functools.lru_cache(maxsize=1024)
