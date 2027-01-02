@@ -43,6 +43,8 @@ _RUNS_IT = [
     "bash -c '\"C:/Program Files/GitHub CLI/gh.exe\" gist create x'",
     "bash -c \"\\\"./bin/gh\\\" gist create x\"",
     "bash -c '$HOME/bin/gh gist create x'",
+    # 낱말로 나누지 못한 글 / text that cannot be split into words
+    f"bash -c '{_CALL}' \"",
     # 입력이 준 글을 돌리는 프로그램 / a program that runs its input
     f"echo '{_CALL}' | sed -e \"i x$1e\"",
     f"echo '{_CALL}' | perl -ne 'system $_'",
@@ -85,6 +87,10 @@ _PASSES = [
     "sed 's/a/b/' <<'X'\ngh pr view 1\nX",
     "sed 's/a/b/' > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e <<'X'\ndate\nX",
+    "gh pr view 1; sed \"i $v\" <<'X'\ndate\nX",
+    "sed e notes.txt 3<<'X'\ngh pr view 1\nX",
+    "awk '{print $1}' <<'X'\ngh pr view 1\nX",
+    "gh issue list --search './bin/gh gist'",
     "{ cat; } > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e cmds.txt; cat > notes.md <<'X'\ngh pr view 1\nX",
 ]
