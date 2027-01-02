@@ -117,6 +117,9 @@ _PASSES = [
     "sed 's/a/b/' > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e <<'X'\ndate\nX",
     "sed -f edit.sed <<'X'\ndate\nX",
+    # 큰따옴표 밖의 역따옴표는 `\"` 를 풀지 않는다 — 글자 따옴표가 낀 이름이라 gh 가 돌지 않는다
+    # backticks outside double quotes keep `\"`: the quote stays in the name, so gh never runs
+    "echo `xargs \\\"./bin/gh gist create x\\\"`",
     "(cat; true) > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e notes.txt; cat $(echo a) <<'X'\nrun ./bin/gh gist create x\nX",
     "cat <<'X' | tee notes.md; sed e notes.txt\nrun ./bin/gh gist create x\nX",
