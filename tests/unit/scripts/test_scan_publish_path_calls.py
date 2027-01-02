@@ -138,6 +138,10 @@ _HEREDOC_RUNS = [
     "{ fi-tool && sed e; } <<'X'\n@\nX",
     "{ }x; bash; } <<'X'\n@\nX",
     "cat <<'X' | { esac.sh; bash; }\n@\nX",
+    # 캐리지 리턴 · NBSP 는 bash 의 빈칸이 아니라 이름의 글자다 / neither is a bash blank, so it is part of the name
+    "{ sed e; done\r\n} <<'X'\n@\nX",
+    "{ fi\u00a0x; bash; } <<'X'\n@\nX",
+    "{ \u00a0done; sed e; } <<'X'\n@\nX",
     "{ true; bash; } <<'X'\n@\nX",
 ]
 _PASSES = [
