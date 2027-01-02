@@ -43,6 +43,11 @@ _RUNS_IT = [
     "bash -c '\"C:/Program Files/GitHub CLI/gh.exe\" gist create x'",
     "bash -c \"\\\"./bin/gh\\\" gist create x\"",
     "bash -c '$HOME/bin/gh gist create x'",
+    # 재지정의 대상은 명령이 아니다 · 찾는 명령 뒤의 셸 / a redirection target is not a command; a shell after a matching one
+    f"bash 2> rg -c '{_CALL}'",
+    f"echo 2> rg '{_CALL}' | bash",
+    f"xargs -a notes.txt rg x bash -c '{_CALL}'",
+    f"trap \"rg x\" EXIT; xargs sed p bash -c '{_CALL}'",
     # 낱말로 나누지 못한 글 / text that cannot be split into words
     f"bash -c '{_CALL}' \"",
     # 입력이 준 글을 돌리는 프로그램 / a program that runs its input
@@ -62,7 +67,16 @@ _HEREDOC_RUNS = [
     "sed 's/x/x/e' > out.txt <<'X'\n@\nX",
     "x=$(sed e <<'X'\n@\nX\n)",
     "sed -e \"i x$1e\" <<'X'\n@\nX",
+    # `sed` 앞에 재지정 · 다른 명령이 온다 / a redirection or another command stands before it
+    "2>&1 sed e <<'X'\n@\nX",
+    "2> err.txt sed e <<'X'\n@\nX",
+    "timeout 5 sed e <<'X'\n@\nX",
+    "cat <<'X' | nice sed e\n@\nX",
+    "2>&1 bash <<'X'\n@\nX",
+    # 묶음에 건 heredoc / a heredoc given to a group
     "{ sed e; } <<'X'\n@\nX",
+    "for i in 1; do sed e; done <<'X'\n@\nX",
+    "case a in a) sed e;; esac <<'X'\n@\nX",
     "( sed e ) <<'X'\n@\nX",
     "if true; then sed e; fi <<'X'\n@\nX",
     "{ bash; } <<'X'\n@\nX",

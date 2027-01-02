@@ -720,6 +720,10 @@ def _command_words(text: str) -> list[str]:
         if word in _RESERVED_LEADS or word in _TRANSPARENT_PREFIXES or _ASSIGNMENT_WORD.fullmatch(word):
             i += 1
             continue
+        redirect = _REDIRECT_WORD.fullmatch(word)
+        if redirect:  # 명령 앞의 재지정(`2> f bash`) — 띄운 대상은 다음 낱말이다 / a leading redirection, its spaced target next
+            i += 1 if redirect.group("target") else 2
+            continue
         return words[i:]
     return []
 
@@ -823,11 +827,15 @@ def _heredoc_runs_in_sed(prefix: str, tail: str) -> bool:
 
 
 def _sed_runs_its_input(words: list[str]) -> bool:
-    name = _PROGRAM_BASE.fullmatch(_unquote(words[0])) if words else None
-    if name is None or not name.group("sed"):
-        return False
-    plain = _split(" ".join(words[1:]))
-    return plain is None or _sed_reads_as(_sed_script(plain)) is not False
+    """이 단순 명령의 `sed` 가 입력을 명령으로 돌릴 수 있는가 — 앞에 재지정 · `timeout 5` · `case … in a)` 가 올 수 있어 자리를 가리지
+    않는다. / May a `sed` in this simple command run its input? Anything may stand before it, so its position does not matter."""
+    for i, word in enumerate(words):
+        name = _PROGRAM_BASE.fullmatch(_unquote(word))
+        if name and name.group("sed"):
+            plain = _split(" ".join(words[i + 1:]))
+            if plain is None or _sed_reads_as(_sed_script(plain)) is not False:
+                return True
+    return False
 
 
 # 로컬 파일로 가는 재지정의 대상 — 글자 경로만이다. `/dev` · `/proc` 은 화면 · 다른 명령으로 갈 수 있고, 변수 · 치환은 모른다.
@@ -2295,7 +2303,11 @@ def _program_text_runs_gh(text: str, depth: int, plain_hash: bool) -> bool:
             name = _PROGRAM_BASE.fullmatch(word)
             if name and _program_may_run_gh(name, words[i + 1:]):
                 return True
-            read_elsewhere = read_elsewhere or bool(name or _GH_BASE.fullmatch(word) or word in _MATCHING_HEADS)
+            before = _REDIRECT_WORD.fullmatch(words[i - 1]) if i else None
+            if _command_name(word) in _SHELLS:
+                read_elsewhere = False  # 그 뒤의 글은 이 셸이 돌린다 / this shell runs the text that follows
+            elif before is None or before.group("target"):  # 재지정의 대상은 명령이 아니다 / a redirection target is no command
+                read_elsewhere = read_elsewhere or bool(name or _GH_BASE.fullmatch(word) or word in _MATCHING_HEADS)
             # 다른 셸에 넘기는 글 · 큰따옴표 안의 명령 치환 / text for another shell, or a substitution inside double quotes
             glued = _GLUED_OPTION.match(word)
             if re.search(r"\s", word) and any(
