@@ -148,8 +148,8 @@ def test_a_long_heredoc_command_is_judged_quickly(command, work, monkeypatch, ca
 
 # 검사의 셸 · 찾는 명령 목록에 없는 실제 프로그램 — 모르는 이름이면 넘긴 글을 돌린다고 본다
 # real programs on neither list: an unknown name counts as one that runs the text
-# witness-corpus: 글을 받아 돌리거나 찾는 실제 명령인데 검사의 두 목록에는 없다(셸 셋 · 찾는 명령 둘)
-_ON_NEITHER_LIST = ["fish", "elvish", "xonsh", "ack", "zgrep"]
+# witness-corpus: 글을 받아 돌리거나 찾는 실제 명령인데 검사의 두 목록에는 없다(셸 넷 · 찾는 명령 셋)
+_ON_NEITHER_LIST = ["fish", "elvish", "xonsh", "nu", "ack", "ag", "zgrep"]
 
 
 @pytest.mark.parametrize("program", _ON_NEITHER_LIST)
