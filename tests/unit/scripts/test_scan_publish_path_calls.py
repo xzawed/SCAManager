@@ -48,6 +48,9 @@ _RUNS_IT = [
     # 재지정의 대상은 명령이 아니다 · 찾는 명령 뒤의 셸 / a redirection target is not a command; a shell after a matching one
     f"bash 2> rg -c '{_CALL}'",
     f"echo 2> rg '{_CALL}' | bash",
+    # 글만 고치는 `sed` 에 흘려도 막는다 — 경로 없는 이름과 같다 / even piped into an editing `sed`, as the bare name is
+    f"echo '{_CALL}' | sed -e 'i $1' -e p",
+    f"echo '{_CALL}' | sed -e \"# $v\" -e 's/e/f/'",
     f"bash --rcfile rg -c '{_CALL}'",
     f"xargs -a notes.txt rg x bash -c '{_CALL}'",
     f"trap \"rg x\" EXIT; xargs sed p bash -c '{_CALL}'",
@@ -81,6 +84,14 @@ _HEREDOC_RUNS = [
     "{ sed e; } <<'X'\n@\nX",
     "for i in 1; do sed e; done <<'X'\n@\nX",
     "(sed e; cat) <<'X'\n@\nX",
+    "{ sed e; (cat); } <<'X'\n@\nX",
+    "if true; then { bash; }; fi <<'X'\n@\nX",
+    "(if true; then bash; fi) <<'X'\n@\nX",
+    "if sed e; then cat; fi <<'X'\n@\nX",
+    "cat <<'X' | (time -p bash; true)\n@\nX",
+    "case a in a) bash;; esac <<'X'\n@\nX",
+    "case a in a) sed e <<'X'\n@\nX\n;; esac",
+    "cat <<'X' | { (true); while true; do sed e; break; done; }\n@\nX",
     "(bash; cat) > out.txt <<'X'\n@\nX",
     "cat <<'X' | (sed e; cat)\n@\nX",
     "cat <<'X' | { true; bash; }\n@\nX",
@@ -117,6 +128,13 @@ _PASSES = [
     "sed 's/a/b/' > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e <<'X'\ndate\nX",
     "sed -f edit.sed <<'X'\ndate\nX",
+    # heredoc 을 받지 않는 `sed` · 셸 — 묶음 밖이거나 끝난 치환 뒤다 / a `sed` or shell that does not receive the heredoc
+    "sed e notes.txt; { cat; } > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "(sed e notes.txt); (cat; true) > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
+    "sed e notes.txt; case a in a) cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX\n;; esac",
+    "cat <<'X' | { cat; true; } > notes.md; sed e notes.txt\nrun ./bin/gh gist create x\nX",
+    "cat <<'X' | (cat; true) > notes.md && sed e notes.txt\nrun ./bin/gh gist create x\nX",
+    "v=`date` sed e notes.txt; cat > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     # 큰따옴표 밖의 역따옴표는 `\"` 를 풀지 않는다 — 글자 따옴표가 낀 이름이라 gh 가 돌지 않는다
     # backticks outside double quotes keep `\"`: the quote stays in the name, so gh never runs
     "echo `xargs \\\"./bin/gh gist create x\\\"`",
@@ -158,7 +176,7 @@ def test_long_text_is_judged_quickly(piece, work, monkeypatch, capsys):
     assert time.perf_counter() - began < 5, piece
 
 
-@pytest.mark.parametrize("command", ["nice " + "sed p " * 3300 + "<<'X'\n@\nX", "{ cat; } <<'X'\n@\nX\n" * 200])
+@pytest.mark.parametrize("command", ["nice " + "sed p " * 3300 + "<<'X'\n@\nX", "cat " + ") " * 9000 + "<<'X'\n@\nX", "{ cat; } <<'X'\n@\nX\n" * 200])
 def test_a_long_heredoc_command_is_judged_quickly(command, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, command.replace("@", _CALL), work)
