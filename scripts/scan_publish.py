@@ -826,15 +826,17 @@ def _heredoc_runs_in_sed(prefix: str, tail: str) -> bool:
     return _heredoc_goes_to(prefix, tail, _sed_runs_its_input)
 
 
+_MAX_SED_WORDS = 8  # 더 많으면 다 읽지 않고 못 읽은 것으로 본다 / past this, the command counts as unread
+
+
 def _sed_runs_its_input(words: list[str]) -> bool:
     """이 단순 명령의 `sed` 가 입력을 명령으로 돌릴 수 있는가 — 앞에 재지정 · `timeout 5` · `case … in a)` 가 올 수 있어 자리를 가리지
     않는다. / May a `sed` in this simple command run its input? Anything may stand before it, so its position does not matter."""
-    for i, word in enumerate(words):
-        name = _PROGRAM_BASE.fullmatch(_unquote(word))
-        if name and name.group("sed"):
-            plain = _split(" ".join(words[i + 1:]))
-            if plain is None or _sed_reads_as(_sed_script(plain)) is not False:
-                return True
+    names = ((i, _PROGRAM_BASE.fullmatch(_unquote(word))) for i, word in enumerate(words))
+    for count, at in enumerate(i for i, name in names if name and name.group("sed")):
+        plain = _split(" ".join(words[at + 1:])) if count < _MAX_SED_WORDS else None
+        if plain is None or _sed_reads_as(_sed_script(plain)) is not False:
+            return True
     return False
 
 

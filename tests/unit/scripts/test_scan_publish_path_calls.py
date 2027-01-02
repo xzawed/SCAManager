@@ -136,3 +136,10 @@ def test_long_text_is_judged_quickly(piece, work, monkeypatch, capsys):
     began = time.perf_counter()
     _hook(monkeypatch, capsys, f"echo {piece * 6000} gh", work)
     assert time.perf_counter() - began < 5, piece
+
+
+@pytest.mark.parametrize("command", ["nice " + "sed p " * 3300 + "<<'X'\n@\nX", "{ cat; } <<'X'\n@\nX\n" * 400])
+def test_a_long_heredoc_command_is_judged_quickly(command, work, monkeypatch, capsys):
+    began = time.perf_counter()
+    _hook(monkeypatch, capsys, command.replace("@", _CALL), work)
+    assert time.perf_counter() - began < 5
