@@ -133,6 +133,15 @@ _HEREDOC_RUNS = [
     "( sed e ) <<'X'\n@\nX",
     "if true; then sed e; fi <<'X'\n@\nX",
     "{ bash; } <<'X'\n@\nX",
+    # 닫는 낱말로 시작하는 이름의 명령은 묶음을 닫지 않는다 / a command merely named like a closing word closes nothing
+    "{ done.sh; bash; } <<'X'\n@\nX",
+    "{ fi-tool && sed e; } <<'X'\n@\nX",
+    "{ }x; bash; } <<'X'\n@\nX",
+    "cat <<'X' | { esac.sh; bash; }\n@\nX",
+    # 캐리지 리턴 · NBSP 는 bash 의 빈칸이 아니라 이름의 글자다 / neither is a bash blank, so it is part of the name
+    "{ sed e; done\r\n} <<'X'\n@\nX",
+    "{ fi\u00a0x; bash; } <<'X'\n@\nX",
+    "{ \u00a0done; sed e; } <<'X'\n@\nX",
     "{ true; bash; } <<'X'\n@\nX",
 ]
 _PASSES = [
@@ -177,6 +186,11 @@ _PASSES = [
     "gh issue list --search './bin/gh gist'",
     "{ cat; } > notes.md <<'X'\nrun ./bin/gh gist create x\nX",
     "sed e cmds.txt; cat > notes.md <<'X'\ngh pr view 1\nX",
+    # 닫는 낱말 바로 뒤에 `)` · `>` · `&>` · 역따옴표가 붙어도 묶음은 닫힌다 / a glued `)`, `>`, `&>` or backtick still ends the word
+    "cat <<'X' | (if a; then cat; fi) && { bash; }\nrun ./bin/gh gist create x\nX",
+    "cat <<'X' | { cat; }>notes.md && { bash; }\nrun ./bin/gh gist create x\nX",
+    "cat <<'X' | { cat; }&>notes.md && { bash; }\nrun ./bin/gh gist create x\nX",
+    "cat <<'X' | (x=`true; if a; then b; fi`) && { bash; }\nrun ./bin/gh gist create x\nX",
 ]
 
 
