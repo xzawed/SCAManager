@@ -2142,8 +2142,10 @@ def _lift_substitutions(text: str) -> tuple[str, list[str]]:
         elif ch == "'" and top != '"':
             quoted = _ANSI_QUOTED.match(text, at) if text[at - 1:at] == "$" else _SINGLE_QUOTED.match(text, at)
             size = len(quoted.group()) if quoted else 1
+        elif ch == '"' and top == '"':
+            open_marks.pop()
         elif ch == '"':
-            open_marks.pop() if top == '"' else open_marks.append('"')
+            open_marks.append('"')
         elif (ch == "`" and "`" in open_marks) or (ch == ")" and top == "(" and not open_cases):
             closed = ""
             while closed != ("`" if ch == "`" else "("):
