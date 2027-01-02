@@ -210,8 +210,8 @@ _ONLY_TEXT = [
     "sed 's/gh pr view/x/' notes.txt # it's done",
     "sed 's/gh pr view/x/' ${f} # done",
     "sed -- 's/gh pr view/x/' notes.txt > p",
-    "echo './bin/gh gist create x' | sed -e 'i $1' -e p",
-    "echo './bin/gh gist create x' | sed -e \"# $v\" -e 's/e/f/'",
+    "sed -e 'i $1' -e p docs/gh/notes.txt",
+    "sed -e \"# $v\" -e 's/e/f/' docs/gh/notes.txt",
 ]
 
 
